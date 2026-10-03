@@ -576,9 +576,9 @@ final class MethodVerifier<R extends RuntimeAccess<C, M, F>, C extends TypeAcces
      * building it at the call site would format (and call {@code toString()} on) the operands every
      * time a check <em>passes</em>, which is on the path of nearly every verified bytecode.
      */
-    static void formatGuarantee(boolean guarantee, String format, Object... args) {
+    static void formatGuarantee(boolean guarantee, String format, Object arg1) {
         if (!guarantee) {
-            throw failFormat(String.format(format, args));
+            throw failFormat(String.format(format, arg1));
         }
     }
 
@@ -588,13 +588,21 @@ final class MethodVerifier<R extends RuntimeAccess<C, M, F>, C extends TypeAcces
         }
     }
 
+    static void verifyGuarantee(boolean guarantee, String format, Object arg1) {
+        verifyGuarantee(guarantee, format, arg1, null);
+    }
+
+    static void verifyGuarantee(boolean guarantee, String format, Object arg1, Object arg2) {
+        verifyGuarantee(guarantee, format, arg1, arg2, null);
+    }
+
     /**
      * Like {@link #verifyGuarantee(boolean, String)}, for a message that is computed from the checked
      * values. See {@link #formatGuarantee(boolean, String, Object...)}.
      */
-    static void verifyGuarantee(boolean guarantee, String format, Object... args) {
+    static void verifyGuarantee(boolean guarantee, String format, Object arg1, Object arg2, Object arg3) {
         if (!guarantee) {
-            throw failVerify(String.format(format, args));
+            throw failVerify(String.format(format, arg1, arg2));
         }
     }
 
