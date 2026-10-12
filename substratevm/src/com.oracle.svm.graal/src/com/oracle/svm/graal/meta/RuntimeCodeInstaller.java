@@ -181,17 +181,12 @@ public class RuntimeCodeInstaller extends AbstractRuntimeCodeInstaller {
         // A freshly allocated CodeInfo object is protected from the GC until the tether is set.
         CodeInfo codeInfo = RuntimeCodeInfoAccess.allocateMethodInfo();
         doPrepareInstall(adjuster, codeInfo);
+        RuntimeCodeInfoMemory.singleton().updateSizeCounters(codeInfo, true);
         doInstallPrepared(method, codeInfo, installedCode);
     }
 
     protected void doPrepareInstall(ReferenceAdjuster adjuster, CodeInfo codeInfo) {
-        /* The code and metadata attached below change the sizes accounted for codeInfo. */
-        RuntimeCodeInfoMemory.singleton().beforeSizeChange(codeInfo);
-        try {
-            attachCodeAndMetadata(adjuster, codeInfo);
-        } finally {
-            RuntimeCodeInfoMemory.singleton().afterSizeChange(codeInfo);
-        }
+        attachCodeAndMetadata(adjuster, codeInfo);
     }
 
     private void attachCodeAndMetadata(ReferenceAdjuster adjuster, CodeInfo codeInfo) {

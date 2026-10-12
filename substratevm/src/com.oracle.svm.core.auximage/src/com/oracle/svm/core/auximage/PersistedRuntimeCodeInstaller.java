@@ -126,13 +126,10 @@ final class PersistedRuntimeCodeInstaller extends AbstractRuntimeCodeInstaller {
             CodeInfo info = RuntimeCodeInfoAccess.allocateMethodInfo(fromImageHeap(persisted.preparedObjectData));
             Object tether = UntetheredCodeInfoAccess.getTetherUnsafe(info); // already tethered
             try {
-                /* The code and metadata attached below change the sizes accounted for info. */
-                RuntimeCodeInfoMemory.singleton().beforeSizeChange(info);
-                try {
-                    attachCodeAndMetadata(info, codeSize, dataOffset, dataSize, codeAndDataMemorySize, observerHandles);
-                } finally {
-                    RuntimeCodeInfoMemory.singleton().afterSizeChange(info);
-                }
+                attachCodeAndMetadata(info, codeSize, dataOffset, dataSize, codeAndDataMemorySize, observerHandles);
+
+                /* The code info was added with empty sizes and all objects are in the image heap now. */
+                RuntimeCodeInfoMemory.singleton().updateSizeCounters(info, true);
 
                 doInstallPreparedAndTethered(persisted.method, info, persisted.installedCode);
 
