@@ -58,6 +58,7 @@ import javax.lang.model.type.TypeMirror;
 import com.oracle.truffle.dsl.processor.generator.GeneratorUtils;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
 import com.oracle.truffle.dsl.processor.java.model.CodeExecutableElement;
+import com.oracle.truffle.dsl.processor.java.model.CodeTree;
 import com.oracle.truffle.dsl.processor.java.model.CodeTreeBuilder;
 import com.oracle.truffle.dsl.processor.java.model.CodeVariableElement;
 
@@ -152,8 +153,8 @@ final class TagNodeElement extends AbstractElement {
         ex.getModifiers().remove(Modifier.ABSTRACT);
         ex.getModifiers().add(Modifier.FINAL);
         CodeTreeBuilder b = ex.createBuilder();
-        b.declaration(types.RootNode, "root", "getRootNode()");
-        b.startReturn().string("root == null ? null : ((").type(types.BytecodeRootNode).string(") root).getInstrumentationNodeObject(this)").end();
+        CodeTree receiver = b.create().startParentheses().cast(types.BytecodeRootNode).string("getRootNode()").end().build();
+        b.startReturn().startCall(receiver, "getInstrumentationNodeObject").string("this").end(2);
         return ex;
     }
 
