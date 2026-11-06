@@ -30,6 +30,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
 
 /**
@@ -133,6 +134,16 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
             return new Class<?>[]{DynamicHub.toClass(declaringClass)};
         }
         return parseClasses(index, declaringClass);
+    }
+
+    @Override
+    public Class<?> getNestHost(DynamicHub declaringClass) {
+        throw VMError.shouldNotReachHere("Nest host should only be uninitialized for runtime loaded classes.");
+    }
+
+    @Override
+    public void setSigners(DynamicHub declaringClass, Object[] signers) {
+        throw VMError.unsupportedFeature("Class metadata cannot be changed at run time");
     }
 
     @Override
