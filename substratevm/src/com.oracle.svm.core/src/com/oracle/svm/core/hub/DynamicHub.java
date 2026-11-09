@@ -45,7 +45,6 @@ import static com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder.ALL_PE
 import static com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder.ALL_RECORD_COMPONENTS_FLAG;
 import static com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder.ALL_SIGNERS_FLAG;
 import static com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder.CLASS_ACCESS_FLAGS_MASK;
-import static com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder.NO_DATA;
 import static com.oracle.svm.espresso.classfile.Constants.ACC_ANNOTATION;
 import static com.oracle.svm.espresso.classfile.Constants.ACC_ENUM;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
@@ -88,11 +87,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
-import java.util.function.BiFunction;
-import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
-import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
@@ -960,18 +956,8 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     }
 
     private boolean isClassFlagSet(int mask) {
-        if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            for (var reflectionMetadata : LayeredReflectionMetadataSingleton.singletons()) {
-                ReflectionMetadata metadata = reflectionMetadata.getReflectionMetadata(this);
-                if (metadata != null && (metadata.getClassFlags() & mask) != 0) {
-                    return true;
-                }
-            }
-            return false;
-        } else {
-            int encodedMetadata = encodedReflectionMetadata();
-            return ImageReflectionMetadata.hasMetadata(encodedMetadata) && (ImageReflectionMetadata.getClassFlags(encodedMetadata, 0) & mask) != 0;
-        }
+        int encoded = ImageLayerBuildingSupport.buildingImageLayer() ? 0 : encodedReflectionMetadata();
+        return ImageReflectionMetadata.isImageClassFlagSet(this, encoded, mask);
     }
 
     /** Executed at runtime. */
@@ -1216,23 +1202,11 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     private RuntimeDynamicAccessMetadata canUnsafeAllocate() {
         RuntimeDynamicAccessMetadata result = cachedCanUnsafeAllocate();
         if (result == null) {
-            RuntimeDynamicAccessMetadata unsafeAllocationMetadata = null;
-            if (ImageLayerBuildingSupport.buildingImageLayer()) {
-                var singletons = LayeredReflectionMetadataSingleton.singletons();
-                for (int i = 0; i < singletons.length; ++i) {
-                    ImageReflectionMetadata reflectionMetadata = singletons[i].getReflectionMetadata(this);
-                    if (reflectionMetadata != null && reflectionMetadata.unsafeAllocatedIndex != NO_DATA) {
-                        unsafeAllocationMetadata = reflectionMetadata.getUnsafeAllocationMetadata(this, i);
-                        break;
-                    }
-                }
-            } else {
-                unsafeAllocationMetadata = ImageReflectionMetadata.getUnsafeAllocationMetadata(encodedReflectionMetadata(), layerId);
+            int encoded = ImageLayerBuildingSupport.buildingImageLayer() ? 0 : encodedReflectionMetadata();
+            result = ImageReflectionMetadata.getImageUnsafeAllocationMetadata(this, encoded);
+            if (result != null) {
+                companion.ensureExtension().canUnsafeAllocate = result;
             }
-            if (unsafeAllocationMetadata != null) {
-                companion.ensureExtension().canUnsafeAllocate = unsafeAllocationMetadata;
-            }
-            result = unsafeAllocationMetadata;
         }
         return result;
     }
@@ -1365,28 +1339,16 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     public int getClassAccessFlags() {
         if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            int classAccessFlags = 0;
-            for (var reflectionMetadataSingleton : LayeredReflectionMetadataSingleton.singletons()) {
-                ImageReflectionMetadata reflectionMetadata = reflectionMetadataSingleton.getReflectionMetadata(this);
-                classAccessFlags |= reflectionMetadata != null ? (reflectionMetadata.classFlags & CLASS_ACCESS_FLAGS_MASK) : companion.modifiers;
-            }
-            return classAccessFlags;
+            return ImageReflectionMetadata.getImageClassAccessFlags(this, 0, companion.modifiers);
         } else if (isRuntimeLoaded()) {
             return getClassAccessFlags(companion.getRuntimeReflectionMetadata());
         } else {
-            return getClassAccessFlags(encodedReflectionMetadata());
+            return ImageReflectionMetadata.getImageClassAccessFlags(this, encodedReflectionMetadata(), companion.modifiers);
         }
     }
 
     private int getClassAccessFlags(ReflectionMetadata reflectionMetadata) {
         return reflectionMetadata != null ? (reflectionMetadata.getClassFlags() & CLASS_ACCESS_FLAGS_MASK) : companion.modifiers;
-    }
-
-    private int getClassAccessFlags(int encodedReflectionMetadata) {
-        if (ImageReflectionMetadata.hasMetadata(encodedReflectionMetadata)) {
-            return ImageReflectionMetadata.getClassFlags(encodedReflectionMetadata, companion.modifiers) & CLASS_ACCESS_FLAGS_MASK;
-        }
-        return companion.modifiers;
     }
 
     @Substitute
@@ -1672,24 +1634,11 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
         DynamicHubExtension extension = companion.extension();
         RuntimeDynamicAccessMetadata result = extension == null ? null : extension.dynamicAccess;
         if (result == null) {
-            RuntimeDynamicAccessMetadata dynamicAccessMetadata = null;
-            if (ImageLayerBuildingSupport.buildingImageLayer()) {
-                var singletons = LayeredReflectionMetadataSingleton.singletons();
-                for (int i = 0; i < singletons.length; ++i) {
-                    var metadataSingleton = singletons[i];
-                    ImageReflectionMetadata reflectionMetadata = metadataSingleton.getReflectionMetadata(this);
-                    if (reflectionMetadata != null && reflectionMetadata.dynamicAccessIndex != NO_DATA) {
-                        dynamicAccessMetadata = reflectionMetadata.getDynamicAccessMetadata(this, i);
-                        break;
-                    }
-                }
-            } else {
-                dynamicAccessMetadata = ImageReflectionMetadata.getDynamicAccessMetadata(encodedReflectionMetadata(), layerId);
+            int encoded = ImageLayerBuildingSupport.buildingImageLayer() ? 0 : encodedReflectionMetadata();
+            result = ImageReflectionMetadata.getImageDynamicAccessMetadata(this, encoded);
+            if (result != null) {
+                companion.ensureExtension().dynamicAccess = result;
             }
-            if (dynamicAccessMetadata != null) {
-                companion.ensureExtension().dynamicAccess = dynamicAccessMetadata;
-            }
-            result = dynamicAccessMetadata;
         }
         return result;
     }
@@ -1983,23 +1932,8 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
         if (isRuntimeLoaded()) {
             return companion.getRuntimeReflectionMetadata().getRecordComponents(this, getLayerId());
         }
-        if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            LayeredReflectionMetadataSingleton[] singletons = LayeredReflectionMetadataSingleton.singletons();
-            for (int layerNum = singletons.length - 1; layerNum >= 0; --layerNum) {
-                ImageReflectionMetadata reflectionMetadata = singletons[layerNum].getReflectionMetadata(this);
-                if (reflectionMetadata != null && reflectionMetadata.recordComponentsEncodingIndex != NO_DATA) {
-                    return ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseRecordComponents(DynamicHub.toClass(this), reflectionMetadata.recordComponentsEncodingIndex, layerNum);
-                }
-            }
-            /* See ReflectionDataBuilder.buildRecordComponents() for details. */
-            throw recordsNotAvailable(this);
-        }
-        int encodedReflectionMetadata = encodedReflectionMetadata();
-        if (!ImageReflectionMetadata.hasMetadata(encodedReflectionMetadata)) {
-            /* See ReflectionDataBuilder.buildRecordComponents() for details. */
-            throw recordsNotAvailable(this);
-        }
-        return ImageReflectionMetadata.getRecordComponents(encodedReflectionMetadata, this, 0);
+        int encodedReflectionMetadata = ImageLayerBuildingSupport.buildingImageLayer() ? 0 : encodedReflectionMetadata();
+        return ImageReflectionMetadata.getImageRecordComponents(this, encodedReflectionMetadata);
     }
 
     static RuntimeException recordsNotAvailable(DynamicHub declaringClass) {
@@ -2462,10 +2396,13 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     @Substitute
     private Field[] getDeclaredFields0(boolean publicOnly) {
-        if (!ImageLayerBuildingSupport.buildingImageLayer() && !isRuntimeLoaded()) {
-            return ImageReflectionMetadata.getDeclaredFields(encodedReflectionMetadata(), this, publicOnly, 0);
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            return ImageReflectionMetadata.getImageDeclaredFields(this, 0, publicOnly);
+        } else if (isRuntimeLoaded()) {
+            return getDeclaredFields0(publicOnly, companion.getRuntimeReflectionMetadata(), getLayerId());
+        } else {
+            return ImageReflectionMetadata.getImageDeclaredFields(this, encodedReflectionMetadata(), publicOnly);
         }
-        return getElements((reflectionMetadata, layerNum) -> getDeclaredFields0(publicOnly, reflectionMetadata, layerNum), Field[]::new);
     }
 
     private Field[] getDeclaredFields0(boolean publicOnly, ReflectionMetadata reflectionMetadata, int layerNum) {
@@ -2477,10 +2414,13 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     @Substitute
     private Method[] getDeclaredMethods0(boolean publicOnly) {
-        if (!ImageLayerBuildingSupport.buildingImageLayer() && !isRuntimeLoaded()) {
-            return ImageReflectionMetadata.getDeclaredMethods(encodedReflectionMetadata(), this, publicOnly, 0);
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            return ImageReflectionMetadata.getImageDeclaredMethods(this, 0, publicOnly);
+        } else if (isRuntimeLoaded()) {
+            return getDeclaredMethods0(publicOnly, companion.getRuntimeReflectionMetadata(), getLayerId());
+        } else {
+            return ImageReflectionMetadata.getImageDeclaredMethods(this, encodedReflectionMetadata(), publicOnly);
         }
-        return getElements((reflectionMetadata, layerNum) -> getDeclaredMethods0(publicOnly, reflectionMetadata, layerNum), Method[]::new);
     }
 
     private Method[] getDeclaredMethods0(boolean publicOnly, ReflectionMetadata reflectionMetadata, int layerNum) {
@@ -2492,10 +2432,13 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     @Substitute
     private Constructor<?>[] getDeclaredConstructors0(boolean publicOnly) {
-        if (!ImageLayerBuildingSupport.buildingImageLayer() && !isRuntimeLoaded()) {
-            return ImageReflectionMetadata.getDeclaredConstructors(encodedReflectionMetadata(), this, publicOnly, 0);
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            return ImageReflectionMetadata.getImageDeclaredConstructors(this, 0, publicOnly);
+        } else if (isRuntimeLoaded()) {
+            return getDeclaredConstructors0(publicOnly, companion.getRuntimeReflectionMetadata(), getLayerId());
+        } else {
+            return ImageReflectionMetadata.getImageDeclaredConstructors(this, encodedReflectionMetadata(), publicOnly);
         }
-        return getElements((reflectionMetadata, layerNum) -> getDeclaredConstructors0(publicOnly, reflectionMetadata, layerNum), Constructor<?>[]::new);
     }
 
     private Constructor<?>[] getDeclaredConstructors0(boolean publicOnly, ReflectionMetadata reflectionMetadata, int layerNum) {
@@ -2733,20 +2676,6 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
         }
     }
 
-    private <T> T[] getElements(BiFunction<ReflectionMetadata, Integer, T[]> elementsAccessor, IntFunction<T[]> generator) {
-        if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            EconomicSet<T> elements = EconomicSet.create();
-            var layeredReflectionMetadata = LayeredReflectionMetadataSingleton.singletons();
-            for (int layerNum = layeredReflectionMetadata.length - 1; layerNum >= 0; layerNum--) {
-                T[] layerElements = elementsAccessor.apply(layeredReflectionMetadata[layerNum].getReflectionMetadata(this), layerNum);
-                elements.addAll(Arrays.asList(layerElements));
-            }
-            return elements.toArray(generator.apply(elements.size()));
-        } else {
-            assert isRuntimeLoaded();
-            return elementsAccessor.apply(companion.getRuntimeReflectionMetadata(), getLayerId());
-        }
-    }
 }
 
 @TargetClass(className = "java.lang.Class", innerClass = "ReflectionData")
