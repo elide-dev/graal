@@ -365,7 +365,9 @@ public class CompileQueue {
 
         @Override
         public void run(DebugContext debug) {
-            result = doCompile(debug, method, compilationIdentifier, reason);
+            CompilationResult compilation = doCompile(debug, method, compilationIdentifier, reason);
+            HostedConfiguration.instance().handleSourceMappingsAfterCompilation(method, compilation);
+            result = compilation;
         }
 
         @Override
@@ -1625,7 +1627,6 @@ public class CompileQueue {
                 } else {
                     throw t;
                 }
-
             }
         }
     }
