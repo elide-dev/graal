@@ -82,7 +82,6 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -884,12 +883,6 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     @Platforms(Platform.HOSTED_ONLY.class)
     public String getSignature() {
         return companion.signature;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public void setEmptyAnnotationData() {
-        assert companion.extension() == null || companion.extension().annotationData == null;
-        companion.setExtensionFlag(DynamicHubCompanion.EXTENSION_FLAG_EMPTY_ANNOTATION_DATA);
     }
 
     /**

@@ -91,6 +91,13 @@ public final class DynamicHubUtils {
         }
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void setEmptyAnnotationData(DynamicHub hub) {
+        DynamicHubCompanion companion = hub.getCompanion();
+        assert companion.extension() == null || companion.extension().annotationData == null;
+        companion.setExtensionFlag(DynamicHubCompanion.EXTENSION_FLAG_EMPTY_ANNOTATION_DATA);
+    }
+
     public static SharedType getMetaType(DynamicHub hub) {
         return (SharedType) hub.getCompanion().metaType;
     }
