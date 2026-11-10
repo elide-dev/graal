@@ -145,6 +145,10 @@ public final class InterpreterFrame {
         return new InterpreterFrame(method, arguments);
     }
 
+    public InterpreterResolvedJavaMethod getMethod() {
+        return method;
+    }
+
     /**
      * Initializes the local slots from this frame's invocation arguments.
      */
