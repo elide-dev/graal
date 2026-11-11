@@ -166,6 +166,7 @@ import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.TypeSymbol;
 import jdk.graal.compiler.nodes.java.ArrayLengthNode;
 import jdk.graal.compiler.nodes.java.DynamicNewInstanceNode;
 import jdk.graal.compiler.nodes.java.DynamicNewInstanceWithExceptionNode;
+import jdk.graal.compiler.nodes.java.FinalFieldBarrierNode;
 import jdk.graal.compiler.nodes.java.InstanceOfDynamicNode;
 import jdk.graal.compiler.nodes.java.NewArrayNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
@@ -1150,6 +1151,13 @@ public class SubstrateGraphBuilderPlugins {
                                     b.getMethod().asStackTraceElement(b.bci()) + ": " + ex.getMessage());
                 }
                 b.add(new MembarNode(fenceKind));
+                return true;
+            }
+        });
+        r.register(new RequiredInlineOnlyInvocationPlugin("finalFieldBarrier", Object.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode object) {
+                b.add(new FinalFieldBarrierNode(object));
                 return true;
             }
         });
