@@ -82,6 +82,8 @@ import com.oracle.svm.core.graal.stackvalue.StackValueNode;
 import com.oracle.svm.core.heap.ReferenceAccessImpl;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubIntrinsics;
+import com.oracle.svm.core.hub.DynamicHubProvider;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.SimdSortSupport;
@@ -128,6 +130,7 @@ import jdk.graal.compiler.core.common.NativeImageSupport;
 import jdk.graal.compiler.core.common.type.AbstractObjectStamp;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.StampFactory;
+import jdk.graal.compiler.core.common.type.TypeReference;
 import jdk.graal.compiler.java.BytecodeParser;
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.nodes.AbstractBeginNode;
@@ -225,6 +228,7 @@ public class SubstrateGraphBuilderPlugins {
         registerSharedIntrinsicsPlugins(plugins);
         registerUnsafePlugins(plugins);
         registerKnownIntrinsicsPlugins(plugins);
+        registerDynamicHubUtilsPlugins(plugins);
         registerMemoryBarriersPlugins(plugins);
         registerUninterruptibleUtilsPlugins(plugins);
         registerStackValuePlugins(plugins);
@@ -1090,6 +1094,18 @@ public class SubstrateGraphBuilderPlugins {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value) {
                 b.addPush(JavaKind.Object, PiNode.create(value, (ValueNode) null));
+                return true;
+            }
+        });
+    }
+
+    private static void registerDynamicHubUtilsPlugins(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, DynamicHubUtils.class);
+        r.register(new RequiredInvocationPlugin("asInterpreterType", DynamicHubProvider.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value) {
+                var type = TypeReference.createTrustedWithoutAssumptions(b.getMetaAccess().lookupJavaType(ResolvedJavaType.class));
+                b.addPush(JavaKind.Object, PiNode.create(value, StampFactory.object(type)));
                 return true;
             }
         });
