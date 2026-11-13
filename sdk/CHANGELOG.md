@@ -8,11 +8,12 @@ This changelog summarizes major changes between GraalVM SDK versions. The main f
 ## Version 25.5
 * GR-79669: Native Image static initializers configured for build-time initialization can now create and execute Truffle contexts.
 * GR-79669: Added [configurable context preinitialization for explicit engines](https://www.graalvm.org/latest/reference-manual/embed-languages/#preinitialize-an-explicit-engine) using `Engine.Builder.preinitialize(int, Consumer<Engine>)` and `Engine.newBuilder(Engine.Preinitialized)`.
-* Added `@Value.Optimized` to improve Java-to-guest invocation performance with generated `Value.as` proxies, enabling Native Image runtime compilation to eliminate argument boxing and arrays across the transition.
 * GR-79961: [Auxiliary engine caching](https://github.com/oracle/graal/blob/master/truffle/docs/AuxiliaryEngineCaching.md) is now available in both Oracle GraalVM and GraalVM Community Edition.
 * GR-13989: Added `FileChannel`. On JDK 22 and later, its `map` method maps file regions to `MemorySegment` instances whose lifetime is controlled by a caller-provided `Arena`.
 * GR-79068: Added file-locking support to `FileChannel` through the `lock` and `tryLock` methods.
 * GR-80203: Documented `Context` and `Engine` lifecycle management, including the conditions for automatic closure. For more information, refer to the [Embedding Languages documentation](https://github.com/oracle/graal/blob/master/docs/reference-manual/embedding/embed-languages.md#manage-the-lifecycle-of-contexts-and-engines).
+* Custom target type mappings returning `null` for primitive conversions now throw `NullPointerException` during conversion.
+* Added `@HostAccess.Optimized` to improve Java-to-guest invocation performance with generated `Value.as` proxies, enabling Native Image runtime compilation to eliminate argument boxing and arrays across the transition.
 
 ## Version 25.5
 * GR-79961: [Auxiliary engine caching](https://github.com/oracle/graal/blob/master/truffle/docs/AuxiliaryEngineCaching.md) is now available in both Oracle GraalVM and GraalVM Community Edition.

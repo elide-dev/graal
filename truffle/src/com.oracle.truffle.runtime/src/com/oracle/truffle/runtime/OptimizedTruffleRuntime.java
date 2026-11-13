@@ -890,7 +890,8 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         return false;
     }
 
-    protected void registerExactGeneratedProxyEntries(@SuppressWarnings("unused") Method[] entries) {
+    protected void setExactGeneratedProxyEntries(@SuppressWarnings("unused") Method[] entries) {
+        throw CompilerDirectives.shouldNotReachHere("Exact generated proxy entries are not supported by this runtime");
     }
 
     @SuppressWarnings("unused")
