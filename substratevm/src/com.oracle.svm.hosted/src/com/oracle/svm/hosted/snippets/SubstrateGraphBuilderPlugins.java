@@ -81,8 +81,7 @@ import com.oracle.svm.core.graal.stackvalue.LateStackValueNode;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
 import com.oracle.svm.core.heap.ReferenceAccessImpl;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.DynamicHubIntrinsics;
-import com.oracle.svm.core.hub.DynamicHubProvider;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -1001,8 +1000,7 @@ public class SubstrateGraphBuilderPlugins {
                 return EnsureClassInitializedNode.intrinsify(b, clazz);
             }
         });
-        Registration hubRegistration = new Registration(plugins, DynamicHubIntrinsics.class);
-        hubRegistration.register(new RequiredInvocationPlugin("readHub", Object.class) {
+        r.register(new RequiredInvocationPlugin("readHub", Object.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode object) {
                 ValueNode nonNullObject = b.nullCheckedValue(object);

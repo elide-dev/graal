@@ -434,7 +434,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     /**
      * A compressed offset, relative to the heap base, that points to the
      * {@link InstanceReferenceMap} for this hub (see
-     * {@code DynamicHubUtils.getInstanceReferenceMap()}).
+     * {@link com.oracle.svm.guest.staging.hub.DynamicHubSupport#getInstanceReferenceMap(DynamicHub)}).
      */
     @UnknownPrimitiveField(availability = AfterHeapLayout.class)//
     private int referenceMapCompressedOffset = -1;
@@ -633,7 +633,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
                         "openTypeWorldInterfaceHashTable must be in metaspace, or null when interface hashing is disabled");
 
         /* Allocate the hub in the metaspace. */
-        DynamicHub hub = (DynamicHub) metaspace.allocateDynamicHub(vTableEntries);
+        DynamicHub hub = metaspace.allocateDynamicHub(vTableEntries);
         int referenceMapCompressedOffset = GuestStagingDependencyBridge.singleton().getOrCreateRuntimeReferenceMap(metadataSuperHub, monitorOffset, declaredInstanceReferenceFieldOffsets);
 
         /* Write fields in defining order. */
@@ -915,7 +915,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     private boolean isClassFlagSet(int mask) {
         int encoded = BuilderImageLayerBuildingSupport.buildingImageLayer() ? 0 : encodedReflectionMetadata();
-        return GuestStagingDependencyBridge.singleton().isImageClassFlagSet(toClass(this), encoded, mask);
+        return GuestStagingDependencyBridge.singleton().isImageClassFlagSet(this, encoded, mask);
     }
 
     /** Executed at runtime. */
@@ -1101,7 +1101,6 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     public void initializeReferenceMapCompressedOffset(long currentLayerRefMapDataStart) {
         assert referenceMapCompressedOffset == -1;
         assert ReferenceMapIndex.denotesValidReferenceMap(referenceMapIndex);
-
         if (Platform.includedIn(NATIVE_ONLY.class)) {
             this.referenceMapCompressedOffset = GuestStagingDependencyBridge.singleton().computeReferenceMapCompressedOffset(currentLayerRefMapDataStart, referenceMapIndex);
         } else {
@@ -1161,7 +1160,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
         RuntimeDynamicAccessMetadata result = cachedCanUnsafeAllocate();
         if (result == null) {
             int encoded = BuilderImageLayerBuildingSupport.buildingImageLayer() ? 0 : encodedReflectionMetadata();
-            result = GuestStagingDependencyBridge.singleton().getImageUnsafeAllocationMetadata(toClass(this), encoded);
+            result = GuestStagingDependencyBridge.singleton().getImageUnsafeAllocationMetadata(this, encoded);
             if (result != null) {
                 companion.ensureExtension().canUnsafeAllocate = result;
             }
@@ -1297,11 +1296,11 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     public int getClassAccessFlags() {
         if (BuilderImageLayerBuildingSupport.buildingImageLayer()) {
-            return GuestStagingDependencyBridge.singleton().getImageClassAccessFlags(toClass(this), 0, companion.modifiers);
+            return GuestStagingDependencyBridge.singleton().getImageClassAccessFlags(this, 0, companion.modifiers);
         } else if (isRuntimeLoaded()) {
             return getClassAccessFlags(companion.getRuntimeReflectionMetadata());
         } else {
-            return GuestStagingDependencyBridge.singleton().getImageClassAccessFlags(toClass(this), encodedReflectionMetadata(), companion.modifiers);
+            return GuestStagingDependencyBridge.singleton().getImageClassAccessFlags(this, encodedReflectionMetadata(), companion.modifiers);
         }
     }
 
@@ -1591,7 +1590,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
         RuntimeDynamicAccessMetadata result = extension == null ? null : extension.dynamicAccess;
         if (result == null) {
             int encoded = BuilderImageLayerBuildingSupport.buildingImageLayer() ? 0 : encodedReflectionMetadata();
-            result = GuestStagingDependencyBridge.singleton().getImageDynamicAccessMetadata(toClass(this), encoded);
+            result = GuestStagingDependencyBridge.singleton().getImageDynamicAccessMetadata(this, encoded);
             if (result != null) {
                 companion.ensureExtension().dynamicAccess = result;
             }
@@ -1872,7 +1871,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
             return companion.getRuntimeReflectionMetadata().getRecordComponents(this, getLayerId());
         }
         int encodedReflectionMetadata = BuilderImageLayerBuildingSupport.buildingImageLayer() ? 0 : encodedReflectionMetadata();
-        return GuestStagingDependencyBridge.singleton().getImageRecordComponents(toClass(this), encodedReflectionMetadata);
+        return GuestStagingDependencyBridge.singleton().getImageRecordComponents(this, encodedReflectionMetadata);
     }
 
     public static RuntimeException recordsNotAvailable(DynamicHub declaringClass) {
@@ -2337,11 +2336,11 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     @Substitute
     private Field[] getDeclaredFields0(boolean publicOnly) {
         if (BuilderImageLayerBuildingSupport.buildingImageLayer()) {
-            return GuestStagingDependencyBridge.singleton().getImageDeclaredFields(toClass(this), 0, publicOnly);
+            return GuestStagingDependencyBridge.singleton().getImageDeclaredFields(this, 0, publicOnly);
         } else if (isRuntimeLoaded()) {
             return getDeclaredFields0(publicOnly, companion.getRuntimeReflectionMetadata(), getLayerId());
         } else {
-            return GuestStagingDependencyBridge.singleton().getImageDeclaredFields(toClass(this), encodedReflectionMetadata(), publicOnly);
+            return GuestStagingDependencyBridge.singleton().getImageDeclaredFields(this, encodedReflectionMetadata(), publicOnly);
         }
     }
 
@@ -2355,11 +2354,11 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     @Substitute
     private Method[] getDeclaredMethods0(boolean publicOnly) {
         if (BuilderImageLayerBuildingSupport.buildingImageLayer()) {
-            return GuestStagingDependencyBridge.singleton().getImageDeclaredMethods(toClass(this), 0, publicOnly);
+            return GuestStagingDependencyBridge.singleton().getImageDeclaredMethods(this, 0, publicOnly);
         } else if (isRuntimeLoaded()) {
             return getDeclaredMethods0(publicOnly, companion.getRuntimeReflectionMetadata(), getLayerId());
         } else {
-            return GuestStagingDependencyBridge.singleton().getImageDeclaredMethods(toClass(this), encodedReflectionMetadata(), publicOnly);
+            return GuestStagingDependencyBridge.singleton().getImageDeclaredMethods(this, encodedReflectionMetadata(), publicOnly);
         }
     }
 
@@ -2373,11 +2372,11 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     @Substitute
     private Constructor<?>[] getDeclaredConstructors0(boolean publicOnly) {
         if (BuilderImageLayerBuildingSupport.buildingImageLayer()) {
-            return GuestStagingDependencyBridge.singleton().getImageDeclaredConstructors(toClass(this), 0, publicOnly);
+            return GuestStagingDependencyBridge.singleton().getImageDeclaredConstructors(this, 0, publicOnly);
         } else if (isRuntimeLoaded()) {
             return getDeclaredConstructors0(publicOnly, companion.getRuntimeReflectionMetadata(), getLayerId());
         } else {
-            return GuestStagingDependencyBridge.singleton().getImageDeclaredConstructors(toClass(this), encodedReflectionMetadata(), publicOnly);
+            return GuestStagingDependencyBridge.singleton().getImageDeclaredConstructors(this, encodedReflectionMetadata(), publicOnly);
         }
     }
 
