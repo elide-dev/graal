@@ -22,7 +22,7 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.core.hub;
+package com.oracle.svm.guest.staging.core.hub;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import java.lang.reflect.Modifier;
@@ -31,12 +31,13 @@ import java.security.ProtectionDomain;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.core.classinitialization.ClassInitializationInfo;
+import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
+import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
+import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
-import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValue;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValueTransformer;
 import com.oracle.svm.shared.BuildPhaseProvider;
@@ -140,14 +141,14 @@ public final class DynamicHubCompanion {
     /**
      * Encoded compact image reflection metadata for non-layered image classes. When using layered
      * images this field is always zero and should not be queried. Instead, use
-     * {@link LayeredReflectionMetadataSingleton}.
+     * {@code LayeredReflectionMetadataSingleton}.
      */
     @UnknownPrimitiveField(availability = BuildPhaseProvider.AfterCompilation.class) //
     @Stable int encodedReflectionMetadata;
 
     /**
-     * Class metadata of image classes, packed with {@link PackedMetadataEncoding}; see
-     * {@link ImageDynamicHubMetadata}. Zero if the class has no such metadata.
+     * Class metadata of image classes, packed with {@code PackedMetadataEncoding}; see
+     * {@code ImageDynamicHubMetadata}. Zero if the class has no such metadata.
      */
     @UnknownPrimitiveField(availability = BuildPhaseProvider.AfterCompilation.class) //
     @Stable int encodedHubMetadata;
@@ -172,7 +173,7 @@ public final class DynamicHubCompanion {
 
     /**
      * Classloader used for loading this class. Most classes have the correct class loader set
-     * already at image build time. {@link PredefinedClassesSupport Predefined classes} get their
+     * already at image build time. {@code PredefinedClassesSupport} predefined classes get their
      * classloader only at run time, before "loading" the field value is
      * {@link DynamicHub#NO_CLASS_LOADER}.
      */
@@ -194,7 +195,7 @@ public final class DynamicHubCompanion {
 
     static DynamicHubCompanion createAtRuntime(Module module, DynamicHub superHub, String sourceFileName, int modifiers,
                     ClassLoader classLoader, String simpleBinaryName, Object declaringClass, String signature, ClassDefinitionInfo info) {
-        assert RuntimeClassLoading.isSupported();
+        assert GuestStagingDependencyBridge.singleton().isRuntimeClassLoadingSupported();
         return new DynamicHubCompanion(module, superHub, sourceFileName, modifiers, classLoader, info.dynamicNest, simpleBinaryName, declaringClass, signature, info.classData, info.protectionDomain);
     }
 
@@ -241,7 +242,7 @@ public final class DynamicHubCompanion {
         encodedReflectionMetadata = value;
     }
 
-    /** The packed indices of the image class metadata, see {@link ImageDynamicHubMetadata}. */
+    /** The packed indices of the image class metadata, see {@code ImageDynamicHubMetadata}. */
     public int getEncodedHubMetadata() {
         return encodedHubMetadata;
     }

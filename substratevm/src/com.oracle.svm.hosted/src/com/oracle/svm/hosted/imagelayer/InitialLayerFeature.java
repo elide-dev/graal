@@ -121,6 +121,11 @@ public class InitialLayerFeature implements InternalFeature {
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(runtimeOptionSupportImpl, "get", String.class), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(OptionKey.class, "getValue", OptionValues.class), PINNED_TO_INITIAL_LAYER);
         compilationSupport.registerCompilationBehavior(ReflectionUtil.lookupMethod(RuntimeStateTrimConfig.Builder.class, "build"), PINNED_TO_INITIAL_LAYER);
+        GuestAccess guestAccess = GuestAccess.get();
+        ResolvedJavaType dynamicHubType = guestAccess.lookupType(DynamicHub.class);
+        compilationSupport.registerCompilationBehavior(getRequiredJavaMethod(guestAccess.lookupMethod(dynamicHubType, "createEnumConstantsSupplier", Method.class)), PINNED_TO_INITIAL_LAYER);
+        compilationSupport.registerCompilationBehavior(getRequiredJavaMethod(guestAccess.lookupMethod(dynamicHubType, "createEnumConstantsErrorSupplier", String.class)), PINNED_TO_INITIAL_LAYER);
+        compilationSupport.registerCompilationBehavior(getRequiredJavaMethod(guestAccess.lookupMethod(dynamicHubType, "getClasses")), PINNED_TO_INITIAL_LAYER);
 
         AnalysisMetaAccess metaAccess = access.getMetaAccess();
         access.getUniverse().lookup(GuestAccess.elements().Uninterruptible).registerAsReachable("Core type");
@@ -195,6 +200,10 @@ public class InitialLayerFeature implements InternalFeature {
                 }
             }
         }
+    }
+
+    private static Executable getRequiredJavaMethod(ResolvedJavaMethod method) {
+        return Objects.requireNonNull(OriginalMethodProvider.getJavaMethod(method), "Initial-layer registration requires an original Java method");
     }
 
     private static ResolvedJavaType getProxyClass(ResolvedJavaType uninterruptibleType) {

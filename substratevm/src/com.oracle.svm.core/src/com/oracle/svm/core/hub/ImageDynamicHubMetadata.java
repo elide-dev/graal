@@ -36,7 +36,7 @@ import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
 /**
  * Class metadata of image classes (enclosing method, annotations, nest members, ...). The seven
  * indices into the runtime metadata encoding are packed into
- * {@link DynamicHubCompanion#encodedHubMetadata} with {@link PackedMetadataEncoding}, so no object
+ * {@code DynamicHubCompanion#encodedHubMetadata} with {@link PackedMetadataEncoding}, so no object
  * per class is needed: all image classes share {@link #INSTANCE}, which decodes the indices of the
  * class it is asked about. Runtime-loaded classes use {@link RuntimeDynamicHubMetadata} instead.
  */

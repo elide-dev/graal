@@ -35,20 +35,18 @@ import org.graalvm.collections.EconomicSet;
 
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldDispatchTableSnippets;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
 import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder.InstanceReferenceMap;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
-import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.DuplicatedInNativeCode;
 
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.debug.GraalError;
-import jdk.vm.ci.meta.JavaKind;
+
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
@@ -61,20 +59,6 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * belong in the guest implementation.
  */
 public final class DynamicHubUtils {
-
-    /**
-     * Calculates the layout encoding for a runtime-created array hub.
-     * <p>
-     * This calculation belongs with guest hub allocation. It remains here while component-kind
-     * sizing uses {@link JavaKind} and {@link ObjectLayoutCompilerSupport}. Once equivalent
-     * guest-accessible sizing is available, the calculation can return to {@link DynamicHub} and
-     * its bridge forwarding can be removed.
-     */
-    static int runtimeArrayLayoutEncoding(DynamicHub componentHub, ObjectLayout layout) {
-        JavaKind componentKind = JavaKind.fromJavaClass(DynamicHub.toClass(componentHub));
-        boolean isObject = (componentKind == JavaKind.Object);
-        return LayoutEncoding.forArray(isObject, ObjectLayoutCompilerSupport.getArrayBaseOffset(layout, componentKind), ObjectLayoutCompilerSupport.getArrayIndexShift(layout, componentKind));
-    }
 
     /** Offset stored for interface membership entries that have no dispatch table. */
     static final int INVALID_ITABLE_OFFSET = 0xBADD0D1D;
@@ -113,6 +97,11 @@ public final class DynamicHubUtils {
         hub.getCompanion().setEmptyAnnotationDataHosted();
     }
 
+    /** The class metadata shared by all image classes, see {@link ImageDynamicHubMetadata}. */
+    public static DynamicHubMetadata getImageHubMetadata() {
+        return ImageDynamicHubMetadata.INSTANCE;
+    }
+
     public static SharedType getMetaType(DynamicHub hub) {
         return (SharedType) hub.getCompanion().getMetaType();
     }
@@ -135,6 +124,18 @@ public final class DynamicHubUtils {
         hub.getCompanion().setInterpreterType((DynamicHubProvider) interpreterType);
     }
 
+    /**
+     * Returns the JDK reflection factory through the existing core substitution.
+     * <p>
+     * The substitution remains package-private and owns the deliberate
+     * {@code soleInstance} access behavior. Remove this forwarding method when the
+     * reflection-factory substitution and its dependencies become directly accessible
+     * to guest-staging callers.
+     */
+    public static ReflectionFactory getReflectionFactory() {
+        return Target_jdk_internal_reflect_ReflectionFactory.getReflectionFactory();
+    }
+
     public static DynamicHub getHub(SharedType type) {
         return ((DynamicHubProvider) type).getHub();
     }
@@ -150,6 +151,8 @@ public final class DynamicHubUtils {
         return DynamicHubSupport.getInstanceReferenceMap(hub.getReferenceMapCompressedOffset());
     }
 
+
+
     /**
      * Temporary forwarding method while {@code DynamicHub} remains core-owned for GR-78110.
      * Remove this wrapper and use {@link DynamicHubSupport#hasEmptyReferenceMap(int)} from the
@@ -159,6 +162,7 @@ public final class DynamicHubUtils {
     public static boolean hasEmptyReferenceMap(DynamicHub hub) {
         return DynamicHubSupport.hasEmptyReferenceMap(hub.getReferenceMapCompressedOffset());
     }
+
 
     // Constants for interface hashing
 
