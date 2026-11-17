@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.core.hub;
 
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import java.lang.reflect.Modifier;
 import java.security.ProtectionDomain;
 
@@ -39,6 +40,7 @@ import com.oracle.svm.guest.staging.BuilderImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValue;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValueTransformer;
 import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.internal.misc.Unsafe;
@@ -216,6 +218,49 @@ public final class DynamicHubCompanion {
         }
     }
 
+    public DynamicHubProvider getMetaType() {
+        return metaType;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setMetaType(DynamicHubProvider value) {
+        this.metaType = value;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public DynamicHubProvider getInterpreterType() {
+        return interpreterType;
+    }
+
+    public void setInterpreterType(DynamicHubProvider value) {
+        this.interpreterType = value;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setEncodedReflectionMetadata(int value) {
+        encodedReflectionMetadata = value;
+    }
+
+    /** The packed indices of the image class metadata, see {@link ImageDynamicHubMetadata}. */
+    public int getEncodedHubMetadata() {
+        return encodedHubMetadata;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setEncodedHubMetadata(int value) {
+        encodedHubMetadata = value;
+    }
+
+    /**
+     * Marks the runtime-visible annotation set of the class as empty, so that it shares one
+     * {@code Class.AnnotationData} at run time; see {@link #EXTENSION_FLAG_EMPTY_ANNOTATION_DATA}.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setEmptyAnnotationDataHosted() {
+        assert extension == null || extension.annotationData == null;
+        setExtensionFlag(EXTENSION_FLAG_EMPTY_ANNOTATION_DATA);
+    }
+
     public void setHubMetadata(DynamicHubMetadata hubMetadata) {
         ensureExtension().hubMetadata = hubMetadata;
     }
@@ -225,13 +270,13 @@ public final class DynamicHubCompanion {
     }
 
     /** Class metadata of a runtime-loaded class, or null for image classes. */
-    DynamicHubMetadata getRuntimeHubMetadata() {
+    public DynamicHubMetadata getRuntimeHubMetadata() {
         DynamicHubExtension result = extension;
         return result == null ? null : result.hubMetadata;
     }
 
     /** Reflection metadata of a runtime-loaded class, or null for image classes. */
-    ReflectionMetadata getRuntimeReflectionMetadata() {
+    public ReflectionMetadata getRuntimeReflectionMetadata() {
         DynamicHubExtension result = extension;
         return result == null ? null : result.reflectionMetadata;
     }
