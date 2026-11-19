@@ -297,7 +297,7 @@ public class SVMHost extends HostVM {
          */
         this.dynamicHubConstructor = JVMCIReflectionUtil.getDeclaredConstructor(false, originalMetaAccess,
                         originalMetaAccess.lookupJavaType(DynamicHub.class),
-                        Class.class, String.class, byte.class, ReferenceType.class, DynamicHub.class, DynamicHub.class,
+                        Class.class, String.class, byte.class, ReferenceType.class, DynamicHub.class, DynamicHub.class, boolean.class,
                         String.class, int.class, short.class, ClassLoader.class, Class.class, String.class, Object.class, String.class, int.class);
         this.computeReferenceType = JVMCIReflectionUtil.getUniqueDeclaredMethod(originalMetaAccess, ReferenceType.class, "computeReferenceType", Class.class);
         this.stringTable = HostedStringDeduplication.singleton();
@@ -685,12 +685,12 @@ public class SVMHost extends HostVM {
         JavaConstant signatureConstant = JVMCIReflectionUtil.getGenericSignatureConstant(originalType);
         JavaConstant declaringClassConstant = getDeclaringClass(originalType, javaClassConstant);
         return invokeDynamicHubConstructor(javaClassConstant, guestConstantReflection.forString(className), computeHubType(type), guestAccess.invokeStatic(computeReferenceType, javaClassConstant),
-                        superHub, componentHub, sourceFileNameConstant, modifiers, flags, guestClassLoader, nestHostConstant,
+                        superHub, componentHub, type.isArray(), sourceFileNameConstant, modifiers, flags, guestClassLoader, nestHostConstant,
                         simpleBinaryNameConstant, declaringClassConstant, signatureConstant, layerId);
     }
 
     private JavaConstant invokeDynamicHubConstructor(JavaConstant javaClassConstant, JavaConstant classNameConstant, byte hubType, JavaConstant referenceTypeConstant,
-                    JavaConstant superHubConstant, JavaConstant componentHubConstant, JavaConstant sourceFileNameConstant, int modifiers, short flags,
+                    JavaConstant superHubConstant, JavaConstant componentHubConstant, boolean isArray, JavaConstant sourceFileNameConstant, int modifiers, short flags,
                     JavaConstant classLoaderConstant, JavaConstant nestHostConstant, JavaConstant simpleBinaryNameConstant,
                     JavaConstant declaringClassConstant, JavaConstant signatureConstant, int hubLayerId) {
         GuestAccess guestAccess = GuestAccess.get();
@@ -701,6 +701,7 @@ public class SVMHost extends HostVM {
                         referenceTypeConstant,
                         superHubConstant,
                         componentHubConstant,
+                        JavaConstant.forBoolean(isArray),
                         sourceFileNameConstant,
                         JavaConstant.forInt(modifiers),
                         JavaConstant.forShort(flags),
@@ -1127,6 +1128,8 @@ public class SVMHost extends HostVM {
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "openTypeWorldInterfaceHashTable"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "interfaceID"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "typeIDDepth"));
+        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "arrayDimensions"));
+        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "arrayElementalType"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "typeID"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "monitorOffset"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "hubType"));
