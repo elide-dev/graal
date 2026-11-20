@@ -28,11 +28,9 @@ import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.COMPOSITE;
 import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.ILLEGAL;
 import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.REG;
 import static jdk.vm.ci.code.ValueUtil.asRegister;
-import static jdk.vm.ci.code.ValueUtil.isIllegal;
 
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahConstants;
-import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
 
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64Address;
@@ -43,7 +41,6 @@ import jdk.graal.compiler.core.common.spi.ForeignCallLinkage;
 import jdk.graal.compiler.lir.LIRInstructionClass;
 import jdk.graal.compiler.lir.Opcode;
 import jdk.graal.compiler.lir.amd64.AMD64AddressValue;
-import jdk.graal.compiler.lir.amd64.AMD64Call;
 import jdk.graal.compiler.lir.amd64.AMD64LIRInstruction;
 import jdk.graal.compiler.lir.asm.CompilationResultBuilder;
 
@@ -98,9 +95,10 @@ public class AMD64SubstrateShenandoahSATBBarrierOp extends AMD64LIRInstruction {
     @Temp({REG}) private AllocatableValue callArg;
 
     /** The runtime stub that enqueues the previous value (narrow or wide variant). */
-    @Alive({REG, ILLEGAL}) private AllocatableValue callAddress;
-
     private final ForeignCallLinkage callTarget;
+
+    /** How the slow path calls {@link #callTarget}. */
+    private final AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall;
 
     /**
      * Whether the previous value must be loaded from the field and passed to the stub as a full
@@ -120,7 +118,8 @@ public class AMD64SubstrateShenandoahSATBBarrierOp extends AMD64LIRInstruction {
     private final boolean nonNull;
 
     public AMD64SubstrateShenandoahSATBBarrierOp(AMD64AddressValue address, AllocatableValue tmp, AllocatableValue preval, AllocatableValue buf,
-                    AllocatableValue preValue, ForeignCallLinkage callTarget, AllocatableValue callAddress, boolean loadWordSized, boolean narrow, int narrowShift, boolean nonNull) {
+                    AllocatableValue preValue, ForeignCallLinkage callTarget, AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall, boolean loadWordSized, boolean narrow, int narrowShift,
+                    boolean nonNull) {
         super(TYPE);
         this.address = address;
         this.tmp = tmp;
@@ -129,7 +128,7 @@ public class AMD64SubstrateShenandoahSATBBarrierOp extends AMD64LIRInstruction {
         this.preValue = preValue;
         this.callArg = callTarget.getOutgoingCallingConvention().getArgument(0);
         this.callTarget = callTarget;
-        this.callAddress = callAddress;
+        this.stubCall = stubCall;
         this.loadWordSized = loadWordSized;
         this.narrow = narrow;
         this.narrowShift = narrowShift;
@@ -230,11 +229,7 @@ public class AMD64SubstrateShenandoahSATBBarrierOp extends AMD64LIRInstruction {
             } else {
                 masm.movl(arg0, rpre);
             }
-            if (isIllegal(callAddress)) {
-                AMD64Call.directCall(crb, masm, ((SubstrateForeignCallLinkage) callTarget).getMethod(), null, false, null);
-            } else {
-                AMD64Call.indirectCall(crb, masm, asRegister(callAddress), ((SubstrateForeignCallLinkage) callTarget).getMethod(), null);
-            }
+            stubCall.emit(crb, masm, rtmp);
             masm.jmp(done);
         });
     }

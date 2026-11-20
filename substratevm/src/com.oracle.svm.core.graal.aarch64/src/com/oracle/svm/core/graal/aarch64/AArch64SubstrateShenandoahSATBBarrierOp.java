@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.graal.aarch64;
 
-import static com.oracle.svm.core.graal.aarch64.AArch64SubstrateShenandoahBarrierUtil.callStub;
 import static com.oracle.svm.core.graal.aarch64.AArch64SubstrateShenandoahBarrierUtil.heapBaseRegister;
 import static com.oracle.svm.core.graal.aarch64.AArch64SubstrateShenandoahBarrierUtil.linkRegisterValue;
 import static com.oracle.svm.core.graal.aarch64.AArch64SubstrateShenandoahBarrierUtil.loadThreadLocal;
@@ -91,9 +90,10 @@ public class AArch64SubstrateShenandoahSATBBarrierOp extends AArch64LIRInstructi
     /** The {@code bl} of the slow path overwrites the link register. */
     @Temp({REG}) private AllocatableValue linkReg;
 
-    @Alive({REG, ILLEGAL}) private AllocatableValue callAddress;
-
     private final ForeignCallLinkage callTarget;
+
+    /** How the slow path calls {@link #callTarget}. */
+    private final AArch64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall;
 
     /** Whether the field value is a full 64-bit word (vs. a 32-bit compressed reference). */
     private final boolean loadWordSized;
@@ -108,7 +108,8 @@ public class AArch64SubstrateShenandoahSATBBarrierOp extends AArch64LIRInstructi
     private final boolean nonNull;
 
     public AArch64SubstrateShenandoahSATBBarrierOp(AArch64AddressValue address, AllocatableValue tmp, AllocatableValue preval, AllocatableValue buf,
-                    AllocatableValue preValue, ForeignCallLinkage callTarget, AllocatableValue callAddress, boolean loadWordSized, boolean narrow, int narrowShift, boolean nonNull) {
+                    AllocatableValue preValue, ForeignCallLinkage callTarget, AArch64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall, boolean loadWordSized, boolean narrow,
+                    int narrowShift, boolean nonNull) {
         super(TYPE);
         this.address = address;
         this.tmp = tmp;
@@ -118,7 +119,7 @@ public class AArch64SubstrateShenandoahSATBBarrierOp extends AArch64LIRInstructi
         this.callArg = callTarget.getOutgoingCallingConvention().getArgument(0);
         this.linkReg = linkRegisterValue();
         this.callTarget = callTarget;
-        this.callAddress = callAddress;
+        this.stubCall = stubCall;
         this.loadWordSized = loadWordSized;
         this.narrow = narrow;
         this.narrowShift = narrowShift;
@@ -190,7 +191,7 @@ public class AArch64SubstrateShenandoahSATBBarrierOp extends AArch64LIRInstructi
         crb.getLIR().addSlowPath(this, () -> {
             masm.bind(runtime);
             masm.mov(valueBits, asRegister(callArg), rpre);
-            callStub(crb, masm, callTarget, callAddress);
+            stubCall.emit(crb, masm);
             masm.jmp(done);
         });
     }
