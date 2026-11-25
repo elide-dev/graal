@@ -606,7 +606,7 @@ public class CompileQueue {
     }
 
     protected Suites createFallbackDeoptTargetSuites() {
-        return NativeImageGenerator.createFallbackSuites(featureHandler, runtimeConfig, true);
+        return createFallbackSuites();
     }
 
     protected LIRSuites createLIRSuites() {
