@@ -126,6 +126,15 @@ import com.oracle.svm.shared.Uninterruptible;
  * <li>The VM operation thread returns to the C++ code.</li>
  * <li>The VM operation thread frees the native data structures that were allocated before.</li>
  * </ol>
+ *
+ * <p>
+ * The VM operation thread holds the VM operation mutex while it executes a VM operation. If that
+ * operation waits for a GC-internal thread that needs a GC-related VM operation to make progress
+ * (e.g., the VM operation thread waits for a GC because an allocation failed), the GC-internal
+ * thread can't queue its VM operation. Such threads use {@link #tryEnqueue} and, if that fails,
+ * hand the operation over to the waiting VM operation thread, which executes it with
+ * {@link #executeHandedOver}. Apart from not being queued, a handed-over operation is executed
+ * like the queued operations of unattached GC threads described above.
  */
 public class NativeGCVMOperationSupport {
     private static final NativeGCVMOperationWrapper VM_OPERATION_WRAPPER = new NativeGCVMOperationWrapper();
@@ -133,7 +142,6 @@ public class NativeGCVMOperationSupport {
     public final CEntryPointLiteral<CFunctionPointer> funcUpdateVMOperationExecutionStatus;
     public final CEntryPointLiteral<CFunctionPointer> funcWaitForVMOperationExecutionStatus;
     public final CEntryPointLiteral<CFunctionPointer> funcIsVMOperationFinished;
-    public final CEntryPointLiteral<CFunctionPointer> funcYieldToQueuedVMOperations;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public NativeGCVMOperationSupport() {
@@ -143,8 +151,6 @@ public class NativeGCVMOperationSupport {
                         Isolate.class, IsolateThread.class, NativeGCVMOperationWrapperData.class, int.class);
         funcIsVMOperationFinished = CEntryPointLiteral.create(NativeGCVMOperationSupport.class, "isVMOperationFinished",
                         Isolate.class, IsolateThread.class, NativeGCVMOperationWrapperData.class);
-        funcYieldToQueuedVMOperations = CEntryPointLiteral.create(NativeGCVMOperationSupport.class, "yieldToQueuedVMOperations",
-                        Isolate.class, IsolateThread.class, long.class);
     }
 
     @Uninterruptible(reason = "Can be called from an unattached thread.")
@@ -170,31 +176,6 @@ public class NativeGCVMOperationSupport {
         return data.getFinished();
     }
 
-    /**
-     * Lets the dedicated VM operation thread, while it is inside a VM operation that calls into
-     * the native GC, execute VM operations that other threads queued in the meantime. Needed when
-     * the current operation blocks on a resource (heap memory) that only another, queued VM
-     * operation (a stop-the-world collection handed over by the GC control thread) can provide.
-     * See {@link VMOperationControl#yieldToQueuedVMOperations}.
-     */
-    @Uninterruptible(reason = "Can be called from an unattached thread.")
-    @CEntryPoint(include = UseNativeGC.class, publishAs = Publish.NotPublished)
-    @CEntryPointOptions(prologue = InitializeReservedRegistersForPossiblyUnattachedThread.class, epilogue = NoEpilogue.class)
-    public static boolean yieldToQueuedVMOperations(@SuppressWarnings("unused") Isolate isolate, @SuppressWarnings("unused") IsolateThread isolateThread, long waitNanos) {
-        if (!VMOperationControl.isDedicatedVMOperationThread()) {
-            return false;
-        }
-        ThreadStatusTransition.fromVMToJava(false);
-        boolean executed = yieldToQueuedVMOperations0(waitNanos);
-        ThreadStatusTransition.fromJavaToVM();
-        return executed;
-    }
-
-    @Uninterruptible(reason = "Bridge between uninterruptible and interruptible code.", calleeMustBe = false)
-    private static boolean yieldToQueuedVMOperations0(long waitNanos) {
-        return VMOperationControl.yieldToQueuedVMOperations(waitNanos);
-    }
-
     @Uninterruptible(reason = "Can be called from an unattached thread.")
     public static void enqueue(NativeGCVMOperation op, NativeGCVMOperationData data, NativeGCVMOperationWrapperData wrapperData) {
         data.setNativeVMOperation(op);
@@ -208,6 +189,37 @@ public class NativeGCVMOperationSupport {
             wrapperData.setVMOperationData(data);
             VM_OPERATION_WRAPPER.enqueueFromNonJavaThread(wrapperData);
         }
+    }
+
+    /**
+     * Like {@link #enqueue}, but for threads other than the VM operation thread, and without ever
+     * blocking on the VM operation mutex (see
+     * {@link VMOperationControl#tryEnqueueFromNonJavaThread}). If this returns {@code false}, the
+     * operation was not queued. The caller may then retry, or hand the operation over to the VM
+     * operation thread, which executes it with {@link #executeHandedOver}.
+     * Currently only used by Shenandoah GC to execute nested GC operations.
+     */
+    @Uninterruptible(reason = "Can be called from an unattached thread.")
+    public static boolean tryEnqueue(NativeGCVMOperation op, NativeGCVMOperationData data, NativeGCVMOperationWrapperData wrapperData) {
+        assert !VMOperationControl.isDedicatedVMOperationThread();
+        data.setNativeVMOperation(op);
+        wrapperData.setNativeVMOperation(VM_OPERATION_WRAPPER);
+        wrapperData.setVMOperationData(data);
+        return VMOperationControl.tryEnqueueFromNonJavaThread(wrapperData);
+    }
+
+    /**
+     * Executes an operation on the VM operation thread that another thread prepared with
+     * {@link #tryEnqueue} but could not queue because the VM operation thread executed another VM
+     * operation. The other thread synchronizes with this thread like for a queued operation.
+     * Currently only used by Shenandoah GC to execute nested GC operations.
+     */
+    @Uninterruptible(reason = "Bridge between uninterruptible and interruptible code.", calleeMustBe = false)
+    public static void executeHandedOver(NativeGCVMOperationWrapperData wrapperData) {
+        assert StatusSupport.isStatusJava() : "Thread must be in Java state to execute interruptible code";
+        assert VMOperationControl.isDedicatedVMOperationThread() && VMOperation.isInProgress();
+        assert wrapperData.getNativeVMOperation() == VM_OPERATION_WRAPPER;
+        NativeGCVMOperationWrapper.executeHandedOver(wrapperData);
     }
 
     @Uninterruptible(reason = "Bridge between uninterruptible and interruptible code.", calleeMustBe = false)
@@ -255,13 +267,33 @@ public class NativeGCVMOperationSupport {
         @RestrictHeapAccess(access = Access.NO_ALLOCATION, reason = "Used to implement GC functionality.")
         protected void operate(NativeVMOperationData data) {
             assert RecurringCallbackSupport.isCallbackUnsupportedOrTimerSuspended();
-            operate0((NativeGCVMOperationWrapperData) data);
+            operate0((NativeGCVMOperationWrapperData) data, false);
         }
 
-        private static void operate0(NativeGCVMOperationWrapperData wrapperData) {
+        /**
+         * Executes a wrapper that was not queued (see {@link NativeGCVMOperationSupport#tryEnqueue})
+         * within the VM operation that the VM operation thread currently executes. The wrapper
+         * data lives on the stack of the other thread, which may return as soon as the wrapper is
+         * marked as finished. So, marking it as finished must be the last access.
+         * Currently only used by Shenandoah GC to execute nested GC operations.
+         */
+        @RestrictHeapAccess(access = Access.NO_ALLOCATION, reason = "Used to implement GC functionality.")
+        static void executeHandedOver(NativeGCVMOperationWrapperData wrapperData) {
+            assert RecurringCallbackSupport.isCallbackUnsupportedOrTimerSuspended();
+            assert !VM_OPERATION_WRAPPER.isFinished(wrapperData);
+            operate0(wrapperData, true);
+            VM_OPERATION_WRAPPER.markAsFinished(wrapperData);
+        }
+
+        private static void operate0(NativeGCVMOperationWrapperData wrapperData, boolean handedOver) {
             assert wrapperData.getExecutionStatus() == BLOCK_VM_THREAD;
             assert !isDedicatedVMOperationThread(wrapperData.getQueuingThread());
-            assert !VMOperation.isInProgressAtSafepoint() : "GC-related VM operation that need this kind of synchronization must start their own safepoint";
+            /*
+             * A handed-over GC operation is executed within the current VM operation of the VM
+             * thread, which may already be at a safepoint. In such a case, the GC-related VM
+             * operation runs within that safepoint.
+             */
+            assert handedOver || !VMOperation.isInProgressAtSafepoint() : "GC-related VM operation that need this kind of synchronization must start their own safepoint";
 
             /* Notify C++ code that the VM operation thread is in place. */
             updateExecutionStatus(wrapperData, EXECUTE_PROLOGUE);

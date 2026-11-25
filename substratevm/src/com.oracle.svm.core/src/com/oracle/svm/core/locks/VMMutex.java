@@ -115,6 +115,16 @@ public class VMMutex extends VMLockingPrimitive implements AutoCloseable {
     }
 
     /**
+     * Like {@linkplain #lockNoTransitionUnspecifiedOwner()}, but never blocks.
+     *
+     * @return {@code true} if the lock was acquired, {@code false} if another thread holds it.
+     */
+    @Uninterruptible(reason = "Whole critical section needs to be uninterruptible.", callerMustBe = true)
+    public boolean tryLockNoTransitionUnspecifiedOwner() {
+        throw VMError.shouldNotReachHere("Lock cannot be used during native image generation");
+    }
+
+    /**
      * Releases the lock.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -262,6 +272,16 @@ final class RuntimeVMMutex extends VMMutex {
     public void lockNoTransitionUnspecifiedOwner() {
         PlatformLockingSupport.singleton().lockMutexNoTransition(getPlatformMutex());
         setOwnerToUnspecified();
+    }
+
+    @Override
+    @Uninterruptible(reason = "Whole critical section needs to be uninterruptible.", callerMustBe = true)
+    public boolean tryLockNoTransitionUnspecifiedOwner() {
+        if (!PlatformLockingSupport.singleton().tryLockMutexNoTransition(getPlatformMutex())) {
+            return false;
+        }
+        setOwnerToUnspecified();
+        return true;
     }
 
     @Override

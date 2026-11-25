@@ -65,6 +65,14 @@ public interface PlatformLockingSupport {
     @Uninterruptible(reason = "Whole critical section needs to be uninterruptible.", callerMustBe = true)
     void lockMutexNoTransition(PlatformMutex mutex);
 
+    /**
+     * Like {@link #lockMutexNoTransition} but never blocks.
+     *
+     * @return {@code true} if the mutex was acquired, {@code false} if another thread holds it.
+     */
+    @Uninterruptible(reason = "Whole critical section needs to be uninterruptible.", callerMustBe = true)
+    boolean tryLockMutexNoTransition(PlatformMutex mutex);
+
     /** Releases the given mutex. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     void unlockMutex(PlatformMutex mutex);
