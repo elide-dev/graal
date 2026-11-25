@@ -65,7 +65,6 @@ import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.gc.shared.NativeGCStackWalker;
 import com.oracle.svm.core.gc.shared.NativeGCThreadTransitions;
-import com.oracle.svm.core.gc.shared.NativeGCThreadsLock;
 import com.oracle.svm.core.gc.shared.NativeGCVMOperationSupport;
 import com.oracle.svm.core.gc.shared.NativeGCVMOperationSupport.NativeGCVMOperationData;
 import com.oracle.svm.core.gc.shared.NativeGCVMOperationSupport.NativeGCVMOperationWrapperData;
@@ -133,7 +132,6 @@ public final class ShenandoahHeap extends Heap {
     private final ShenandoahRuntimeCodeInfoGCSupport runtimeCodeInfoGCSupport = new ShenandoahRuntimeCodeInfoGCSupport();
     private final NativeGCStackWalker stackWalker = new NativeGCStackWalker();
     private final NativeGCThreadTransitions threadTransitions = new NativeGCThreadTransitions();
-    private final NativeGCThreadsLock threadsLock = new NativeGCThreadsLock();
     private final NativeGCVMOperationSupport vmOperationSupport = new NativeGCVMOperationSupport();
     private final ShenandoahVMOperations vmOperations = new ShenandoahVMOperations();
     private final ShenandoahObjectHeader objectHeader = new ShenandoahObjectHeader();
@@ -207,7 +205,8 @@ public final class ShenandoahHeap extends Heap {
         CFunctionPointer waitForVMOperationExecutionStatus = getFunctionPointer(vmOperationSupport.funcWaitForVMOperationExecutionStatus);
         CFunctionPointer updateVMOperationExecutionStatus = getFunctionPointer(vmOperationSupport.funcUpdateVMOperationExecutionStatus);
         CFunctionPointer isVMOperationFinished = getFunctionPointer(vmOperationSupport.funcIsVMOperationFinished);
-        CFunctionPointer yieldToQueuedVMOperations = getFunctionPointer(vmOperationSupport.funcYieldToQueuedVMOperations);
+        CFunctionPointer waitForHandedOverGCOperation = getFunctionPointer(vmOperations.funcWaitForHandedOverGCOperation);
+        CFunctionPointer executeHandedOverGCOperation = getFunctionPointer(vmOperations.funcExecuteHandedOverGCOperation);
         CFunctionPointer fetchThreadStackFrames = getFunctionPointer(stackWalker.funcFetchThreadStackFrames);
         CFunctionPointer freeThreadStackFrames = getFunctionPointer(stackWalker.funcFreeThreadStackFrames);
         CFunctionPointer fetchContinuationStackFrames = getFunctionPointer(stackWalker.funcFetchContinuationStackFrames);
@@ -218,8 +217,6 @@ public final class ShenandoahHeap extends Heap {
         CFunctionPointer transitionVMToNative = getFunctionPointer(threadTransitions.funcVMToNative);
         CFunctionPointer fastTransitionNativeToVM = getFunctionPointer(threadTransitions.funcFastNativeToVM);
         CFunctionPointer slowTransitionNativeToVM = getFunctionPointer(threadTransitions.funcSlowNativeToVM);
-        CFunctionPointer lockThreadsRead = getFunctionPointer(threadsLock.funcLockThreadsRead);
-        CFunctionPointer unlockThreadsRead = getFunctionPointer(threadsLock.funcUnlockThreadsRead);
 
         ShenandoahInitState initState = ShenandoahLibrary.create(isolateThread, heapBase,
                         closedImageHeapRegions, openImageHeapRegions, imageHeapRegionTypes, imageHeapRegionFreeSpaces,
@@ -230,12 +227,12 @@ public final class ShenandoahHeap extends Heap {
                         useInterfaceHashing, interfaceHashingMaxId, dynamicHubHashingInterfaceMask, dynamicHubHashingShiftOffset,
                         offsets, offsetsLength,
                         collectForAllocationOp, collectFullOp, collectDegeneratedOp, initMarkOp, finalMarkOp, initUpdateRefsOp, finalUpdateRefsOp, finalRootsOp, handshakeFallbackOp,
-                        waitForVMOperationExecutionStatus, updateVMOperationExecutionStatus, isVMOperationFinished, yieldToQueuedVMOperations,
+                        waitForVMOperationExecutionStatus, updateVMOperationExecutionStatus, isVMOperationFinished,
+                        waitForHandedOverGCOperation, executeHandedOverGCOperation,
                         fetchThreadStackFrames, freeThreadStackFrames,
                         fetchContinuationStackFrames, freeContinuationStackFrames,
                         fetchCodeInfos, freeCodeInfos, cleanRuntimeCodeCache,
-                        transitionVMToNative, fastTransitionNativeToVM, slowTransitionNativeToVM,
-                        lockThreadsRead, unlockThreadsRead);
+                        transitionVMToNative, fastTransitionNativeToVM, slowTransitionNativeToVM);
 
         VMError.guarantee(initState.isNonNull(), "Fatal error while initializing Shenandoah");
         validateInitState(initState);

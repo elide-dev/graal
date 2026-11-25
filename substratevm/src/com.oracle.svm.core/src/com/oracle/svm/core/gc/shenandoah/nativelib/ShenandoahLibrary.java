@@ -78,12 +78,11 @@ public class ShenandoahLibrary {
                     Word offsets, int offsetsLength,
                     CFunctionPointer collectForAllocationOp, CFunctionPointer collectFullOp, CFunctionPointer collectDegeneratedOp, CFunctionPointer initMarkOp, CFunctionPointer finalMarkOp, CFunctionPointer initUpdateRefsOp, CFunctionPointer finalUpdateRefsOp, CFunctionPointer finalRootsOp, CFunctionPointer handshakeFallbackOp,
                     CFunctionPointer waitForVMOperationExecutionStatus, CFunctionPointer updateVMOperationExecutionStatus, CFunctionPointer isVMOperationFinished,
-                    CFunctionPointer yieldToQueuedVMOperations,
+                    CFunctionPointer waitForHandedOverGCOperation, CFunctionPointer executeHandedOverGCOperation,
                     CFunctionPointer fetchThreadStackFrames, CFunctionPointer freeThreadStackFrames,
                     CFunctionPointer fetchContinuationStackFrames, CFunctionPointer freeContinuationStackFrames,
                     CFunctionPointer fetchCodeInfos, CFunctionPointer freeCodeInfos, CFunctionPointer cleanRuntimeCodeCache,
-                    CFunctionPointer transitionVMToNative, CFunctionPointer fastTransitionNativeToVM, CFunctionPointer slowTransitionNativeToVM,
-                    CFunctionPointer lockThreadsRead, CFunctionPointer unlockThreadsRead);
+                    CFunctionPointer transitionVMToNative, CFunctionPointer fastTransitionNativeToVM, CFunctionPointer slowTransitionNativeToVM);
 
     @CFunction(value = "svm_gc_update_long_option_value", transition = Transition.NO_TRANSITION)
     public static native void updateOptionValue(Word optionName, long value);

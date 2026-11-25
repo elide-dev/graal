@@ -119,6 +119,15 @@ public class VMCondition extends VMLockingPrimitive {
     }
 
     /**
+     * Like {@linkplain #blockNoTransition(long)}, but an unspecified lock owner is used. Only use
+     * this method in places where {@linkplain CurrentIsolate#getCurrentThread()} can return null.
+     */
+    @Uninterruptible(reason = "Should only be called if the thread did an explicit transition to native earlier.", callerMustBe = true)
+    public boolean blockNoTransitionUnspecifiedOwner(@SuppressWarnings("unused") long timeoutNanos) {
+        throw VMError.shouldNotReachHere("VMCondition cannot be used during native image generation");
+    }
+
+    /**
      * Wakes up a single thread that is waiting on this condition.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -209,6 +218,19 @@ final class RuntimeVMCondition extends VMCondition {
         mutex.clearUnspecifiedOwner();
         PlatformLockingSupport.singleton().awaitConditionNoTransition(getPlatformCondition(), getMutex().getPlatformMutex());
         mutex.setOwnerToUnspecified();
+    }
+
+    @Override
+    @Uninterruptible(reason = "Should only be called if the thread did an explicit transition to native earlier.", callerMustBe = true)
+    public boolean blockNoTransitionUnspecifiedOwner(long timeoutNanos) {
+        if (timeoutNanos <= 0) {
+            return false;
+        }
+
+        mutex.clearUnspecifiedOwner();
+        boolean result = PlatformLockingSupport.singleton().timedAwaitConditionNoTransition(getPlatformCondition(), getMutex().getPlatformMutex(), timeoutNanos);
+        mutex.setOwnerToUnspecified();
+        return result;
     }
 
     @Override
