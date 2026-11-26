@@ -38,7 +38,7 @@ import com.oracle.svm.core.graal.snippets.GCAllocationSupport;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.NoAllocationVerifier;
 import com.oracle.svm.core.heap.OutOfMemoryUtil;
-import com.oracle.svm.core.heap.Pod;
+import com.oracle.svm.core.heap.PodBuildTimeSupport;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.jfr.events.JfrAllocationEvents;
 import com.oracle.svm.core.snippets.SnippetRuntime;
@@ -81,7 +81,7 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
         if (ContinuationSupport.isSupported()) {
             foreignCalls.register(SLOW_NEW_STORED_CONTINUATION);
         }
-        if (Pod.RuntimeSupport.isPresent()) {
+        if (PodBuildTimeSupport.hasRuntimeSupport()) {
             foreignCalls.register(SLOW_NEW_POD_INSTANCE);
         }
     }
