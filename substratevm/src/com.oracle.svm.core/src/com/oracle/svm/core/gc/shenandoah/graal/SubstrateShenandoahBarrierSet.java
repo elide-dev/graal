@@ -36,8 +36,10 @@ import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 
 import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.type.Stamp;
+import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.gc.shenandoah.ShenandoahBarrierSet;
+import jdk.graal.compiler.nodes.memory.FixedAccessNode;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -119,6 +121,23 @@ public class SubstrateShenandoahBarrierSet extends ShenandoahBarrierSet {
     @Override
     protected boolean isInHeap(LocationIdentity location) {
         return !(location instanceof FastThreadLocal.FastThreadLocalLocationIdentity);
+    }
+
+    /**
+     * A volatile store into an object-typed VM thread local loses the location identity of the
+     * thread local when it is lowered (it gets {@link LocationIdentity#any()}). Such a store is
+     * therefore also treated as off-heap if its address is not based on an object (but on the
+     * {@code IsolateThread}).
+     */
+    @Override
+    protected boolean isInHeap(FixedAccessNode node) {
+        if (!super.isInHeap(node)) {
+            return false;
+        }
+        if (node.getLocationIdentity().isAny() && node.getAddress().getBase() != null) {
+            return node.getAddress().getBase().stamp(NodeView.DEFAULT).isObjectStamp();
+        }
+        return true;
     }
 
     @Override
