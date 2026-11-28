@@ -52,11 +52,11 @@ import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
 import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.graal.snippets.CEntryPointSnippets;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.locks.VMMutex;
 import com.oracle.svm.core.memory.NullableNativeMemory;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.nmt.NativeMemoryTracking;
 import com.oracle.svm.core.nmt.NmtCategory;
 import com.oracle.svm.core.os.AuxiliaryImageProvider;
@@ -700,9 +700,10 @@ public class AddressRangeCommittedMemoryProvider extends ChunkBasedCommittedMemo
 
     @Override
     @Uninterruptible(reason = "Allocation internals must never end up in interruptible code.")
-    public void freeAlignedChunk(PointerBase start, UnsignedWord nbytes, UnsignedWord alignment) {
+    public void freeAlignedChunk(PointerBase start, UnsignedWord nbytes, UnsignedWord alignment, UnsignedWord nbytesCommitted) {
+        assert nbytesCommitted.belowOrEqual(nbytes);
         if (VMInspectionOptions.hasNativeMemoryTrackingSupport()) {
-            NativeMemoryTracking.singleton().trackUncommit(nbytes, NmtCategory.JavaHeap);
+            NativeMemoryTracking.singleton().trackUncommit(nbytesCommitted, NmtCategory.JavaHeap);
         }
         freeInHeapAddressSpace((Pointer) start, nbytes);
     }

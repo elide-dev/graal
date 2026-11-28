@@ -42,8 +42,8 @@ import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithA
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubCompanion;
 import com.oracle.svm.core.hub.DynamicHubExtension;
-import com.oracle.svm.core.hub.DynamicHubProvider;
-import com.oracle.svm.core.hub.DynamicHubSupport;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
 import com.oracle.svm.core.jfr.JfrFeature;
 import com.oracle.svm.core.jfr.JfrJavaEvents;
 import com.oracle.svm.core.jfr.traceid.JfrTraceId;
@@ -132,7 +132,7 @@ public class JfrEventFeature implements InternalFeature {
         // Scan all classes and build sets of packages, modules and class-loaders. Count all items.
         Collection<? extends SharedType> types = ((FeatureImpl.CompilationAccessImpl) a).getTypes();
         for (SharedType type : types) {
-            DynamicHub hub = DynamicHubProvider.getHub(type);
+            DynamicHub hub = DynamicHubUtils.getHub(type);
             Class<?> clazz = hub.getHostedJavaClass();
             // Off-set by one for error-catcher
             JfrTraceId.assign(clazz, hub.getTypeID() + 1);

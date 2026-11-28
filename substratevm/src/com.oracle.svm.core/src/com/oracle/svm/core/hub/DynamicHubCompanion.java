@@ -31,20 +31,18 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.classinitialization.ClassInitializationInfo;
-import com.oracle.svm.core.graal.meta.DynamicHubOffsets;
+import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
-import com.oracle.svm.core.hub.RuntimeClassLoading.ClassDefinitionInfo;
+import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValue;
-import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.guest.staging.layered.LayeredFieldValueTransformer;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.internal.misc.Unsafe;
 import jdk.internal.vm.annotation.Stable;
-import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Storage for non-critical or mutable data of {@link DynamicHub}.
@@ -128,7 +126,7 @@ public final class DynamicHubCompanion {
      * types for which a SubstrateType exists.
      */
     @UnknownObjectField(availability = BuildPhaseProvider.AfterAnalysis.class, fullyQualifiedTypes = "com.oracle.svm.graal.meta.SubstrateType", canBeNull = true) //
-    @Stable SharedType metaType;
+    @Stable DynamicHubProvider metaType;
 
     /**
      * Metadata for running class initializers at run time. Refers to a singleton marker object for
@@ -177,7 +175,7 @@ public final class DynamicHubCompanion {
      * {@link DynamicHub#NO_CLASS_LOADER}.
      */
     Object classLoader;
-    ResolvedJavaType interpreterType;
+    DynamicHubProvider interpreterType;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     static DynamicHubCompanion createHosted(Module module, DynamicHub superHub, String sourceFileName, int modifiers,

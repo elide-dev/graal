@@ -45,6 +45,7 @@ import org.junit.Test;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
@@ -149,7 +150,7 @@ public class RistrettoDispatchTest {
     }
 
     private static int[] slots(Base receiver, InterpreterResolvedJavaMethod method) {
-        var type = (InterpreterResolvedObjectType) DynamicHub.fromClass(receiver.getClass()).getInterpreterType();
+        var type = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(receiver.getClass()));
         List<Integer> indices = new ArrayList<>();
         var table = type.getVtable();
         for (int i = 0; i < table.length; i++) {

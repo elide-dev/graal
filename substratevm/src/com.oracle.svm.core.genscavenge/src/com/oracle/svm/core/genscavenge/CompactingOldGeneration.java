@@ -50,11 +50,11 @@ import com.oracle.svm.core.genscavenge.metaspace.MetaspaceImpl;
 import com.oracle.svm.core.genscavenge.remset.BrickTable;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.code.RuntimeCodeInstallation;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
-import com.oracle.svm.core.heap.ObjectVisitor;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.guest.staging.log.Log;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
 import com.oracle.svm.core.util.Timer;
@@ -70,9 +70,6 @@ import com.oracle.svm.shared.util.VMError;
  *
  * <ul>
  * <li>{@linkplain #beginPromotion Absorb all chunks of the young generation.}
- *
- * <li>{@linkplain #markPinnedObject Mark pinned objects as reachable}. These objects must remain at
- * their current address, so the chunks that contain them will be swept instead of compacted.
  *
  * <li>Scan reachable objects, starting from roots, in {@link GCImpl#scanGreyObjects} and
  * {@link #promoteAlignedObject}, which {@linkplain ObjectHeaderImpl#setMarked marks them with a
@@ -169,6 +166,7 @@ final class CompactingOldGeneration extends OldGeneration {
     @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     @Override
     public Object promoteAlignedObject(Object original, AlignedHeapChunk.AlignedHeader originalChunk, Space originalSpace) {
+        assert !AlignedHeapChunk.mustSweep(originalChunk);
         if (!GCImpl.getGCImpl().isCompleteCollection()) {
             assert originalSpace.isFromSpace();
             return ObjectPromoter.copyAlignedObject(original, originalSpace, space);
@@ -180,9 +178,7 @@ final class CompactingOldGeneration extends OldGeneration {
             return original;
         }
         Object result = original;
-        if (ObjectHeaderImpl.isIdentityHashFieldOptional() &&
-                        ObjectHeaderImpl.hasIdentityHashFromAddressInline(header) &&
-                        !originalChunk.getSweep()) {
+        if (ObjectHeaderImpl.isIdentityHashFieldOptional() && ObjectHeaderImpl.hasIdentityHashFromAddressInline(header)) {
             /*
              * This object's identity hash code is based on its current address, which we expect to
              * change during compaction, so we must add a field to store it, which increases the
@@ -207,18 +203,6 @@ final class CompactingOldGeneration extends OldGeneration {
         assert originalSpace == space;
         GCImpl.getGCImpl().mark(original);
         return original;
-    }
-
-    @Uninterruptible(reason = CORE_GC_CODE)
-    void markPinnedObject(Object obj, AlignedHeapChunk.AlignedHeader chunk, Space originalSpace) {
-        assert GCImpl.getGCImpl().isCompleteCollection() : "for incremental collections, must promote entire (swept) chunks";
-        assert originalSpace == space;
-        if (ObjectHeaderImpl.isMarked(obj)) {
-            assert chunk.getSweep();
-            return;
-        }
-        chunk.setSweep(true);
-        GCImpl.getGCImpl().mark(obj);
     }
 
     @Override
@@ -404,9 +388,8 @@ final class CompactingOldGeneration extends OldGeneration {
     private void compact(Timers timers) {
         AlignedHeapChunk.AlignedHeader chunk = space.getFirstAlignedHeapChunk();
         while (chunk.isNonNull()) {
-            if (chunk.getSweep()) {
+            if (AlignedHeapChunk.mustSweep(chunk)) {
                 ObjectMoveInfo.visit(chunk, sweepingVisitor);
-                chunk.setSweep(false);
             } else {
                 compactingVisitor.init(chunk);
                 ObjectMoveInfo.visit(chunk, compactingVisitor);
@@ -424,7 +407,7 @@ final class CompactingOldGeneration extends OldGeneration {
                     RememberedSet.get().clearRememberedSet(chunk);
 
                     if (HeapParameters.getZapConsumedHeapChunks()) {
-                        HeapChunkProvider.zapUnusedObjectMemory(chunk, HeapParameters.getConsumedHeapChunkZapWord());
+                        HeapChunkProvider.zapConsumedUnusedObjectMemory(chunk);
                     }
                 } // empty chunks will be freed or reset before reuse, no need to reinitialize here
 
