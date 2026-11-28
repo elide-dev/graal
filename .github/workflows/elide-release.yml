@@ -42,7 +42,7 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: 9a6979248f5a47a6ec3d0116c0fa45dc1d51867c  # elide-25.6.x with upstream release/graal-vm/25.6 (elide-dev/graaljs#16)
+  GRAALJS_REF: d7f17a5caa1cc0dd6cd4c6e607753bec3861a6de  # elide-25.6.x: upstream release/graal-vm/25.6 (#16), foreign prototype registry (#17), foreign string === (#18)
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
   GRAALPYTHON_REF: 11344f37984375b07b001bb3508366afefc7c71c  # elide-25.6.x with elide-dev/graalpython#14 (#12 for 25.6)
   R2_BUCKET: elide-maven
