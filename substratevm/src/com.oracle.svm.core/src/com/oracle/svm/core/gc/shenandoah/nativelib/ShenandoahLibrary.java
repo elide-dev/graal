@@ -73,7 +73,7 @@ public class ShenandoahLibrary {
                     Word dynamicHubClass, Word fillerObjectClass, Word fillerArrayClass, Word stringClass, Word systemClass,
                     Word staticObjectFields, Word staticPrimitiveFields, Word vmOperationThread, Word safepoint, Word runtimeCodeInfoMemory,
                     int referenceMapCompressedOffsetShift, Word threadLocalsReferenceMap,
-                    Word classesAssumedReachableForCodeUnloading, boolean perfDataSupport, boolean closedTypeWorld,
+                    Word classesAssumedReachableForCodeUnloading, Word performanceData, boolean closedTypeWorld,
                     boolean useInterfaceHashing, int interfaceHashingMaxId, int dynamicHubHashingInterfaceMask, int dynamicHubHashingShiftOffset,
                     Word offsets, int offsetsLength,
                     CFunctionPointer collectForAllocationOp, CFunctionPointer collectFullOp, CFunctionPointer collectDegeneratedOp, CFunctionPointer initMarkOp, CFunctionPointer finalMarkOp, CFunctionPointer initUpdateRefsOp, CFunctionPointer finalUpdateRefsOp, CFunctionPointer finalRootsOp, CFunctionPointer handshakeFallbackOp,

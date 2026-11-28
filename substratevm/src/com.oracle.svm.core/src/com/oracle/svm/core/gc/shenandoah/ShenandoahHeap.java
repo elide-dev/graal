@@ -55,7 +55,6 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
-import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.c.NonmovableArrays;
@@ -135,6 +134,7 @@ public final class ShenandoahHeap extends Heap {
     private final NativeGCVMOperationSupport vmOperationSupport = new NativeGCVMOperationSupport();
     private final ShenandoahVMOperations vmOperations = new ShenandoahVMOperations();
     private final ShenandoahObjectHeader objectHeader = new ShenandoahObjectHeader();
+    private final ShenandoahPerfData perfData;
 
     private boolean isInitialized = false;
     private List<Class<?>> classList;
@@ -144,7 +144,8 @@ public final class ShenandoahHeap extends Heap {
     @UnknownObjectField(availability = ReadyForCompilation.class) private byte[] accessedFieldOffsets;
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public ShenandoahHeap() {
+    public ShenandoahHeap(ShenandoahPerfData perfData) {
+        this.perfData = perfData;
     }
 
     @Fold
@@ -185,7 +186,7 @@ public final class ShenandoahHeap extends Heap {
         int referenceMapCompressedOffsetShift = InstanceReferenceMapEncoder.REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT;
         Word threadLocalsReferenceMap = NonmovableArrays.addressOf(threadLocalSupport.getThreadLocalsReferenceMap(), threadLocalSupport.getThreadLocalsReferenceMapIndex());
         Word classesAssumedReachableForCodeUnloading = getClassesAssumedReachableForCodeUnloading();
-        boolean perfDataSupport = VMInspectionOptions.hasJvmstatSupport();
+        Word performanceData = Word.objectToUntrackedWord(perfData);
         boolean closedTypeWorldHubLayout = SubstrateOptions.useClosedTypeWorldHubLayout();
         boolean useInterfaceHashing = SubstrateOptions.useInterfaceHashing();
         int interfaceHashingMaxId = SubstrateOptions.interfaceHashingMaxId();
@@ -223,7 +224,7 @@ public final class ShenandoahHeap extends Heap {
                         dynamicHubClass, fillerObjectClass, fillerArrayClass, stringClass, systemClass,
                         staticObjectFields, staticPrimitiveFields, vmOperationThread, safepointMaster, runtimeCodeInfoMemory,
                         referenceMapCompressedOffsetShift, threadLocalsReferenceMap,
-                        classesAssumedReachableForCodeUnloading, perfDataSupport, closedTypeWorldHubLayout,
+                        classesAssumedReachableForCodeUnloading, performanceData, closedTypeWorldHubLayout,
                         useInterfaceHashing, interfaceHashingMaxId, dynamicHubHashingInterfaceMask, dynamicHubHashingShiftOffset,
                         offsets, offsetsLength,
                         collectForAllocationOp, collectFullOp, collectDegeneratedOp, initMarkOp, finalMarkOp, initUpdateRefsOp, finalUpdateRefsOp, finalRootsOp, handshakeFallbackOp,

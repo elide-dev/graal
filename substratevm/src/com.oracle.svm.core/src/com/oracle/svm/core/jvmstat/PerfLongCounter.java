@@ -41,8 +41,9 @@ public class PerfLongCounter extends PerfLongVariant {
         super(name, unit);
     }
 
+    /** Keeps the current value, which the native GCs may have written before the allocation. */
     public void allocate() {
-        allocate(0);
+        allocate(value);
     }
 
     @Override
