@@ -225,6 +225,30 @@ public class RE2Tests extends RegexTestBase {
     }
 
     @Test
+    public void successiveLargeCountedRepetitions() {
+        // Equal successive quantified terms are merged, e.g. x{2}x{3} -> x{5}. For RE2, a merge
+        // beyond the 1000 unroll limit would leave no matcher outside boolean match mode, while
+        // RE2 accepts each term separately (elide-dev/graal#205).
+        for (String pattern : new String[]{"x{1000}x{1000}", "x{1000}x{1000,}", "(?:ab){600}(?:ab){600}", "x{0,1000}x{0,1000}y"}) {
+            for (Value regex : new Value[]{compileRegex(pattern, ""), compileRegexBoolean(context, pattern, "", options(), getTRegexEncoding())}) {
+                Assert.assertFalse(pattern, regex.isNull());
+                Assert.assertFalse(pattern, regex.getMember("isBacktracking").asBoolean());
+            }
+        }
+        test("x{1000}x{1000}", "", "x".repeat(2000), 0, true, 0, 2000);
+        test("x{1000}x{1000}", "", "x".repeat(2500), 0, true, 0, 2000);
+        test("x{1000}x{1000}", "", "x".repeat(1999), 0, false);
+        test("x{1000}x{1000,}", "", "x".repeat(2500), 0, true, 0, 2500);
+        test("x{1000}x{1000,}", "", "x".repeat(1999), 0, false);
+        test("(?:ab){600}(?:ab){600}", "", "ab".repeat(1200), 0, true, 0, 2400);
+        test("(?:ab){600}(?:ab){600}", "", "ab".repeat(1199), 0, false);
+        test("x{0,1000}x{0,1000}y", "", "x".repeat(1500) + "y", 0, true, 0, 1501);
+        test("x{0,1000}x{0,1000}y", "", "x".repeat(2500) + "y", 0, true, 500, 2501);
+        // Small successive repetitions are still merged and match as before.
+        test("x{2}x{3}", "", "xxxxxx", 0, true, 0, 5);
+    }
+
+    @Test
     public void anchors() {
         // Without the m flag, $ matches only at the very end of the text, not before a final
         // newline.
