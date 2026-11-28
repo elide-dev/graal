@@ -1813,6 +1813,9 @@ suite = {
             "dependencies": [
                 "com.oracle.svm.truffle",
             ],
+            "requiresConcealed": {
+                "jdk.internal.vm.ci": ["jdk.vm.ci.meta"],
+            },
             "checkstyle": "com.oracle.svm.hosted",
             "javaCompliance" : "24+",
             "annotationProcessors": [

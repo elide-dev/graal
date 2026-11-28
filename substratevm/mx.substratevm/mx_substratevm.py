@@ -673,7 +673,7 @@ def svm_gate_body(args, tasks):
                 # Ristretto requires runtime compilation, which no feature configures for the
                 # analysis without Truffle. Downcalls registered at build time must then not be
                 # specialized for runtime compilation (elide-dev/graal#198).
-                native_unittest(['com.oracle.svm.test.foreign.ForeignTests', '--build-args'] + svm_experimental_options([
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.foreign.ForeignTests', '--build-args'] + svm_experimental_options([
                     '-H:+RuntimeClassLoading', '-H:+GraalJITCompileAtRuntime']) + args.extra_image_builder_arguments)
                 if '--static' not in args.extra_image_builder_arguments:
                     native_image_context_run(_foreign_ristretto_shared_library, args.extra_image_builder_arguments)
@@ -1994,8 +1994,8 @@ def _foreign_ristretto_shared_library(native_image, extra_image_args):
     Builds a shared library that registers downcalls, with Ristretto as its only runtime compiler
     and the options of Elide's libjvmtools image (elide-dev/graal#198).
     """
-    native_image(['--shared', '-cp', classpath(['com.oracle.svm.test']),
-                  '--features=com.oracle.svm.test.foreign.ForeignTests$TestFeature',
+    native_image(['--shared', '-cp', classpath(['com.oracle.svm.test.junit.nativeimage']),
+                  '--features=com.oracle.svm.test.junit.nativeimage.foreign.ForeignTests$TestFeature',
                   '-o', join(svmbuild_dir(), 'libforeignristretto')] + svm_experimental_options([
                       '-H:+RuntimeClassLoading', '-H:+GraalJITCompileAtRuntime', '-H:+ForeignAPISupport',
                       '-H:+ParseRuntimeOptions', '-H:+UseServiceLoaderFeature', '-H:+AllowJRTFileSystem',
