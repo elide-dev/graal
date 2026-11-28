@@ -513,6 +513,9 @@ def truffle_unittest_task(extra_build_args=None):
     # features, e.g., the AVX-512 VBMI Base64 variants. The test class carries its own
     # @NativeImageBuildArgs (--macro:truffle).
     native_unittest(['com.oracle.svm.truffle.test.IntrinsicStubRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
+    # Vector API loads and stores on shared-arena memory segments from runtime-compiled Truffle
+    # code (elide-dev/graal#261). The test class carries its own @NativeImageBuildArgs.
+    native_unittest(['com.oracle.svm.truffle.test.SharedArenaVectorRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
 
     _truffle_runtime_compilation_test(extra_build_args)
     # Compilation isolates hand the installed code's metadata over to the client isolate, which

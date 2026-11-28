@@ -1399,8 +1399,13 @@ suite = {
                 "SVM_TEST_API",
                 "truffle:TRUFFLE_API",
             ],
+            "requires": [
+                "jdk.incubator.vector",
+            ],
             "checkstyle": "com.oracle.svm.test",
             "workingSets": "SVM",
+            # warning: [incubating] using incubating module(s): jdk.incubator.vector
+            "javac.lint.overrides" : "-incubating",
             "javaCompliance" : "24+",
             "jacoco" : "exclude",
         },
