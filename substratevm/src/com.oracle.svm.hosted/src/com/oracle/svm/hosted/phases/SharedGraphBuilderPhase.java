@@ -110,6 +110,7 @@ import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.ControlSinkNode;
 import jdk.graal.compiler.nodes.EndNode;
 import jdk.graal.compiler.nodes.FieldLocationIdentity;
+import jdk.graal.compiler.nodes.FixedGuardNode;
 import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.FrameState;
@@ -375,7 +376,13 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                 FrameState unwindMergeStateTemplate;
 
                 FixedNode prevBegin = (FixedNode) unwind.predecessor();
-                while (prevBegin instanceof BeginNode) {
+                /*
+                 * In runtime-compiled variants, the implicit null check of a rethrown exception
+                 * (e.g., a phi of the exceptions caught by a finally block) is a FixedGuard that
+                 * deoptimizes instead of an exception edge. It does not change the frame state, so
+                 * look through it to the merge or exception object.
+                 */
+                while (prevBegin instanceof BeginNode || prevBegin instanceof FixedGuardNode) {
                     prevBegin = (FixedNode) prevBegin.predecessor();
                 }
                 if (prevBegin instanceof MergeNode m) {
