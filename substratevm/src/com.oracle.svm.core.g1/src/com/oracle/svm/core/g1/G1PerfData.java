@@ -85,7 +85,7 @@ public class G1PerfData implements PerfDataHolder {
         };
 
         G1SpacePerfData[] oldGenSpaces = new G1SpacePerfData[]{
-                        new G1SpacePerfData(1, 3)
+                        new G1SpacePerfData(1, 0)
         };
 
         generations = new G1GenerationPerfData[]{
