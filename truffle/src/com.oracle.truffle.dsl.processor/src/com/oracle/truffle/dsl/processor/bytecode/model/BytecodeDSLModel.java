@@ -126,6 +126,7 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
     public InstructionModel[] invalidateInstructions;
 
     public DeclaredType languageClass;
+    public BytecodeVersion version;
     public String languageId;
     public List<TypeMirror> unwindExceptions;
     public boolean enableUncachedInterpreter;
@@ -396,6 +397,10 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
 
     public boolean isBytecodeUpdatable() {
         return hasInstrumentations() || (enableTagInstrumentation && !getProvidedTags().isEmpty());
+    }
+
+    public boolean needsStableBciRemappings() {
+        return enableInstructionRewriting || enableTagInstrumentation;
     }
 
     public boolean hasYieldOperation() {

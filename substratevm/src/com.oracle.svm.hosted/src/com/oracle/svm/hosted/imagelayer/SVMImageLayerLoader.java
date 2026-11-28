@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.IntStream;
@@ -90,6 +91,7 @@ import com.oracle.svm.hosted.imagelayer.BaseLayerMethodResolver.BaseLayerProvide
 import com.oracle.svm.hosted.imagelayer.BaseLayerMethodResolver.PersistedMethod;
 import com.oracle.svm.hosted.jni.JNIAccessFeature;
 import com.oracle.svm.hosted.lambda.LambdaParser;
+import com.oracle.svm.hosted.methodhandles.BoundMethodHandleSpeciesSupport;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
@@ -99,6 +101,7 @@ import com.oracle.svm.hosted.sboutlining.OutlinedSBMethodSupport;
 import com.oracle.svm.hosted.snapshot.c.CGlobalDataInfoData;
 import com.oracle.svm.hosted.snapshot.constant.ConstantReferenceData;
 import com.oracle.svm.hosted.snapshot.dynamichub.DynamicHubInfoData;
+import com.oracle.svm.hosted.snapshot.dynamichub.ObjectLayoutData;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisFieldData;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData.WrappedMethod;
@@ -385,8 +388,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             DynamicHub rawTargetConstructorHub = typeToHub(rawTargetConstructorType);
             SerializationSupport.currentLayer().addConstructorAccessor(rawDeclaringHub, rawTargetConstructorHub, SerializationFeature.getConstructorAccessor(constructor));
             Class<?> constructorAccessor = SerializationSupport.getHostedSerializationConstructorAccessor(rawDeclaringHub, rawTargetConstructorHub).getClass();
-            verifyClassIdentityHashCode(constructorAccessor, typeData);
-            metaAccess.lookupJavaType(constructorAccessor);
+            verifyClassIdentityHashCodeAndLookupType(constructorAccessor, typeData);
             return true;
         } else if (wrappedType.isLambda()) {
             WrappedType.Lambda.Loader lambda = wrappedType.getLambda();
@@ -401,27 +403,29 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             if (lambdaClass == null) {
                 return false;
             }
-            verifyClassIdentityHashCode(lambdaClass, typeData);
-            metaAccess.lookupJavaType(lambdaClass);
+            verifyClassIdentityHashCodeAndLookupType(lambdaClass, typeData);
             return types.containsKey(typeData.getId());
         } else if (wrappedType.isProxyType()) {
             Class<?>[] interfaces = SnapshotAdapters.toArray(typeData.getInterfaces(), tid -> OriginalClassProvider.getJavaClass(getAnalysisTypeForBaseLayerId(tid)), Class[]::new);
             Class<?> proxy = DynamicProxySupport.singleton().getProxyClassHosted(interfaces);
-            verifyClassIdentityHashCode(proxy, typeData);
-            metaAccess.lookupJavaType(proxy);
+            verifyClassIdentityHashCodeAndLookupType(proxy, typeData);
             return true;
+        } else if (wrappedType.isBoundMethodHandleSpecies()) {
+            Class<?> speciesClass = BoundMethodHandleSpeciesSupport.recreateSpecies(wrappedType.getBoundMethodHandleSpecies());
+            verifyClassIdentityHashCodeAndLookupType(speciesClass, typeData);
+            return types.containsKey(typeData.getId());
         }
         return false;
     }
 
-    private void verifyClassIdentityHashCode(Class<?> clazz, PersistedAnalysisTypeData.Loader typeData) {
+    private void verifyClassIdentityHashCodeAndLookupType(Class<?> clazz, PersistedAnalysisTypeData.Loader typeData) {
         Integer identityHashCode = constantLoader.getClassIdentityHashCode(typeData.getId());
-        if (identityHashCode == null) {
-            /* A type tracked through analysis need not have a persisted Class constant. */
-            return;
+        /* A type tracked through analysis need not have a persisted Class constant. */
+        if (identityHashCode != null) {
+            int actualHashCode = clazz.hashCode();
+            VMError.guarantee(actualHashCode == identityHashCode, "The identity hash code of generated class %s was already set to %d instead of %d", clazz, actualHashCode, identityHashCode);
         }
-        int actualHashCode = clazz.hashCode();
-        VMError.guarantee(actualHashCode == identityHashCode, "The identity hash code of generated class %s was already set to %d instead of %d", clazz, actualHashCode, identityHashCode);
+        metaAccess.lookupJavaType(clazz);
     }
 
     private void loadMethodHandleTargets(ResolvedJavaMethod m, BigBang bigBang) {
@@ -971,6 +975,17 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
         return result;
     }
 
+    /** Returns the layout fixed by a previous layer's installed hub, if any. */
+    private ObjectLayoutData.Loader getPersistedObjectLayout(AnalysisType type) {
+        if (!type.isInSharedLayer()) {
+            return null;
+        }
+        var typeData = findType(getBaseLayerTypeId(type));
+        guarantee(typeData.hasObjectLayout(), "Missing object layout metadata for %s. Rebuild the shared layer with this version of Native Image.", type);
+        var layout = typeData.getObjectLayout();
+        return layout.getInstalled() ? layout : null;
+    }
+
     public void verifyObjectLayoutCompatibility(HostedType type) {
         if (type.getWrapped().getWrapped() instanceof BaseLayerType) {
             /*
@@ -981,16 +996,16 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
             return;
         }
 
-        var layout = constantLoader.getPersistedHubLayout(type.getWrapped());
+        var layout = getPersistedObjectLayout(type.getWrapped());
         if (layout == null) {
             /* No hub was installed in a shared layer, so there is no layout to preserve. */
             return;
         }
 
         DynamicHub hub = type.getHub();
-        verifyLayoutProperty(type, "layoutEncoding", layout.layoutEncoding(), hub.getLayoutEncoding());
-        verifyLayoutProperty(type, "monitorOffset", layout.monitorOffset(), hub.getMonitorOffset());
-        verifyLayoutProperty(type, "identityHashOffset", layout.identityHashOffset(), hub.getIdentityHashOffsetOrZero());
+        verifyLayoutProperty(type, "layoutEncoding", layout.getLayoutEncoding(), hub.getLayoutEncoding());
+        verifyLayoutProperty(type, "monitorOffset", layout.getMonitorOffset(), hub.getMonitorOffset());
+        verifyLayoutProperty(type, "identityHashOffset", layout.getIdentityHashOffset(), hub.getIdentityHashOffsetOrZero());
 
         for (HostedField field : type.getInstanceFields(true)) {
             if (field.hasLocation()) {
@@ -1290,6 +1305,14 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
 
     public ImageHeapConstant getOrCreateConstant(int id) {
         return constantLoader.getOrCreateConstant(id);
+    }
+
+    public void forEachPersistedProxyName(BiConsumer<String, String> consumer) {
+        for (var type : snapshot.getTypes()) {
+            if (type.getWrappedType().isProxyType()) {
+                consumer.accept(type.getDescriptor(), type.getClassName());
+            }
+        }
     }
 
     /** Visits the relinked hosted objects for all persisted base-layer MethodTypes. */

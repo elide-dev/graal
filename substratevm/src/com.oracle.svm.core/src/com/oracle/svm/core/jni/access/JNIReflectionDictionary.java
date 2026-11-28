@@ -228,6 +228,21 @@ public final class JNIReflectionDictionary {
         return clazz != null && clazz.isNegative();
     }
 
+    /**
+     * Returns whether {@code name} is a registered negative query or its metadata was brought in
+     * by {@code -H:Preserve}. Native tracing must still emit such lookups, because the replay image
+     * has neither unless the trace carries them. Unlike {@link #getJniAccessibleClass}, this does
+     * not trace the lookup, so callers that perform the actual lookup elsewhere can still apply
+     * {@link MetadataTracer#shouldTraceMetadata(boolean, boolean)}.
+     */
+    public static boolean isNegativeOrPreservedClassLookup(CharSequence name) {
+        return isNegativeOrPreserved(lookupClassByName(name));
+    }
+
+    private static boolean isNegativeOrPreserved(JNIAccessibleClass clazz) {
+        return clazz != null && (clazz.isNegative() || clazz.isPreserved());
+    }
+
     @Platforms(HOSTED_ONLY.class)
     public void addLinkage(JNINativeLinkage linkage) {
         assert !isSealed() : "The JNIReflectionDictionary is already sealed";
@@ -265,7 +280,7 @@ public final class JNIReflectionDictionary {
     public static JNIAccessibleClass getJniAccessibleClass(CharSequence name) {
         JNIAccessibleClass result = lookupClassByName(name);
         boolean validJNIName = ClassNameSupport.isValidJNIName(name);
-        boolean metadataRegisteredForReplay = result != null && (result.isNegative() || result.isPreserved());
+        boolean metadataRegisteredForReplay = isNegativeOrPreserved(result);
         if (MetadataTracer.enabled() && validJNIName && MetadataTracer.shouldTraceMetadata(result == null, metadataRegisteredForReplay)) {
             // trace if class exists (positive query) or name is valid (negative query)
             MetadataTracer.singleton().traceJNIType(ClassNameSupport.jniNameToTypeName(name.toString()));
@@ -370,13 +385,13 @@ public final class JNIReflectionDictionary {
     }
 
     public static JNIMethodId getMethodID(Class<?> classObject, CharSequence name, CharSequence signature, boolean isStatic) {
-        return getMethodID(classObject, name, signature, isStatic, true);
+        return getMethodID(classObject, name, signature, isStatic, true, true);
     }
 
-    public static JNIMethodId getMethodID(Class<?> classObject, CharSequence name, CharSequence signature, boolean isStatic, boolean reportMissingRegistrationErrors) {
+    public static JNIMethodId getMethodID(Class<?> classObject, CharSequence name, CharSequence signature, boolean isStatic, boolean reportMissingRegistrationErrors, boolean traceMissingMetadata) {
         JNIAccessibleMethodDescriptor descriptor = new JNIAccessibleMethodDescriptor(name, signature);
         JNIAccessibleMethod rawMethod = findMethod(classObject, descriptor, "getMethodID");
-        traceMethodAccessIfNeeded(classObject, descriptor, rawMethod, false, rawMethod == null && SignatureUtil.isSignatureValid(signature.toString(), false));
+        traceMethodAccessIfNeeded(classObject, descriptor, rawMethod, false, traceMissingMetadata && rawMethod == null && SignatureUtil.isSignatureValid(signature.toString(), false));
         JNIAccessibleMethod method = checkMethod(rawMethod, classObject, name, signature, reportMissingRegistrationErrors);
         boolean match = (method != null && method.isStatic() == isStatic && method.isDiscoverableIn(classObject));
         traceMethodAccessIfNeeded(classObject, descriptor, method, match, false);
@@ -441,10 +456,6 @@ public final class JNIReflectionDictionary {
         return null;
     }
 
-    public static JNIFieldId getDeclaredFieldID(Class<?> classObject, String name, boolean isStatic) {
-        return getDeclaredFieldID(classObject, name, isStatic, true);
-    }
-
     public static JNIFieldId getDeclaredFieldID(Class<?> classObject, String name, boolean isStatic, boolean reportMissingRegistrationErrors) {
         JNIAccessibleField field = getDeclaredField(classObject, name, isStatic, "getDeclaredFieldID");
         traceFieldAccessIfNeeded(classObject, name, field, field != null && !field.isNegative(), field == null);
@@ -477,13 +488,9 @@ public final class JNIReflectionDictionary {
         return null;
     }
 
-    public static JNIFieldId getFieldID(Class<?> clazz, CharSequence name, boolean isStatic) {
-        return getFieldID(clazz, name, isStatic, true);
-    }
-
-    public static JNIFieldId getFieldID(Class<?> clazz, CharSequence name, boolean isStatic, boolean reportMissingRegistrationErrors) {
+    public static JNIFieldId getFieldID(Class<?> clazz, CharSequence name, boolean isStatic, boolean reportMissingRegistrationErrors, boolean traceMissingMetadata) {
         JNIAccessibleField rawField = findField(clazz, name, isStatic, "getFieldID");
-        traceFieldAccessIfNeeded(clazz, name, rawField, false, rawField == null);
+        traceFieldAccessIfNeeded(clazz, name, rawField, false, traceMissingMetadata && rawField == null);
         JNIAccessibleField field = checkField(rawField, clazz, name, reportMissingRegistrationErrors);
         boolean match = field != null && field.isDiscoverableIn(clazz);
         traceFieldAccessIfNeeded(clazz, name, field, match, false);

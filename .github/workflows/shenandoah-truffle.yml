@@ -87,13 +87,13 @@ jobs:
         working-directory: graal/substratevm
         run: |
           ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
-            com.oracle.svm.test.PackedCompressedReferenceTest \
-            com.oracle.svm.test.ristretto.RistrettoHubExtensionTest \
-            com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest \
-            com.oracle.svm.test.ristretto.RistrettoVarHandleTest \
-            com.oracle.svm.test.ristretto.RistrettoMethodHandleTest \
-            com.oracle.svm.test.ristretto.RistrettoDispatchTest \
-            com.oracle.svm.test.ristretto.RistrettoCallerClassTest \
+            com.oracle.svm.test.junit.nativeimage.PackedCompressedReferenceTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoHubExtensionTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoVarHandleTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoMethodHandleTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDispatchTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoCallerClassTest \
             --build-args -O3 --gc=shenandoah --macro:truffle --language:nfi \
             -H:CLibraryPath="${GITHUB_WORKSPACE}/labs-openjdk/mxbuild/linux-amd64/hotspot/linux-amd64/glibc" \
             -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug \
@@ -101,7 +101,7 @@ jobs:
             -H:-SupportCompileInIsolates -H:Preserve=package=java.util.function -H:-UnlockExperimentalVMOptions \
             -R:+UnlockDiagnosticVMOptions -R:+ShenandoahVerify \
             --add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.interpreter.ristretto=ALL-UNNAMED \
-            --features=com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest\$TestFeature \
+            --features=com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest\$TestFeature \
             --run-args -Dcom.oracle.svm.test.ristretto=true \
             -Dcom.oracle.svm.test.caller.expectStubs=true -Dcom.oracle.svm.test.caller.expectHandlerPairs=true \
             -Xms64m -Xmx256m -XX:-UsePerfData --very-verbose --eager-stacktrace

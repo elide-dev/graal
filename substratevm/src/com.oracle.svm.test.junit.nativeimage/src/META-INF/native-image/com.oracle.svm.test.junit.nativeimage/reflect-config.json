@@ -1,0 +1,8 @@
+[
+  {
+    "name" : "com.oracle.svm.test.junit.nativeimage.RuntimeClassLoadingUncompiledAOTMethodTest$InlinedBase"
+  },
+  {
+    "name" : "com.oracle.svm.test.junit.nativeimage.RuntimeClassLoadingUncompiledAOTMethodTest$UncalledBase"
+  }
+]
