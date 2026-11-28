@@ -46,7 +46,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubUtils;
-import com.oracle.svm.core.hub.crema.CremaSupport;
+import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
@@ -134,7 +134,7 @@ public class RistrettoDispatchTest {
         for (int i = 0; i < fanout; i++) {
             receivers.add((Base) fanoutLoader.define(i).getConstructor().newInstance());
         }
-        var method = (InterpreterResolvedJavaMethod) CremaSupport.singleton().lookupMethodForRuntimeClass(target, "value", "(I)I");
+        var method = (InterpreterResolvedJavaMethod) InterpreterSupport.singleton().lookupMethodForJNI(target, "value", "(I)I");
         assertTrue(method != null);
         awaitEntry(warm, method);
         return new Fixture(warm, receivers, method);
