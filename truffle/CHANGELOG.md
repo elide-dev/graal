@@ -5,7 +5,6 @@ This changelog summarizes major changes between Truffle versions relevant to lan
 ## Version 25.5
 
 * GR-81626: Bytecode DSL: Added `InstructionDescriptor.getOperationClass()` to identify the custom operation class behind an instruction, including quickened instructions and operation proxies.
-* Bytecode DSL: Added `BytecodeRootNode.getInstrumentationNodeObject(TagTreeNode)` to supply tag-specific metadata, including variable names for read/write instrumentation.
 
 * GR-80881: Bytecode DSL: `Float` and `Double` constants are now compared by their raw bits, so distinct NaN payloads no longer share a constant-pool slot.
 * Bytecode DSL: Fixed null results in boxing-eliminated slow paths and code generation for roots with instruction tracing disabled.
@@ -38,6 +37,8 @@ This changelog summarizes major changes between Truffle versions relevant to lan
 * GR-72833: Added `BytecodeNode.setBytecodeIndex(Node, Frame, int)` to store or clear the current bytecode index from nested nodes, with an encapsulating-node fallback for uncached execution.
 * GR-72833: Bytecode DSL: Added execution-metadata options on `OperationProxy.Proxyable` (`bindFrame`, `bindBytecodeNode`, `bindBytecodeIndex`) and `@Bind("$bytecodeIndex")`. AST indices default to `-1` unless explicitly bound.
 * GR-72833: Specialization DSL: Fixed empty variadic child validation when execute methods provide all evaluated operands.
+* GR-81544: Bytecode DSL: Added `BytecodeRootNode.getInstrumentationNodeObject(TagTreeNode)` to supply tag-specific metadata, including variable names for read/write instrumentation.
+* GR-81694: `SandboxPolicy.UNTRUSTED` now automatically enables `engine.ForceStaticObjectSafetyChecks`. Explicitly setting this option to `false` in an untrusted context is rejected.
 
 ## Version 25.5
 

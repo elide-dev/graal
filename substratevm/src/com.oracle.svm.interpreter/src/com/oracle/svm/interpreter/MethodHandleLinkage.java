@@ -33,6 +33,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldDispatchTableSnippets;
 import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
 import com.oracle.svm.core.methodhandles.MethodHandleInterpreterUtils;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
@@ -147,7 +148,7 @@ public final class MethodHandleLinkage {
             /* As in the interpreter: arrays do not have an interpreter vtable. */
             return seed;
         }
-        if (!(hub.getInterpreterType() instanceof InterpreterResolvedObjectType receiverType)) {
+        if (!(DynamicHubUtils.getInterpreterType(hub) instanceof InterpreterResolvedObjectType receiverType)) {
             return null;
         }
         InterpreterResolvedJavaMethod[] vtable = receiverType.getVtable();

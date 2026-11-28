@@ -26,8 +26,8 @@
 import java.lang.management.ManagementFactory;
 import java.lang.ref.WeakReference;
 
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 
 public class MetaspaceAllocationProbe {
     private static volatile Object escaped;

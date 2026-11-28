@@ -32,6 +32,7 @@ import java.util.Optional;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.nodes.DirectCallEntryMethodCallTargetNode;
 import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.methodhandles.MethodHandleInterpreterUtils;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
@@ -215,7 +216,7 @@ public final class RistrettoMethodHandleLinkagePhase extends BasePhase<CoreProvi
         }
 
         private static ResolvedJavaType typeOf(Class<?> c) {
-            return RistrettoType.getOrCreate((InterpreterResolvedJavaType) DynamicHub.fromClass(c).getInterpreterType());
+            return RistrettoType.getOrCreate((InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(c)));
         }
 
         private static ResolvedJavaField instanceField(ResolvedJavaType type, String name) {

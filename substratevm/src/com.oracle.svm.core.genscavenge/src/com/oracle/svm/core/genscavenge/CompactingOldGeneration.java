@@ -50,11 +50,11 @@ import com.oracle.svm.core.genscavenge.metaspace.MetaspaceImpl;
 import com.oracle.svm.core.genscavenge.remset.BrickTable;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.code.RuntimeCodeInstallation;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
-import com.oracle.svm.core.heap.ObjectVisitor;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.guest.staging.log.Log;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
 import com.oracle.svm.core.util.Timer;
@@ -71,9 +71,6 @@ import com.oracle.svm.shared.util.VMError;
  * <ul>
  * <li>{@linkplain #beginPromotion Absorb all chunks of the young generation.}
  *
- * <li>{@linkplain #markPinnedObject Mark pinned objects as reachable}. These objects must remain at
- * their current address, so the chunks that contain them will be swept instead of compacted.
- *
  * <li>Scan reachable objects, starting from roots, in {@link GCImpl#scanGreyObjects} and
  * {@link #promoteAlignedObject}, which {@linkplain ObjectHeaderImpl#setMarked marks them with a
  * combination of bits} in the object header. Marked objects are {@linkplain GCImpl#mark pushed onto
@@ -84,8 +81,7 @@ import com.oracle.svm.shared.util.VMError;
  * <li>Begin {@linkplain #sweepAndCompact compaction and sweeping,} first
  * {@linkplain ReferenceObjectProcessing#updateForwardedRefs() updating reference objects} before
  * the memory of their referent objects can be repurposed. Aligned chunks that
- * {@linkplain AlignedHeapChunk#mustSweep contain pinned objects} are swept, other aligned chunks
- * are compacted.
+ * Aligned chunks that contain pinned objects are swept, other aligned chunks are compacted.
  *
  * <li>{@linkplain #planCompaction() Plan the compaction} by computing the new locations for entire
  * sequences of surviving objects and storing them in {@linkplain ObjectMoveInfo structures} in gaps
@@ -116,7 +112,7 @@ final class CompactingOldGeneration extends OldGeneration {
     private final Space space = new Space("Old", "O", false, getAge());
 
     private final GreyObjectsWalker toGreyObjectsWalker = new GreyObjectsWalker();
-    private final PlanningVisitor planningVisitor = new PlanningVisitor();
+    private final PlanningVisitor planningVisitor = new PlanningVisitor(space);
     private final ObjectRefFixupVisitor refFixupVisitor = new ObjectRefFixupVisitor();
     private final ObjectFixupVisitor fixupVisitor = new ObjectFixupVisitor(refFixupVisitor);
     private final CompactingVisitor compactingVisitor = new CompactingVisitor();
@@ -169,6 +165,7 @@ final class CompactingOldGeneration extends OldGeneration {
     @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     @Override
     public Object promoteAlignedObject(Object original, AlignedHeapChunk.AlignedHeader originalChunk, Space originalSpace) {
+        assert !GCImpl.getGCImpl().mustSweep(originalChunk, originalSpace);
         if (!GCImpl.getGCImpl().isCompleteCollection()) {
             assert originalSpace.isFromSpace();
             return ObjectPromoter.copyAlignedObject(original, originalSpace, space);
@@ -180,9 +177,7 @@ final class CompactingOldGeneration extends OldGeneration {
             return original;
         }
         Object result = original;
-        if (ObjectHeaderImpl.isIdentityHashFieldOptional() &&
-                        ObjectHeaderImpl.hasIdentityHashFromAddressInline(header) &&
-                        !originalChunk.getSweep()) {
+        if (ObjectHeaderImpl.isIdentityHashFieldOptional() && ObjectHeaderImpl.hasIdentityHashFromAddressInline(header)) {
             /*
              * This object's identity hash code is based on its current address, which we expect to
              * change during compaction, so we must add a field to store it, which increases the
@@ -191,7 +186,7 @@ final class CompactingOldGeneration extends OldGeneration {
             result = ObjectPromoter.copyAlignedObject(original, originalSpace, space);
             assert !ObjectHeaderImpl.hasIdentityHashFromAddressInline(oh.readHeaderFromObject(result));
         }
-        GCImpl.getGCImpl().mark(result);
+        GCImpl.getGCImpl().mark(result, originalSpace);
         return result;
     }
 
@@ -205,20 +200,8 @@ final class CompactingOldGeneration extends OldGeneration {
             return original;
         }
         assert originalSpace == space;
-        GCImpl.getGCImpl().mark(original);
+        GCImpl.getGCImpl().mark(original, originalSpace);
         return original;
-    }
-
-    @Uninterruptible(reason = CORE_GC_CODE)
-    void markPinnedObject(Object obj, AlignedHeapChunk.AlignedHeader chunk, Space originalSpace) {
-        assert GCImpl.getGCImpl().isCompleteCollection() : "for incremental collections, must promote entire (swept) chunks";
-        assert originalSpace == space;
-        if (ObjectHeaderImpl.isMarked(obj)) {
-            assert chunk.getSweep();
-            return;
-        }
-        chunk.setSweep(true);
-        GCImpl.getGCImpl().mark(obj);
     }
 
     @Override
@@ -272,7 +255,7 @@ final class CompactingOldGeneration extends OldGeneration {
 
     @Uninterruptible(reason = CORE_GC_CODE)
     private void planCompaction() {
-        planningVisitor.init(space);
+        planningVisitor.init();
         space.walkAlignedHeapChunks(planningVisitor);
     }
 
@@ -282,7 +265,7 @@ final class CompactingOldGeneration extends OldGeneration {
         try {
             AlignedHeapChunk.AlignedHeader aChunk = space.getFirstAlignedHeapChunk();
             while (aChunk.isNonNull()) {
-                ObjectMoveInfo.walkObjectsForFixup(aChunk, fixupVisitor);
+                ObjectMoveInfo.walkObjectsForFixup(aChunk, space, fixupVisitor);
                 aChunk = HeapChunk.getNext(aChunk);
             }
         } finally {
@@ -404,9 +387,8 @@ final class CompactingOldGeneration extends OldGeneration {
     private void compact(Timers timers) {
         AlignedHeapChunk.AlignedHeader chunk = space.getFirstAlignedHeapChunk();
         while (chunk.isNonNull()) {
-            if (chunk.getSweep()) {
+            if (GCImpl.getGCImpl().mustSweep(chunk, space)) {
                 ObjectMoveInfo.visit(chunk, sweepingVisitor);
-                chunk.setSweep(false);
             } else {
                 compactingVisitor.init(chunk);
                 ObjectMoveInfo.visit(chunk, compactingVisitor);
@@ -424,7 +406,7 @@ final class CompactingOldGeneration extends OldGeneration {
                     RememberedSet.get().clearRememberedSet(chunk);
 
                     if (HeapParameters.getZapConsumedHeapChunks()) {
-                        HeapChunkProvider.zapUnusedObjectMemory(chunk, HeapParameters.getConsumedHeapChunkZapWord());
+                        HeapChunkProvider.zapConsumedUnusedObjectMemory(chunk);
                     }
                 } // empty chunks will be freed or reset before reuse, no need to reinitialize here
 

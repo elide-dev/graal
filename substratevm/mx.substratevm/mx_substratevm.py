@@ -282,6 +282,9 @@ GraalTags = Tags([
     'java_agent'
 ])
 
+# AVX-512 features that intrinsic stubs check at run time in AOT code (see RuntimeCPUFeatureCheck).
+RUNTIME_CHECKED_AVX512_FEATURES = ['AVX', 'AVX2', 'AVX512F', 'AVX512DQ', 'AVX512BW', 'AVX512VL', 'AVX512_VPCLMULQDQ', 'AVX512_VAES', 'AVX512_VBMI']
+
 NATIVE_UNITTEST_CUSTOM_BATCHES = ('1/2', '2/2')
 
 def vm_native_image_path(config=None):
@@ -504,6 +507,10 @@ def truffle_unittest_task(extra_build_args=None):
     # class whose initializer is simulated, and an inlined method of a class that is not simulated
     # (elide-dev/graal#209). The test class carries its own @NativeImageBuildArgs (--macro:truffle).
     native_unittest(['com.oracle.svm.truffle.test.SimulatedClassInitializerRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
+    # Intrinsic stubs called from runtime-compiled code reach the stub variant for the host's CPU
+    # features, e.g., the AVX-512 VBMI Base64 variants. The test class carries its own
+    # @NativeImageBuildArgs (--macro:truffle).
+    native_unittest(['com.oracle.svm.truffle.test.IntrinsicStubRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
 
     _truffle_runtime_compilation_test(extra_build_args)
     # Compilation isolates hand the installed code's metadata over to the client isolate, which
@@ -673,6 +680,12 @@ def svm_gate_body(args, tasks):
                 # installed and freed, with and without compilation isolates (elide-dev/graal#227).
                 # The test class declares its build arguments with @NativeImageBuildArgs.
                 native_unittest(['com.oracle.svm.test.RuntimeCodeMemoryUsageTest', '--build-args'] + args.extra_image_builder_arguments)
+                # Intrinsic stubs with AVX-512 fast paths behind run-time CPU feature checks. The default
+                # image group runs this test without such checks; this image enables them, with CLMUL
+                # and AES in the baseline so that the CRC32 and AES-GCM stubs exist in AOT code.
+                if mx.get_arch() == 'amd64':
+                    native_unittest(['com.oracle.svm.test.RuntimeCheckedIntrinsicStubsTest', '--build-args', '-H:CPUFeatures=AES,CLMUL'] + svm_experimental_options([
+                        '-H:RuntimeCheckedCPUFeatures=' + ','.join(RUNTIME_CHECKED_AVX512_FEATURES)]) + args.extra_image_builder_arguments)
 
     generic_field_type_tags = [GraalTags.native_unittests, GraalTags.all_native_unittests, GraalTags.generic_field_type]
     with Task('generic field type', tasks, tags=generic_field_type_tags) as t:
@@ -1199,8 +1212,8 @@ def shenandoah_metaspace_test(args):
                 join(payload_dir, 'RuntimeLoadedPayload.class')], timeout=120)
         mx.run([mx.get_jdk().javac, '-cp', mx.classpath(['SVM']), '-d', classes_dir, join(source_dir, 'MetaspaceAllocationProbe.java')])
         allocation_image = native_image(build_args + args + [
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.metaspace=ALL-UNNAMED',
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.heap=ALL-UNNAMED',
+            '--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.metaspace=ALL-UNNAMED',
+            '--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.heap=ALL-UNNAMED',
             '-cp', classes_dir, '-o', join(output_dir, 'allocation-test'), 'MetaspaceAllocationProbe'])
         mx.run([allocation_image, '-Xms32m', '-Xmx64m', '-XX:-UsePerfData'] + runtime_args, timeout=120)
 
@@ -1274,6 +1287,21 @@ def shenandoah_gc_stress(args):
         image = native_image(build_args + args + ['-cp', output_dir, '-o', join(output_dir, 'gcstress'), 'GCStress'])
         # Passive mode requires diagnostic options; the unlock is harmless for the other modes.
         mx.run([image, '-Xms32m', '-Xmx64m', '-XX:+UnlockDiagnosticVMOptions', '-XX:+PrintGC'], timeout=120)
+
+
+@mx.command(suite.name, 'shenandoah-safepoint-stress', '[native-image options]')
+def shenandoah_safepoint_stress(args):
+    """Build and run old-generation cycles of generational Shenandoah under a storm of non-GC safepoints."""
+    output_dir = join(svmbuild_dir(), platform_name(), 'shenandoah-safepoint-stress')
+    mx_util.ensure_dir_exists(output_dir)
+    source = join(suite.dir, 'src', 'native-image-tests', 'shenandoah', 'GenerationalSafepointStress.java')
+    mx.run([mx.get_jdk().javac, '-d', output_dir, source])
+    with native_image_context(IMAGE_ASSERTION_FLAGS) as native_image:
+        build_args = ['--gc=shenandoah'] + args + svm_experimental_options(['-H:ShenandoahGCMode=generational'])
+        image = native_image(build_args + ['-cp', output_dir, '-o', join(output_dir, 'safepointstress'), 'GenerationalSafepointStress'])
+        # Promote early so that old-generation cycles (and their coalesce-and-fill phase) run often. Heap verification
+        # makes every pause so slow that old cycles hardly run, so it is disabled even if requested (elide-dev/graal#203).
+        mx.run([image, '-Xms32m', '-Xmx128m', '-XX:MaxTenuringThreshold=1', '-XX:+UnlockDiagnosticVMOptions', '-XX:-ShenandoahVerify', '-XX:+PrintGC'], timeout=300)
 
 
 def runtime_classpath_resource_test_task(extra_build_args=None):

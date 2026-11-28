@@ -29,8 +29,8 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.gc.shared.NativeGCOptions;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
-import com.oracle.svm.core.heap.GC;
-import com.oracle.svm.core.heap.GCCause;
+import com.oracle.svm.guest.staging.core.heap.GC;
+import com.oracle.svm.guest.staging.core.heap.GCCause;
 
 public class ShenandoahGC implements GC {
     @Platforms(Platform.HOSTED_ONLY.class)
