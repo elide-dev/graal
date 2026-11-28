@@ -42,7 +42,7 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: 747d45be06c58f9a959d41d7d8a8af8cca952d2e  # elide-25.6.x
+  GRAALJS_REF: 9a6979248f5a47a6ec3d0116c0fa45dc1d51867c  # elide-25.6.x with upstream release/graal-vm/25.6 (elide-dev/graaljs#16)
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
   GRAALPYTHON_REF: 11344f37984375b07b001bb3508366afefc7c71c  # elide-25.6.x with elide-dev/graalpython#14 (#12 for 25.6)
   R2_BUCKET: elide-maven
@@ -75,18 +75,17 @@ env:
   # built from the fork's upstream base: same GraalVM version and JVMCI, which build-ee.py checks.
   # Update it when the fork moves to a new upstream base.
   ORACLE_EE_REPOSITORY: graalvm/oracle-graalvm-ea-builds
-  ORACLE_EE_TAG: jdk-25i6-25.0.4.1.1-ea.02
-  # Whether to build and publish the EE distribution. Off on the 25.6 line until Oracle ships a
-  # 25.6 EA on the fork's JVMCI: jdk-25i6-25.0.4.1.1-ea.02 is on jvmci-25.5-b24, the fork on
-  # jvmci-25.6-b27, and build-ee.py refuses a JVMCI mismatch.
-  BUILD_EE: "false"
+  ORACLE_EE_TAG: jdk-25i6-25.0.5.1-ea.03
+  # Whether to build and publish the EE distribution. jdk-25i6-25.0.5.1-ea.03 is built from
+  # upstream 03a1aa65d5c on jvmci-25.6-b27, the fork's JVMCI (build-ee.py refuses a mismatch).
+  BUILD_EE: "true"
   # The native GC libraries (svmgc: Shenandoah, and G1) come from the substratevm-gcs suite, a
   # reduced HotSpot source tree in labs-openjdk. Its sources must match the fork's GC integration
   # (shenandoahGCStructs.h, ShenandoahConstants) and the LabsJDK it builds with, so it is pinned to
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
-  LABS_OPENJDK_REF: c97771712819095708ce2d2e5ee4940bf30c0c63  # elide-25.6.x (jvmci-25.6-b27) with the elide.28 Shenandoah safepoint fix (elide-dev/labs-openjdk#7)
+  LABS_OPENJDK_REF: 6dbe2d1c52a41faf725f4f28d07cd131e9c0c543  # elide-25.6.x (jvmci-25.6-b27): elide.28 Shenandoah safepoint fix (#7), G1 interface 250502 (#8)
   SVMGC_IMPORTS: substratevm-gcs
   SVMGC_COMPONENTS: svmgc
 
