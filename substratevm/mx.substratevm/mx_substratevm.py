@@ -536,11 +536,11 @@ def truffle_unittest_task(extra_build_args=None):
         '-H:Preserve=package=java.util.function',
     ]) + [
         '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.interpreter.ristretto=ALL-UNNAMED',
-        '--features=com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest$TestFeature',
-    ], extra_tests=['com.oracle.svm.test.PackedCompressedReferenceTest',
-                    'com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest', 'com.oracle.svm.test.ristretto.RistrettoVarHandleTest',
-                    'com.oracle.svm.test.ristretto.RistrettoMethodHandleTest', 'com.oracle.svm.test.ristretto.RistrettoDispatchTest',
-                    'com.oracle.svm.test.ristretto.RistrettoCallerClassTest', 'com.oracle.svm.test.ristretto.RistrettoHubExtensionTest',
+        '--features=com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest$TestFeature',
+    ], extra_tests=['com.oracle.svm.test.junit.nativeimage.PackedCompressedReferenceTest',
+                    'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest', 'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoVarHandleTest',
+                    'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoMethodHandleTest', 'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDispatchTest',
+                    'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoCallerClassTest', 'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoHubExtensionTest',
                     'com.oracle.truffle.sl.test.SLHostExceptionCauseOverrideTest'],
                     # RistrettoCallerClassTest checks that its caller lookups walk generated
                     # bytecode-handler stubs and handlers inlined into them (tail-call threading).
@@ -680,16 +680,16 @@ def svm_gate_body(args, tasks):
                 # Shared arenas together with the Vector API (GR-65162). The test class declares the
                 # required build arguments (--add-modules=jdk.incubator.vector, ...) with
                 # @NativeImageBuildArgs, so it is excluded from the default image group above.
-                native_unittest(['com.oracle.svm.test.foreign.SharedArenaVectorAPITest', '--build-args'] + args.extra_image_builder_arguments)
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.foreign.SharedArenaVectorAPITest', '--build-args'] + args.extra_image_builder_arguments)
                 # Code cache size counters (non-heap memory usage) while runtime-compiled code is
                 # installed and freed, with and without compilation isolates (elide-dev/graal#227).
                 # The test class declares its build arguments with @NativeImageBuildArgs.
-                native_unittest(['com.oracle.svm.test.RuntimeCodeMemoryUsageTest', '--build-args'] + args.extra_image_builder_arguments)
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.RuntimeCodeMemoryUsageTest', '--build-args'] + args.extra_image_builder_arguments)
                 # Intrinsic stubs with AVX-512 fast paths behind run-time CPU feature checks. The default
                 # image group runs this test without such checks; this image enables them, with CLMUL
                 # and AES in the baseline so that the CRC32 and AES-GCM stubs exist in AOT code.
                 if mx.get_arch() == 'amd64':
-                    native_unittest(['com.oracle.svm.test.RuntimeCheckedIntrinsicStubsTest', '--build-args', '-H:CPUFeatures=AES,CLMUL'] + svm_experimental_options([
+                    native_unittest(['com.oracle.svm.test.junit.nativeimage.RuntimeCheckedIntrinsicStubsTest', '--build-args', '-H:CPUFeatures=AES,CLMUL'] + svm_experimental_options([
                         '-H:RuntimeCheckedCPUFeatures=' + ','.join(RUNTIME_CHECKED_AVX512_FEATURES)]) + args.extra_image_builder_arguments)
 
     generic_field_type_tags = [GraalTags.native_unittests, GraalTags.all_native_unittests, GraalTags.generic_field_type]
@@ -1135,7 +1135,7 @@ def runtime_assertionstest(args):
 def crema_class_loading_benchmark(args):
     """
     Builds and runs a native image that measures how long Crema needs to parse and verify classes
-    that are loaded at run time (com.oracle.svm.test.CremaClassLoadingBenchmark).
+    that are loaded at run time (com.oracle.svm.test.junit.nativeimage.CremaClassLoadingBenchmark).
 
     --no-verification builds the image without bytecode verification, to show what verification
     costs. Remaining arguments are passed to the image, for example -Dcrema.bench.rounds=20.
@@ -1144,14 +1144,14 @@ def crema_class_loading_benchmark(args):
     parser.add_argument('--no-verification', action='store_true', help='Build the image with -R:ClassVerification=NONE')
     parser.add_argument('benchmark_args', nargs='*', default=[], help='Arguments passed to the image when it runs')
     parsed = parser.parse_args(args)
-    svm_tests_jar = mx.distribution('substratevm:SVM_TESTS').path
+    svm_tests_jar = mx.distribution('substratevm:SVM_NATIVE_UNITTESTS').path
     output_path = join(svmbuild_dir(suite), 'crema-class-loading-benchmark')
     mx_util.ensure_dir_exists(output_path)
     image_path = join(output_path, 'cremaclassloadingbenchmark')
     build_args = ['-cp', svm_tests_jar] + svm_experimental_options(['-H:+RuntimeClassLoading'])
     if parsed.no_verification:
         build_args.append('-R:ClassVerification=NONE')
-    build_args += ['-o', image_path, 'com.oracle.svm.test.CremaClassLoadingBenchmark']
+    build_args += ['-o', image_path, 'com.oracle.svm.test.junit.nativeimage.CremaClassLoadingBenchmark']
 
     def build_and_run(native_image, _):
         native_image(build_args)
@@ -1247,7 +1247,7 @@ def shenandoah_code_roots_test(args):
 def shenandoah_truffle_test(args):
     """Build and run Truffle runtime compilation and option validation with Shenandoah."""
     _truffle_runtime_compilation_test(['--gc=shenandoah'] + svm_experimental_options(['-H:-SupportCompileInIsolates']) + args,
-                                    extra_tests=['com.oracle.svm.test.ShenandoahRuntimeCompilationTest', 'com.oracle.truffle.sl.test.SLShenandoahCompilationTest'],
+                                    extra_tests=['com.oracle.svm.test.junit.nativeimage.ShenandoahRuntimeCompilationTest', 'com.oracle.truffle.sl.test.SLShenandoahCompilationTest'],
                                     extra_run_args=['-XX:-UsePerfData', '-Xms32m', '-Xmx128m', '-Dcom.oracle.truffle.sl.test.shenandoah=true'])
 
 

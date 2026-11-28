@@ -22,7 +22,7 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test.continuations;
+package com.oracle.svm.test.junit.nativeimage.continuations;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -73,7 +73,7 @@ import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.ModuleSupport;
 import com.oracle.svm.shared.util.SubstrateUtil;
-import com.oracle.svm.test.NativeImageBuildArgs;
+import com.oracle.svm.test.api.NativeImageBuildArgs;
 
 import jdk.internal.vm.Continuation;
 import jdk.vm.ci.code.InstalledCode;
@@ -86,7 +86,7 @@ import jdk.vm.ci.code.InstalledCode;
  * test resumes it.
  */
 @NativeImageBuildArgs({
-                "--features=com.oracle.svm.test.continuations.ContinuationsWithRuntimeCompilationTest$TestFeature",
+                "--features=com.oracle.svm.test.junit.nativeimage.continuations.ContinuationsWithRuntimeCompilationTest$TestFeature",
                 "-H:+VMContinuationsWithRuntimeCompilation",
                 "-H:MaxRuntimeCompileMethods=1000",
 })

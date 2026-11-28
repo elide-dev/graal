@@ -23,7 +23,7 @@
  * questions.
  */
 
-package com.oracle.svm.test.nmt;
+package com.oracle.svm.test.junit.nativeimage.nmt;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -47,7 +47,7 @@ import com.oracle.svm.graal.meta.SubstrateMethod;
 import com.oracle.svm.guest.staging.c.function.InvokeJavaFunctionPointer;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.shared.util.ModuleSupport;
-import com.oracle.svm.test.NativeImageBuildArgs;
+import com.oracle.svm.test.api.NativeImageBuildArgs;
 
 import jdk.vm.ci.code.InstalledCode;
 
@@ -59,7 +59,7 @@ import jdk.vm.ci.code.InstalledCode;
  * {@code IsolatedRuntimeMethodInfoAccess.startTrackingInCurrentIsolate}.
  */
 @NativeImageBuildArgs({
-                "--features=com.oracle.svm.test.nmt.IsolatedRuntimeCompilationNmtTest$TestFeature",
+                "--features=com.oracle.svm.test.junit.nativeimage.nmt.IsolatedRuntimeCompilationNmtTest$TestFeature",
                 "--enable-monitoring=nmt",
                 "-H:+SupportCompileInIsolates",
                 "-H:MaxRuntimeCompileMethods=1000",

@@ -22,11 +22,11 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test.ristretto;
+package com.oracle.svm.test.junit.nativeimage.ristretto;
 
-import static com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.awaitCompiled;
-import static com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.invoke;
-import static com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.invokeThrowing;
+import static com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.awaitCompiled;
+import static com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.invoke;
+import static com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.invokeThrowing;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -44,12 +44,12 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.Holder;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.One;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.Probe;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.RuntimeClassLoader;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.Shape;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.Two;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.Holder;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.One;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.Probe;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.RuntimeClassLoader;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.Shape;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.Two;
 
 /**
  * Accesses through constant {@link VarHandle}s in code that Ristretto compiled from bytecode loaded

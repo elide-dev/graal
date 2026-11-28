@@ -22,8 +22,9 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test;
+package com.oracle.svm.test.junit.nativeimage;
 
+import com.oracle.svm.test.api.NativeImageBuildArgs;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -55,7 +56,7 @@ import jdk.vm.ci.code.InstalledCode;
  * elide-dev/graal#227, where the counters became negative without compilation isolates.
  */
 @NativeImageBuildArgs({
-                "--features=com.oracle.svm.test.RuntimeCodeMemoryUsageTest$TestFeature",
+                "--features=com.oracle.svm.test.junit.nativeimage.RuntimeCodeMemoryUsageTest$TestFeature",
                 "-H:+SupportCompileInIsolates",
                 "-H:MaxRuntimeCompileMethods=1000",
 })

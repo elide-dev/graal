@@ -22,10 +22,10 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test.ristretto;
+package com.oracle.svm.test.junit.nativeimage.ristretto;
 
-import static com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.awaitCompiled;
-import static com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.invoke;
+import static com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.awaitCompiled;
+import static com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.invoke;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -62,12 +62,12 @@ import com.oracle.svm.core.stack.StackFrameVisitor;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.shared.NeverInline;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.Holder;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.One;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.Probe;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.RuntimeClassLoader;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.Shape;
-import com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest.Two;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.Holder;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.One;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.Probe;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.RuntimeClassLoader;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.Shape;
+import com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest.Two;
 
 /** Differential caller lookup across interpreted and compiled runtime-loaded code. */
 public class RistrettoCallerClassTest {

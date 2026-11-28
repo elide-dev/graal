@@ -22,7 +22,7 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test.continuations;
+package com.oracle.svm.test.junit.nativeimage.continuations;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -35,9 +35,9 @@ import org.junit.Test;
 
 import com.oracle.svm.core.thread.VirtualThreadMountListener;
 import com.oracle.svm.shared.util.ModuleSupport;
-import com.oracle.svm.test.NativeImageBuildArgs;
+import com.oracle.svm.test.api.NativeImageBuildArgs;
 
-@NativeImageBuildArgs({"--features=com.oracle.svm.test.continuations.VirtualThreadMountListenerTest$ListenerFeature"})
+@NativeImageBuildArgs({"--features=com.oracle.svm.test.junit.nativeimage.continuations.VirtualThreadMountListenerTest$ListenerFeature"})
 public class VirtualThreadMountListenerTest {
     static final int LISTENER_COUNT = 2;
     /* Indexed by listener id - 1. Kept here, so that the test does not refer to the listener class. */

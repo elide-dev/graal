@@ -22,8 +22,9 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test;
+package com.oracle.svm.test.junit.nativeimage;
 
+import com.oracle.svm.test.api.NativeImageBuildArgs;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;

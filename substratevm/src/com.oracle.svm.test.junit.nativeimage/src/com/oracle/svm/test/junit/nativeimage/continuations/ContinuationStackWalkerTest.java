@@ -22,7 +22,7 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test.continuations;
+package com.oracle.svm.test.junit.nativeimage.continuations;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;

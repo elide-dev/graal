@@ -1394,7 +1394,9 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.test",
+                "mx:JUNIT",
+                "SVM",
+                "SVM_TEST_API",
                 "truffle:TRUFFLE_API",
             ],
             "checkstyle": "com.oracle.svm.test",
@@ -3224,7 +3226,7 @@ suite = {
           "testDistribution" : True,
         },
 
-        # Tests that need the Truffle API (built with --macro:truffle); kept out of SVM_TESTS so the
+        # Tests that need the Truffle API (built with --macro:truffle); kept out of SVM_NATIVE_UNITTESTS so the
         # default svmjunit image does not include Truffle.
         "SVM_TRUFFLE_TESTS" : {
           "subDir": "src",
@@ -3236,7 +3238,7 @@ suite = {
             "mx:JUNIT_TOOL",
             "sdk:NATIVEIMAGE",
             "SVM",
-            "SVM_TESTS",
+            "SVM_TEST_API",
             "truffle:TRUFFLE_API",
           ],
           "testDistribution" : True,

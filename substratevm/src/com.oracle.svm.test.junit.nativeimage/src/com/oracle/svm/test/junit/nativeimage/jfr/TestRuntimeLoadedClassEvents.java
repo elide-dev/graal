@@ -23,7 +23,7 @@
  * questions.
  */
 
-package com.oracle.svm.test.jfr;
+package com.oracle.svm.test.junit.nativeimage.jfr;
 
 import static java.lang.classfile.ClassFile.ACC_PRIVATE;
 import static java.lang.classfile.ClassFile.ACC_PUBLIC;
@@ -56,7 +56,7 @@ import com.oracle.svm.core.hub.registry.TypeIDs;
 import com.oracle.svm.core.jfr.JfrEvent;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.util.UnsignedUtils;
-import com.oracle.svm.test.NativeImageBuildArgs;
+import com.oracle.svm.test.api.NativeImageBuildArgs;
 
 import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedClass;

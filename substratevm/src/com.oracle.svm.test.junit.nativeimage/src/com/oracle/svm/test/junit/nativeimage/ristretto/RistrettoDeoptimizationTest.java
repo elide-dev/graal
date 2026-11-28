@@ -22,7 +22,7 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test.ristretto;
+package com.oracle.svm.test.junit.nativeimage.ristretto;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
@@ -82,7 +82,7 @@ import com.oracle.svm.shared.util.ModuleSupport;
  * The test needs an image built with {@code -H:+RuntimeClassLoading -H:+GraalJITCompileAtRuntime},
  * {@code -H:Preserve=package=java.util.function} for the runtime-only lambda fixture,
  * {@code --add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.interpreter.ristretto=ALL-UNNAMED}
- * and {@code --features=com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest$TestFeature},
+ * and {@code --features=com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest$TestFeature},
  * run with {@code -Dcom.oracle.svm.test.ristretto=true}. Without that property it is skipped. The
  * Truffle gate runs it in the same image as Truffle runtime compilation, whose code must not take
  * the interpreter deoptimization path (see {@code mx_substratevm.truffle_unittest_task}).

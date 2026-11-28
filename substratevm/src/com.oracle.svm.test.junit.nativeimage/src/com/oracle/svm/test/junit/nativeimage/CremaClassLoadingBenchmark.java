@@ -22,7 +22,7 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test;
+package com.oracle.svm.test.junit.nativeimage;
 
 import static java.lang.classfile.ClassFile.ACC_PUBLIC;
 import static java.lang.classfile.ClassFile.ACC_STATIC;
@@ -55,7 +55,7 @@ import java.util.Arrays;
  *
  * <pre>
  * native-image -H:+UnlockExperimentalVMOptions -H:+RuntimeClassLoading \
- *     -cp &lt;svm-tests classes&gt; com.oracle.svm.test.CremaClassLoadingBenchmark
+ *     -cp &lt;svm-tests classes&gt; com.oracle.svm.test.junit.nativeimage.CremaClassLoadingBenchmark
  * ./com.oracle.svm.test.cremaclassloadingbenchmark
  * </pre>
  *

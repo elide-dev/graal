@@ -22,8 +22,9 @@
  * or visit www.oracle.com if you need additional information or have any
  * questions.
  */
-package com.oracle.svm.test;
+package com.oracle.svm.test.junit.nativeimage;
 
+import com.oracle.svm.test.api.NativeImageBuildArgs;
 import java.lang.reflect.Method;
 import java.io.InputStream;
 
@@ -50,7 +51,7 @@ import jdk.graal.compiler.nodes.InvokeWithExceptionNode;
 @NativeImageBuildArgs({
                 "-H:+UnlockExperimentalVMOptions", "-H:+RuntimeClassLoading", "-H:+GraalJITCompileAtRuntime",
                 "--add-opens=org.graalvm.nativeimage.builder/com.oracle.svm.interpreter.ristretto.compile=ALL-UNNAMED",
-                "--features=com.oracle.svm.test.RistrettoExceptionFallbackTest$ProbeFeature"
+                "--features=com.oracle.svm.test.junit.nativeimage.RistrettoExceptionFallbackTest$ProbeFeature"
 })
 public final class RistrettoExceptionFallbackTest {
     public static final class ProbeFeature implements Feature {
@@ -103,8 +104,8 @@ public final class RistrettoExceptionFallbackTest {
     public void testRuntimeCloneUnderCatch() throws Exception {
         Assume.assumeTrue("requires native Ristretto", ImageInfo.inImageRuntimeCode());
         PayloadLoader loader = new PayloadLoader();
-        Class<?> base = loader.define("com.oracle.svm.test.RistrettoExceptionFallbackPayload");
-        Class<?> copyable = loader.define("com.oracle.svm.test.RistrettoExceptionFallbackPayload$Copyable");
+        Class<?> base = loader.define("com.oracle.svm.test.junit.nativeimage.RistrettoExceptionFallbackPayload");
+        Class<?> copyable = loader.define("com.oracle.svm.test.junit.nativeimage.RistrettoExceptionFallbackPayload$Copyable");
         check(base.getClassLoader() == loader && copyable.getClassLoader() == loader, "Payload must be runtime-loaded");
 
         var cloneMetadata = CremaMethodAccess.toJVMCI(Object.class.getDeclaredMethod("clone"));
