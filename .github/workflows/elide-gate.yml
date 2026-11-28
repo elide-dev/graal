@@ -50,6 +50,11 @@ jobs:
           - name: substratevm truffle unittests
             suite: substratevm
             gate: build,truffle_unittests
+          # Upstream's reflection and runtime-compilation invariants (CheckSVMInvariants), which fork
+          # commits regressed unnoticed before this job (elide-dev/graal#258).
+          - name: substratevm invariants
+            suite: substratevm
+            gate: build,check_svm_invariants
           - name: regex unittests
             suite: regex
             unittest: com.oracle.truffle.regex
