@@ -610,12 +610,16 @@ public final class ShenandoahHeap extends Heap {
         return false;
     }
 
-    @SuppressWarnings("unused")
     private static boolean printGCInternalLocationInfo(Log log, Pointer ptr) {
         ShenandoahInternalState state = UnsafeStackValue.get(ShenandoahInternalState.class);
         fillGCInternalState(state);
 
-        throw VMError.shouldNotReachHere("Unimplemented: check if this is a GC-internal location and print some debugging output in that case");
+        Pointer cardTableStart = state.cardTableStart();
+        if (cardTableStart.isNonNull() && ptr.aboveOrEqual(cardTableStart) && ptr.belowThan(cardTableStart.add(state.cardTableSize()))) {
+            log.string("points into the card table");
+            return true;
+        }
+        return false;
     }
 
     @Override
