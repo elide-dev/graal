@@ -59,8 +59,10 @@ import com.oracle.truffle.regex.tregex.TRegexCompiler;
 import com.oracle.truffle.regex.tregex.buffer.CompilationBuffer;
 import com.oracle.truffle.regex.tregex.parser.RegexFlavor;
 import com.oracle.truffle.regex.tregex.parser.RegexParser;
+import com.oracle.truffle.regex.tregex.parser.RegexProgramSize;
 import com.oracle.truffle.regex.tregex.parser.RegexValidator;
 import com.oracle.truffle.regex.tregex.parser.ast.GroupBoundaries;
+import com.oracle.truffle.regex.tregex.parser.ast.RegexAST;
 import com.oracle.truffle.regex.tregex.string.Encoding;
 import com.oracle.truffle.regex.util.TruffleNull;
 
@@ -200,6 +202,14 @@ public final class RegexLanguage extends TruffleLanguage<RegexLanguage.RegexCont
             RegexValidator validator = flavor.createValidator(this, source, new CompilationBuffer(source.getEncoding()));
             validator.validate();
             return TruffleNull.INSTANCE;
+        }
+        if (source.getOptions().isAnalyze()) {
+            RegexFlavor flavor = source.getOptions().getFlavor();
+            RegexParser parser = flavor.createParser(this, source, new CompilationBuffer(source.getEncoding()));
+            RegexAST ast = parser.parse();
+            long programSize = RegexProgramSize.compute(ast);
+            RegexProgramSizeException.check(programSize, source.getOptions());
+            return new RegexAnalysisObject(programSize, ast.getNumberOfCaptureGroups());
         }
         try {
             return TRegexCompiler.compile(this, source);

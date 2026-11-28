@@ -105,6 +105,12 @@ import com.oracle.truffle.regex.tregex.string.Encoding;
  * regexp</li>
  * <li><b>Validate</b>: don't generate a regex matcher object, just check the regex for syntax
  * errors.</li>
+ * <li><b>Analyze</b>: don't generate a regex matcher object, but return an analysis object with the
+ * regex's program size (see {@link com.oracle.truffle.regex.tregex.parser.RegexProgramSize}) and
+ * number of capture groups.</li>
+ * <li><b>MaxProgramSize</b>: reject regexes whose program size exceeds the given limit with a
+ * {@link RegexProgramSizeException}, before generating a
+ * matcher. {@code 0} (the default) means no limit.</li>
  * <li><b>U180EWhitespace</b>: treat 0x180E MONGOLIAN VOWEL SEPARATOR as part of {@code \s}. This is
  * a legacy feature for languages using a Unicode standard older than 6.3, such as ECMAScript 6 and
  * older.</li>
@@ -200,6 +206,17 @@ public final class RegexOptions {
 
     @Option(category = OptionCategory.USER, stability = OptionStability.EXPERIMENTAL, help = "Reject all regexes that cannot be executed in linear time.") //
     public static final OptionKey<Boolean> ForceLinearExecution = new OptionKey<>(false);
+
+    private static final int ANALYZE = 1 << 13;
+    public static final String ANALYZE_NAME = "Analyze";
+
+    @Option(category = OptionCategory.EXPERT, stability = OptionStability.EXPERIMENTAL, help = "Don't generate a regex matcher, return an analysis object with the program size and capture group count instead.") //
+    public static final OptionKey<Boolean> Analyze = new OptionKey<>(false);
+
+    public static final String MAX_PROGRAM_SIZE_NAME = "MaxProgramSize";
+
+    @Option(category = OptionCategory.EXPERT, stability = OptionStability.EXPERIMENTAL, help = "Reject regexes whose program size exceeds this limit before generating a matcher. 0 means no limit.") //
+    public static final OptionKey<Integer> MaxProgramSize = new OptionKey<>(0);
 
     public static final String FLAVOR_NAME = "Flavor";
     public static final String FLAVOR_PYTHON = "Python";
@@ -300,6 +317,7 @@ public final class RegexOptions {
     public static final OptionKey<Integer> QuantifierUnrollLimitGroup = new OptionKey<>(TRegexOptions.TRegexQuantifierUnrollLimitGroup);
 
     private static final String PARSE_SHORT_ERROR_MSG = "expected a short integer value";
+    private static final String PARSE_INT_ERROR_MSG = "expected a non-negative integer value";
 
     public static OptionDescriptors getDescriptors() {
         return new RegexOptionsOptionDescriptors();
@@ -312,7 +330,8 @@ public final class RegexOptions {
                     Encoding.UTF_16_RAW, null, null, JAVA_JDK_VERSION_DEFAULT,
                     TRegexOptions.TRegexParserTreeMaxSize,
                     (short) TRegexOptions.TRegexQuantifierUnrollLimitSingleCC,
-                    (short) TRegexOptions.TRegexQuantifierUnrollLimitGroup);
+                    (short) TRegexOptions.TRegexQuantifierUnrollLimitGroup,
+                    0);
 
     private final int options;
     private final short maxDFASize;
@@ -325,6 +344,7 @@ public final class RegexOptions {
     private final int maxParserTreeSize;
     public final short quantifierUnrollLimitSingleCC;
     public final short quantifierUnrollLimitGroup;
+    private final int maxProgramSize;
 
     private RegexOptions(
                     int options,
@@ -337,7 +357,8 @@ public final class RegexOptions {
                     short javaJDKVersion,
                     int maxParserTreeSize,
                     short quantifierUnrollLimitSingleCC,
-                    short quantifierUnrollLimitGroup) {
+                    short quantifierUnrollLimitGroup,
+                    int maxProgramSize) {
         this.options = options;
         this.maxDFASize = maxDFASize;
         this.maxBackTrackerCompileSize = maxBackTrackerCompileSize;
@@ -349,6 +370,7 @@ public final class RegexOptions {
         this.maxParserTreeSize = maxParserTreeSize;
         this.quantifierUnrollLimitSingleCC = quantifierUnrollLimitSingleCC;
         this.quantifierUnrollLimitGroup = quantifierUnrollLimitGroup;
+        this.maxProgramSize = maxProgramSize;
     }
 
     public static Builder builder(TruffleLanguage.ParsingRequest parsingRequest) {
@@ -444,6 +466,22 @@ public final class RegexOptions {
     }
 
     /**
+     * Do not generate an actual regular expression matcher, but return an analysis object with the
+     * regex's program size and capture group count.
+     */
+    public boolean isAnalyze() {
+        return isBitSet(ANALYZE);
+    }
+
+    /**
+     * Maximum {@linkplain com.oracle.truffle.regex.tregex.parser.RegexProgramSize program size},
+     * or {@code 0} for no limit.
+     */
+    public int getMaxProgramSize() {
+        return maxProgramSize;
+    }
+
+    /**
      * Ignore atomic groups (found e.g. in Ruby regular expressions), treat them as regular groups.
      */
     public boolean isIgnoreAtomicGroups() {
@@ -506,12 +544,12 @@ public final class RegexOptions {
 
     public RegexOptions withBooleanMatch() {
         return new RegexOptions(options | BOOLEAN_MATCH, maxDFASize, maxBackTrackerCompileSize, flavor, encoding, matchingMode, pythonLocale, javaJDKVersion, maxParserTreeSize,
-                        quantifierUnrollLimitSingleCC, quantifierUnrollLimitGroup);
+                        quantifierUnrollLimitSingleCC, quantifierUnrollLimitGroup, maxProgramSize);
     }
 
     public RegexOptions withoutBooleanMatch() {
         return new RegexOptions(options & ~BOOLEAN_MATCH, maxDFASize, maxBackTrackerCompileSize, flavor, encoding, matchingMode, pythonLocale, javaJDKVersion, maxParserTreeSize,
-                        quantifierUnrollLimitSingleCC, quantifierUnrollLimitGroup);
+                        quantifierUnrollLimitSingleCC, quantifierUnrollLimitGroup, maxProgramSize);
     }
 
     @Override
@@ -528,6 +566,7 @@ public final class RegexOptions {
         hash = prime * hash + Objects.hashCode(maxParserTreeSize);
         hash = prime * hash + Objects.hashCode(quantifierUnrollLimitSingleCC);
         hash = prime * hash + Objects.hashCode(quantifierUnrollLimitGroup);
+        hash = prime * hash + maxProgramSize;
         return hash;
     }
 
@@ -549,7 +588,8 @@ public final class RegexOptions {
                         this.javaJDKVersion == other.javaJDKVersion &&
                         this.maxParserTreeSize == other.maxParserTreeSize &&
                         this.quantifierUnrollLimitSingleCC == other.quantifierUnrollLimitSingleCC &&
-                        this.quantifierUnrollLimitGroup == other.quantifierUnrollLimitGroup;
+                        this.quantifierUnrollLimitGroup == other.quantifierUnrollLimitGroup &&
+                        this.maxProgramSize == other.maxProgramSize;
 
     }
 
@@ -585,6 +625,12 @@ public final class RegexOptions {
         }
         if (isValidate()) {
             sb.append(VALIDATE_NAME + "=true,");
+        }
+        if (isAnalyze()) {
+            sb.append(ANALYZE_NAME + "=true,");
+        }
+        if (maxProgramSize != 0) {
+            sb.append(MAX_PROGRAM_SIZE_NAME + "=").append(maxProgramSize).append(',');
         }
         if (isIgnoreAtomicGroups()) {
             sb.append(IGNORE_ATOMIC_GROUPS_NAME + "=true,");
@@ -636,6 +682,7 @@ public final class RegexOptions {
         private int maxParserTreeSize = TRegexOptions.TRegexParserTreeMaxSize;
         private short quantifierUnrollThresholdSingleCC;
         private short quantifierUnrollThresholdGroup;
+        private int maxProgramSize;
 
         private Builder(Source source, String sourceString, OptionValues optionValues) {
             this.source = source;
@@ -662,6 +709,7 @@ public final class RegexOptions {
                 parseBooleanSrcOption(MustAdvance, MUST_ADVANCE);
                 parseBooleanSrcOption(GenerateInput, GENERATE_INPUT);
                 parseBooleanSrcOption(ForceLinearExecution, FORCE_LINEAR_EXECUTION);
+                parseBooleanSrcOption(Analyze, ANALYZE);
                 flavor = optionValues.get(Flavor).get();
                 encoding = optionValues.get(EncodingOption);
                 matchingMode = optionValues.get(MatchingMode);
@@ -672,6 +720,7 @@ public final class RegexOptions {
                 maxParserTreeSize = parseIntSrcOption(MAX_PARSER_TREE_SIZE_NAME, MaxParserTreeSize, 1);
                 quantifierUnrollThresholdSingleCC = parseShortSrcOption("QuantifierUnrollLimitSingleCC", QuantifierUnrollLimitSingleCC, 1);
                 quantifierUnrollThresholdGroup = parseShortSrcOption("QuantifierUnrollLimitGroup", QuantifierUnrollLimitGroup, 1);
+                maxProgramSize = parseIntSrcOption(MAX_PROGRAM_SIZE_NAME, MaxProgramSize, 0);
                 return 0;
             }
 
@@ -679,7 +728,16 @@ public final class RegexOptions {
             while (i < src.length()) {
                 switch (src.charAt(i)) {
                     case 'A':
-                        parseBooleanOption(ALWAYS_EAGER_NAME, ALWAYS_EAGER);
+                        switch (lookAheadInKey(1)) {
+                            case 'l':
+                                parseBooleanOption(ALWAYS_EAGER_NAME, ALWAYS_EAGER);
+                                break;
+                            case 'n':
+                                parseBooleanOption(ANALYZE_NAME, ANALYZE);
+                                break;
+                            default:
+                                throw optionsSyntaxErrorUnexpectedKey();
+                        }
                         break;
                     case 'B':
                         parseBooleanOption(BOOLEAN_MATCH_NAME, BOOLEAN_MATCH);
@@ -722,6 +780,9 @@ public final class RegexOptions {
                                 break;
                             case 'D':
                                 maxDFASize = parseShortOption(MAX_DFA_SIZE_NAME);
+                                break;
+                            case 'P':
+                                maxProgramSize = parseIntOption(MAX_PROGRAM_SIZE_NAME);
                                 break;
                             case 'c':
                                 matchingMode = parseMatchingMode(MATCHING_MODE_NAME);
@@ -852,6 +913,24 @@ public final class RegexOptions {
                 return (short) value;
             } catch (NumberFormatException e) {
                 throw optionsSyntaxErrorUnexpectedValueMsg(PARSE_SHORT_ERROR_MSG);
+            }
+        }
+
+        private int parseIntOption(String key) throws RegexSyntaxException {
+            expectOptionName(key);
+            if (i >= src.length()) {
+                throw optionsSyntaxErrorUnexpectedValueMsg(PARSE_INT_ERROR_MSG);
+            }
+            int endPos = findValueEndPos(PARSE_INT_ERROR_MSG);
+            try {
+                int value = Integer.parseUnsignedInt(src, i, endPos, 10);
+                if (value < 0) {
+                    throw optionsSyntaxErrorUnexpectedValueMsg(PARSE_INT_ERROR_MSG);
+                }
+                i = endPos;
+                return value;
+            } catch (NumberFormatException e) {
+                throw optionsSyntaxErrorUnexpectedValueMsg(PARSE_INT_ERROR_MSG);
             }
         }
 
@@ -1021,7 +1100,7 @@ public final class RegexOptions {
                 unrollLimitGroup = (short) Math.max(unrollLimitGroup, RE2RegexParser.MAX_REPEAT);
             }
             return new RegexOptions(effectiveFlags, maxDFASize, maxBackTrackerCompileSize, flavor, encoding, matchingMode, pythonLocale, javaJDKVersion, maxParserTreeSize,
-                            unrollLimitSingleCC, unrollLimitGroup);
+                            unrollLimitSingleCC, unrollLimitGroup, maxProgramSize);
         }
     }
 }

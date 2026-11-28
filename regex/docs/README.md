@@ -107,6 +107,8 @@ These options define how TRegex should interpret a given regular expression:
   * `LATIN-1`
   * `BYTES` (equivalent to `LATIN-1`)
 * `Validate`: don't generate a regex matcher object, just check the regex for syntax errors.
+* `Analyze`: don't generate a regex matcher object, return an analysis object with the members `programSize`, `programSizeVersion` and `groupCount` instead, see [Program Size](#program-size).
+* `MaxProgramSize`: reject regexes whose program size exceeds this limit, before generating a matcher. `0` (the default) means no limit.
 * `U180EWhitespace`: treat `0x180E MONGOLIAN VOWEL SEPARATOR` as part of `\s`. This is a legacy feature for languages
   using a Unicode standard older than 6.3, such as ECMAScript 6 and older.
 
@@ -123,6 +125,20 @@ These options define how TRegex should interpret a given regular expression:
 * `StepExecution`: dump tracing information about all DFA matcher runs.
 
 All options except `Flavor` and `Encoding` are boolean and `false` by default.
+
+### Program Size
+
+To enforce a complexity budget, callers can read a regex's program size: an RE2-style instruction count that is computed from the parser tree before TRegex unrolls quantifiers or builds automata.
+It is the same in normal and `BooleanMatch` mode, and the same whether TRegex can execute the regex or not.
+Compiled regex objects have the members `programSize` and `programSizeVersion`.
+With the `Analyze` option, parsing returns an object with these members and `groupCount`, without generating a matcher.
+With `MaxProgramSize=n`, parsing (with or without `Analyze`) throws an exception whose interop exception type is `RUNTIME_ERROR` if the program size exceeds `n`.
+This separates the three outcomes of compiling a regex: a syntax error (`PARSE_ERROR` exception), a resource limit (`RUNTIME_ERROR` exception), and a valid regex that TRegex cannot execute with the given options (interop `null`).
+Callers that cache compiled regexes can check a stricter limit on a cache hit with the `programSize` member.
+
+The definition (version 1) follows the instruction counts of RE2's compiler: two instructions for the program (fail and match), one per character class, single character or assertion, the sum of a sequence, the sum of a group's alternatives plus one split per additional alternative, two per capture group, and `min * s + (max - min) * (s + 1)` for a counted repetition of an expression of size `s` (`s + 1` for `*`, `min * s + 1` for `{min,}`).
+For common patterns this equals RE2/J's `Pattern.programSize()`, for example `abc` is 5, `a{2,5}` is 10, `(a)` is 5 and `.{0,1000}x` is 2003.
+It can differ where the two parsers simplify an expression differently. See `RegexProgramSize` for the precise definition; the definition only changes together with `programSizeVersion`.
 
 ### RE2 Flavor
 
