@@ -29,6 +29,7 @@ Oracle's build also gets the blocked-certificate list with the fix for CVE-2026-
 Run from the workspace that holds the graal checkout. Needs ORACLE_EE_REPOSITORY and ORACLE_EE_TAG
 (the early-access release to build on). Prints home=<EE home> and archive=<archive>.
 """
+import filecmp
 import hashlib
 import http.client
 import os
@@ -393,6 +394,10 @@ ADDITION_DIRS = ("lib/svm/builder/lib", "lib/svm/clibraries")
 # JVM_GetManagement stub that aborts, while the fork's runtime calls the implemented one.
 STATIC_LIBRARY_DIR = "lib/svm/clibraries"
 STATIC_LIBRARY_SUFFIXES = (".a", ".lib", ".symbols")
+# The C headers of those libraries, which the image builder's C queries read (e.g. svm_locale.h,
+# whose svm_locale_props_t gained native_encoding upstream after Oracle's EA). They must match the
+# fork's static libraries and Java code, so Oracle's copies are replaced too.
+NATIVE_IMAGE_HEADER_DIR = "lib/svm/clibraries/include"
 
 # The native GC libraries of the CE build's svmgc component (built from labs-openjdk's
 # substratevm-gcs). Oracle's build ships its own G1 libraries, which stay: the enterprise G1 is
@@ -416,9 +421,13 @@ def add_fork_files(ce_home, ee_home):
                 elif directory == STATIC_LIBRARY_DIR and name.endswith(STATIC_LIBRARY_SUFFIXES) and not ORACLE_NATIVE_GC_LIBRARIES.match(name):
                     shutil.copy2(os.path.join(ce_home, relative), target)
                     replaced.append(relative)
+                elif os.path.dirname(relative).replace(os.sep, "/") == NATIVE_IMAGE_HEADER_DIR and name.endswith(".h"):
+                    if not filecmp.cmp(os.path.join(ce_home, relative), target, shallow=False):
+                        shutil.copy2(os.path.join(ce_home, relative), target)
+                        replaced.append(relative)
     for relative in added:
         print(f"added the fork's {relative}")
-    print(f"replaced {len(replaced)} static libraries with the fork's: {', '.join(sorted(set(os.path.basename(r) for r in replaced)))}")
+    print(f"replaced {len(replaced)} static libraries and headers with the fork's: {', '.join(sorted(set(os.path.basename(r) for r in replaced)))}")
     return added
 
 
