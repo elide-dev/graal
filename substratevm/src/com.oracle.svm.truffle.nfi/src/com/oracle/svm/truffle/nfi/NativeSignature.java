@@ -45,6 +45,7 @@ import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
+import com.oracle.svm.espresso.classfile.JavaKind;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.handles.PrimitiveArrayView;
 import com.oracle.svm.core.headers.LibC;
@@ -58,6 +59,7 @@ import com.oracle.svm.truffle.nfi.libffi.LibFFI.ffi_cif;
 import com.oracle.svm.truffle.nfi.libffi.LibFFI.ffi_type;
 import com.oracle.svm.truffle.nfi.libffi.LibFFI.ffi_type_array;
 import com.oracle.svm.truffle.nfi.libffi.LibFFIHeaderDirectives;
+
 
 final class NativeSignature {
 
@@ -201,7 +203,7 @@ final class NativeSignature {
         }
 
         private static void copyToNative(byte[] array, Pointer destination, int length) {
-            copyToNative(array, ObjectLayout.singleton().getArrayBaseOffset(Byte.BYTES), destination, length);
+            copyToNative(array, ObjectLayout.singleton().getArrayBaseOffset(JavaKind.Byte), destination, length);
         }
 
         @Uninterruptible(reason = "Reads the array through its address, so the GC must not move it.")
