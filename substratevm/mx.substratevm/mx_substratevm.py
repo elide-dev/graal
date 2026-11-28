@@ -1212,8 +1212,8 @@ def shenandoah_metaspace_test(args):
                 join(payload_dir, 'RuntimeLoadedPayload.class')], timeout=120)
         mx.run([mx.get_jdk().javac, '-cp', mx.classpath(['SVM']), '-d', classes_dir, join(source_dir, 'MetaspaceAllocationProbe.java')])
         allocation_image = native_image(build_args + args + [
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.metaspace=ALL-UNNAMED',
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.heap=ALL-UNNAMED',
+            '--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.metaspace=ALL-UNNAMED',
+            '--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.heap=ALL-UNNAMED',
             '-cp', classes_dir, '-o', join(output_dir, 'allocation-test'), 'MetaspaceAllocationProbe'])
         mx.run([allocation_image, '-Xms32m', '-Xmx64m', '-XX:-UsePerfData'] + runtime_args, timeout=120)
 
