@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 562dbd2f3f7be6bf2fbc3b5de5f4e3f2c15e2c95 # elide-dev/labs-openjdk#9
+          ref: d02a0115dabfec205b44f37d7f3cc7343a0fd2d0 # elide-25.6.x with elide-dev/labs-openjdk#9
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
