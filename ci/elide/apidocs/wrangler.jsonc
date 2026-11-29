@@ -1,0 +1,19 @@
+// The Elide GraalVM API reference at https://graalvm.elide.help: a Worker that serves the
+// catalog that ci/elide/apidocs.py builds, as static assets. Deployed by
+// .github/workflows/elide-apidocs-site.yml or by hand (README.md), always with
+// `wrangler deploy --assets <catalog directory>`.
+{
+  "$schema": "https://unpkg.com/wrangler@4.136.1/config-schema.json",
+  "name": "graal-apidocs",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "graalvm.elide.help", "custom_domain": true }
+  ],
+  "workers_dev": true,
+  "observability": { "enabled": true }
+}
