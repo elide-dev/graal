@@ -37,7 +37,11 @@ jobs:
   build:
     name: Linux amd64 ${{ matrix.sanitizer }} natives
     runs-on: linux-amd64-cipool
-    container: docker.io/library/ubuntu:22.04
+    container:
+      image: docker.io/library/ubuntu:22.04
+      # Docker's default seccomp profile rejects personality(ADDR_NO_RANDOMIZE), so TSan and
+      # MSan cannot re-exec without ASLR. On hosts with high mmap entropy every layout collides.
+      options: --security-opt seccomp=unconfined
     timeout-minutes: 120
     strategy:
       fail-fast: false
