@@ -1,0 +1,32 @@
+# Elide GraalVM API reference
+
+`https://graalvm.elide.help` serves the API reference of each fork release. It covers the SDK and Truffle modules that Oracle publishes as GraalVM's API docs (`SITE_MODULES` in `../apidocs.py`). elide-dev/doclet renders it with its packaged `graalvm` theme (`theme.json` extends it), and its catalog makes it versioned. The same renderer produces the `-javadoc.jar` files of the release (the `javadoc` job of `elide-release.yml`).
+
+## How the catalog is built
+
+1. `mx maven-deploy` writes the artifacts to a local directory.
+2. `apidocs.py jars` renders each documented artifact from its `-sources.jar`. It uses the packages that mx documented (from the `element-list` of mx's javadoc jar), `--snippet-path` set to the suites' source roots, and links to the JDK and to sibling modules.
+3. `apidocs.py fetch-site` downloads every version listed in the live site's `versions.json`, from the site's own `_archive/<version>.tar.gz`. A version with no archive falls back to the doclet-rendered javadoc jars on maven.elide.dev.
+4. `apidocs.py site --archive` builds the catalog (`dev.elide.apidocs.render.Catalog`) into a new directory, with `_archive/` for the next build.
+5. `wrangler deploy --assets <site>` deploys it from this directory. The Worker is `graal-apidocs` on the Elide account, with the custom domain `graalvm.elide.help`.
+
+`.github/workflows/elide-apidocs-site.yml` runs these steps for each `gvm-elide-<version>` tag. A `-dryrun` tag, or a dispatch without `deploy`, builds only.
+
+## Secrets
+
+Deploying needs the `CLOUDFLARE_API_TOKEN` repository secret: an account API token with **Workers Scripts: Edit** on the Elide account and **Workers Routes: Edit** on the `elide.help` zone. It also uses the existing `CLOUDFLARE_ACCOUNT_ID` secret. Without the token, the workflow builds the site and uploads it as an artifact.
+
+## By hand
+
+From a graal checkout with Labs JDK 25 as `JAVA_HOME`, Node.js on `PATH` and an elide-doclet jar:
+
+```sh
+cd truffle && mx build && mx maven-deploy --all-suites --version-string "$V" \
+  --licenses GPLv2-CPE,UPL,MIT,BSD-new,Apache-2.0,ICU,PSF-License local "file://$OUT/maven" && cd ..
+python3 ci/elide/apidocs.py jars --repo "$OUT/maven" --version "$V" --doclet "$DOCLET" \
+  --out "$OUT/modules/$V" --snippet-path "$(find sdk/src truffle/src -mindepth 2 -maxdepth 2 -type d -name src | paste -sd:)" \
+  --only polyglot,collections,word,nativeimage,webimage-preview,polyglot-tck,truffle-api,truffle-nfi,truffle-tck --no-replace
+python3 ci/elide/apidocs.py fetch-site --out "$OUT/old" --skip "$V" --list "$OUT/versions.txt"
+python3 ci/elide/apidocs.py site --archive --out "$OUT/site" --doclet "$DOCLET" "$V=$OUT/modules/$V" $(cat "$OUT/versions.txt")
+(cd ci/elide/apidocs && npx wrangler deploy --assets "$OUT/site")
+```
