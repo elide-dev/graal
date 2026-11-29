@@ -21,6 +21,7 @@ This changelog summarizes major changes to GraalVM Native Image.
 * (GR-80621) Added runtime support for `AbortVMOnCompilationFailure` through the Graal compiler's `CompilationFailureAction` option when runtime compilation is available.
 * (GR-80603) Bundle format version is now 3.0, with numbered directories for captured inputs and output destinations allocated independently of input substitutions.
   Older bundle formats remain readable.
+* (Elide fork) `-H:+VMContinuationsWithRuntimeCompilation` also works with the Shenandoah GC (`--gc=shenandoah`): its native library visits `StoredContinuation.codeTethers`, which keeps the runtime-compiled code of frozen frames alive. G1 is still not supported. Virtual threads on `--gc=shenandoah` no longer crash when they yield while a GC cycle is running (requires the matching labs-openjdk Shenandoah library).
 
 ## GraalVM 25.5 (Internal Version 25.5.5)
 

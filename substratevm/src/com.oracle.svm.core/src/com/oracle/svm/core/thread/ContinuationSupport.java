@@ -86,8 +86,34 @@ public class ContinuationSupport {
     @UnknownPrimitiveField(availability = ReadyForCompilation.class) //
     private long codeTethersOffset;
 
+    /*
+     * For the native GCs (elide-dev/graal#6): a reference map with a single reference at offset 0,
+     * which the native GC applies at the address of StoredContinuation.codeTethers, as for a frame.
+     * Only present with runtime compilation, the only case in which the field is non-null.
+     */
+    private byte[] codeTethersReferenceMapEncoding;
+    private long codeTethersReferenceMapIndex;
+
     @Platforms(Platform.HOSTED_ONLY.class)
     protected ContinuationSupport() {
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setCodeTethersReferenceMap(byte[] encoding, long index) {
+        assert codeTethersReferenceMapEncoding == null;
+        codeTethersReferenceMapEncoding = encoding;
+        codeTethersReferenceMapIndex = index;
+    }
+
+    /** See {@link #setCodeTethersReferenceMap}; {@code null} without runtime compilation. */
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public byte[] getCodeTethersReferenceMapEncoding() {
+        return codeTethersReferenceMapEncoding;
+    }
+
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public long getCodeTethersReferenceMapIndex() {
+        return codeTethersReferenceMapIndex;
     }
 
     @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
@@ -146,6 +172,7 @@ public class ContinuationSupport {
     private static void enter0(StoredContinuation storedCont, Pointer topSP, Object preparedData) {
         // copyFrames() may do something interruptible before uninterruptibly copying frames.
         // Code must not rely on remaining uninterruptible until after frames were copied.
+        StoredContinuationAccess.beforeThaw(storedCont);
         CodePointer enterIP = singleton().copyFrames(storedCont, topSP, preparedData);
         patchStackAddressesInCopiedFrames(storedCont, enterIP, topSP);
         StoredContinuationAccess.markThawed(storedCont);

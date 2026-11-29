@@ -137,6 +137,17 @@ public final class NativeGCStackWalker {
         ContinuationStackFrameCollectorData data = StackValue.get(ContinuationStackFrameCollectorData.class);
         ContinuationStackFrameCollector.initialize(data);
         StoredContinuationAccess.walkFrames(s, CONTINUATION_STACK_FRAME_COLLECTOR, data);
+        /*
+         * With runtime compilation, StoredContinuation.codeTethers keeps the code of the frames
+         * alive. The native GC only sees the frames collected here, so pass the field as one more
+         * frame whose reference map has a single reference at offset 0 (elide-dev/graal#6).
+         */
+        byte[] tethersMap = ContinuationSupport.singleton().getCodeTethersReferenceMapEncoding();
+        if (tethersMap != null && StoredContinuationAccess.isInitialized(s)) {
+            Pointer tethersField = storedContinuation.add(Word.unsigned(ContinuationSupport.singleton().getCodeTethersOffset()));
+            CONTINUATION_STACK_FRAME_COLLECTOR.visitFrame(data, tethersField, NonmovableArrays.fromImageHeap(tethersMap),
+                            ContinuationSupport.singleton().getCodeTethersReferenceMapIndex(), null);
+        }
         return data.getStack();
     }
 

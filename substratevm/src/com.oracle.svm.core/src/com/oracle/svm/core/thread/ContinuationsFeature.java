@@ -34,13 +34,16 @@ import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateControlFlowIntegrityFeature;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.gc.shared.UseNativeGC;
+import com.oracle.svm.core.heap.CodeReferenceMapEncoder;
 import com.oracle.svm.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
+import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.shared.singletons.ImageSingletonLoader;
@@ -81,9 +84,14 @@ public class ContinuationsFeature implements InternalFeature {
             return false;
         }
         boolean lazyDeopt = Deoptimizer.Options.LazyDeoptimization.getValue();
-        boolean nativeGC = UseNativeGC.get();
-        UserError.guarantee(lazyDeopt && !nativeGC,
-                        "Option %s requires lazy deoptimization (-H:+LazyDeoptimization) and the serial GC (not --gc=G1).",
+        /*
+         * The Shenandoah library is built from the fork's sources and visits
+         * StoredContinuation.codeTethers through NativeGCStackWalker. Oracle's G1 library does not
+         * (elide-dev/graal#6).
+         */
+        boolean supportedGC = !UseNativeGC.get() || SubstrateOptions.useShenandoahGC();
+        UserError.guarantee(lazyDeopt && supportedGC,
+                        "Option %s requires lazy deoptimization (-H:+LazyDeoptimization) and the serial or Shenandoah GC (not --gc=G1).",
                         SubstrateOptions.VMContinuationsWithRuntimeCompilation.getName());
         return true;
     }
@@ -139,6 +147,19 @@ public class ContinuationsFeature implements InternalFeature {
             Field codeTethersField = ReflectionUtil.lookupField(StoredContinuation.class, "codeTethers");
             /* Written only via raw (barrier-free) stores: the analysis must not assume it is always null. */
             access.registerAsUnsafeAccessed(codeTethersField);
+            if (DeoptimizationSupport.enabled() && ImageLayerBuildingSupport.firstImageBuild()) {
+                /*
+                 * The native GCs visit a StoredContinuation only through the frames that
+                 * NativeGCStackWalker collects, so codeTethers is passed to them as one more frame
+                 * with a single reference (compressed like any reference field in the heap).
+                 */
+                SubstrateReferenceMap tethersMap = new SubstrateReferenceMap();
+                tethersMap.markReferenceAtOffset(0, true);
+                CodeReferenceMapEncoder encoder = new CodeReferenceMapEncoder();
+                encoder.add(tethersMap);
+                byte[] encoding = NonmovableArrays.getHostedArray(encoder.encodeAll());
+                ContinuationSupport.singleton().setCodeTethersReferenceMap(encoding, encoder.lookupEncoding(tethersMap));
+            }
 
             access.registerReachabilityHandler(_ -> access.registerAsInHeap(StoredContinuation.class),
                             ReflectionUtil.lookupMethod(StoredContinuationAccess.class, "allocate", int.class));
