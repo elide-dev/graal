@@ -88,6 +88,12 @@ env:
   LABS_OPENJDK_REF: d02a0115dabfec205b44f37d7f3cc7343a0fd2d0  # elide-25.6.x (jvmci-25.6-b27): elide.28 Shenandoah safepoint fix (#7), G1 interface 250502 (#8), vthread frame nulls (#9)
   SVMGC_IMPORTS: substratevm-gcs
   SVMGC_COMPONENTS: svmgc
+  # The doclet that renders the -javadoc.jar files (the javadoc job): elide-dev/doclet with the
+  # packaged GraalVM theme (doclet#18) and external snippets (doclet#19). Move to a released
+  # dev.elide:elide-doclet once both are released.
+  DOCLET_REPOSITORY: elide-dev/doclet
+  DOCLET_REF: 64f7b1b77730a7119fd0d734792a0153366187d4  # integration/graal-apidocs: #18 + #19 on main 0.4.0
+  DOCLET_ELIDE_VERSION: 1.6.3  # the doclet's mise.toml
 
 jobs:
   meta:
@@ -561,9 +567,99 @@ jobs:
       graalpython-ref: ${{ needs.meta.outputs.graalpython_ref }}
       toolchain-version: ${{ needs.meta.outputs.toolchain_version }}
 
+  javadoc:
+    # mx maven-deploy writes standard Javadoc into each -javadoc.jar. Re-render the ones with real
+    # content with elide-dev/doclet (ci/elide/apidocs.py jars): the same packages, from the
+    # artifact's sources jar, in the GraalVM theme, linked to https://graalvm.elide.help. An
+    # artifact the doclet cannot document keeps mx's jar, with a warning.
+    name: Render the javadoc jars
+    needs: [meta, build]
+    runs-on: linux-amd64-cipool
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout graal
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          path: graal
+          persist-credentials: false
+      - name: Checkout the doclet
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: ${{ env.DOCLET_REPOSITORY }}
+          ref: ${{ env.DOCLET_REF }}
+          path: doclet
+          persist-credentials: false
+      - name: Set up environment
+        run: |
+          echo "WS=$(pwd)" >> "${GITHUB_ENV}"
+          echo "JAVA_HOME=$(pwd)/labsjdk" >> "${GITHUB_ENV}"
+          echo "LANG=C.UTF-8" >> "${GITHUB_ENV}"
+          echo "LC_ALL=C.UTF-8" >> "${GITHUB_ENV}"
+          echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
+          rm -rf maven javadoc-work javadoc-sites
+      - name: Checkout mx
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: graalvm/mx
+          ref: ${{ env.MX_VERSION }}
+          path: mx
+          persist-credentials: false
+      - name: Fetch LabsJDK
+        working-directory: graal
+        run: |
+          # The javadoc JDK must be the build's: Truffle's runtime and compiler use JVMCI.
+          mkdir -p "${RUNNER_TEMP}/jdks"
+          for attempt in 1 2 3 4 5; do
+            if "${WS}/mx/mx" --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to "${RUNNER_TEMP}/jdks" --alias "${JAVA_HOME}"; then
+              break
+            fi
+            [ "${attempt}" -lt 5 ] || { echo "::error::fetch-jdk failed 5 times"; exit 1; }
+            sleep $((attempt * 30))
+          done
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '24'
+      - name: Set up Elide
+        uses: elide-dev/setup-elide@10fbf30cebffd3538c428369950dc2094137f02b  # v4.2.0
+        with:
+          version: ${{ env.DOCLET_ELIDE_VERSION }}
+          channel: release
+      - name: Build the doclet
+        working-directory: doclet
+        run: elide build elide-doclet
+      - name: Download Maven repository
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: maven
+          path: maven
+      - name: Render the javadoc jars
+        run: |
+          # External {@snippet} files live in the suites' (test) projects, as for mx javadoc.
+          snippets=$(find graal/*/src -mindepth 2 -maxdepth 2 -type d -name src | paste -sd:)
+          python3 graal/ci/elide/apidocs.py jars --repo maven --version "${VERSION}" \
+            --doclet doclet/doclet/.dev/artifacts/jar/elide-doclet/elide-doclet.jar \
+            --out javadoc-sites --work javadoc-work --snippet-path "${snippets}" --source-ref "${GITHUB_SHA}"
+          echo "$(python3 -c "import json; print(len(json.load(open('javadoc-sites/modules.json'))))") javadoc jars rendered by the doclet" >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload Maven repository
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: maven
+          path: maven
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Clean up
+        if: always()
+        run: rm -rf graal doclet mx maven javadoc-work javadoc-sites labsjdk "${RUNNER_TEMP}/jdks"
+
   publish:
     name: Assemble and publish
-    needs: [meta, build, sanitizer-natives]
+    needs: [meta, build, javadoc, sanitizer-natives]
     runs-on: linux-amd64-cipool
     env:
       VERSION: ${{ needs.meta.outputs.version }}
