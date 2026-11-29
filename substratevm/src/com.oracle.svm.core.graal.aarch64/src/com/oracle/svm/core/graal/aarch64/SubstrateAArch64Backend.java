@@ -736,15 +736,14 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             var heapBaseOffset = GOTAccess.getGOTEntryOffsetFromHeapRegister(gotEntry);
             int wordBits = wordKind.getPlatformKind().getSizeInBytes() * Byte.SIZE;
             Value gotEntryAddress;
-            if (AArch64Address.isValidImmediateAddress(wordBits, AArch64Address.AddressingMode.IMMEDIATE_SIGNED_UNSCALED, heapBaseOffset)) {
+            if (AArch64AddressValue.canMakeImmediateAddress(wordBits, heapBaseOffset)) {
                 gotEntryAddress = AArch64AddressValue.makeAddress(wordKind, wordBits, heapBase, heapBaseOffset);
             } else {
-                /*
-                 * GOT entries are at negative offsets from the heap base, and a load's negative
-                 * immediate offset only reaches the first 32 of them.
-                 */
-                Value address = getArithmetic().emitAdd(heapBase, emitConstant(wordKind, JavaConstant.forLong(heapBaseOffset)), false);
-                gotEntryAddress = AArch64AddressValue.makeAddress(wordKind, wordBits, asAllocatable(address));
+                // GOT entries are addressed backwards from the GOT end, so large tables can exceed
+                // AArch64's immediate load range.
+                Value gotEntryOffset = emitConstant(wordKind, JavaConstant.forLong(heapBaseOffset));
+                Value gotEntryBase = getArithmetic().emitAdd(heapBase, gotEntryOffset, false);
+                gotEntryAddress = AArch64AddressValue.makeAddress(wordKind, wordBits, asAllocatable(gotEntryBase));
             }
             return getArithmetic().emitLoad(wordKind, gotEntryAddress, null, MemoryOrderMode.PLAIN, MemoryExtendKind.DEFAULT);
         }
