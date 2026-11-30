@@ -18,7 +18,7 @@ Deploying needs the `CLOUDFLARE_API_TOKEN` repository secret: an account API tok
 
 ## By hand
 
-From a graal checkout with Labs JDK 25 as `JAVA_HOME`, Node.js on `PATH` and an elide-doclet jar:
+From a graal checkout with Labs JDK 25 as `JAVA_HOME`, Node.js on `PATH` and an elide-doclet jar (`https://maven.elide.dev/dev/elide/elide-doclet/<version>/elide-doclet-<version>.jar`, the version the workflow pins):
 
 ```sh
 cd truffle && mx build && mx maven-deploy --all-suites --version-string "$V" \

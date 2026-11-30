@@ -47,11 +47,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # elide-dev/doclet with the packaged GraalVM theme (doclet#18) and external snippets (doclet#19).
-  # Move to a released dev.elide:elide-doclet from maven.elide.dev once both are released.
-  DOCLET_REPOSITORY: elide-dev/doclet
-  DOCLET_REF: 64f7b1b77730a7119fd0d734792a0153366187d4  # integration/graal-apidocs: #18 + #19 on main 0.4.0
-  ELIDE_VERSION: 1.6.3  # the doclet's mise.toml
+  # The released elide-dev/doclet (dev.elide:elide-doclet on maven.elide.dev), a self-contained jar
+  # with the packaged GraalVM theme.
+  DOCLET_VERSION: 0.6.0
+  DOCLET_SHA256: f66969918ca9257ae64f119475aa74d90eb394479fe7e0b19f65330463dfab2f
   WRANGLER_VERSION: 4.169.1
   SITE_URL: https://graalvm.elide.help
 
@@ -100,13 +99,6 @@ jobs:
         with:
           path: graal
           persist-credentials: false
-      - name: Checkout the doclet
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-        with:
-          repository: ${{ env.DOCLET_REPOSITORY }}
-          ref: ${{ env.DOCLET_REF }}
-          path: doclet
-          persist-credentials: false
       - name: Set up environment
         shell: bash
         run: |
@@ -142,18 +134,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: '24'
-      - name: Set up Elide
-        uses: elide-dev/setup-elide@10fbf30cebffd3538c428369950dc2094137f02b  # v4.2.0
-        with:
-          version: ${{ env.ELIDE_VERSION }}
-          channel: release
 
-      - name: Build the doclet
+      - name: Download the doclet
         shell: bash
-        working-directory: doclet
         run: |
-          elide build elide-doclet
-          echo "DOCLET_JAR=${WS}/doclet/doclet/.dev/artifacts/jar/elide-doclet/elide-doclet.jar" >> "${GITHUB_ENV}"
+          mkdir -p doclet
+          jar="doclet/elide-doclet-${DOCLET_VERSION}.jar"
+          curl -sSfL --retry 5 --retry-all-errors -A elide-apidocs/1.0 -o "${jar}" \
+            "https://maven.elide.dev/dev/elide/elide-doclet/${DOCLET_VERSION}/elide-doclet-${DOCLET_VERSION}.jar"
+          echo "${DOCLET_SHA256}  ${jar}" | sha256sum -c -
+          echo "DOCLET_JAR=${WS}/${jar}" >> "${GITHUB_ENV}"
 
       - name: Build and deploy the SDK and Truffle artifacts locally
         shell: bash
