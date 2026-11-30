@@ -728,8 +728,12 @@ public class LLVMIRBuilder implements AutoCloseable {
     }
 
     public LLVMValueRef register(String name) {
-        String nameEncoding = name + "\00";
-        LLVMValueRef[] vals = new LLVMValueRef[]{LLVM.LLVMMDStringInContext(context, nameEncoding, nameEncoding.length())};
+        /*
+         * The metadata string has an explicit length, so it must not carry a C string terminator:
+         * LLVM's AArch64 backend does not match "x28\0" to a general-purpose register and rejects
+         * llvm.read_register and llvm.write_register of the thread and heap base registers.
+         */
+        LLVMValueRef[] vals = new LLVMValueRef[]{LLVM.LLVMMDStringInContext(context, name, name.length())};
         return LLVM.LLVMMDNodeInContext(context, new PointerPointer<>(vals), vals.length);
     }
 
