@@ -2107,10 +2107,8 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     String computePackageName() {
         String pn = null;
         DynamicHub me = this;
-        if (!isHybrid()) {
-            while (me.hubIsArray()) {
-                me = me.getComponentType();
-            }
+        if (!isHybrid() && getArrayDimensions() != 0) {
+            me = getArrayElementalHub();
         }
         if (me.isPrimitive()) {
             pn = "java.lang";
