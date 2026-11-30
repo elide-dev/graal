@@ -692,7 +692,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
         return analysisMethod;
     }
 
-    private PersistedAnalysisMethodData.Loader findMethod(int mid) {
+    PersistedAnalysisMethodData.Loader findMethod(int mid) {
         return SnapshotAdapters.binarySearchUnique(mid, snapshot.getMethods(), PersistedAnalysisMethodData.Loader::getId);
     }
 

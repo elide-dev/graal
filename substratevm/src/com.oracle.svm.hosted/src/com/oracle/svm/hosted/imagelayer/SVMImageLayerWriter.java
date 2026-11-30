@@ -59,6 +59,7 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.BaseLayerType;
+import com.oracle.graal.pointsto.meta.BaseLayerMethod;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
@@ -466,7 +467,9 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
             builder.setClassName(executable.getDeclaringClass().getName());
         }
 
-        String methodDescriptor = imageLayerSnapshotUtil.getMethodDescriptor(method);
+        String methodDescriptor = method.wrapped instanceof BaseLayerMethod base
+                        ? HostedImageLayerBuildingSupport.singleton().getLoader().findMethod(base.getBaseLayerId()).getDescriptor()
+                        : imageLayerSnapshotUtil.getMethodDescriptor(method);
         if (methodDescriptors.putIfAbsent(methodDescriptor, method) != null) {
             throw GraalError.shouldNotReachHere("The method descriptor should be unique, but %s got added twice.\nThe first method is %s and the second is %s."
                             .formatted(methodDescriptor, methodDescriptors.get(methodDescriptor), method));
