@@ -37,6 +37,21 @@ mkdir -p "${OUT}"
 STAGE=$(mktemp -d)
 cp -R "${ROOT}" "${STAGE}/${NAME}"
 
+# The LLVM backend (svml, on Linux) ships as an add-on archive that unpacks over a distribution's
+# home: graalvm-llvm-backend-<version>-<platform>.tar.gz, holding lib/svm/tools/llvm-backend. Its
+# bytedeco LLVM jar alone is ~100 MB. svml depends on the LLVM.org toolchain component (lib/llvm,
+# ~400 MB), which no archive ships: the backend runs any LLVM 20+ opt/llc/llvm-link/lld, e.g.
+# elide-toolchain's, named with -J-Dllvm.bin.dir=<dir> (ci/elide/check-llvm-backend.sh).
+ADDON_NAME="graalvm-llvm-backend-${VERSION}-${PLATFORM}"
+rm -rf "${STAGE}/${NAME}/lib/llvm" "${STAGE}/${NAME}/3rd_party_license_llvm-toolchain.txt"
+if [ -d "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" ]; then
+  mkdir -p "${STAGE}/addon/lib/svm/tools"
+  mv "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" "${STAGE}/addon/lib/svm/tools/"
+  tar -C "${STAGE}/addon" -czf "${OUT}/${ADDON_NAME}.tar.gz" lib
+  (cd "${OUT}" && { sha256sum "${ADDON_NAME}.tar.gz" 2>/dev/null || shasum -a 256 "${ADDON_NAME}.tar.gz"; } > "${ADDON_NAME}.tar.gz.sha256")
+  echo "llvm_backend_addon=${OUT}/${ADDON_NAME}.tar.gz"
+fi
+
 case "${PLATFORM}" in
   windows-*)
     ARCHIVE="${NAME}.zip"

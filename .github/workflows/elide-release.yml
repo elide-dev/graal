@@ -5,7 +5,8 @@
 # (the early-access build from the fork's upstream base, ORACLE_EE_TAG) with the fork's code in place
 # of Oracle's open-source code, for the enterprise features: G1, PGO, code compression, ...
 # On Linux and macOS, both carry the Shenandoah GC (svmgc, built from labs-openjdk's substratevm-gcs).
-# Linux amd64 also publishes ASan, TSan, and MSan native-library add-ons, built by the reusable
+# Linux also publishes the LLVM backend add-on (graalvm-llvm-backend-*). Linux amd64 also publishes
+# ASan, TSan, and MSan native-library add-ons, built by the reusable
 # elide-sanitizer-natives workflow. All three must pass before any release artifacts are published.
 #
 # Triggers:
@@ -52,10 +53,16 @@ env:
   # Image modules, the Truffle compiler and libgraal, but no polyglot or Truffle API modules and
   # no languages, which ship as Maven artifacts. ni-ce alone would include every component, and
   # no libgraal, so the JVM would compile with jargraal. niwasm (from /web-image) is the WebImage
-  # backend at lib/svm/tools/svm-wasm.
+  # backend at lib/svm/tools/svm-wasm. As in upstream's ce env, svmjdwp is Native Image's JDWP
+  # debugger (lib:svmjdwp, built on first use from lib/graalvm/svm-jdwp-server.jar) and gvm the
+  # GraalVM license files.
   DIST_IMPORTS: /web-image
-  DIST_COMPONENTS: cmp,lg,ni,nic,nil,sdkni,svm,svmt,svmsl,tflc,tflsm,niwasm
+  DIST_COMPONENTS: cmp,gvm,lg,ni,nic,nil,sdkni,svm,svmjdwp,svmt,svmsl,tflc,tflsm,niwasm
   DIST_NATIVE_IMAGES: lib:jvmcicompiler,native-image,lib:native-image-agent,lib:native-image-diagnostics-agent
+  # The LLVM backend, on Linux only (upstream registers svml on neither Windows nor macOS aarch64).
+  # build-dist.sh packages it as the graalvm-llvm-backend-<version>-<platform>.tar.gz add-on, without
+  # the LLVM.org toolchain it pulls in; the add-on uses elide-toolchain's LLVM (-J-Dllvm.bin.dir).
+  LLVM_BACKEND_COMPONENTS: svml
   # The languages build: the Maven artifacts and each platform's natives.
   LANGUAGE_IMPORTS: /graal-js,/graalpython,/wasm
   NATIVES_DISTS: TRUFFLE_API,TRUFFLE_NFI_LIBFFI,GRAALPYTHON_RESOURCES
@@ -213,7 +220,7 @@ jobs:
       # The runners are persistent, and a previous run's clean up may not have run: its archives and
       # natives would otherwise ship with this release.
       - name: Remove previous output
-        run: rm -rf out smoke smoke-ee smoke-ee-js build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}"/graalvm-ee-*
+        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check llvm-backend-check-ee build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}"/graalvm-ee-*
       - name: Check free disk space
         run: |
           # Checked after the checkouts, whose git clean removes a previous run's build output.
@@ -309,7 +316,7 @@ jobs:
         if: runner.os != 'Windows'
         env:
           DIST_IMPORTS: ${{ env.DIST_IMPORTS }},${{ env.SVMGC_IMPORTS }}
-          DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }}
+          DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }}${{ runner.os == 'Linux' && format(',{0}', env.LLVM_BACKEND_COMPONENTS) || '' }}
         run: ./graal/ci/elide/build-dist.sh "${VERSION}" "${PLATFORM}" "${WS}/out/dist" | tee build-dist.out
       - name: Build GraalVM (Windows)
         if: runner.os == 'Windows'
@@ -361,6 +368,13 @@ jobs:
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
           ./graal/ci/elide/check-lto.sh "${ELIDE_TOOLCHAIN_HOME}/bin" "${LTO_LLVM_MAJOR}" "${home}" lto-check
+      - name: Check the LLVM backend add-on (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
+          addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
+          [ -n "${addon}" ] || { echo "::error::build-dist.sh packaged no LLVM backend add-on"; exit 1; }
+          ./graal/ci/elide/check-llvm-backend.sh "${archive}" "${addon}" "${ELIDE_TOOLCHAIN_HOME}/bin" llvm-backend-check
       - name: Build EE distribution (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
         run: |
@@ -376,6 +390,12 @@ jobs:
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${home}" smoke-ee/smoke-plain smoke-ee/smoke-g1 smoke-ee/smoke-shenandoah
+      - name: Check the LLVM backend add-on with EE (Linux)
+        if: runner.os == 'Linux' && env.BUILD_EE == 'true'
+        run: |
+          archive=$(grep '^archive=' build-ee.out | cut -d= -f2-)
+          addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
+          ./graal/ci/elide/check-llvm-backend.sh "${archive}" "${addon}" "${ELIDE_TOOLCHAIN_HOME}/bin" llvm-backend-check-ee
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -555,7 +575,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js labsjdk build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check llvm-backend-check-ee labsjdk build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:
@@ -714,6 +734,11 @@ jobs:
           else
             [ -z "$(ls stage/${VERSION}/dist/graalvm-ee-* 2>/dev/null)" ] || { echo "::error::EE distributions present with BUILD_EE=false"; exit 1; }
           fi
+          for platform in linux-amd64 linux-aarch64; do
+            archive="stage/${VERSION}/dist/graalvm-llvm-backend-${VERSION}-${platform}.tar.gz"
+            [ -f "${archive}" ] && [ -f "${archive}.sha256" ] || { echo "::error::missing ${platform} LLVM backend add-on"; exit 1; }
+          done
+          [ "$(ls stage/${VERSION}/dist/graalvm-llvm-backend-*.sha256 | wc -l)" = "2" ] || { echo "::error::expected 2 LLVM backend add-ons"; exit 1; }
           for sanitizer in asan tsan msan; do
             archive="stage/${VERSION}/dist/graalvm-natives-${VERSION}-linux-amd64-sanitizer-${sanitizer}.tar.xz"
             if [ ! -f "${archive}" ] || [ ! -f "${archive}.sha256" ]; then
