@@ -314,6 +314,9 @@ final class CompactingOldGeneration extends OldGeneration {
             oldFixupThreadLocalsTimer.stop();
         }
 
+        /* Handle words of native handle stubs. */
+        HandleStubSupportImpl.fixupBeforeCompaction(refFixupVisitor);
+
         Timer oldFixupStackTimer = timers.oldFixupStack.start();
         try {
             fixupStackReferences();

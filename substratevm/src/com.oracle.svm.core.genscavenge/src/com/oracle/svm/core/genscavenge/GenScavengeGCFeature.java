@@ -28,6 +28,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
+import org.graalvm.nativeimage.HandleStubSupport;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.PinnedObjectSupport;
@@ -119,6 +120,7 @@ class GenScavengeGCFeature implements InternalFeature {
             TlabOptionCache.registerOptionValidations();
 
             ImageSingletons.add(PinnedObjectSupport.class, new PinnedObjectSupportImpl());
+            ImageSingletons.add(HandleStubSupport.class, new HandleStubSupportImpl());
             if (ImageSingletons.contains(PerfManager.class)) {
                 ImageSingletons.lookup(PerfManager.class).register(createPerfData());
             }

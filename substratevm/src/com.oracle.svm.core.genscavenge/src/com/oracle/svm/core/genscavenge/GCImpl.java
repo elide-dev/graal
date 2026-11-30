@@ -616,6 +616,8 @@ public final class GCImpl implements GC {
                 try {
                     /* Scan reachable objects and potentially already copy them once discovered. */
                     scan();
+                    /* Update or clear native handle stubs, before any sweep or compaction. */
+                    HandleStubSupportImpl.afterScan(completeCollection);
                 } finally {
                     JfrGCEvents.emitGCPhasePauseEvent(getCollectionEpoch(), completeCollection ? "Scan" : "Incremental Scan", startTicks);
                 }
@@ -794,6 +796,8 @@ public final class GCImpl implements GC {
             blackenThreadLocals();
             blackenImageHeapRoots();
             blackenMetaspace();
+            /* Referents of native handle stubs that native code holds counted references to. */
+            HandleStubSupportImpl.visitRoots(greyToBlackObjRefVisitor, completeCollection);
         } finally {
             JfrGCEvents.emitGCPhasePauseEvent(getCollectionEpoch(), "Scan Roots", startTicks);
         }
