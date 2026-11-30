@@ -406,6 +406,7 @@ public class CrossLayerConstantRegistryFeature implements InternalFeature, Cross
     public void markFutureHeapConstantPatchSite(ImageHeapRelocatableConstant constant, int heapOffset) {
         VMError.guarantee(!patchingSealed, "Cross layer patching is sealed");
         var data = constant.getConstantData();
+        HostedImageLayerBuildingSupport.singleton().getWriter().persistConstant(constant);
         tracker.registerPatchSite(data.key, heapOffset);
         tracker.updateFutureTrackingInfo(new FutureTrackingInfo(data.key, FutureTrackingInfo.State.Relocatable, ImageHeapConstant.getConstantID(constant), INVALID));
     }
@@ -452,8 +453,8 @@ class ImageLayerIdTrackingSingleton {
             } else if (info instanceof FutureTrackingInfo future && future.loaderId() > 0) {
                 if (future.state() == FutureTrackingInfo.State.Type) {
                     loader.getAnalysisTypeForBaseLayerId(future.loaderId()).registerAsTrackedAcrossLayers("Future cross-layer constant type");
-                } else {
-                    writer.forcePersistConstant(loader.getOrCreateConstant(future.loaderId()));
+                } else if (loader.hasPersistedConstant(future.loaderId())) {
+                    writer.persistConstant(loader.getOrCreateConstant(future.loaderId()));
                 }
             }
         }

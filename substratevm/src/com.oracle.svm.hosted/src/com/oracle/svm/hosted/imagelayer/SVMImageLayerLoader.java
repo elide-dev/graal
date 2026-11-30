@@ -1320,6 +1320,10 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
         return imageLayerSnapshotUtil.getRelinkedFields(type, universe);
     }
 
+    boolean hasPersistedConstant(int id) {
+        return constantLoader.findConstant(id) != null;
+    }
+
     public ImageHeapConstant getOrCreateConstant(int id) {
         return constantLoader.getOrCreateConstant(id);
     }

@@ -224,7 +224,7 @@ final class ImageLayerConstantLoader {
         }
     }
 
-    private PersistedConstantData.Loader findConstant(int id) {
+    PersistedConstantData.Loader findConstant(int id) {
         return SnapshotAdapters.binarySearchUnique(id, snapshot.getConstants(), PersistedConstantData.Loader::getId);
     }
 

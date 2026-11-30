@@ -181,7 +181,7 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         this.hUniverse = hUniverse;
     }
 
-    void forcePersistConstant(ImageHeapConstant imageHeapConstant) {
+    public void forcePersistConstant(ImageHeapConstant imageHeapConstant) {
         aUniverse.getHeapScanner().markReachable(imageHeapConstant, PERSISTED_CONSTANT);
         trackConstantAcrossLayers(imageHeapConstant);
     }
