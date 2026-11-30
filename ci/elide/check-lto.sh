@@ -59,6 +59,13 @@ for lib in ${libs}; do
   fi
 done
 
+# The links below run against a copy of the home. lld's --save-temps writes its temporaries next to
+# each archive it reads (lib/svm/clibraries/<platform>/<libc>/<lib>.a(<member>).*.bc), and the release
+# packages the EE distribution from this home after this check.
+src_home=${home}
+home="${work}/home"
+rm -rf "${home}" && cp -a "${src_home}" "${home}"
+
 # An image links with a ThinLTO link through lld that uses the libraries' bitcode. lld uses the
 # machine code of fat LTO objects unless the link passes -ffat-lto-objects (--fat-lto-objects).
 # The default link, which uses the machine code, is covered by the other smoke tests.
@@ -111,6 +118,15 @@ else
     done
   fi
 fi
+
+# The home the release packages must hold no link temporaries.
+leftovers=$(find "${src_home}/lib/svm" \( -name '*.bc' -o -name '*.lto.*' \) | head -5)
+if [ -n "${leftovers}" ]; then
+  echo "Link temporaries in ${src_home}:"
+  echo "${leftovers}"
+  status=1
+fi
+rm -rf "${home}"
 
 if [ "${status}" -ne 0 ]; then
   echo "LTO check failed"
