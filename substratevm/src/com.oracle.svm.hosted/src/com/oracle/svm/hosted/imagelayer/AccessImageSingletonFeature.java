@@ -301,6 +301,7 @@ public class AccessImageSingletonFeature implements InternalFeature {
                 LayeredImageUtils.registerObjectAsEmbeddedRoot(universe, multiLayerEmbeddedRoots.toArray());
             }
         } else {
+            loader.preserveFieldOrigins(layerBuildingSupport.getWriter());
             for (var key : layerBuildingSupport.getSnapshot().getSingletonKeys()) {
                 if (key.getIsInitialLayerOnly()) {
                     layerBuildingSupport.getWriter().forcePersistConstant(loader.getOrCreateConstant(key.getConstantId()));

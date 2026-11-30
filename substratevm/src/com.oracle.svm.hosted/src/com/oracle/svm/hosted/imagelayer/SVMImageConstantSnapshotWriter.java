@@ -31,7 +31,6 @@ import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.STRING;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.UNDEFINED_CONSTANT_ID;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.UNDEFINED_FIELD_INDEX;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initInts;
-import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initSortedArray;
 
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
@@ -171,13 +170,32 @@ final class SVMImageConstantSnapshotWriter {
     }
 
     void writeConstants(SharedLayerSnapshotData.Writer snapshotWriter) {
-        @SuppressWarnings({"unchecked", "cast"})
-        Entry<ImageHeapConstant, ConstantParent>[] constantsToPersist = (Entry<ImageHeapConstant, ConstantParent>[]) constantsMap.entrySet().stream()
-                        .sorted(Comparator.comparingInt(a -> ImageHeapConstant.getConstantID(a.getKey())))
-                        .toArray(Entry[]::new);
+        var current = HashMap.<Integer, Entry<ImageHeapConstant, ConstantParent>>newHashMap(constantsMap.size());
+        constantsMap.entrySet().forEach(entry -> current.put(ImageHeapConstant.getConstantID(entry.getKey()), entry));
+        Map<Integer, PersistedConstantData.Loader> inherited = new HashMap<>();
         Set<Integer> constantsToRelink = new HashSet<>(); // noEconomicSet(streaming)
-        initSortedArray(snapshotWriter::initConstants, constantsToPersist,
-                        (entry, builderSupplier) -> persistConstant(entry.getKey(), entry.getValue(), builderSupplier.get(), constantsToRelink));
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            var snapshot = HostedImageLayerBuildingSupport.singleton().getSnapshot();
+            for (var constant : snapshot.getConstants()) {
+                var entry = current.get(constant.getId());
+                if (entry == null || entry.getKey().isWrittenInPreviousLayer() || entry.getValue() == ConstantParent.UNMATERIALIZED) {
+                    inherited.put(constant.getId(), constant);
+                    current.remove(constant.getId());
+                }
+            }
+            var relink = snapshot.getConstantsToRelink();
+            for (int i = 0; i < relink.size(); i++) {
+                constantsToRelink.add(relink.get(i));
+            }
+        }
+        int[] ids = java.util.stream.Stream.concat(current.keySet().stream(), inherited.keySet().stream()).mapToInt(Integer::intValue).sorted().toArray();
+        var output = snapshotWriter.initConstants(ids.length, index -> inherited.get(ids[index]));
+        for (int i = 0; i < ids.length; i++) {
+            var entry = current.get(ids[i]);
+            if (entry != null) {
+                persistConstant(entry.getKey(), entry.getValue(), output.get(i), constantsToRelink);
+            }
+        }
         initInts(snapshotWriter::initConstantsToRelink, constantsToRelink.stream().mapToInt(i -> i).sorted());
         constantsWritten = true;
     }
@@ -303,6 +321,16 @@ final class SVMImageConstantSnapshotWriter {
                 enumBuilder.setEnumName(value.name());
                 constantsToRelink.add(id);
                 tryStaticFinalFieldRelink = false;
+            }
+            if (tryStaticFinalFieldRelink && imageHeapConstant.isInSharedLayer()) {
+                var source = HostedImageLayerBuildingSupport.singleton().getLoader().findPersistedConstant(id);
+                if (source != null && source.isObject() && source.getObject().getRelinking().isFieldConstant()) {
+                    var origin = source.getObject().getRelinking().getFieldConstant();
+                    var copy = relinkingBuilder.initFieldConstant();
+                    copy.setOriginFieldId(origin.getOriginFieldId());
+                    copy.setRequiresLateLoading(origin.getRequiresLateLoading());
+                    return;
+                }
             }
             if (tryStaticFinalFieldRelink && shouldRelinkConstant(imageHeapConstant) && imageHeapConstant.getOrigin() != null) {
                 AnalysisField field = imageHeapConstant.getOrigin();

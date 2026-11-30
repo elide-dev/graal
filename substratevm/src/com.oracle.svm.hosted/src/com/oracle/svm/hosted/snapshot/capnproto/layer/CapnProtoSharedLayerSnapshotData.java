@@ -175,8 +175,15 @@ final class SnapshotWriterAdapter implements SharedLayerSnapshotData.Writer {
     }
 
     @Override
-    public SnapshotStructList.Writer<PersistedConstantData.Writer> initConstants(int size) {
-        return wrapStructListWriter(delegate.initConstants(size), CapnProtoPersistedConstantData::writer);
+    public SnapshotStructList.Writer<PersistedConstantData.Writer> initConstants(int size, IntFunction<PersistedConstantData.Loader> inheritedConstant) {
+        var constants = delegate.initConstants(size);
+        for (int i = 0; i < size; i++) {
+            var prior = inheritedConstant.apply(i);
+            if (prior != null) {
+                CapnProtoPersistedConstantData.copy(constants, i, prior);
+            }
+        }
+        return wrapStructListWriter(constants, CapnProtoPersistedConstantData::writer);
     }
 
     @Override

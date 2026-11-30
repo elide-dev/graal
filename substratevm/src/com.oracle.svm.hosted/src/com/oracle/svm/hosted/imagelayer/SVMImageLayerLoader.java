@@ -103,6 +103,7 @@ import com.oracle.svm.hosted.snapshot.constant.ConstantReferenceData;
 import com.oracle.svm.hosted.snapshot.dynamichub.DynamicHubInfoData;
 import com.oracle.svm.hosted.snapshot.dynamichub.ObjectLayoutData;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisFieldData;
+import com.oracle.svm.hosted.snapshot.constant.PersistedConstantData;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData.WrappedMethod;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData.WrappedMethod.WrappedMember;
@@ -1318,6 +1319,14 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
     @Override
     public Set<Integer> getRelinkedFields(AnalysisType type) {
         return imageLayerSnapshotUtil.getRelinkedFields(type, universe);
+    }
+
+    void preserveFieldOrigins(SVMImageLayerWriter writer) {
+        constantLoader.preserveFieldOrigins(writer);
+    }
+
+    PersistedConstantData.Loader findPersistedConstant(int id) {
+        return constantLoader.findConstant(id);
     }
 
     boolean hasPersistedConstant(int id) {

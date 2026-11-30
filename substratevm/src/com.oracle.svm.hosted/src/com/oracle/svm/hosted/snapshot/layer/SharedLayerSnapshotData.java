@@ -76,7 +76,7 @@ public interface SharedLayerSnapshotData {
 
         SnapshotStructList.Writer<PersistedHostedMethodData.Writer> initHostedMethods(int size);
 
-        SnapshotStructList.Writer<PersistedConstantData.Writer> initConstants(int size);
+        SnapshotStructList.Writer<PersistedConstantData.Writer> initConstants(int size, IntFunction<PersistedConstantData.Loader> inheritedConstant);
 
         SnapshotPrimitiveList.Int.Writer initConstantsToRelink(int size);
 

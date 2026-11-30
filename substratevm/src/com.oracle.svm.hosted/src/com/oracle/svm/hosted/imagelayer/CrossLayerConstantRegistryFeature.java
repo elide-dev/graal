@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.nativeimage.ImageSingletons;
@@ -132,7 +133,8 @@ public class CrossLayerConstantRegistryFeature implements InternalFeature, Cross
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (ImageLayerBuildingSupport.buildingExtensionLayer() && ImageLayerBuildingSupport.buildingSharedLayer()) {
-            tracker.persistInheritedConstants(loader, HostedImageLayerBuildingSupport.singleton().getWriter());
+            var writer = HostedImageLayerBuildingSupport.singleton().getWriter();
+            tracker.persistInheritedConstants(loader, writer);
         }
     }
 
@@ -305,6 +307,10 @@ public class CrossLayerConstantRegistryFeature implements InternalFeature, Cross
         return true;
     }
 
+    Set<String> inheritedKeys() {
+        return tracker.keys();
+    }
+
     @Override
     public boolean constantExists(String keyName) {
         return tracker.getTrackingInfo(keyName) != null;
@@ -440,6 +446,10 @@ class ImageLayerIdTrackingSingleton {
     final Map<String, List<Integer>> futureKeyToPatchingOffsetsMap = new ConcurrentHashMap<>();
 
     ImageLayerIdTrackingSingleton() {
+    }
+
+    Set<String> keys() {
+        return Set.copyOf(keyToTrackingInfoMap.keySet());
     }
 
     TrackingInfo getTrackingInfo(String key) {

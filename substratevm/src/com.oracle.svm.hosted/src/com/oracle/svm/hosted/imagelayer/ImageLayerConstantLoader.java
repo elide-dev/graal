@@ -183,6 +183,18 @@ final class ImageLayerConstantLoader {
         }
     }
 
+    void preserveFieldOrigins(SVMImageLayerWriter writer) {
+        for (var data : snapshot.getConstants()) {
+            if (data.isObject() && data.getObject().getRelinking().isFieldConstant()) {
+                var field = loader.getAnalysisFieldForBaseLayerId(data.getObject().getRelinking().getFieldConstant().getOriginFieldId());
+                var constant = getOrCreateConstant(data.getId());
+                constant.setOrigin(field);
+                field.registerAsTrackedAcrossLayers("Inherited constant field origin");
+                writer.persistConstant(constant);
+            }
+        }
+    }
+
     private void prepareFieldDeclaringTypes(boolean isLateLoading) {
         Set<Integer> loadedDeclaringTypes = new HashSet<>();
         for (int i = 0; i < snapshot.getConstants().size(); i++) {
