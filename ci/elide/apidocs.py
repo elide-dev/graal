@@ -62,6 +62,15 @@ SITE_MODULES = {
 POM = "{http://maven.apache.org/POM/4.0.0}"
 
 
+# Python's default User-Agent (Python-urllib/<version>) gets HTTP 403 from Cloudflare's bot
+# protection on graalvm.elide.help, so every request names this client instead.
+USER_AGENT = "elide-apidocs/1.0"
+
+
+def urlopen(url, timeout):
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=timeout)
+
+
 def log(message):
     print(message, flush=True)
 
@@ -166,7 +175,7 @@ def external_jars(found, central, cache):
         jar = os.path.join(cache, f"{group}.{artifact}-{version}.jar")
         if not os.path.exists(jar):
             try:
-                with urllib.request.urlopen(url, timeout=120) as r, open(jar + ".part", "wb") as f:
+                with urlopen(url, timeout=120) as r, open(jar + ".part", "wb") as f:
                     shutil.copyfileobj(r, f)
                 os.replace(jar + ".part", jar)
             except urllib.error.URLError as e:
@@ -355,7 +364,7 @@ def cmd_fetch(args):
                f"{args.version}/{artifact}-{args.version}-javadoc.jar")
         jar = os.path.join(out, f"{artifact}.jar")
         try:
-            with urllib.request.urlopen(url, timeout=120) as r, open(jar, "wb") as f:
+            with urlopen(url, timeout=120) as r, open(jar, "wb") as f:
                 shutil.copyfileobj(r, f)
         except urllib.error.HTTPError as e:
             warn(f"{module}: {url}: HTTP {e.code}")
@@ -378,7 +387,7 @@ def cmd_fetch_site(args):
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     try:
-        with urllib.request.urlopen(f"{args.url.rstrip('/')}/versions.json", timeout=60) as r:
+        with urlopen(f"{args.url.rstrip('/')}/versions.json", timeout=60) as r:
             listed = [v["id"] for v in json.load(r)["versions"]]
     except urllib.error.URLError as e:
         # Losing the history silently would drop every older version from the catalog.
@@ -393,7 +402,7 @@ def cmd_fetch_site(args):
         target = os.path.join(out, version)
         archive = os.path.join(out, f"{version}.tar.gz")
         try:
-            with urllib.request.urlopen(f"{args.url.rstrip('/')}/_archive/{version}.tar.gz", timeout=300) as r, \
+            with urlopen(f"{args.url.rstrip('/')}/_archive/{version}.tar.gz", timeout=300) as r, \
                     open(archive, "wb") as f:
                 shutil.copyfileobj(r, f)
             with tarfile.open(archive) as tar:
