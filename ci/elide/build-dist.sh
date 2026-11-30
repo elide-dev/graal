@@ -27,6 +27,10 @@ fi
 HOME_DIR=${GVM_HOME:-$("${MX}" "${MX_ARGS[@]}" graalvm-home | tail -1)}
 HOME_DIR=$(echo "${HOME_DIR}" | tr '\\' '/')
 [ -d "${HOME_DIR}" ] || { echo "no GraalVM home at ${HOME_DIR}" >&2; exit 1; }
+# The LLVM backend (svml) pulls in the LLVM.org toolchain (lib/llvm), which no archive ships (see the
+# add-on below). Removed from the home itself, so that the checks, which run on the home, and the EE
+# build do not see it either: its compiler-rt archives need glibc 2.38 on linux-aarch64.
+rm -rf "${HOME_DIR}/lib/llvm" "${HOME_DIR}/3rd_party_license_llvm-toolchain.txt"
 # CVE-2026-91403: LabsJDK 25.0.4 does not block the compromised eMudhra intermediate CAs. Patches the
 # home itself, not just the archive: the smoke tests use it (ci/elide/check-blocked-certs.sh).
 "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/install-blocked-certs.py" "${HOME_DIR}"
@@ -43,7 +47,6 @@ cp -R "${ROOT}" "${STAGE}/${NAME}"
 # ~400 MB), which no archive ships: the backend runs any LLVM 20+ opt/llc/llvm-link/lld, e.g.
 # elide-toolchain's, named with -J-Dllvm.bin.dir=<dir> (ci/elide/check-llvm-backend.sh).
 ADDON_NAME="graalvm-llvm-backend-${VERSION}-${PLATFORM}"
-rm -rf "${STAGE}/${NAME}/lib/llvm" "${STAGE}/${NAME}/3rd_party_license_llvm-toolchain.txt"
 if [ -d "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" ]; then
   mkdir -p "${STAGE}/addon/lib/svm/tools"
   mv "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" "${STAGE}/addon/lib/svm/tools/"
