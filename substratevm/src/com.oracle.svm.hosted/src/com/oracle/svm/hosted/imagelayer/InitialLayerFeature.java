@@ -56,6 +56,7 @@ import com.oracle.svm.core.heap.ReferenceMapEncoder;
 import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
 import com.oracle.svm.core.heap.SmallestPossibleObject;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
+import com.oracle.svm.core.hub.ImageReflectionMetadata;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.Resources;
 import com.oracle.svm.core.jdk.UninterruptibleUtils;
@@ -157,6 +158,8 @@ public class InitialLayerFeature implements InternalFeature {
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.jdk.AtomicFieldUpdaterAccessCheck")).registerAsReachable("Core type");
         metaAccess.lookupJavaType(OS.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.HeapImpl$ClassListBuilderVisitor")).registerAsInstantiated("Core type");
+        // Layered hub metadata is allocated by the hosted encoder after analysis.
+        access.registerAsInHeap(ImageReflectionMetadata.class);
         metaAccess.lookupJavaType(CodeReferenceMapEncoder.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(SubstrateReferenceMap.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(SubstrateReferenceMap.SubstrateReferenceMapOffsetIterator.class).registerAsInstantiated("Core type");
