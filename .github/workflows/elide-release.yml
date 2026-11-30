@@ -43,9 +43,9 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: d7f17a5caa1cc0dd6cd4c6e607753bec3861a6de  # elide-25.6.x: upstream release/graal-vm/25.6 (#16), foreign prototype registry (#17), foreign string === (#18)
+  GRAALJS_REF: 44b07d60b01747ea1037e541ac7b85bcdac87dbf  # elide-25.6.x: upstream release/graal-vm/25.6 (#16), foreign prototype registry (#17), foreign string === (#18), GR-81870 nanoTime behind TruffleBoundary (#19)
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 11344f37984375b07b001bb3508366afefc7c71c  # elide-25.6.x with elide-dev/graalpython#14 (#12 for 25.6)
+  GRAALPYTHON_REF: 756e97ba1cc4d802fa545e337e149029104517e8  # elide-25.6.x with elide-dev/graalpython#14 (#12 for 25.6), GR-81869 time operations behind TruffleBoundary (#32)
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -92,7 +92,7 @@ env:
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
-  LABS_OPENJDK_REF: d02a0115dabfec205b44f37d7f3cc7343a0fd2d0  # elide-25.6.x (jvmci-25.6-b27): elide.28 Shenandoah safepoint fix (#7), G1 interface 250502 (#8), vthread frame nulls (#9)
+  LABS_OPENJDK_REF: 85551770deb622bc78d713a6ef018519265b44ac  # elide-25.6.x (jvmci-25.6-b27): elide.28 Shenandoah safepoint fix (#7), G1 interface 250502 (#8), vthread frame nulls (#9), mx 7.89.0 (#11)
   SVMGC_IMPORTS: substratevm-gcs
   SVMGC_COMPONENTS: svmgc
   # The doclet that renders the -javadoc.jar files (the javadoc job): elide-dev/doclet with the
