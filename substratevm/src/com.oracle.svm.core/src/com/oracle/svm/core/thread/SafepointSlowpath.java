@@ -26,6 +26,8 @@ package com.oracle.svm.core.thread;
 
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
+import org.graalvm.nativeimage.IsolateThread;
+
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
@@ -39,6 +41,8 @@ import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.core.stack.JavaFrameAnchors;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalInt;
 import com.oracle.svm.core.thread.RecurringCallbackSupport.RecurringCallbackTimer;
 import com.oracle.svm.core.thread.VMThreads.ActionOnTransitionToJavaSupport;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
@@ -79,6 +83,23 @@ public class SafepointSlowpath {
                     "enterSlowPathTransitionFromNativeToNewStatus", NO_SIDE_EFFECT);
     static final SubstrateForeignCallDescriptor SLOW_PATH_RUN_PENDING_ACTIONS = SnippetRuntime.findForeignCall(SafepointSlowpath.class,
                     "enterSlowPathRunPendingActions", NO_SIDE_EFFECT);
+
+    /**
+     * Non-zero while the thread waits at a safepoint that it entered from Java code; zero while it
+     * runs native code or waits to return from it.
+     */
+    private static final FastThreadLocalInt stoppedFromJavaTL = FastThreadLocalFactory.createInt("SafepointSlowpath.stoppedFromJava");
+
+    /**
+     * At a safepoint, all threads but the current one have the same status, also those that were
+     * running native code when it started and still do. True if {@code thread} is waiting at the
+     * safepoint that it entered from Java code, i.e. it runs no native code until the safepoint
+     * ends. Only meaningful for another thread, while the current thread holds the safepoint.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static boolean isStoppedFromJava(IsolateThread thread) {
+        return stoppedFromJavaTL.getVolatile(thread) != 0;
+    }
 
     public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = new SubstrateForeignCallDescriptor[]{
                     ENTER_SLOW_PATH_SAFEPOINT_CHECK_CALLEE_SAVED_CCONV,
@@ -229,6 +250,7 @@ public class SafepointSlowpath {
              * until the safepoint had ended, i.e., until the thread state would have been set back
              * to Native anyway.
              */
+            stoppedFromJavaTL.setVolatile(1);
             CFunctionPrologueNode.cFunctionPrologue(StatusSupport.STATUS_IN_NATIVE);
             /*
              * Grab the safepoint mutex. This is the place where all threads line up until the
@@ -243,6 +265,7 @@ public class SafepointSlowpath {
              * safepoint can be active.
              */
             CFunctionEpilogueNode.cFunctionEpilogue(StatusSupport.STATUS_IN_NATIVE);
+            stoppedFromJavaTL.setVolatile(0);
         } else {
             /*
              * We were called from the slow path after the thread is coming back from a C function

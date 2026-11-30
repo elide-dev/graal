@@ -67,6 +67,11 @@ package org.graalvm.nativeimage;
  * Thread safety: the operations on one registry must not run concurrently with each other
  * (GraalPy: they run under the context's global interpreter lock). Every operation is atomic with
  * respect to the collector. Creating and destroying registries is thread safe.
+ *
+ * Native code may change counts only on the thread named in the registry's owner word (see
+ * {@link #nativeOwnerAddress}). A collection reads the counts one after the other; if that thread
+ * runs native code during the collection, the collector could miss a reference that native code
+ * moves from one stub to another, so it then treats every stub of the registry as a root.
  */
 public interface HandleStubSupport {
     /** Set in the handle word of every stub bound to a registry, also after the referent died. */
@@ -116,4 +121,12 @@ public interface HandleStubSupport {
 
     /** Address of a native word that is non-zero while the dead list is not empty. */
     long deadCountAddress(long registry);
+
+    /**
+     * Address of the registry's owner word: the {@code IsolateThread} on which native code may
+     * change the counts of its stubs (GraalPy: the thread holding the context's global interpreter
+     * lock), or 0 if none. The embedder writes it only from Java code, on the thread that becomes or
+     * stops being the owner, so that it cannot change during a collection. It starts as 0.
+     */
+    long nativeOwnerAddress(long registry);
 }

@@ -26,8 +26,10 @@ package com.oracle.svm.core.genscavenge;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
+import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.HandleStubSupport;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.StackValue;
@@ -37,6 +39,8 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.locks.VMMutex;
+import com.oracle.svm.core.thread.SafepointSlowpath;
+import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
 import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
 import com.oracle.svm.shared.Uninterruptible;
@@ -65,9 +69,12 @@ import jdk.graal.compiler.api.replacements.Fold;
  * <li>{@link #visitRoots}, after the other roots: the referent of every stub whose count is above
  * the registry's "no native references" value and whose flags have none of the registry's root
  * suppressing bits is visited like a stack slot, so a copying collection moves it and the handle
- * word gets the new address. An incremental collection reads only the young part: a referent in the
- * old generation can neither move nor die there, and what it references is found through the
- * remembered set.</li>
+ * word gets the new address. If the registry's owner thread (the only one whose native code may
+ * change counts) is not the collecting thread and is not stopped in Java code, its native code
+ * keeps running during the collection and could move a counted reference from a stub not yet read
+ * to one already read; then every stub of the registry is visited ("conservative"). An incremental
+ * collection reads only the young part: a referent in the old generation can neither move nor die
+ * there, and what it references is found through the remembered set.</li>
  * <li>{@link #afterScan}, after marking and before any sweep or compaction, over the same part: a
  * forwarded referent's address is updated, a dead referent's stub gets {@code MARK_BIT} alone in
  * its handle word and is linked into the dead list through the high bits of its flags word, and
@@ -92,7 +99,8 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
     private static final int R_OLD_COUNT = 8;
     private static final int R_DEAD_HEAD = 9;
     private static final int R_DEAD_COUNT = 10;
-    private static final int R_LONGS = 11;
+    private static final int R_NATIVE_OWNER = 11;
+    private static final int R_LONGS = 12;
 
     private static final int INITIAL_CAPACITY = 1024;
 
@@ -288,6 +296,30 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
         return registry + R_DEAD_COUNT * 8;
     }
 
+    @Override
+    public long nativeOwnerAddress(long registry) {
+        return registry + R_NATIVE_OWNER * 8;
+    }
+
+    /**
+     * True if the registry's owner thread may run native code, and so change counts, while this
+     * collection reads them: it is another thread and it did not stop at this safepoint from Java
+     * code. A thread that is not in the thread list any more runs no code.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean ownerMayRunNativeCode(long registry) {
+        long owner = get(registry, R_NATIVE_OWNER);
+        if (owner == 0 || owner == CurrentIsolate.getCurrentThread().rawValue()) {
+            return false;
+        }
+        for (IsolateThread thread = VMThreads.firstThread(); thread.isNonNull(); thread = VMThreads.nextThread(thread)) {
+            if (thread.rawValue() == owner) {
+                return !SafepointSlowpath.isStoppedFromJava(thread);
+            }
+        }
+        return false;
+    }
+
     /** Pass 1: visit the referents of stubs that native code holds counted references to. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static void visitRoots(ObjectReferenceVisitor visitor, boolean complete) {
@@ -297,13 +329,13 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
             long from = complete ? 0 : get(registry, R_OLD_COUNT);
             long size = get(registry, R_SIZE);
             if (from < size) {
-                visitRootsIn(registry, from, size, visitor);
+                visitRootsIn(registry, from, size, ownerMayRunNativeCode(registry), visitor);
             }
         }
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static void visitRootsIn(long registry, long from, long size, ObjectReferenceVisitor visitor) {
+    private static void visitRootsIn(long registry, long from, long size, boolean conservative, ObjectReferenceVisitor visitor) {
         WordPointer slot = StackValue.get(WordPointer.class);
         long entries = get(registry, R_ENTRIES);
         long countOffset = get(registry, R_COUNT_OFFSET);
@@ -314,12 +346,11 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
         for (long i = from; i < size; i++) {
             Pointer stub = Word.<Pointer> pointer(entry(entries, i));
             /*
-             * A thread in native code may change the count concurrently. A stale value above the
-             * limit keeps the referent one more cycle; a stale value at or below it can only be
-             * read while another owner keeps the referent alive (native code takes a counted
-             * reference only from a pointer it already holds).
+             * Unless conservative, no thread changes the counts while they are read. Conservative:
+             * every referent, also with a suppressing flag (native code may have incremented the
+             * count and not yet told Java to clear the flag).
              */
-            if (stub.readLong(Word.signed(countOffset)) > noNativeRefs && (stub.readLong(Word.signed(flagsOffset)) & suppress) == 0) {
+            if (conservative || (stub.readLong(Word.signed(countOffset)) > noNativeRefs && (stub.readLong(Word.signed(flagsOffset)) & suppress) == 0)) {
                 long word = stub.readLong(Word.signed(handleOffset));
                 long address = word & ADDRESS_MASK;
                 slot.write(Word.<Pointer> pointer(address));
