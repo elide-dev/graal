@@ -36,7 +36,6 @@ import java.util.Arrays;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import org.graalvm.nativeimage.Platform;
 
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.shadowed.org.bytedeco.javacpp.BytePointer;
@@ -272,6 +271,13 @@ public class LLVMIRBuilder implements AutoCloseable {
     }
 
     public enum LLVMCallingConvention {
+        /*
+         * LLVM's GRAAL calling convention: the C convention, except that the register allocator
+         * never uses the thread and heap base registers (r14/r15 on AMD64, x27/x28 on AArch64), so
+         * a value a callee writes to them survives the return. With the plain C convention on
+         * AArch64, LLVM allocates x27/x28 as callee-saved registers and its epilogue restores the
+         * caller's thread register over the one CEntryPointSnippets.createIsolate installs.
+         */
         GraalCallingConvention(107);
 
         private final int value;
@@ -281,9 +287,6 @@ public class LLVMIRBuilder implements AutoCloseable {
         }
 
         private int value() {
-            if (this == GraalCallingConvention && Platform.includedIn(Platform.AARCH64.class)) {
-                return 0;
-            }
             return value;
         }
     }
