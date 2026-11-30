@@ -225,6 +225,14 @@ suite = {
             },
             "moduleName" : "com.github.luben.zstd_jni",
         },
+        # Upstream release archive; the digest matches the release's zstd-<version>.tar.gz.sha256.
+        # com.oracle.svm.native.libzstd builds its decoder from it, and its LICENSE file applies.
+        "ZSTD_SOURCES": {
+            "resource": True,
+            "version": "1.5.7",
+            "urls": ["https://github.com/facebook/zstd/releases/download/v{version}/zstd-{version}.tar.gz"],
+            "digest": "sha256:eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
+        },
     },
 
     "projects": {
@@ -1021,10 +1029,27 @@ suite = {
         },
 
         "com.oracle.svm.native.libzstd": {
+            "class": "ZstdDecoderProject",
             "subDir": "src",
             "native": "static_lib",
             "deliverable": "zstd",
-            "description": "Decoder-only build of zstd 1.5.7 (BSD), linked statically into images that inflate compressed image-heap blobs at run time.",
+            "description": "Decoder-only build of zstd (BSD), linked statically into images that inflate compressed image-heap blobs at run time.",
+            "dependencies": ["ZSTD_SOURCES"],
+            # Compiled from the extracted ZSTD_SOURCES archive, relative to sourceRoot.
+            "sourceRoot": "zstd-{version}/lib",
+            "sourceFiles": [
+                "common/debug.c",
+                "common/entropy_common.c",
+                "common/error_private.c",
+                "common/fse_decompress.c",
+                "common/xxhash.c",
+                "common/zstd_common.c",
+                "decompress/huf_decompress.c",
+                "decompress/zstd_ddict.c",
+                "decompress/zstd_decompress.c",
+                "decompress/zstd_decompress_block.c",
+            ],
+            "includeDirs": [".", "common", "decompress"],
             "multitarget": {
                 "libc": ["glibc", "musl", "default"],
                 "compiler": ["svm-lto", "host", "*"],

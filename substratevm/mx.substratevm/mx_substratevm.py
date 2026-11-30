@@ -56,6 +56,7 @@ import mx_sdk_vm_impl
 import mx_javamodules
 import mx_subst
 import mx_util
+import mx_native
 import mx_substratevm_docs
 from mx import is_linux
 from mx_compiler import GraalArchiveParticipant
@@ -3976,6 +3977,101 @@ JNIEXPORT void JNICALL {0}() {{
 
     def __str__(self):
         return f'JvmFuncsFallbacksBuildTask {self.subject}'
+
+
+class ZstdDecoderProject(mx_native.DefaultNativeProject):
+    """
+    The decoder-only static zstd library that images link to inflate compressed image-heap blobs.
+    Its sources are not checked in: the project's only dependency is the upstream release archive
+    (a resource library with urls and a digest, so the mx cache and MX_URLREWRITES apply). Each
+    build extracts it once into the project output directory and compiles the "sourceFiles", with
+    the "includeDirs" on the include path, both relative to "sourceRoot" in the archive ("{version}"
+    is the library's version). Otherwise this is a plain DefaultNativeProject: cflags, multitarget
+    and the deliverable come from suite.py as usual.
+    """
+
+    def __init__(self, suite, name, deps, workingSets, theLicense=None, **attrs):
+        context = 'project ' + name
+        sub_dir = attrs.pop('subDir')
+        kind = attrs.pop('native')
+        self._source_root_template = attrs.pop('sourceRoot')
+        self._source_files = mx.Suite._pop_list(attrs, 'sourceFiles', context)
+        self._include_dirs = mx.Suite._pop_list(attrs, 'includeDirs', context)
+        super().__init__(suite, name, sub_dir, [], deps, workingSets, join(suite.dir, sub_dir, name), kind, theLicense=theLicense, **attrs)
+        self._extracted_dir = join(self.out_dir, 'sources')
+
+    @property
+    def sources_library(self):
+        assert len(self.deps) == 1, f'{self.name} must depend only on its source archive'
+        return self.deps[0]
+
+    def _stamp(self):
+        return join(self._extracted_dir, '.mx-digest')
+
+    def sources_extracted(self):
+        stamp = self._stamp()
+        if not exists(stamp):
+            return False
+        with open(stamp, encoding='utf-8') as f:
+            return f.read() == str(self.sources_library.digest)
+
+    def extract_sources(self):
+        if self.sources_extracted():
+            return
+        mx_util.ensure_dir_exists(self.out_dir)
+        tmp = tempfile.mkdtemp(prefix='sources.', dir=self.out_dir)
+        try:
+            archive = self.sources_library.get_path(True)
+            mx.log(f'Extracting {archive}...')
+            mx.Extractor.create(archive).extract(tmp)
+            with open(join(tmp, '.mx-digest'), 'w', encoding='utf-8') as f:
+                f.write(str(self.sources_library.digest))
+            if exists(self._extracted_dir):
+                mx.rmtree(self._extracted_dir)
+            os.replace(tmp, self._extracted_dir)
+        finally:
+            if exists(tmp):
+                mx.rmtree(tmp)
+
+    @property
+    def _source_root(self):
+        return join(self._extracted_dir, self._source_root_template.format(version=self.sources_library.version))
+
+    @mx_native.lazy_default
+    def _source(self):
+        files = collections.defaultdict(list)
+        for f in self._source_files:
+            files[os.path.splitext(f)[1]].append(join(self._source_root, f))
+        # DefaultNativeProject puts the directories of the header files on the include path.
+        files['.h'] = [join(os.path.normpath(join(self._source_root, d)), '') for d in self._include_dirs]
+        return {'tree': [], 'files': files}
+
+    @property
+    def cflags(self):
+        flags = super().cflags
+        if mx.is_linux() or mx.is_freebsd() or mx.is_darwin():
+            # Do not leak the output root via DWARF debug info, whatever MX_ALT_OUTPUT_ROOT is.
+            flags = flags + [f'-fdebug-prefix-map={self._extracted_dir}={self.name}']
+        return flags
+
+    def _build_task(self, target_arch, args, toolchain=None):
+        return ZstdDecoderBuildTask(args, self, target_arch, toolchain=toolchain)
+
+
+class ZstdDecoderBuildTask(mx_native.NinjaBuildTask):
+    def needsBuild(self, newestInput):
+        if not self.subject.sources_extracted():
+            return True, f'{self.subject.sources_library} is not extracted'
+        return super().needsBuild(newestInput)
+
+    def build(self):
+        self.subject.extract_sources()
+        super().build()
+
+    def clean(self, forBuild=False):
+        super().clean(forBuild)
+        if not forBuild:
+            mx.rmtree(self.subject._extracted_dir, ignore_errors=True)
 
 
 class StaticLibrarySymbolsBuilder(mx.ArchivableProject, ABC):
