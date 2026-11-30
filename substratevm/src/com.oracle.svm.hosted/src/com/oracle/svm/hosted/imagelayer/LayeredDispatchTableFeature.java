@@ -124,6 +124,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
 
     final Set<HostedMethod> virtualCallTargets = buildingSharedLayer ? ConcurrentHashMap.newKeySet() : null;
     final boolean generateUnresolvedSymbolNames = buildingSharedLayer;
+    private int inheritedHostedMethodCount;
     Map<HostedMethod, Integer> persistedHostedMethodIndexMap = buildingSharedLayer ? new ConcurrentHashMap<>() : null;
 
     final Map<MethodRef, HostedDispatchSlot> vtableWordToDispatchSlot = new IdentityHashMap<>();
@@ -160,6 +161,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     @Override
     public void duringSetup(Feature.DuringSetupAccess a) {
         if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            inheritedHostedMethodCount = HostedImageLayerBuildingSupport.singleton().getSnapshot().getHostedMethods().size();
             Map<Integer, List<Integer>> priorVirtualCallTargetsMap = getPriorVirtualCallTargetsByDeclaringType();
             DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
             access.registerOnTypeCreatedCallback(type -> registerInstantiatedCallbackForCurrentLayerType(type, priorVirtualCallTargetsMap));
@@ -388,10 +390,10 @@ public class LayeredDispatchTableFeature implements InternalFeature {
                     for (int i = 0; i < dispatchTable.slots.length; i++) {
                         HostedDispatchSlot slot = dispatchTable.slots[i];
                         PriorDispatchSlot priorSlot = priorInfo.slots[i];
+                        slot.symbol = priorSlot.slotSymbolName;
                         if (priorSlot.status.isCompiled()) {
                             slot.status = SlotResolutionStatus.PRIOR_LAYER;
                             assert !priorSlot.slotSymbolName.equals(PriorDispatchSlot.INVALID_SYMBOL_NAME);
-                            slot.symbol = priorSlot.slotSymbolName;
                         }
                     }
                 }
@@ -712,7 +714,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     }
 
     public int getPersistedHostedMethodIndex(HostedMethod hMethod) {
-        int nextIdx = persistedHostedMethodIndexMap.size();
+        int nextIdx = inheritedHostedMethodCount + persistedHostedMethodIndexMap.size();
         persistedHostedMethodIndexMap.putIfAbsent(hMethod, nextIdx);
         return persistedHostedMethodIndexMap.get(hMethod);
     }
@@ -731,7 +733,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         // dispatch table info
         HostedDispatchTable hDispatchTable = typeToDispatchTable.get(hType);
         if (hDispatchTable != null) {
-            boolean hubInstalled = hDispatchTable.status == HubStatus.INSTALLED_CURRENT_LAYER;
+            boolean hubInstalled = hDispatchTable.status == HubStatus.INSTALLED_CURRENT_LAYER || hDispatchTable.status == HubStatus.INSTALLED_PRIOR_LAYER;
             typeInfoBuilder.setInstalled(hubInstalled);
 
             SnapshotWriters.initInts(typeInfoBuilder::initLocallyDeclaredSlotsHostedMethodIndexes,

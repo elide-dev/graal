@@ -45,6 +45,10 @@ public final class CapnProtoPersistedAnalysisMethodData {
         return new PersistedAnalysisMethodWriterAdapter(delegate);
     }
 
+    public static void copy(com.oracle.svm.shaded.org.capnproto.StructList.Builder<PersistedAnalysisMethod.Builder> list, int index, PersistedAnalysisMethodData.Loader source) {
+        list.setWithCaveats(PersistedAnalysisMethod.factory, index, ((PersistedAnalysisMethodLoaderAdapter) source).delegate());
+    }
+
     public static PersistedAnalysisMethodData.Loader loader(PersistedAnalysisMethod.Reader delegate) {
         return new PersistedAnalysisMethodLoaderAdapter(delegate);
     }

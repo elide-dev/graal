@@ -313,6 +313,12 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
                     result.inheritedMethodLayers.put(methods.get(i), layers.get(i));
                 }
             }
+            // A method can be absent from an intermediate analysis yet referenced again later.
+            for (var method : snapshotLoader.getHostedMethods()) {
+                if (method.getMethodId() >= 0 && method.getInstalledOffset() != HostedMethod.INVALID_CODE_ADDRESS_OFFSET) {
+                    result.inheritedMethodLayers.putIfAbsent(method.getMethodId(), layerNumber - 1);
+                }
+            }
             return result;
         }
     }

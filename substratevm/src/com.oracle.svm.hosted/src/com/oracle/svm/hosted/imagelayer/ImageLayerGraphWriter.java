@@ -93,16 +93,32 @@ final class ImageLayerGraphWriter {
 
     void writeMethodGraphs(AnalysisMethod method, PersistedAnalysisMethodData.Writer builder) {
         MethodGraphsInfo graphsInfo = methodsMap.putIfAbsent(method, MethodGraphsInfo.NO_GRAPHS);
+        var support = HostedImageLayerBuildingSupport.singleton();
+        var prior = method.isInSharedLayer() && !method.isDelayed() ? support.getLoader().findMethod(method.getId()) : null;
         if (graphsInfo != null && graphsInfo.analysisGraphLocation != null) {
             assert !method.isDelayed() : "The method " + method + " has an analysis graph, but is delayed to the application layer";
             builder.setAnalysisGraphLocation(graphsInfo.analysisGraphLocation);
             builder.setAnalysisGraphIsIntrinsic(graphsInfo.analysisGraphIsIntrinsic);
             initInts(builder::initClosedFieldWrites, graphsInfo.closedFieldWrites.stream().mapToInt(AnalysisField::getId).sorted());
+        } else if (prior != null && prior.hasAnalysisGraphLocation()) {
+            builder.setAnalysisGraphLocation(inheritedGraphLocation(prior.getAnalysisGraphLocation(), support.getSnapshot()));
+            builder.setAnalysisGraphIsIntrinsic(prior.getAnalysisGraphIsIntrinsic());
+            var writes = prior.getClosedFieldWrites();
+            var output = builder.initClosedFieldWrites(writes.size());
+            for (int i = 0; i < writes.size(); i++) {
+                output.set(i, writes.get(i));
+            }
         }
         if (graphsInfo != null && graphsInfo.strengthenedGraphLocation != null) {
             assert !method.isDelayed() : "The method " + method + " has a strengthened graph, but is delayed to the application layer";
             builder.setStrengthenedGraphLocation(graphsInfo.strengthenedGraphLocation);
+        } else if (prior != null && prior.hasStrengthenedGraphLocation()) {
+            builder.setStrengthenedGraphLocation(inheritedGraphLocation(prior.getStrengthenedGraphLocation(), support.getSnapshot()));
         }
+    }
+
+    static String inheritedGraphLocation(String location, SharedLayerSnapshotData.Loader prior) {
+        return location.indexOf('|') >= 0 ? location : location + "|" + prior.getNodeClassMapLocation();
     }
 
     void persistAnalysisParsedGraph(AnalysisMethod method, AnalysisParsedGraph analysisParsedGraph) {

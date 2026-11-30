@@ -28,7 +28,6 @@ import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.CONSTRU
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.GENERATED_SERIALIZATION;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.PERSISTED_CONSTANT;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initInts;
-import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initSortedArray;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initStringList;
 
 import java.io.IOException;
@@ -46,7 +45,12 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
+import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 
 import com.oracle.graal.pointsto.api.HostVM;
@@ -108,6 +112,7 @@ import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisTypeData.Wrapped
 import com.oracle.svm.hosted.snapshot.layer.SharedLayerSnapshotData;
 import com.oracle.svm.hosted.snapshot.layer.SharedLayerSnapshotFormat;
 import com.oracle.svm.hosted.snapshot.util.SnapshotStringList;
+import com.oracle.svm.hosted.snapshot.util.SnapshotStructList;
 import com.oracle.svm.hosted.substitute.PolymorphicSignatureWrapperMethod;
 import com.oracle.svm.hosted.substitute.SubstitutionMethod;
 import com.oracle.svm.sdk.staging.hosted.layeredimage.LayeredCompilationSupport;
@@ -253,22 +258,31 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
 
         AnalysisType[] typesToPersist = aUniverse.getTypes().stream().filter(AnalysisType::isTrackedAcrossLayers).sorted(Comparator.comparingInt(AnalysisType::getId))
                         .toArray(AnalysisType[]::new);
-        initSortedArray(size -> snapshotWriter.initTypes(size, i -> typesToPersist[i].getWrapped() instanceof BaseLayerType base
-                        ? HostedImageLayerBuildingSupport.singleton().getLoader().findType(base.getBaseLayerId())
-                        : null), typesToPersist, this::persistType);
+        var prior = ImageLayerBuildingSupport.buildingExtensionLayer() ? HostedImageLayerBuildingSupport.singleton().getSnapshot() : null;
+        mergeRecords(typesToPersist, AnalysisType::getId, prior == null ? null : prior.getTypes(), PersistedAnalysisTypeData.Loader::getId,
+                        snapshotWriter::initTypes, type -> type.getWrapped() instanceof BaseLayerType, this::persistType, null);
         var dispatchTableSingleton = LayeredDispatchTableFeature.singleton();
-        initSortedArray(snapshotWriter::initDynamicHubInfos, typesToPersist,
-                        (AnalysisType aType, Supplier<DynamicHubInfoData.Writer> builderSupplier) -> dispatchTableSingleton
-                                        .persistDynamicHubInfo(hUniverse.lookup(aType), builderSupplier));
+        mergeRecords(typesToPersist, AnalysisType::getId, prior == null ? null : prior.getDynamicHubInfos(), DynamicHubInfoData.Loader::getTypeId,
+                        snapshotWriter::initDynamicHubInfos, _ -> false,
+                        (type, output) -> dispatchTableSingleton.persistDynamicHubInfo(hUniverse.lookup(type), output), null);
 
         AnalysisMethod[] methodsToPersist = aUniverse.getMethods().stream().filter(AnalysisMethod::isTrackedAcrossLayers).sorted(Comparator.comparingInt(AnalysisMethod::getId))
                         .toArray(AnalysisMethod[]::new);
-        initSortedArray(snapshotWriter::initMethods, methodsToPersist, this::persistMethod);
+        mergeRecords(methodsToPersist, AnalysisMethod::getId, prior == null ? null : prior.getMethods(), PersistedAnalysisMethodData.Loader::getId,
+                        snapshotWriter::initMethods, _ -> false, this::persistMethod, (source, output) -> {
+                            if (source.hasAnalysisGraphLocation()) {
+                                output.setAnalysisGraphLocation(ImageLayerGraphWriter.inheritedGraphLocation(source.getAnalysisGraphLocation(), prior));
+                            }
+                            if (source.hasStrengthenedGraphLocation()) {
+                                output.setStrengthenedGraphLocation(ImageLayerGraphWriter.inheritedGraphLocation(source.getStrengthenedGraphLocation(), prior));
+                            }
+                        });
         methodDescriptors.clear();
 
         AnalysisField[] fieldsToPersist = aUniverse.getFields().stream().filter(AnalysisField::isTrackedAcrossLayers).sorted(Comparator.comparingInt(AnalysisField::getId))
                         .toArray(AnalysisField[]::new);
-        initSortedArray(snapshotWriter::initFields, fieldsToPersist, this::persistField);
+        mergeRecords(fieldsToPersist, AnalysisField::getId, prior == null ? null : prior.getFields(), PersistedAnalysisFieldData.Loader::getId,
+                        snapshotWriter::initFields, _ -> false, this::persistField, null);
 
         InitialLayerCGlobalTracking initialLayerCGlobalTracking = CGlobalDataFeature.singleton().getInitialLayerCGlobalTracking();
         initialLayerCGlobalTracking.persist(snapshotWriter::initCGlobals);
@@ -278,11 +292,46 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
          * persisting methods and dynamic hubs, so it must persisted after these operations.
          */
         HostedMethod[] hMethodsToPersist = dispatchTableSingleton.acquireHostedMethodArray();
-        initSortedArray(snapshotWriter::initHostedMethods, hMethodsToPersist, dispatchTableSingleton::persistHostedMethod);
+        int inheritedCount = prior == null ? 0 : prior.getHostedMethods().size();
+        var hostedOutput = snapshotWriter.initHostedMethods(inheritedCount + hMethodsToPersist.length, i -> i < inheritedCount ? prior.getHostedMethods().get(i) : null);
+        for (int i = 0; i < hMethodsToPersist.length; i++) {
+            var output = hostedOutput.get(inheritedCount + i);
+            dispatchTableSingleton.persistHostedMethod(hMethodsToPersist[i], () -> output);
+        }
         dispatchTableSingleton.releaseHostedMethodArray();
 
         constantSnapshotWriter.writeConstants(snapshotWriter);
         HostedImageLayerBuildingSupport.singleton().getWriteLayerArchiveSupport().setClassIdentityHashCodes(constantSnapshotWriter.getClassIdentityHashCodes());
+    }
+
+    /** Merge records by stable analysis id without loading the unused portion of the parent universe. */
+    private static <T, R, W> void mergeRecords(T[] current, ToIntFunction<T> currentId, SnapshotStructList.Loader<R> parent, ToIntFunction<R> parentId,
+                    BiFunction<Integer, IntFunction<R>, SnapshotStructList.Writer<W>> initialize, Predicate<T> copyPrior,
+                    BiConsumer<T, Supplier<W>> persist, BiConsumer<R, W> forward) {
+        int parentSize = parent == null ? 0 : parent.size();
+        int[] currentIndices = new int[current.length + parentSize];
+        int[] parentIndices = new int[currentIndices.length];
+        int count = 0;
+        for (int i = 0, j = 0; i < current.length || j < parentSize; count++) {
+            int localId = i < current.length ? currentId.applyAsInt(current[i]) : Integer.MAX_VALUE;
+            int oldId = j < parentSize ? parentId.applyAsInt(parent.get(j)) : Integer.MAX_VALUE;
+            currentIndices[count] = localId <= oldId ? i++ : -1;
+            parentIndices[count] = oldId <= localId ? j++ : -1;
+        }
+        var output = initialize.apply(count, index -> {
+            int i = currentIndices[index];
+            int j = parentIndices[index];
+            return j >= 0 && (i < 0 || copyPrior.test(current[i])) ? parent.get(j) : null;
+        });
+        for (int index = 0; index < count; index++) {
+            var dest = output.get(index);
+            int i = currentIndices[index];
+            if (i >= 0) {
+                persist.accept(current[i], () -> dest);
+            } else if (forward != null) {
+                forward.accept(parent.get(parentIndices[index]), dest);
+            }
+        }
     }
 
     private void persistObjectLayout(AnalysisType type, DynamicHub hub, ObjectLayoutData.Writer builder) {

@@ -32,6 +32,10 @@ public final class CapnProtoPersistedHostedMethodData {
         return new PersistedHostedMethodWriterAdapter(delegate);
     }
 
+    public static void copy(com.oracle.svm.shaded.org.capnproto.StructList.Builder<PersistedHostedMethod.Builder> list, int index, PersistedHostedMethodData.Loader source) {
+        list.setWithCaveats(PersistedHostedMethod.factory, index, ((PersistedHostedMethodLoaderAdapter) source).delegate());
+    }
+
     public static PersistedHostedMethodData.Loader loader(PersistedHostedMethod.Reader delegate) {
         return new PersistedHostedMethodLoaderAdapter(delegate);
     }
