@@ -92,14 +92,7 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
     private static final int R_OLD_COUNT = 8;
     private static final int R_DEAD_HEAD = 9;
     private static final int R_DEAD_COUNT = 10;
-    private static final int R_BOUND_TOTAL = 11;
-    private static final int R_DIED_TOTAL = 12;
-    private static final int R_ROOTS_TOTAL = 13;
-    private static final int R_SCANNED_TOTAL = 14;
-    private static final int R_COLLECTIONS_WITH_SCAN = 15;
-    private static final int R_LAST_SCANNED = 16;
-    private static final int R_SCAN_NANOS = 17;
-    private static final int R_LONGS = 18;
+    private static final int R_LONGS = 11;
 
     private static final int INITIAL_CAPACITY = 1024;
 
@@ -235,7 +228,6 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
             }
             setEntry(get(registry, R_ENTRIES), size, stub);
             set(registry, R_SIZE, size + 1);
-            set(registry, R_BOUND_TOTAL, get(registry, R_BOUND_TOTAL) + 1);
         }
         /* An image heap object never moves and never dies: it needs no entry. */
         s.writeLong(Word.signed(get(registry, R_HANDLE_OFFSET)), Word.objectToUntrackedPointer(obj).rawValue() | MARK_BIT);
@@ -296,26 +288,6 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
         return registry + R_DEAD_COUNT * 8;
     }
 
-    @Override
-    public long[] statistics(long registry) {
-        long[] result = new long[9];
-        statistics0(registry, result);
-        return result;
-    }
-
-    @Uninterruptible(reason = "Consistent snapshot.")
-    private static void statistics0(long registry, long[] result) {
-        result[0] = get(registry, R_SIZE);
-        result[1] = get(registry, R_OLD_COUNT);
-        result[2] = get(registry, R_BOUND_TOTAL);
-        result[3] = get(registry, R_DIED_TOTAL);
-        result[4] = get(registry, R_ROOTS_TOTAL);
-        result[5] = get(registry, R_SCANNED_TOTAL);
-        result[6] = get(registry, R_COLLECTIONS_WITH_SCAN);
-        result[7] = get(registry, R_LAST_SCANNED);
-        result[8] = get(registry, R_SCAN_NANOS);
-    }
-
     /** Pass 1: visit the referents of stubs that native code holds counted references to. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static void visitRoots(ObjectReferenceVisitor visitor, boolean complete) {
@@ -325,12 +297,7 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
             long from = complete ? 0 : get(registry, R_OLD_COUNT);
             long size = get(registry, R_SIZE);
             if (from < size) {
-                long start = System.nanoTime();
                 visitRootsIn(registry, from, size, visitor);
-                set(registry, R_SCANNED_TOTAL, get(registry, R_SCANNED_TOTAL) + (size - from));
-                set(registry, R_LAST_SCANNED, size - from);
-                set(registry, R_COLLECTIONS_WITH_SCAN, get(registry, R_COLLECTIONS_WITH_SCAN) + 1);
-                set(registry, R_SCAN_NANOS, get(registry, R_SCAN_NANOS) + (System.nanoTime() - start));
             }
         }
     }
@@ -344,7 +311,6 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
         long flagsOffset = get(registry, R_FLAGS_OFFSET);
         long suppress = get(registry, R_SUPPRESS_MASK);
         long noNativeRefs = get(registry, R_NO_NATIVE_REFS);
-        long visited = 0;
         for (long i = from; i < size; i++) {
             Pointer stub = Word.<Pointer> pointer(entry(entries, i));
             /*
@@ -362,10 +328,8 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
                 if (newAddress != address) {
                     stub.writeLong(Word.signed(handleOffset), (word & ~ADDRESS_MASK) | newAddress);
                 }
-                visited++;
             }
         }
-        set(registry, R_ROOTS_TOTAL, get(registry, R_ROOTS_TOTAL) + visited);
     }
 
     /** Pass 2, after marking and before sweeping or compacting. */
@@ -374,14 +338,10 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
         HandleStubSupportImpl s = singleton();
         for (int t = 0; t < s.tableSize; t++) {
             long registry = entry(s.table, t);
-            if (complete ? get(registry, R_SIZE) > 0 : get(registry, R_OLD_COUNT) < get(registry, R_SIZE)) {
-                long start = System.nanoTime();
-                if (complete) {
-                    processAll(registry);
-                } else {
-                    processYoung(registry);
-                }
-                set(registry, R_SCAN_NANOS, get(registry, R_SCAN_NANOS) + (System.nanoTime() - start));
+            if (complete) {
+                processAll(registry);
+            } else if (get(registry, R_OLD_COUNT) < get(registry, R_SIZE)) {
+                processYoung(registry);
             }
         }
     }
@@ -416,7 +376,6 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
         stub.writeLong(Word.signed(flagsOffset), (flags & EMBEDDER_FLAGS) | get(registry, R_DEAD_HEAD));
         set(registry, R_DEAD_HEAD, stub.rawValue());
         set(registry, R_DEAD_COUNT, get(registry, R_DEAD_COUNT) + 1);
-        set(registry, R_DIED_TOTAL, get(registry, R_DIED_TOTAL) + 1);
         return null;
     }
 

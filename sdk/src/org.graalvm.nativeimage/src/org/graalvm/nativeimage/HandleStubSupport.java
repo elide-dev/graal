@@ -116,11 +116,4 @@ public interface HandleStubSupport {
 
     /** Address of a native word that is non-zero while the dead list is not empty. */
     long deadCountAddress(long registry);
-
-    /**
-     * Counters of a registry, in this order: registered, registered in the old generation, bound
-     * total, died total, roots visited total, entries scanned total, collections with a scan,
-     * entries scanned in the last collection with a scan, scan nanoseconds total.
-     */
-    long[] statistics(long registry);
 }
