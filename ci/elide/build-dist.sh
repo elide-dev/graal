@@ -42,7 +42,7 @@ STAGE=$(mktemp -d)
 cp -R "${ROOT}" "${STAGE}/${NAME}"
 
 # The LLVM backend (svml, on Linux) ships as an add-on archive that unpacks over a distribution's
-# home: graalvm-llvm-backend-<version>-<platform>.tar.gz, holding lib/svm/tools/llvm-backend. Its
+# home: graalvm-llvm-backend-<version>-<platform>.tar.gz, holding lib/svm/tools/llvm-backend (CE only). Its
 # bytedeco LLVM jar alone is ~100 MB. svml depends on the LLVM.org toolchain component (lib/llvm,
 # ~400 MB), which no archive ships: the backend runs any LLVM 20+ opt/llc/llvm-link/lld, e.g.
 # elide-toolchain's, named with -J-Dllvm.bin.dir=<dir> (ci/elide/check-llvm-backend.sh).
