@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.hosted.snapshot.capnproto.layer;
 
+import java.util.function.IntFunction;
+
 import static com.oracle.svm.hosted.snapshot.capnproto.CapnProtoAdapters.wrapIntListLoader;
 import static com.oracle.svm.hosted.snapshot.capnproto.CapnProtoAdapters.wrapIntListWriter;
 import static com.oracle.svm.hosted.snapshot.capnproto.CapnProtoAdapters.wrapStringListLoader;
@@ -136,8 +138,15 @@ final class SnapshotWriterAdapter implements SharedLayerSnapshotData.Writer {
     }
 
     @Override
-    public SnapshotStructList.Writer<PersistedAnalysisTypeData.Writer> initTypes(int size) {
-        return wrapStructListWriter(delegate.initTypes(size), CapnProtoPersistedAnalysisTypeData::writer);
+    public SnapshotStructList.Writer<PersistedAnalysisTypeData.Writer> initTypes(int size, IntFunction<PersistedAnalysisTypeData.Loader> inheritedType) {
+        var types = delegate.initTypes(size);
+        for (int i = 0; i < size; i++) {
+            var prior = inheritedType.apply(i);
+            if (prior != null) {
+                CapnProtoPersistedAnalysisTypeData.copy(types, i, prior);
+            }
+        }
+        return wrapStructListWriter(types, CapnProtoPersistedAnalysisTypeData::writer);
     }
 
     @Override

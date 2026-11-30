@@ -58,10 +58,12 @@ import com.oracle.graal.pointsto.meta.AnalysisElement;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.graal.pointsto.meta.BaseLayerType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
 import com.oracle.svm.core.StaticFieldsSupport;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
@@ -250,7 +252,9 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
 
         AnalysisType[] typesToPersist = aUniverse.getTypes().stream().filter(AnalysisType::isTrackedAcrossLayers).sorted(Comparator.comparingInt(AnalysisType::getId))
                         .toArray(AnalysisType[]::new);
-        initSortedArray(snapshotWriter::initTypes, typesToPersist, this::persistType);
+        initSortedArray(size -> snapshotWriter.initTypes(size, i -> typesToPersist[i].getWrapped() instanceof BaseLayerType base
+                        ? HostedImageLayerBuildingSupport.singleton().getLoader().findType(base.getBaseLayerId())
+                        : null), typesToPersist, this::persistType);
         var dispatchTableSingleton = LayeredDispatchTableFeature.singleton();
         initSortedArray(snapshotWriter::initDynamicHubInfos, typesToPersist,
                         (AnalysisType aType, Supplier<DynamicHubInfoData.Writer> builderSupplier) -> dispatchTableSingleton
@@ -292,6 +296,12 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
 
     private void persistType(AnalysisType type, Supplier<PersistedAnalysisTypeData.Writer> builderSupplier) {
         PersistedAnalysisTypeData.Writer builder = builderSupplier.get();
+        if (type.getWrapped() instanceof BaseLayerType) {
+            // An incomplete VM type has no host class. Its copied metadata describes the original
+            // type, including its initialization policy, annotations and synthetic identity.
+            persistTypeReachability(type, builder);
+            return;
+        }
         HostVM hostVM = aUniverse.hostVM();
         SVMHost svmHost = (SVMHost) hostVM;
         DynamicHub hub = svmHost.dynamicHub(type);
@@ -363,11 +373,15 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         initInts(builder::initStaticFieldIds, Arrays.stream(type.getStaticFields()).mapToInt(f -> ((AnalysisField) f).getId()));
         AnnotationSnapshotCodec.writeAnnotations(type, builder::initAnnotationList);
 
+        persistWrappedType(type, builder);
+        persistTypeReachability(type, builder);
+        afterTypeAdded(type);
+    }
+
+    private static void persistTypeReachability(AnalysisType type, PersistedAnalysisTypeData.Writer builder) {
         builder.setIsInstantiated(type.isInstantiated());
         builder.setIsUnsafeAllocated(type.isUnsafeAllocated());
         builder.setIsReachable(type.isReachable());
-
-        persistWrappedType(type, builder);
 
         Set<AnalysisType> subTypes = type.getSubTypes().stream().filter(AnalysisElement::isTrackedAcrossLayers).collect(Collectors.toSet());
         var subTypesBuilder = builder.initSubTypes(subTypes.size());
@@ -377,8 +391,6 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
             i++;
         }
         builder.setIsAnySubtypeInstantiated(type.isAnySubtypeInstantiated());
-
-        afterTypeAdded(type);
     }
 
     private static void persistWrappedType(AnalysisType type, PersistedAnalysisTypeData.Writer builder) {
@@ -491,7 +503,10 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
 
         var compilationBehavior = method.getCompilationBehavior();
         if (compilationBehavior == LayeredCompilationBehavior.Behavior.PINNED_TO_INITIAL_LAYER) {
-            UserError.guarantee(hUniverse.lookup(method).isCompiled(), "User methods with layered compilation behavior %s must be registered via %s in the initial layer",
+            HostedMethod hosted = hUniverse.lookup(method);
+            boolean compiledInInitialLayer = ImageLayerBuildingSupport.buildingInitialLayer() ? hosted.isCompiled()
+                            : hosted.isCompiledInPriorLayer() && HostedDynamicLayerInfo.singleton().getPriorMethodLayer(hosted) == 0;
+            UserError.guarantee(compiledInInitialLayer, "User methods with layered compilation behavior %s must be registered via %s in the initial layer",
                             LayeredCompilationBehavior.Behavior.PINNED_TO_INITIAL_LAYER, LayeredCompilationSupport.class);
         }
         builder.setCompilationBehaviorOrdinal((byte) compilationBehavior.ordinal());

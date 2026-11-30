@@ -301,6 +301,11 @@ public class AccessImageSingletonFeature implements InternalFeature {
                 LayeredImageUtils.registerObjectAsEmbeddedRoot(universe, multiLayerEmbeddedRoots.toArray());
             }
         } else {
+            for (var key : layerBuildingSupport.getSnapshot().getSingletonKeys()) {
+                if (key.getIsInitialLayerOnly()) {
+                    layerBuildingSupport.getWriter().forcePersistConstant(loader.getOrCreateConstant(key.getConstantId()));
+                }
+            }
             for (var ids : getCrossLayerSingletonMappingInfo().priorKeyToSingletonObjectIDsMap.values()) {
                 for (int id : ids) {
                     if (id >= 0) {

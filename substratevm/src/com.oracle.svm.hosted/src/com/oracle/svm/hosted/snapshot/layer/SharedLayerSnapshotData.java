@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.hosted.snapshot.layer;
 
+import java.util.function.IntFunction;
+
 import com.oracle.svm.hosted.snapshot.c.CGlobalDataInfoData;
 import com.oracle.svm.hosted.snapshot.constant.PersistedConstantData;
 import com.oracle.svm.hosted.snapshot.dynamichub.DynamicHubInfoData;
@@ -62,7 +64,7 @@ public interface SharedLayerSnapshotData {
 
         void setNextLayerNumber(int value);
 
-        SnapshotStructList.Writer<PersistedAnalysisTypeData.Writer> initTypes(int size);
+        SnapshotStructList.Writer<PersistedAnalysisTypeData.Writer> initTypes(int size, IntFunction<PersistedAnalysisTypeData.Loader> inheritedType);
 
         SnapshotStructList.Writer<DynamicHubInfoData.Writer> initDynamicHubInfos(int size);
 
