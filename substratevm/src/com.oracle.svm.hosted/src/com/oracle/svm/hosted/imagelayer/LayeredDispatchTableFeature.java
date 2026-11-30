@@ -51,7 +51,6 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldDispatchTableSnippets;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
-import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
@@ -499,12 +498,9 @@ public class LayeredDispatchTableFeature implements InternalFeature {
             ResolvedJavaMethod method = MethodRefSupport.getMethod(methodOffset);
             HostedMethod target = (method instanceof HostedMethod hm) ? hm : hUniverse.lookup(method);
             if (target.isCompiledInPriorLayer()) {
-                /*
-                 * Method compiled in the initial layer: we can use its offset without patching
-                 * because it is relative to the initial layer's text section, which becomes the
-                 * global code base.
-                 */
-                assert DynamicImageLayerInfo.getCurrentLayerNumber() == 1 : "Currently cannot patch references to code in a middle layer";
+                if (NativeImage.needsPriorCodeSectionRelocation(target)) {
+                    markRelocsWordInBitmap(addressesToPatchInHeapRelocs, offsetInHeap, heapLayout);
+                }
             } else if (target.isCompiled()) {
                 if (!buildingInitialLayer) {
                     /*

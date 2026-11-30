@@ -752,7 +752,7 @@ public abstract class NativeImage extends AbstractImage {
 
         assert checkCodeRelocationKind(info);
         if (targetObject instanceof MethodOffset methodOffset) {
-            VMError.guarantee(injectedNotCompiled, "offset of a method compiled in this image does not require relocation entry");
+            VMError.guarantee(injectedNotCompiled || needsPriorCodeSectionRelocation(hMethod), "unexpected method offset relocation");
             relocationProvider.markMethodOffsetRelocation(sectionImpl, offset, info.getRelocationKind(), target, info.getAddend(), methodOffset, injectedNotCompiled);
         } else {
             relocationProvider.markMethodPointerRelocation(sectionImpl, offset, info.getRelocationKind(), target, info.getAddend(), (MethodPointer) targetObject, injectedNotCompiled);
@@ -765,6 +765,10 @@ public abstract class NativeImage extends AbstractImage {
      */
     static boolean isInjectedNotCompiled(HostedMethod target) {
         return !target.isCompiled() && !target.isCompiledInPriorLayer();
+    }
+
+    public static boolean needsPriorCodeSectionRelocation(HostedMethod target) {
+        return target.isCompiledInPriorLayer() && HostedDynamicLayerInfo.singleton().getPriorMethodLayer(target) > 0;
     }
 
     public static HostedMethod getMethodRefTargetMethod(HostedMetaAccess metaAccess, HostedMethod method) {

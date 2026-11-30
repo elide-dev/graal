@@ -66,7 +66,9 @@ import com.oracle.svm.shared.util.VMError;
 @AutomaticallyRegisteredImageSingleton(value = DynamicImageLayerInfo.class, onlyWith = BuildingImageLayerPredicate.class)
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = HostedDynamicLayerInfo.LayeredCallbacks.class)
 public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
-    private final CGlobalData<PointerBase> cGlobalData;
+    private final List<String> codeSectionSymbols;
+    private final Map<Integer, CGlobalData<PointerBase>> codeSectionBases = new ConcurrentHashMap<>();
+    private final Map<Integer, Integer> inheritedMethodLayers = new ConcurrentHashMap<>();
     private final EconomicSet<String> priorLayerMethodSymbols = EconomicSet.create();
     private final List<String> libNames;
     private final Map<AnalysisMethod, Integer> priorInstalledOffsetCache = ImageLayerBuildingSupport.buildingExtensionLayer() ? new ConcurrentHashMap<>() : null;
@@ -97,7 +99,7 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
     private final Set<String> compiledDelayedMethodSymbols = ImageLayerBuildingSupport.buildingApplicationLayer() ? ConcurrentHashMap.newKeySet() : null;
 
     HostedDynamicLayerInfo() {
-        this(0, null, new ArrayList<>(), Set.of(), Set.of());
+        this(0, List.of(), new ArrayList<>(), Set.of(), Set.of());
     }
 
     public static HostedDynamicLayerInfo singleton() {
@@ -108,11 +110,11 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
         return symbolName != null && (previousLayerDelayedMethodSymbols.contains(symbolName) || (delayedMethodSymbols != null && delayedMethodSymbols.containsKey(symbolName)));
     }
 
-    private HostedDynamicLayerInfo(int layerNumber, String codeSectionStartSymbol, List<String> libNames,
+    private HostedDynamicLayerInfo(int layerNumber, List<String> codeSectionSymbols, List<String> libNames,
                     Set<String> previousLayerDelayedMethodSymbols, Set<Integer> previousLayerDelayedMethodIds) {
         super(layerNumber);
         this.libNames = new ArrayList<>(libNames);
-        this.cGlobalData = codeSectionStartSymbol == null ? null : CGlobalDataFactory.forSymbol(codeSectionStartSymbol);
+        this.codeSectionSymbols = codeSectionSymbols;
         this.previousLayerDelayedMethodSymbols = previousLayerDelayedMethodSymbols;
         this.previousLayerDelayedMethodIds = previousLayerDelayedMethodIds;
     }
@@ -129,8 +131,17 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
         int compiledOffset = getPriorInstalledOffset(hMethod.getWrapped());
         assert hMethod.wrapped.isInSharedLayer() && compiledOffset != HostedMethod.INVALID_CODE_ADDRESS_OFFSET;
 
-        var basePointer = CGlobalDataFeature.singleton().registerAsAccessedOrGet(cGlobalData);
+        var section = codeSectionBases.computeIfAbsent(getPriorMethodLayer(hMethod), layer -> CGlobalDataFactory.forSymbol(codeSectionSymbols.get(layer)));
+        var basePointer = CGlobalDataFeature.singleton().registerAsAccessedOrGet(section);
         return new PriorLayerMethodLocation(basePointer, compiledOffset);
+    }
+
+    public int getPriorMethodLayer(HostedMethod method) {
+        return inheritedMethodLayers.getOrDefault(method.getWrapped().getId(), codeSectionSymbols.size() - 1);
+    }
+
+    public String getPriorCodeSection(HostedMethod method) {
+        return codeSectionSymbols.get(getPriorMethodLayer(method));
     }
 
     public boolean compiledInPriorLayer(AnalysisMethod aMethod) {
@@ -165,6 +176,7 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
         if (compiledInPriorLayer(aMethod)) {
             assert aMethod.isInSharedLayer() : hMethod;
             priorLayerMethodSymbols.add(localSymbolNameForMethod(hMethod));
+            inheritedMethodLayers.putIfAbsent(aMethod.getId(), codeSectionSymbols.size() - 1);
             hMethod.setCompiledInPriorLayer();
             hMethod.setCodeAddressOffset(getPriorInstalledOffset(aMethod));
         }
@@ -180,7 +192,7 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
 
     public boolean forceGlobalMethodSymbol(String symbol) {
         boolean isDelayedInPreviousLayer = previousLayerDelayedMethodSymbols.contains(symbol);
-        if (isDelayedInPreviousLayer) {
+        if (isDelayedInPreviousLayer && compiledDelayedMethodSymbols != null) {
             compiledDelayedMethodSymbols.add(symbol);
         }
         return isDelayedInPreviousLayer;
@@ -198,6 +210,11 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
          * CFunctionPointer/MethodPointer, we still use symbols. Therefore, not all these symbol
          * entries are needed, but the command-line linker should remove any unnecessary ones.
          */
+        for (String symbol : codeSectionSymbols) {
+            if (objectFile.getOrCreateSymbolTable().getSymbol(symbol) == null) {
+                objectFile.createUndefinedSymbol(symbol, true);
+            }
+        }
         priorLayerMethodSymbols.forEach(symbol -> objectFile.createUndefinedSymbol(symbol, true));
     }
 
@@ -233,12 +250,6 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
                 @Override
                 public LayeredPersistFlags doPersist(ImageSingletonWriter writer, HostedDynamicLayerInfo singleton) {
                     /*
-                     * When there are multiple shared layers we will need to store the starting code
-                     * offset of each layer.
-                     */
-                    assert ImageLayerBuildingSupport.buildingInitialLayer() : "This code must be adjusted to support multiple shared layers";
-
-                    /*
                      * First write out next layer number.
                      */
                     var snapshotWriter = ((SVMImageSingletonWriter) writer).getSnapshotWriter();
@@ -248,6 +259,12 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
                      * Next write the start of the code section
                      */
                     writer.writeString("codeSectionStartSymbol", NativeImage.getTextSectionStartSymbol());
+                    if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+                        writer.writeStringList("ancestorCodeSections", singleton.codeSectionSymbols);
+                        var methods = singleton.inheritedMethodLayers.keySet().stream().sorted().toList();
+                        writer.writeIntList("inheritedMethodIds", methods);
+                        writer.writeIntList("inheritedMethodLayers", methods.stream().map(singleton.inheritedMethodLayers::get).toList());
+                    }
 
                     writer.writeStringList("libNames", singleton.libNames);
 
@@ -283,7 +300,20 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
             var previousLayerDelayedMethodSymbols = loader.readStringList("delayedMethodSymbols").stream().collect(Collectors.toUnmodifiableSet());
             var previousLayerDelayedMethodIds = loader.readIntList("delayedMethodIds").stream().collect(Collectors.toUnmodifiableSet());
 
-            return new HostedDynamicLayerInfo(layerNumber, codeSectionStartSymbol, libNames, previousLayerDelayedMethodSymbols, previousLayerDelayedMethodIds);
+            List<String> sections = new ArrayList<>();
+            if (layerNumber > 1) {
+                sections.addAll(loader.readStringList("ancestorCodeSections"));
+            }
+            sections.add(codeSectionStartSymbol);
+            var result = new HostedDynamicLayerInfo(layerNumber, sections, libNames, previousLayerDelayedMethodSymbols, previousLayerDelayedMethodIds);
+            if (layerNumber > 1) {
+                var methods = loader.readIntList("inheritedMethodIds");
+                var layers = loader.readIntList("inheritedMethodLayers");
+                for (int i = 0; i < methods.size(); i++) {
+                    result.inheritedMethodLayers.put(methods.get(i), layers.get(i));
+                }
+            }
+            return result;
         }
     }
 }
