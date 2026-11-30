@@ -47,7 +47,7 @@ import com.oracle.svm.shared.option.SubstrateOptionsParser;
 
 /* Builds an image layer, either initial or intermediate. */
 public class WriteLayerArchiveSupport extends LayerArchiveSupport {
-    private static final int CLASS_IDENTITY_HASH_CODES_MAGIC = 0x4A434948;
+    static final int CLASS_IDENTITY_HASH_CODES_MAGIC = 0x4A434948;
 
     record ClassIdentityHashCode(int identityHashCode, String loaderName, String className) {
     }
