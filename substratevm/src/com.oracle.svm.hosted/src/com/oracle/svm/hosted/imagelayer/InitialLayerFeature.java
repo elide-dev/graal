@@ -159,7 +159,7 @@ public class InitialLayerFeature implements InternalFeature {
         metaAccess.lookupJavaType(OS.class).registerAsReachable("Core type");
         metaAccess.lookupJavaType(ReflectionUtil.lookupClass("com.oracle.svm.core.genscavenge.HeapImpl$ClassListBuilderVisitor")).registerAsInstantiated("Core type");
         // Layered hub metadata is allocated by the hosted encoder after analysis.
-        access.registerAsInHeap(ImageReflectionMetadata.class);
+        metaAccess.lookupJavaType(ImageReflectionMetadata.class).registerAsInstantiated("Layered reflection metadata");
         metaAccess.lookupJavaType(CodeReferenceMapEncoder.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(SubstrateReferenceMap.class).registerAsInstantiated("Core type");
         metaAccess.lookupJavaType(SubstrateReferenceMap.SubstrateReferenceMapOffsetIterator.class).registerAsInstantiated("Core type");
