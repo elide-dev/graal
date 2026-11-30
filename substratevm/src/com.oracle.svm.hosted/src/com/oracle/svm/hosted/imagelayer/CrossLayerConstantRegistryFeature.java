@@ -129,6 +129,13 @@ public class CrossLayerConstantRegistryFeature implements InternalFeature, Cross
                         hostedValuesProvider.asObject(Object.class, constant)));
     }
 
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (ImageLayerBuildingSupport.buildingExtensionLayer() && ImageLayerBuildingSupport.buildingSharedLayer()) {
+            tracker.persistInheritedConstants(loader, HostedImageLayerBuildingSupport.singleton().getWriter());
+        }
+    }
+
     /**
      * Replace prior layer markers with {@link ImageHeapConstant}s.
      */
@@ -436,6 +443,20 @@ class ImageLayerIdTrackingSingleton {
 
     TrackingInfo getTrackingInfo(String key) {
         return keyToTrackingInfoMap.get(key);
+    }
+
+    void persistInheritedConstants(SVMImageLayerLoader loader, SVMImageLayerWriter writer) {
+        for (var info : List.copyOf(keyToTrackingInfoMap.values())) {
+            if (info instanceof PriorTrackingInfo prior) {
+                writer.forcePersistConstant(loader.getOrCreateConstant(prior.constantId()));
+            } else if (info instanceof FutureTrackingInfo future && future.loaderId() > 0) {
+                if (future.state() == FutureTrackingInfo.State.Type) {
+                    loader.getAnalysisTypeForBaseLayerId(future.loaderId()).registerAsTrackedAcrossLayers("Future cross-layer constant type");
+                } else {
+                    writer.forcePersistConstant(loader.getOrCreateConstant(future.loaderId()));
+                }
+            }
+        }
     }
 
     void registerPriorTrackingInfo(String key, int constantId) {
