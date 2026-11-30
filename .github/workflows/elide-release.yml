@@ -61,7 +61,8 @@ env:
   DIST_NATIVE_IMAGES: lib:jvmcicompiler,native-image,lib:native-image-agent,lib:native-image-diagnostics-agent
   # The LLVM backend, on linux-amd64 only. Upstream registers svml on neither Windows nor macOS
   # aarch64, and on linux-aarch64 llc fails on its bitcode (to be investigated; llc's output is not
-  # reported).
+  # reported). The add-on is for CE: EE's enterprise code needs its own backend factory
+  # (EnterpriseSubstrateBackendFactory), which the LLVM backend replaces.
   # build-dist.sh packages it as the graalvm-llvm-backend-<version>-<platform>.tar.gz add-on, without
   # the LLVM.org toolchain it pulls in; the add-on uses elide-toolchain's LLVM (-J-Dllvm.bin.dir).
   LLVM_BACKEND_COMPONENTS: svml
@@ -222,7 +223,7 @@ jobs:
       # The runners are persistent, and a previous run's clean up may not have run: its archives and
       # natives would otherwise ship with this release.
       - name: Remove previous output
-        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check llvm-backend-check-ee jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}"/graalvm-ee-*
+        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}"/graalvm-ee-*
       - name: Check free disk space
         run: |
           # Checked after the checkouts, whose git clean removes a previous run's build output.
@@ -402,12 +403,6 @@ jobs:
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${home}" smoke-ee/smoke-plain smoke-ee/smoke-g1 smoke-ee/smoke-shenandoah
-      - name: Check the LLVM backend add-on with EE (linux-amd64)
-        if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
-        run: |
-          archive=$(grep '^archive=' build-ee.out | cut -d= -f2-)
-          addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
-          ./graal/ci/elide/check-llvm-backend.sh "${archive}" "${addon}" "${ELIDE_TOOLCHAIN_HOME}/bin" llvm-backend-check-ee
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -587,7 +582,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check llvm-backend-check-ee jdwp-check jdwp-check-ee labsjdk build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:
