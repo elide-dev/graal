@@ -3385,7 +3385,12 @@ public final class Interpreter {
 
             boolean stayInInterpreter = callerFrame.forceStayInInterpreter() | preferStayInInterpreter;
             Object retObj;
-            if (opcode == INVOKEINTERFACE && receiverCheckKind == LinkedInvoke.COMBINED_INTERFACE_LOOKUP) {
+            /*
+             * Only interface hashing links COMBINED_INTERFACE_LOOKUP. The folded check keeps the
+             * hashed itable lookup, which reads the open type world hub fields, out of closed
+             * type world images (e.g. -H:+JDWP), where those fields do not exist.
+             */
+            if (SubstrateOptions.useInterfaceHashing() && opcode == INVOKEINTERFACE && receiverCheckKind == LinkedInvoke.COMBINED_INTERFACE_LOOKUP) {
                 retObj = InterpreterToVM.dispatchCheckedInterfaceInvocation(linkedInvoke.seedMethod, calleeArgs, stayInInterpreter);
             } else {
                 retObj = InterpreterToVM.dispatchInvocation(linkedInvoke.seedMethod, calleeArgs, linkedInvoke.callKind, stayInInterpreter, false);
