@@ -89,8 +89,9 @@ public interface HandleStubSupport {
 
     /**
      * Removes a registry: the collector no longer reads or updates its stubs, and every stub still
-     * registered gets {@link #MARK_BIT} alone in its handle word (it reads as dead). Stubs and the
-     * dead list stay with the embedder.
+     * registered gets {@link #MARK_BIT} alone in its handle word (it reads as dead). A stub bound to
+     * an object that is never reclaimed (image heap, metaspace) is not registered and keeps its
+     * address, which stays valid. Stubs and the dead list stay with the embedder.
      */
     void destroyRegistry(long registry);
 

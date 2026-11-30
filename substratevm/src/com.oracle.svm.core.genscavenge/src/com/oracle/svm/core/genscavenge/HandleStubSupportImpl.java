@@ -43,6 +43,7 @@ import com.oracle.svm.core.thread.SafepointSlowpath;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
 import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
@@ -197,6 +198,11 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
                     break;
                 }
             }
+            if (tableSize == 0 && table != 0) {
+                UntrackedNullableNativeMemory.free(Word.<Pointer> pointer(table));
+                table = 0;
+                tableCapacity = 0;
+            }
         } finally {
             tableMutex.unlock();
         }
@@ -220,8 +226,9 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
     @Uninterruptible(reason = "The object must not move between taking its address and registering the stub, and the registry must be consistent at safepoints.")
     private static boolean bind0(long registry, long stub, Object obj) {
         Pointer s = Word.<Pointer> pointer(stub);
-        boolean inImageHeap = HeapImpl.getHeapImpl().isInImageHeap(obj);
-        if (!inImageHeap) {
+        Pointer objPointer = Word.objectToUntrackedPointer(obj);
+        boolean neverReclaimed = HeapImpl.getHeapImpl().isInImageHeap(obj) || (Metaspace.isSupported() && Metaspace.singleton().isInAddressSpace(objPointer));
+        if (!neverReclaimed) {
             /* Secure the capacity first: nothing is written if this fails. */
             long size = get(registry, R_SIZE);
             long capacity = get(registry, R_CAPACITY);
@@ -237,8 +244,8 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
             setEntry(get(registry, R_ENTRIES), size, stub);
             set(registry, R_SIZE, size + 1);
         }
-        /* An image heap object never moves and never dies: it needs no entry. */
-        s.writeLong(Word.signed(get(registry, R_HANDLE_OFFSET)), Word.objectToUntrackedPointer(obj).rawValue() | MARK_BIT);
+        /* An image heap or metaspace object never moves and never dies: it needs no entry. */
+        s.writeLong(Word.signed(get(registry, R_HANDLE_OFFSET)), objPointer.rawValue() | MARK_BIT);
         return true;
     }
 
