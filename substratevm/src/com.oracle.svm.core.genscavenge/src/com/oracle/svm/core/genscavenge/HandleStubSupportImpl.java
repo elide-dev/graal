@@ -353,9 +353,9 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
         for (long i = from; i < size; i++) {
             Pointer stub = Word.<Pointer> pointer(entry(entries, i));
             /*
-             * Unless conservative, no thread changes the counts while they are read. Conservative:
-             * every referent, also with a suppressing flag (native code may have incremented the
-             * count and not yet told Java to clear the flag).
+             * Unless conservative, no thread changes the counts or flags while they are read.
+             * Conservative: every referent, also with a suppressing flag (native code may change
+             * counts and clear flags meanwhile).
              */
             if (conservative || (stub.readLong(Word.signed(countOffset)) > noNativeRefs && (stub.readLong(Word.signed(flagsOffset)) & suppress) == 0)) {
                 long word = stub.readLong(Word.signed(handleOffset));

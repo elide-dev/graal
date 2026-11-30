@@ -56,8 +56,11 @@ package org.graalvm.nativeimage;
  * the referent dies, the collector writes {@link #MARK_BIT} alone into it and puts the stub on the
  * registry's dead list;</li>
  * <li>the <em>flags</em> word: its bits {@link #EMBEDDER_FLAGS} belong to the embedder, which
- * changes them only through {@link #setFlags}. The other bits are zero while the referent lives.
- * Once the referent died, the collector uses them to link the dead list.</li>
+ * changes them through {@link #setFlags}. Native code on the owner thread (see
+ * {@link #nativeOwnerAddress}) may also clear embedder bits in place, as it changes counts: while
+ * it runs, every stub of the registry is a root, so no referent dies and the collector writes no
+ * flags word. The other bits are zero while the referent lives. Once the referent died, the
+ * collector uses them to link the dead list.</li>
  * </ul>
  *
  * The collector never frees, reuses or initializes a stub, never runs code of the embedder, and
@@ -96,9 +99,11 @@ public interface HandleStubSupport {
     void destroyRegistry(long registry);
 
     /**
-     * Writes {@code obj}'s address into the stub's handle word and registers the stub. The stub's
-     * flags word must have no bits outside {@link #EMBEDDER_FLAGS}. Returns false, and changes
-     * nothing, if out of memory.
+     * Writes {@code obj}'s address into the stub's handle word and registers the stub, unless
+     * {@code obj} is never reclaimed (image heap, metaspace): such a stub is not registered, its
+     * count and flags are never read, and its handle word keeps the address, which stays valid. The
+     * stub's flags word must have no bits outside {@link #EMBEDDER_FLAGS}. Returns false, and
+     * changes nothing, if out of memory.
      */
     boolean bind(long registry, long stub, Object obj);
 
