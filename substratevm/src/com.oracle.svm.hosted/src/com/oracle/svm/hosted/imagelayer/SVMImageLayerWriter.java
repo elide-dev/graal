@@ -594,7 +594,8 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         HostedField hostedField = hUniverse.lookup(field);
         builder.setLocation(hostedField.getLocation());
         int fieldInstalledNum = MultiLayeredImageSingleton.LAYER_NUM_UNINSTALLED;
-        LayeredStaticFieldSupport.LayerAssignmentStatus assignmentStatus = LayeredStaticFieldSupport.singleton().getAssignmentStatus(field);
+        LayeredStaticFieldSupport.LayerAssignmentStatus assignmentStatus = field.isStatic() ? LayeredStaticFieldSupport.singleton().getAssignmentStatus(field)
+                        : LayeredStaticFieldSupport.LayerAssignmentStatus.UNSPECIFIED;
         if (hostedField.hasInstalledLayerNum()) {
             fieldInstalledNum = hostedField.getInstalledLayerNum();
             if (assignmentStatus == LayeredStaticFieldSupport.LayerAssignmentStatus.UNSPECIFIED) {

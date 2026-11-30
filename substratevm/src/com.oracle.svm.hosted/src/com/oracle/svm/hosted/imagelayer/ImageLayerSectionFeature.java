@@ -238,6 +238,8 @@ public final class ImageLayerSectionFeature implements InternalFeature {
              * the table layout, see CrossLayerConstantRegistryFeature#generateRelocationPatchArray.
              */
             sectionMaxSize += Integer.BYTES * CrossLayerConstantRegistryFeature.singleton().computeRelocationPatchesLength();
+        }
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
             /*
              * Patches for updated fields. For a description of the table layout see
              * CrossLayerFieldUpdatersFeature#generateUpdatePatchArray.
@@ -361,12 +363,10 @@ public final class ImageLayerSectionFeature implements InternalFeature {
                 buffer.putInt(value);
             }
 
-            /*
-             * Currently we place field update patches exclusively in the application layer.
-             *
-             * See CrossLayerFieldUpdatersFeature#generateUpdatePatchArray for a thorough
-             * description of the field update patch info layout.
-             */
+        } else {
+            buffer.putLong(0);
+        }
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
             byte[] fieldUpdatePatches = CrossLayerFieldUpdaterFeature.singleton().getUpdatePatches();
             buffer.putLong(fieldUpdatePatches.length);
             if (fieldUpdatePatches.length != 0) {
@@ -374,7 +374,6 @@ public final class ImageLayerSectionFeature implements InternalFeature {
                 buffer.put(fieldUpdatePatches);
             }
         } else {
-            buffer.putLong(0); // no image heap reference patches
             buffer.putLong(0); // no image heap field update patches
         }
 
