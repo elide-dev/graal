@@ -266,7 +266,7 @@ public class SVMImageLayerWriter extends ImageLayerWriter {
         initSortedArray(snapshotWriter::initFields, fieldsToPersist, this::persistField);
 
         InitialLayerCGlobalTracking initialLayerCGlobalTracking = CGlobalDataFeature.singleton().getInitialLayerCGlobalTracking();
-        initSortedArray(snapshotWriter::initCGlobals, initialLayerCGlobalTracking.getInfosOrderedByIndex(), initialLayerCGlobalTracking::persistCGlobalInfo);
+        initialLayerCGlobalTracking.persist(snapshotWriter::initCGlobals);
 
         /*
          * Note the set of elements within the hosted method array are created as a side effect of
