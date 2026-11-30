@@ -25,6 +25,7 @@
 
 package com.oracle.svm.test.junit.nativeimage;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.invoke.MethodHandle;
@@ -60,6 +61,13 @@ public class MethodHandleStableNameTest {
                 if (addElevenStableName.equals(addTwentyTwoStableName)) {
                     throw new AssertionError("Stable MethodHandle names must include bound values that distinguish otherwise identical LambdaForms.");
                 }
+                /*
+                 * A handle bound to an arbitrary object (as Netty does with
+                 * findVirtual(...).bindTo(unsafe)) must get a name instead of aborting the build.
+                 */
+                MethodHandle boundToObject = lookup.findVirtual(Receiver.class, "value", MethodType.methodType(int.class)).bindTo(new Receiver(1));
+                stableNameForTesting.invoke(null, boundToObject, false, false);
+
                 if (hasDiscoveryOrderSuffix(addElevenStableName) || hasDiscoveryOrderSuffix(addTwentyTwoStableName)) {
                     throw new AssertionError("Stable MethodHandle names must not rely on discovery-order suffixes: " + addElevenStableName + ", " + addTwentyTwoStableName);
                 }
@@ -78,8 +86,35 @@ public class MethodHandleStableNameTest {
         return left + right;
     }
 
+    public static final class Receiver {
+        private final int value;
+
+        Receiver(int value) {
+            this.value = value;
+        }
+
+        public int value() {
+            return value;
+        }
+    }
+
+    private static final MethodHandle BOUND_RECEIVER = createBoundReceiverHandle();
+
+    private static MethodHandle createBoundReceiverHandle() {
+        try {
+            return MethodHandles.lookup().findVirtual(Receiver.class, "value", MethodType.methodType(int.class)).bindTo(new Receiver(42));
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
     @Test
     public void testStableNameFeature() {
         assertTrue(true);
+    }
+
+    @Test
+    public void testBoundArbitraryReceiver() throws Throwable {
+        assertEquals(42, (int) BOUND_RECEIVER.invokeExact());
     }
 }
