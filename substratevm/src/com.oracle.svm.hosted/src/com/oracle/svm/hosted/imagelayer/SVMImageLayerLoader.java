@@ -361,6 +361,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
              */
             BaseLayerType baseLayerType = getBaseLayerType(typeData, tid, superClass, interfaces);
 
+            baseLayerType.setStaticFields(SnapshotAdapters.toArray(typeData.getStaticFieldIds(), this::getBaseLayerField, ResolvedJavaField[]::new));
             baseLayerType.setInstanceFields(SnapshotAdapters.toArray(typeData.getInstanceFieldIds(), this::getBaseLayerField, ResolvedJavaField[]::new));
             baseLayerType.setInstanceFieldsWithSuper(SnapshotAdapters.toArray(typeData.getInstanceFieldIdsWithSuper(), this::getBaseLayerField, ResolvedJavaField[]::new));
 

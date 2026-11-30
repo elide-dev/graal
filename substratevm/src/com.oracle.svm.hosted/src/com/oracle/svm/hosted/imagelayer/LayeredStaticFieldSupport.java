@@ -25,8 +25,6 @@
 package com.oracle.svm.hosted.imagelayer;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +34,7 @@ import java.util.function.Supplier;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapRelocatableConstant;
 import com.oracle.graal.pointsto.infrastructure.Universe;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -104,6 +103,16 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
     final UniverseBuilder.StaticFieldOffsets appLayerStaticFieldOffsets;
 
     private final boolean inAppLayer;
+    // Pairs of primitive and object array ids for ancestors before the immediate parent.
+    private List<Integer> ancestorStaticFieldArrays = List.of();
+
+    public ImageHeapConstant getPriorStaticFields(int layerNum, boolean primitive) {
+        var loader = HostedImageLayerBuildingSupport.singleton().getLoader();
+        if (layerNum == DynamicImageLayerInfo.getCurrentLayerNumber() - 1) {
+            return primitive ? loader.getBaseLayerStaticPrimitiveFields() : loader.getBaseLayerStaticObjectFields();
+        }
+        return loader.getOrCreateConstant(ancestorStaticFieldArrays.get(2 * layerNum + (primitive ? 0 : 1)));
+    }
 
     /**
      * Keeps track of class filters (e.g.,
@@ -124,8 +133,8 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
         this.appLayerFields = appLayerFields;
         assignmentStatusMap = new ConcurrentHashMap<>();
         inAppLayer = ImageLayerBuildingSupport.buildingApplicationLayer();
-        priorInstalledLayerMap = inAppLayer ? new ConcurrentHashMap<>() : null;
-        priorInstalledLocationMap = inAppLayer ? new ConcurrentHashMap<>() : null;
+        priorInstalledLayerMap = ImageLayerBuildingSupport.buildingExtensionLayer() ? new ConcurrentHashMap<>() : null;
+        priorInstalledLocationMap = ImageLayerBuildingSupport.buildingExtensionLayer() ? new ConcurrentHashMap<>() : null;
         this.appLayerStaticFieldOffsets = appLayerStaticFieldOffsets;
         processedAppLayerDeferredClassFilters = inAppLayer ? null : ConcurrentHashMap.newKeySet();
     }
@@ -193,6 +202,10 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
             return;
         }
 
+        var priorStatus = assignmentStatusMap.get(aField);
+        if (priorStatus == LayerAssignmentStatus.APP_LAYER_REQUESTED || priorStatus == LayerAssignmentStatus.APP_LAYER_DEFERRED) {
+            return;
+        }
         /*
          * Trigger build-time initialization of the class if it was not already initialized (and the
          * class is registered as build-time initialized).
@@ -213,7 +226,8 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
                 AnalysisType futureType = byteArrayType;
                 synchronized (this) {
                     if (appLayerPrimitiveStaticFieldsBase == null) {
-                        appLayerPrimitiveStaticFieldsBase = (ImageHeapRelocatableConstant) registry.registerFutureHeapConstant(appLayerPrimitiveStaticFieldsBaseName, futureType);
+                        appLayerPrimitiveStaticFieldsBase = (ImageHeapRelocatableConstant) (registry.constantExists(appLayerPrimitiveStaticFieldsBaseName) ? registry.getConstant(appLayerPrimitiveStaticFieldsBaseName)
+                                        : registry.registerFutureHeapConstant(appLayerPrimitiveStaticFieldsBaseName, futureType));
                         ImageHeapRelocatableConstantSupport.singleton().registerLoadableConstant(appLayerPrimitiveStaticFieldsBase);
                     }
                 }
@@ -222,7 +236,8 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
             AnalysisType futureType = objectArrayType;
             synchronized (this) {
                 if (appLayerObjectStaticFieldsBase == null) {
-                    appLayerObjectStaticFieldsBase = (ImageHeapRelocatableConstant) registry.registerFutureHeapConstant(appLayerObjectStaticFieldsBaseName, futureType);
+                    appLayerObjectStaticFieldsBase = (ImageHeapRelocatableConstant) (registry.constantExists(appLayerObjectStaticFieldsBaseName) ? registry.getConstant(appLayerObjectStaticFieldsBaseName)
+                                        : registry.registerFutureHeapConstant(appLayerObjectStaticFieldsBaseName, futureType));
                     ImageHeapRelocatableConstantSupport.singleton().registerLoadableConstant(appLayerObjectStaticFieldsBase);
                 }
             }
@@ -261,7 +276,7 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
             processAppLayerDeferredClassFilters(aField.getDeclaringClass());
         }
         return assignmentStatusMap.computeIfAbsent(aField, _ -> {
-            if (!(inAppLayer && aField.isInSharedLayer())) {
+            if (!aField.isInSharedLayer()) {
                 return LayerAssignmentStatus.UNSPECIFIED;
             }
             throw VMError.shouldNotReachHere(String.format("Base analysis field assignment status queried before it is initialized: %s", aField));
@@ -269,7 +284,7 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
     }
 
     public int getPriorInstalledLayerNum(AnalysisField analysisField) {
-        if (!(inAppLayer && analysisField.isInSharedLayer())) {
+        if (!analysisField.isInSharedLayer()) {
             return MultiLayeredImageSingleton.LAYER_NUM_UNINSTALLED;
         }
 
@@ -307,7 +322,6 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
 
     public void reinitializeKnownFields(List<HostedField> staticFields) {
         assert ImageLayerBuildingSupport.buildingExtensionLayer();
-        int currentLayerNum = DynamicImageLayerInfo.getCurrentLayerNumber();
         for (var hField : staticFields) {
             AnalysisField aField = hField.getWrapped();
             LayerAssignmentStatus state = getAssignmentStatus(aField);
@@ -317,10 +331,9 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
                 int location = priorInstalledLocationMap.get(aField);
                 hField.setLocation(location, layerNum);
             } else if (state == LayerAssignmentStatus.APP_LAYER_DEFERRED) {
-                assert inAppLayer;
                 assert priorInstalledLocationMap.containsKey(aField);
                 int location = priorInstalledLocationMap.get(aField);
-                hField.setLocation(location, currentLayerNum);
+                hField.setLocation(location, getAppLayerNumber());
             }
         }
     }
@@ -365,12 +378,11 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
     }
 
     /*
-     * Since we currently are limited to 2 layers, we know the app layer will always be the 2nd
-     * layer (layerNum === 1). In the future we will need to add a marker id to the hosted field and
-     * add additional branching logic when reading the hosted field to return this value.
+     * Shared layers reserve locations for fields in the eventual application layer. Its index
+     * becomes known when the application is built.
      */
     public static int getAppLayerNumber() {
-        return 1;
+        return ImageLayerBuildingSupport.buildingApplicationLayer() ? DynamicImageLayerInfo.getCurrentLayerNumber() : Integer.MAX_VALUE;
     }
 
     public UniverseBuilder.StaticFieldOffsets getFutureLayerOffsets(HostedField field, int layerNum) {
@@ -383,13 +395,16 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
     }
 
     public FloatingNode getAppLayerStaticFieldsBaseReplacement(boolean primitive, LoweringTool tool, StructuredGraph graph) {
-        ImageHeapRelocatableConstant constant = primitive ? appLayerPrimitiveStaticFieldsBase : appLayerObjectStaticFieldsBase;
+        ImageHeapRelocatableConstant constant = (ImageHeapRelocatableConstant) getAppLayerStaticFieldBaseConstant(primitive);
         assert constant != null;
         return ImageHeapRelocatableConstantSupport.singleton().emitLoadConstant(graph, tool, constant);
     }
 
     public JavaConstant getAppLayerStaticFieldBaseConstant(boolean primitive) {
         var result = primitive ? appLayerPrimitiveStaticFieldsBase : appLayerObjectStaticFieldsBase;
+        if (result == null && ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            return CrossLayerConstantRegistry.singletonOrNull().getConstant(primitive ? appLayerPrimitiveStaticFieldsBaseName : appLayerObjectStaticFieldsBaseName);
+        }
         assert result != null;
         return result;
     }
@@ -405,6 +420,13 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
             return new LayeredCallbacksSingletonTrait(new SingletonLayeredCallbacks<LayeredStaticFieldSupport>() {
                 @Override
                 public LayeredPersistFlags doPersist(ImageSingletonWriter writer, LayeredStaticFieldSupport singleton) {
+                    var arrayIds = new ArrayList<>(singleton.ancestorStaticFieldArrays);
+                    if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+                        int parent = DynamicImageLayerInfo.getCurrentLayerNumber() - 1;
+                        arrayIds.add(ImageHeapConstant.getConstantID(singleton.getPriorStaticFields(parent, true)));
+                        arrayIds.add(ImageHeapConstant.getConstantID(singleton.getPriorStaticFields(parent, false)));
+                    }
+                    writer.writeIntList("ancestorStaticFieldArrays", arrayIds);
                     writer.writeInt("appLayerPrimitiveFieldStartingOffset", singleton.appLayerStaticFieldOffsets.nextPrimitiveField);
                     writer.writeInt("appLayerObjectFieldStartingOffset", singleton.appLayerStaticFieldOffsets.nextObjectField);
 
@@ -436,7 +458,7 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
 
         @Override
         public LayeredStaticFieldSupport createFromLoader(ImageSingletonLoader loader) {
-            Set<Object> appLayerFieldsWithKnownLocations = new HashSet<>(); // noEconomicSet(concurrency)
+            Set<Object> appLayerFieldsWithKnownLocations = ConcurrentHashMap.newKeySet();
             for (int id : loader.readIntList("appLayerFieldsWithKnownLocations")) {
                 Supplier<AnalysisField> aFieldSupplier = () -> HostedImageLayerBuildingSupport.singleton().getLoader().getAnalysisFieldForBaseLayerId(id);
                 appLayerFieldsWithKnownLocations.add(aFieldSupplier);
@@ -445,7 +467,11 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
             var appLayerStaticFieldsOffsets = new UniverseBuilder.StaticFieldOffsets();
             appLayerStaticFieldsOffsets.nextPrimitiveField = loader.readInt("appLayerPrimitiveFieldStartingOffset");
             appLayerStaticFieldsOffsets.nextObjectField = loader.readInt("appLayerObjectFieldStartingOffset");
-            return new LayeredStaticFieldSupport(Collections.unmodifiableSet(appLayerFieldsWithKnownLocations), appLayerStaticFieldsOffsets);
+            var result = new LayeredStaticFieldSupport(appLayerFieldsWithKnownLocations, appLayerStaticFieldsOffsets);
+            if (HostedImageLayerBuildingSupport.singleton().getSnapshot().getNextLayerNumber() > 1) {
+                result.ancestorStaticFieldArrays = loader.readIntList("ancestorStaticFieldArrays");
+            }
+            return result;
         }
     }
 }
@@ -454,7 +480,7 @@ public class LayeredStaticFieldSupport extends LayeredClassInitialization {
 class LayeredStaticFieldSupportBaseLayerFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return ImageLayerBuildingSupport.buildingInitialLayer();
+        return ImageLayerBuildingSupport.buildingSharedLayer();
     }
 
     @Override
@@ -471,6 +497,18 @@ class LayeredStaticFieldSupportBaseLayerFeature implements InternalFeature {
          * Register callback which will run for all created types.
          */
         config.registerOnTypeCreatedCallback(staticFieldSupport::processAppLayerDeferredClassFilters);
+    }
+
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            var support = LayeredStaticFieldSupport.singleton();
+            var writer = HostedImageLayerBuildingSupport.singleton().getWriter();
+            for (int layer = 0; layer < DynamicImageLayerInfo.getCurrentLayerNumber(); layer++) {
+                writer.forcePersistConstant(support.getPriorStaticFields(layer, true));
+                writer.forcePersistConstant(support.getPriorStaticFields(layer, false));
+            }
+        }
     }
 }
 

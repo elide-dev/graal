@@ -41,7 +41,6 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.imagelayer.LayeredStaticFieldSupport;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedUniverse;
@@ -91,10 +90,10 @@ final class HostedStaticFieldSupportFeature extends HostedStaticFieldSupport imp
             if (currentLayerNum == layerNum) {
                 return State.CURRENT_LAYER;
             } else if (layerNum < currentLayerNum) {
-                assert layerNum == 0 && currentLayerNum == 1;
+                assert layerNum >= 0;
                 return State.PRIOR_LAYER;
             } else {
-                assert layerNum == LayeredStaticFieldSupport.getAppLayerNumber() && currentLayerNum == 0;
+                assert layerNum == LayeredStaticFieldSupport.getAppLayerNumber();
                 return State.FUTURE_APP_LAYER;
             }
         }
@@ -110,8 +109,7 @@ final class HostedStaticFieldSupportFeature extends HostedStaticFieldSupport imp
                  */
                 GuestAccess.get().getSnippetReflection().forObject(primitive ? StaticFieldsSupport.getCurrentLayerStaticPrimitiveFields() : StaticFieldsSupport.getCurrentLayerStaticObjectFields());
             case PRIOR_LAYER ->
-                primitive ? HostedImageLayerBuildingSupport.singleton().getLoader().getBaseLayerStaticPrimitiveFields()
-                                : HostedImageLayerBuildingSupport.singleton().getLoader().getBaseLayerStaticObjectFields();
+                LayeredStaticFieldSupport.singleton().getPriorStaticFields(layerNum, primitive);
             case FUTURE_APP_LAYER ->
                 LayeredStaticFieldSupport.singleton().getAppLayerStaticFieldBaseConstant(primitive);
         };
@@ -126,8 +124,7 @@ final class HostedStaticFieldSupportFeature extends HostedStaticFieldSupport imp
                 yield ConstantNode.forConstant(constant, tool.getMetaAccess(), graph);
             }
             case PRIOR_LAYER -> {
-                var constant = primitive ? HostedImageLayerBuildingSupport.singleton().getLoader().getBaseLayerStaticPrimitiveFields()
-                                : HostedImageLayerBuildingSupport.singleton().getLoader().getBaseLayerStaticObjectFields();
+                var constant = LayeredStaticFieldSupport.singleton().getPriorStaticFields(layerNum, primitive);
                 yield ConstantNode.forConstant(constant, tool.getMetaAccess(), graph);
             }
             case FUTURE_APP_LAYER ->

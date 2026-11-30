@@ -85,7 +85,6 @@ import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
-import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
@@ -284,7 +283,9 @@ public class AccessImageSingletonFeature implements InternalFeature {
                          * as new types cannot be created later.
                          */
                         for (int priorId : getCrossLayerSingletonMappingInfo().getPriorLayerObjectIDs(slotInfo.keyClass())) {
-                            layerBuildingSupport.getLoader().getOrCreateConstant(priorId);
+                            if (priorId >= 0) {
+                                layerBuildingSupport.getLoader().getOrCreateConstant(priorId);
+                            }
                         }
                     }
                 }
@@ -300,8 +301,13 @@ public class AccessImageSingletonFeature implements InternalFeature {
                 LayeredImageUtils.registerObjectAsEmbeddedRoot(universe, multiLayerEmbeddedRoots.toArray());
             }
         } else {
-            // GR-58631
-            throw GraalError.unimplemented("More work needed for 3+ layer support");
+            for (var ids : getCrossLayerSingletonMappingInfo().priorKeyToSingletonObjectIDsMap.values()) {
+                for (int id : ids) {
+                    if (id >= 0) {
+                        layerBuildingSupport.getWriter().forcePersistConstant(loader.getOrCreateConstant(id));
+                    }
+                }
+            }
         }
     }
 
@@ -334,12 +340,12 @@ public class AccessImageSingletonFeature implements InternalFeature {
         };
 
         // first install prior singletons
-        priorIds.forEach(priorId -> {
-            var priorConstant = loader.getOrCreateConstant(priorId);
-            int index = 0;
-            assert layerInfo.numLayers == 2 : "incompatible with 3+ layers";
-            installElement.accept(priorConstant, index);
-        });
+        for (int layer = 0; layer < priorIds.size(); layer++) {
+            int id = priorIds.get(layer);
+            if (id >= 0) {
+                installElement.accept(loader.getOrCreateConstant(id), layer);
+            }
+        }
 
         // next install current singleton
         if (ImageSingletons.contains(key)) {
@@ -512,7 +518,7 @@ class CrossLayerSingletonMappingInfo extends AccessImageSingletonFactory {
     /**
      * Map of all MultiLayer objects created in prior layers.
      */
-    private final Map<Class<?>, List<Integer>> priorKeyToSingletonObjectIDsMap;
+    final Map<Class<?>, List<Integer>> priorKeyToSingletonObjectIDsMap;
 
     /**
      * Map of all slot infos (past & present). Is created in {@link #assignSlots}.
@@ -654,7 +660,7 @@ class CrossLayerSingletonMappingInfo extends AccessImageSingletonFactory {
                     slotInfo = new SlotInfo(keyClass, slotAssignment, slotData.kind);
                 }
                 var prior = currentKeyToSlotInfoMap.put(keyClass, slotInfo);
-                assert prior == null : prior;
+                assert prior == null || prior.equals(slotInfo) : prior;
             }
         }
     }
@@ -701,16 +707,12 @@ class CrossLayerSingletonMappingInfo extends AccessImageSingletonFactory {
                     for (var keyClass : LayeredImageSingletonSupport.singleton().getKeysWithTrait(SingletonLayeredInstallationKind.MULTI_LAYER)) {
                         Integer id = singleton.layerKeyToObjectIDMap.get(keyClass);
                         assert id != null : "Missing multiLayerKey " + keyClass;
-                        currentKeyToSingletonObjectIDsMap.compute(keyClass, (_, v) -> {
-                            if (v == null) {
-                                return List.of(id);
-                            } else {
-                                // don't want to affect the list created before
-                                var newList = new ArrayList<>(v);
-                                newList.add(id);
-                                return newList;
-                            }
-                        });
+                        var ids = new ArrayList<>(singleton.getPriorLayerObjectIDs(keyClass));
+                        while (ids.size() < DynamicImageLayerInfo.getCurrentLayerNumber()) {
+                            ids.add(-1);
+                        }
+                        ids.add(id);
+                        currentKeyToSingletonObjectIDsMap.put(keyClass, ids);
                     }
 
                     List<String> multiLayerKeyNames = new ArrayList<>();
