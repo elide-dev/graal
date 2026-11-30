@@ -184,6 +184,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
      * Used to decode {@link NodeClass} ids in {@link #getEncodedGraph}.
      */
     private NodeClassMap nodeClassMap;
+    private final Map<String, NodeClassMap> inheritedNodeClassMaps = new ConcurrentHashMap<>();
     private final BaseLayerMethodResolver baseLayerMethodResolver = new BaseLayerMethodResolver(new LoaderBaseLayerProvider());
 
     public SVMImageLayerLoader(SVMImageLayerSnapshotUtil imageLayerSnapshotUtil, HostedImageLayerBuildingSupport imageLayerBuildingSupport, SharedLayerSnapshotData.Loader snapshot,
@@ -216,9 +217,13 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
 
     public void initNodeClassMap() {
         assert nodeClassMap == null : "cannot re-initialize the nodeClassMap";
-        byte[] encodedGlobalNodeClassMap = graphStore.read(snapshot.getNodeClassMapLocation());
+        nodeClassMap = readNodeClassMap(snapshot.getNodeClassMapLocation());
+    }
+
+    private NodeClassMap readNodeClassMap(String location) {
+        byte[] encodedGlobalNodeClassMap = graphStore.read(location);
         SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(null, universe.getSnippetReflection(), null);
-        nodeClassMap = (NodeClassMap) ObjectCopier.decode(decoder, encodedGlobalNodeClassMap);
+        return (NodeClassMap) ObjectCopier.decode(decoder, encodedGlobalNodeClassMap);
     }
 
     public void setHostedValuesProvider(HostedValuesProvider hostedValuesProvider) {
@@ -306,7 +311,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
         return universe.lookup(types.get(tid).getWrapped());
     }
 
-    private PersistedAnalysisTypeData.Loader findType(int tid) {
+    PersistedAnalysisTypeData.Loader findType(int tid) {
         return SnapshotAdapters.binarySearchUnique(tid, snapshot.getTypes(), PersistedAnalysisTypeData.Loader::getId);
     }
 
@@ -1087,10 +1092,22 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
         return hasGraphFunction.apply(methodData);
     }
 
+    private record StoredGraph(byte[] bytes, NodeClassMap dictionary) {
+    }
+
+    private StoredGraph readGraph(String location) {
+        int split = location.indexOf('|');
+        if (split < 0) {
+            return new StoredGraph(graphStore.read(location), nodeClassMap);
+        }
+        var dictionary = inheritedNodeClassMaps.computeIfAbsent(location.substring(split + 1), this::readNodeClassMap);
+        return new StoredGraph(graphStore.read(location.substring(0, split)), dictionary);
+    }
+
     private EncodedGraph getEncodedGraph(AnalysisMethod analysisMethod, String location) {
-        byte[] encodedAnalyzedGraph = graphStore.read(location);
-        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(analysisMethod, universe.getSnippetReflection(), nodeClassMap);
-        EncodedGraph encodedGraph = (EncodedGraph) ObjectCopier.decode(decoder, encodedAnalyzedGraph);
+        var stored = readGraph(location);
+        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(analysisMethod, universe.getSnippetReflection(), stored.dictionary());
+        EncodedGraph encodedGraph = (EncodedGraph) ObjectCopier.decode(decoder, stored.bytes());
         for (int i = 0; i < encodedGraph.getNumObjects(); ++i) {
             if (buildingApplicationLayer && encodedGraph.getObject(i) instanceof ImageSingletonDataImpl data) {
                 data.setApplicationLayerConstant();
@@ -1108,11 +1125,10 @@ public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseab
     public void loadPriorStrengthenedGraphAnalysisElements(AnalysisMethod analysisMethod) {
         if (hasStrengthenedGraph(analysisMethod)) {
             PersistedAnalysisMethodData.Loader methodData = getMethodData(analysisMethod);
-            byte[] encodedAnalyzedGraph = graphStore.read(methodData.getStrengthenedGraphLocation());
+            var stored = readGraph(methodData.getStrengthenedGraphLocation());
             SnippetReflectionProvider snippetReflection = universe.getSnippetReflection();
-            SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphHostedToAnalysisElementsDecoder(analysisMethod, snippetReflection, nodeClassMap);
-            EncodedGraph graph = (EncodedGraph) ObjectCopier.decode(decoder,
-                            encodedAnalyzedGraph);
+            SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphHostedToAnalysisElementsDecoder(analysisMethod, snippetReflection, stored.dictionary());
+            EncodedGraph graph = (EncodedGraph) ObjectCopier.decode(decoder, stored.bytes());
             for (Object o : graph.getObjects()) {
                 if (o instanceof AnalysisMethod m) {
                     m.setReachableInCurrentLayer();

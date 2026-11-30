@@ -57,6 +57,7 @@ final class ImageLayerGraphWriter {
     /**
      * Used to encode {@link NodeClass} ids in {@link #persistGraph}.
      */
+    private final Map<NodeClassMap, String> inheritedNodeClassMaps = new ConcurrentHashMap<>();
     private final NodeClassMap nodeClassMap = GraphEncoder.GLOBAL_NODE_CLASS_MAP;
 
     private record MethodGraphsInfo(String analysisGraphLocation, boolean analysisGraphIsIntrinsic,
@@ -153,11 +154,19 @@ final class ImageLayerGraphWriter {
              */
             return null;
         }
-        byte[] encodedGraph = ObjectCopier.encode(imageLayerSnapshotUtil.getGraphEncoder(nodeClassMap), analyzedGraph);
+        var graphMap = analyzedGraph.getNodeClasses();
+        byte[] encodedGraph = ObjectCopier.encode(imageLayerSnapshotUtil.getGraphEncoder(graphMap), analyzedGraph);
         if (contains(encodedGraph, LambdaUtils.LAMBDA_CLASS_NAME_SUBSTRING.getBytes(StandardCharsets.UTF_8))) {
             throw AnalysisError.shouldNotReachHere("The graph for the method %s contains a reference to a lambda type, which cannot be decoded: %s".formatted(method, encodedGraph));
         }
-        return graphStore.write(encodedGraph);
+        String graphLocation = graphStore.write(encodedGraph);
+        if (graphMap == nodeClassMap) {
+            return graphLocation;
+        }
+        // Node ids embedded in inherited graph bytes refer to the dictionary of their producer.
+        String dictionary = inheritedNodeClassMaps.computeIfAbsent(graphMap,
+                        map -> graphStore.write(ObjectCopier.encode(imageLayerSnapshotUtil.getGraphEncoder(null), map)));
+        return graphLocation + "|" + dictionary;
     }
 
     private static boolean contains(byte[] data, byte[] seq) {
