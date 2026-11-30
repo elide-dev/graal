@@ -220,7 +220,7 @@ jobs:
       # The runners are persistent, and a previous run's clean up may not have run: its archives and
       # natives would otherwise ship with this release.
       - name: Remove previous output
-        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check llvm-backend-check-ee build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}"/graalvm-ee-*
+        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check llvm-backend-check-ee jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}"/graalvm-ee-*
       - name: Check free disk space
         run: |
           # Checked after the checkouts, whose git clean removes a previous run's build output.
@@ -358,6 +358,11 @@ jobs:
           "${MX_PYTHON}" "${WS}/graal/ci/elide/test-blocked-certs.py"
           "${WS}/graal/ci/elide/check-blocked-certs.sh" "${home}" blocked-certs
           ls -la "${WS}/out/dist"
+      - name: Check Native Image JDWP (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
+          ./graal/ci/elide/check-jdwp.sh "${home}" jdwp-check
       - name: Check glibc floor (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -385,6 +390,11 @@ jobs:
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee
+      - name: Check Native Image JDWP EE (Unix)
+        if: runner.os != 'Windows' && env.BUILD_EE == 'true'
+        run: |
+          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
+          ./graal/ci/elide/check-jdwp.sh "${home}" jdwp-check-ee
       - name: Check glibc floor EE (Linux)
         if: runner.os == 'Linux' && env.BUILD_EE == 'true'
         run: |
@@ -575,7 +585,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check llvm-backend-check-ee labsjdk build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check llvm-backend-check-ee jdwp-check jdwp-check-ee labsjdk build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:
