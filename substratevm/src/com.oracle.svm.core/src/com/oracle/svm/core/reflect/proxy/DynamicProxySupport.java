@@ -177,13 +177,8 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
                 reflectionSupport.register(AccessCondition.unconditional(), preserved, intf.getMethods());
             }
 
-            /*
-             * When the dynamic hubs for proxy classes are generated we have to make sure they get
-             * the correct runtime classloader. Remember which classloader is need for DynamicHub.
-             * See getProxyClassClassloader below.
-             */
             ClassLoader proxyRuntimeLoader = getCommonClassLoaderOrFail(null, loaderAccessor, interfaces);
-            /* We only add entries for proxy classes where we need to adjust the loader value */
+            /* Cache the loader for hub creation if it differs from the hosted proxy's loader. */
             if (proxyRuntimeLoader != clazz.getClassLoader()) {
                 synchronized (proxyClassClassloaders) {
                     proxyClassClassloaders.put(clazz, proxyRuntimeLoader);
@@ -197,10 +192,14 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public ClassLoader getProxyClassClassloader(Class<?> clazz, Function<Class<?>, ClassLoader> defaultSupplier) {
+    public ClassLoader getHubClassLoader(Class<?> clazz) {
+        /* Proxy arrays inherit the remapped loader of their elemental proxy class. */
         Class<?> elementalType = clazz;
         while (elementalType.isArray()) {
             elementalType = elementalType.getComponentType();
+        }
+        if (!Proxy.isProxyClass(elementalType)) {
+            return loaderAccessor.apply(clazz);
         }
         /*
          * Using synchronized on proxyClassClassloaders, since it is very rare that it gets written
@@ -216,10 +215,7 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
                 return proxyClassClassloaders.get(elementalType);
             }
         }
-        if (Proxy.isProxyClass(elementalType)) {
-            return getCommonClassLoaderOrFail(null, defaultSupplier, elementalType.getInterfaces());
-        }
-        return defaultSupplier.apply(elementalType);
+        return getCommonClassLoaderOrFail(null, loaderAccessor, elementalType.getInterfaces());
     }
 
     @Override
