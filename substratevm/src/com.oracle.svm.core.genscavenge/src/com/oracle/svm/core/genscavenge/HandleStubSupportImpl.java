@@ -219,6 +219,53 @@ public final class HandleStubSupportImpl implements HandleStubSupport {
     }
 
     @Override
+    public long stubCount(long registry) {
+        return stubCount0(registry);
+    }
+
+    @Uninterruptible(reason = "The registry must be consistent at safepoints.")
+    private static long stubCount0(long registry) {
+        return get(registry, R_SIZE) + get(registry, R_DEAD_COUNT);
+    }
+
+    @Override
+    public int destroyRegistry(long registry, long[] stubs, Object[] referents) {
+        return destroyRegistry0(registry, stubs, referents);
+    }
+
+    @Uninterruptible(reason = "The registry table must be consistent at safepoints, and no referent may move or die before it is stored.")
+    private int destroyRegistry0(long registry, long[] stubs, Object[] referents) {
+        long size = get(registry, R_SIZE);
+        long total = size + get(registry, R_DEAD_COUNT);
+        if (total > stubs.length || total > referents.length) {
+            return -1;
+        }
+        long handleOffset = get(registry, R_HANDLE_OFFSET);
+        long flagsOffset = get(registry, R_FLAGS_OFFSET);
+        long entries = get(registry, R_ENTRIES);
+        int n = 0;
+        for (long i = 0; i < size; i++) {
+            long stub = entry(entries, i);
+            stubs[n] = stub;
+            referents[n] = get0(stub, handleOffset);
+            n++;
+        }
+        for (long stub = get(registry, R_DEAD_HEAD); stub != 0; n++) {
+            Pointer s = Word.<Pointer> pointer(stub);
+            long flags = s.readLong(Word.signed(flagsOffset));
+            s.writeLong(Word.signed(flagsOffset), flags & EMBEDDER_FLAGS);
+            stubs[n] = stub;
+            referents[n] = null;
+            stub = flags & ~EMBEDDER_FLAGS;
+        }
+        set(registry, R_DEAD_HEAD, 0);
+        set(registry, R_DEAD_COUNT, 0);
+        /* marks the registered stubs dead and frees the registry */
+        destroyRegistry0(registry);
+        return n;
+    }
+
+    @Override
     public boolean bind(long registry, long stub, Object obj) {
         return bind0(registry, stub, obj);
     }

@@ -99,6 +99,24 @@ public interface HandleStubSupport {
     void destroyRegistry(long registry);
 
     /**
+     * The number of stubs {@link #destroyRegistry(long, long[], Object[])} hands back: the
+     * registered stubs and those on the dead list. Only {@link #bind} and {@link #takeDead} change
+     * it; a collection moves stubs from one group to the other.
+     */
+    long stubCount(long registry);
+
+    /**
+     * Removes a registry as {@link #destroyRegistry(long)} does and hands the embedder all of its
+     * stubs in the same step, so that no referent dies unseen in between. Writes every registered
+     * stub whose referent lives into {@code stubs} and the referent into {@code referents} at the
+     * same index, then every stub of the dead list with a null referent, and returns how many it
+     * wrote. Afterwards every written stub has {@link #MARK_BIT} alone in its handle word and no
+     * bits outside {@link #EMBEDDER_FLAGS} in its flags word. Returns -1, and changes nothing, if
+     * an array is shorter than {@link #stubCount}.
+     */
+    int destroyRegistry(long registry, long[] stubs, Object[] referents);
+
+    /**
      * Writes {@code obj}'s address into the stub's handle word and registers the stub, unless
      * {@code obj} is never reclaimed (image heap, metaspace): such a stub is not registered, its
      * count and flags are never read, and its handle word keeps the address, which stays valid. The
