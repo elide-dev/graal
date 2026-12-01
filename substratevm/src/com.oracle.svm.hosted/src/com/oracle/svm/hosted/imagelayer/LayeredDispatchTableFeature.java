@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.hosted.imagelayer;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -33,6 +35,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -51,7 +54,6 @@ import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldDispatchTableSnippets;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
-import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
@@ -118,6 +120,11 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     private final boolean buildingExtensionLayer = ImageLayerBuildingSupport.buildingExtensionLayer();
 
     private int wordSize;
+    private final Set<String> remainingDispatchSymbols = new TreeSet<>();
+
+    Iterable<String> remainingDispatchSymbols() {
+        return remainingDispatchSymbols;
+    }
     private HostedUniverse hUniverse;
 
     final Map<HostedType, PriorDispatchTable> priorDispatchTableCache = buildingExtensionLayer ? new ConcurrentHashMap<>() : null;
@@ -125,6 +132,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
 
     final Set<HostedMethod> virtualCallTargets = buildingSharedLayer ? ConcurrentHashMap.newKeySet() : null;
     final boolean generateUnresolvedSymbolNames = buildingSharedLayer;
+    private int inheritedHostedMethodCount;
     Map<HostedMethod, Integer> persistedHostedMethodIndexMap = buildingSharedLayer ? new ConcurrentHashMap<>() : null;
 
     final Map<MethodRef, HostedDispatchSlot> vtableWordToDispatchSlot = new IdentityHashMap<>();
@@ -161,6 +169,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     @Override
     public void duringSetup(Feature.DuringSetupAccess a) {
         if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            inheritedHostedMethodCount = HostedImageLayerBuildingSupport.singleton().getSnapshot().getHostedMethods().size();
             Map<Integer, List<Integer>> priorVirtualCallTargetsMap = getPriorVirtualCallTargetsByDeclaringType();
             DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
             access.registerOnTypeCreatedCallback(type -> registerInstantiatedCallbackForCurrentLayerType(type, priorVirtualCallTargetsMap));
@@ -263,6 +272,16 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     }
 
     private static Iterable<String> getPriorUnresolvedSymbols() {
+        var archive = HostedImageLayerBuildingSupport.singleton().getLoadLayerArchiveSupport();
+        var path = archive.layerDir.resolve(LayerArchiveSupport.UNRESOLVED_DISPATCH_SYMBOLS);
+        if (Files.exists(path)) {
+            try {
+                return Files.readAllLines(path);
+            } catch (IOException e) {
+                throw VMError.shouldNotReachHere("Unable to read inherited dispatch symbols", e);
+            }
+        }
+        // Bundles produced before the symbol manifest was introduced store the names in hub slots.
         EconomicSet<String> unresolvedSymbols = EconomicSet.create();
         var hubInfos = HostedImageLayerBuildingSupport.singleton().getLoader().getDynamicHubInfos();
         for (var hubInfo : hubInfos) {
@@ -389,10 +408,10 @@ public class LayeredDispatchTableFeature implements InternalFeature {
                     for (int i = 0; i < dispatchTable.slots.length; i++) {
                         HostedDispatchSlot slot = dispatchTable.slots[i];
                         PriorDispatchSlot priorSlot = priorInfo.slots[i];
+                        slot.symbol = priorSlot.slotSymbolName;
                         if (priorSlot.status.isCompiled()) {
                             slot.status = SlotResolutionStatus.PRIOR_LAYER;
                             assert !priorSlot.slotSymbolName.equals(PriorDispatchSlot.INVALID_SYMBOL_NAME);
-                            slot.symbol = priorSlot.slotSymbolName;
                         }
                     }
                 }
@@ -499,12 +518,9 @@ public class LayeredDispatchTableFeature implements InternalFeature {
             ResolvedJavaMethod method = MethodRefSupport.getMethod(methodOffset);
             HostedMethod target = (method instanceof HostedMethod hm) ? hm : hUniverse.lookup(method);
             if (target.isCompiledInPriorLayer()) {
-                /*
-                 * Method compiled in the initial layer: we can use its offset without patching
-                 * because it is relative to the initial layer's text section, which becomes the
-                 * global code base.
-                 */
-                assert DynamicImageLayerInfo.getCurrentLayerNumber() == 1 : "Currently cannot patch references to code in a middle layer";
+                if (NativeImage.needsPriorCodeSectionRelocation(target)) {
+                    markRelocsWordInBitmap(addressesToPatchInHeapRelocs, offsetInHeap, heapLayout);
+                }
             } else if (target.isCompiled()) {
                 if (!buildingInitialLayer) {
                     /*
@@ -572,7 +588,8 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         final var unresolvedSlotCount = IntStream.iterate(0, i -> i + 1).iterator();
         Supplier<String> symbolNameSupplier = () -> {
             int count = unresolvedSlotCount.nextInt();
-            return String.format("%s_%s", UNRESOLVED_VTABLE_ENTRY_SYMBOL, count);
+            return buildingInitialLayer ? String.format("%s_%s", UNRESOLVED_VTABLE_ENTRY_SYMBOL, count)
+                            : String.format("%s%d_%d", UNRESOLVED_VTABLE_ENTRY_SYMBOL, HostedDynamicLayerInfo.getCurrentLayerNumber(), count);
         };
 
         /*
@@ -631,6 +648,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
 
                         var priorInfo = getPriorDispatchTable(slotInfo.dispatchTable.type);
                         var symName = priorInfo.slots[slotInfo.slotIndex].slotSymbolName;
+                        slotInfo.status = SlotResolutionStatus.CURRENT_LAYER;
                         var prev = resolvedPriorVTableMap.put(symName, slotInfo.resolvedMethod);
                         /*
                          * All slots with the same symbol name should have the same resolved method.
@@ -654,6 +672,13 @@ public class LayeredDispatchTableFeature implements InternalFeature {
          * Finally, in the application layer we need to make sure all remaining undefined symbols
          * are defined to be linked to the invalid method handler.
          */
+        if (buildingSharedLayer) {
+            if (!buildingInitialLayer) {
+                getPriorUnresolvedSymbols().forEach(remainingDispatchSymbols::add);
+                remainingDispatchSymbols.removeAll(resolvedPriorVTableMap.keySet());
+            }
+            unresolvedVTableSymbolNames.forEach(remainingDispatchSymbols::add);
+        }
         if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
             getPriorUnresolvedSymbols().forEach(symbol -> {
                 if (!resolvedPriorVTableMap.containsKey(symbol)) {
@@ -716,7 +741,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     }
 
     public int getPersistedHostedMethodIndex(HostedMethod hMethod) {
-        int nextIdx = persistedHostedMethodIndexMap.size();
+        int nextIdx = inheritedHostedMethodCount + persistedHostedMethodIndexMap.size();
         persistedHostedMethodIndexMap.putIfAbsent(hMethod, nextIdx);
         return persistedHostedMethodIndexMap.get(hMethod);
     }
@@ -735,7 +760,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         // dispatch table info
         HostedDispatchTable hDispatchTable = typeToDispatchTable.get(hType);
         if (hDispatchTable != null) {
-            boolean hubInstalled = hDispatchTable.status == HubStatus.INSTALLED_CURRENT_LAYER;
+            boolean hubInstalled = hDispatchTable.status == HubStatus.INSTALLED_CURRENT_LAYER || hDispatchTable.status == HubStatus.INSTALLED_PRIOR_LAYER;
             typeInfoBuilder.setInstalled(hubInstalled);
 
             SnapshotWriters.initInts(typeInfoBuilder::initLocallyDeclaredSlotsHostedMethodIndexes,

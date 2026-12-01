@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.hosted.snapshot.layer;
 
+import java.util.function.IntFunction;
+
 import com.oracle.svm.hosted.snapshot.c.CGlobalDataInfoData;
 import com.oracle.svm.hosted.snapshot.constant.PersistedConstantData;
 import com.oracle.svm.hosted.snapshot.dynamichub.DynamicHubInfoData;
@@ -62,19 +64,19 @@ public interface SharedLayerSnapshotData {
 
         void setNextLayerNumber(int value);
 
-        SnapshotStructList.Writer<PersistedAnalysisTypeData.Writer> initTypes(int size);
+        SnapshotStructList.Writer<PersistedAnalysisTypeData.Writer> initTypes(int size, IntFunction<PersistedAnalysisTypeData.Loader> inheritedType);
 
-        SnapshotStructList.Writer<DynamicHubInfoData.Writer> initDynamicHubInfos(int size);
+        SnapshotStructList.Writer<DynamicHubInfoData.Writer> initDynamicHubInfos(int size, IntFunction<DynamicHubInfoData.Loader> inherited);
 
-        SnapshotStructList.Writer<PersistedAnalysisMethodData.Writer> initMethods(int size);
+        SnapshotStructList.Writer<PersistedAnalysisMethodData.Writer> initMethods(int size, IntFunction<PersistedAnalysisMethodData.Loader> inherited);
 
-        SnapshotStructList.Writer<PersistedAnalysisFieldData.Writer> initFields(int size);
+        SnapshotStructList.Writer<PersistedAnalysisFieldData.Writer> initFields(int size, IntFunction<PersistedAnalysisFieldData.Loader> inherited);
 
         SnapshotStructList.Writer<CGlobalDataInfoData.Writer> initCGlobals(int size);
 
-        SnapshotStructList.Writer<PersistedHostedMethodData.Writer> initHostedMethods(int size);
+        SnapshotStructList.Writer<PersistedHostedMethodData.Writer> initHostedMethods(int size, IntFunction<PersistedHostedMethodData.Loader> inherited);
 
-        SnapshotStructList.Writer<PersistedConstantData.Writer> initConstants(int size);
+        SnapshotStructList.Writer<PersistedConstantData.Writer> initConstants(int size, IntFunction<PersistedConstantData.Loader> inheritedConstant);
 
         SnapshotPrimitiveList.Int.Writer initConstantsToRelink(int size);
 

@@ -36,11 +36,6 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Modifier;
-import java.net.URI;
-import java.nio.file.FileSystem;
-import java.nio.file.FileSystems;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -1136,27 +1131,21 @@ public class ObjectCopier {
         addImmutableCollectionsFields(externalValues);
         externalValues.addAll(getStaticFinalObjectFields(LocationIdentity.class));
 
-        try (FileSystem fs = FileSystems.newFileSystem(URI.create("jrt:/"), Collections.emptyMap())) {
-            for (String module : List.of("jdk.internal.vm.ci", "jdk.graal.compiler", "com.oracle.graal.graal_enterprise")) {
-                Path top = fs.getPath("/modules/" + module);
-                try (Stream<Path> files = Files.find(top, Integer.MAX_VALUE, (path, attrs) -> attrs.isRegularFile())) {
-                    files.forEach(p -> {
-                        String fileName = p.getFileName().toString();
-                        if (fileName.endsWith(".class") && !fileName.equals("module-info.class")) {
-                            // Strip module prefix and convert to dotted form
-                            int nameCount = p.getNameCount();
-                            String className = p.subpath(2, nameCount).toString().replace('/', '.');
-                            // Strip ".class" suffix
-                            className = className.replace('/', '.').substring(0, className.length() - ".class".length());
-                            try {
-                                Class<?> graalClass = Class.forName(className);
-                                externalValues.addAll(getStaticFinalObjectFields(graalClass));
-                            } catch (ClassNotFoundException e) {
-                                throw new GraalError(e);
-                            }
-                        }
-                    });
-                }
+        ModuleLayer layer = ObjectCopier.class.getModule().getLayer();
+        for (String name : List.of("jdk.internal.vm.ci", "jdk.graal.compiler", "com.oracle.graal.graal_enterprise")) {
+            var resolved = layer.configuration().findModule(name);
+            if (resolved.isEmpty()) {
+                continue;
+            }
+            try (var reader = resolved.get().reference().open(); Stream<String> files = reader.list()) {
+                files.filter(file -> file.endsWith(".class") && !file.equals("module-info.class") && !file.startsWith("META-INF/")).forEach(file -> {
+                    String className = file.substring(0, file.length() - ".class".length()).replace('/', '.');
+                    try {
+                        externalValues.addAll(getStaticFinalObjectFields(Class.forName(className)));
+                    } catch (ClassNotFoundException e) {
+                        throw new GraalError(e);
+                    }
+                });
             }
         }
         return externalValues;

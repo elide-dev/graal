@@ -40,6 +40,10 @@ public final class CapnProtoDynamicHubInfoData {
         return new DynamicHubInfoWriterAdapter(delegate);
     }
 
+    public static void copy(com.oracle.svm.shaded.org.capnproto.StructList.Builder<DynamicHubInfo.Builder> list, int index, DynamicHubInfoData.Loader source) {
+        list.setWithCaveats(DynamicHubInfo.factory, index, ((DynamicHubInfoLoaderAdapter) source).delegate());
+    }
+
     public static DynamicHubInfoData.Loader loader(DynamicHubInfo.Reader delegate) {
         return new DynamicHubInfoLoaderAdapter(delegate);
     }

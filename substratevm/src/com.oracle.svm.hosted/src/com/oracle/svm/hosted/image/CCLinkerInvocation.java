@@ -405,13 +405,13 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
             if (customStaticLibs) {
                 cmd.add(pushState);
             }
-            String previousLayerLib = null;
+            List<String> previousLayerLibs = new ArrayList<>();
             for (String lib : libs) {
                 String linkingMode = null;
                 if (ImageLayerBuildingSupport.buildingExtensionLayer() && HostedDynamicLayerInfo.singleton().isImageLayerLib(lib)) {
                     VMError.guarantee(!lib.isEmpty());
-                    VMError.guarantee(previousLayerLib == null, "We currently only support one previous layer."); // GR-58631
-                    previousLayerLib = lib;
+                    previousLayerLibs.add("-l" + lib);
+                    continue;
                 } else if (dynamicLibC) {
                     linkingMode = LIB_C_NAMES.contains(lib) ? "dynamic" : "static";
                 } else if (staticLibCpp) {
@@ -426,10 +426,11 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
                 cmd.add(popState);
             }
 
-            if (previousLayerLib != null) {
+            if (!previousLayerLibs.isEmpty()) {
                 cmd.add(pushState);
                 cmd.add("-Wl,-Bdynamic");
-                cmd.add("-l" + previousLayerLib);
+                cmd.add("-Wl,--no-as-needed");
+                cmd.addAll(previousLayerLibs);
                 cmd.add(popState);
             }
 
@@ -664,12 +665,12 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
                 cmd.add(library + ".lib");
             }
 
-            if (imageKind.isExecutable && ImageLayerBuildingSupport.buildingApplicationLayer()) {
+            if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
                 /*
-                 * Application layer executables can be small enough that the link does not pull in
+                 * Extension DLLs and executables can be small enough that the link does not pull in
                  * any MSVC-built object with a /DEFAULTLIB:msvcrt directive. The GraalVM-generated
                  * object file does not contain such directives, so add the CRT import library
-                 * explicitly for mainCRTStartup.
+                 * explicitly for _DllMainCRTStartup or mainCRTStartup.
                  */
                 cmd.add("msvcrt.lib");
             }

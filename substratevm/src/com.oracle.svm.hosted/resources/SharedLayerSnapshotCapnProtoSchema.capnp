@@ -67,7 +67,7 @@ struct PersistedAnalysisType {
   }
   isRecord @36 :Bool;
   # Always present; distinguishes uninstalled hubs from missing layout metadata.
-  objectLayout @38 :ObjectLayout;
+  objectLayout @39 :ObjectLayout;
 }
 
 struct ObjectLayout {

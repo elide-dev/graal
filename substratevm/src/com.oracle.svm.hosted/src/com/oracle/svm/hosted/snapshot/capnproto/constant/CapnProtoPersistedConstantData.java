@@ -41,6 +41,10 @@ public final class CapnProtoPersistedConstantData {
         return new PersistedConstantWriterAdapter(delegate);
     }
 
+    public static void copy(com.oracle.svm.shaded.org.capnproto.StructList.Builder<PersistedConstant.Builder> list, int index, PersistedConstantData.Loader source) {
+        list.setWithCaveats(PersistedConstant.factory, index, ((PersistedConstantLoaderAdapter) source).delegate());
+    }
+
     public static PersistedConstantData.Loader loader(PersistedConstant.Reader delegate) {
         return new PersistedConstantLoaderAdapter(delegate);
     }

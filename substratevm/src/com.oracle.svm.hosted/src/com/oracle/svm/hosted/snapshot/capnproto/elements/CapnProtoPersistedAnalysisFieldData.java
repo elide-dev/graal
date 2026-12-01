@@ -44,6 +44,10 @@ public final class CapnProtoPersistedAnalysisFieldData {
         return new PersistedAnalysisFieldWriterAdapter(delegate);
     }
 
+    public static void copy(com.oracle.svm.shaded.org.capnproto.StructList.Builder<PersistedAnalysisField.Builder> list, int index, PersistedAnalysisFieldData.Loader source) {
+        list.setWithCaveats(PersistedAnalysisField.factory, index, ((PersistedAnalysisFieldLoaderAdapter) source).delegate());
+    }
+
     public static PersistedAnalysisFieldData.Loader loader(PersistedAnalysisField.Reader delegate) {
         return new PersistedAnalysisFieldLoaderAdapter(delegate);
     }

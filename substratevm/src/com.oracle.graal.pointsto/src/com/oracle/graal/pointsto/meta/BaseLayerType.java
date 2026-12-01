@@ -70,6 +70,7 @@ public class BaseLayerType extends AnnotationsContainer implements ResolvedJavaT
     private final ResolvedJavaType[] interfaces;
     private final ResolvedJavaType objectType;
     private final MethodResolver methodResolver;
+    private ResolvedJavaField[] staticFields;
     private ResolvedJavaField[] instanceFields;
     private ResolvedJavaField[] instanceFieldsWithSuper;
 
@@ -97,6 +98,10 @@ public class BaseLayerType extends AnnotationsContainer implements ResolvedJavaT
         this.interfaces = interfaces;
         this.objectType = objectType;
         this.methodResolver = methodResolver;
+    }
+
+    public void setStaticFields(ResolvedJavaField[] fields) {
+        staticFields = fields;
     }
 
     public void setInstanceFields(ResolvedJavaField[] instanceFields) {
@@ -297,7 +302,7 @@ public class BaseLayerType extends AnnotationsContainer implements ResolvedJavaT
 
     @Override
     public ResolvedJavaField[] getStaticFields() {
-        throw AnalysisError.shouldNotReachHere("This type is incomplete and should not be used.");
+        return staticFields;
     }
 
     @Override

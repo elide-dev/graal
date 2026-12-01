@@ -46,6 +46,10 @@ public final class CapnProtoPersistedAnalysisTypeData {
         return new PersistedAnalysisTypeWriterAdapter(delegate);
     }
 
+    public static void copy(com.oracle.svm.shaded.org.capnproto.StructList.Builder<PersistedAnalysisType.Builder> list, int index, PersistedAnalysisTypeData.Loader source) {
+        list.setWithCaveats(PersistedAnalysisType.factory, index, ((PersistedAnalysisTypeLoaderAdapter) source).delegate());
+    }
+
     public static PersistedAnalysisTypeData.Loader loader(PersistedAnalysisType.Reader delegate) {
         return new PersistedAnalysisTypeLoaderAdapter(delegate);
     }

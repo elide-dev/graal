@@ -35,6 +35,7 @@ import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.UnmodifiableEconomicSet;
 
 import com.oracle.svm.core.graal.code.CGlobalDataInfo;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
@@ -261,6 +262,9 @@ public class AppLayerCGlobalTracking {
             }
             var previous = newCGlobalToPriorLayerCGlobals.put(globalEntry, priorInfo);
             VMError.guarantee(previous == null);
+            if (ImageLayerBuildingSupport.buildingSharedLayer()) {
+                cGlobalDataFeature.getInitialLayerCGlobalTracking().inherit(globalEntry, persistedInfo);
+            }
             newPriorLayerCGlobals.add(priorInfo);
         }
         priorLayerCGlobals = Collections.unmodifiableList(newPriorLayerCGlobals);

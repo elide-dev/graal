@@ -411,7 +411,7 @@ public class CrossLayerFieldUpdaterFeature implements InternalFeature {
                         assert prev == null : prev;
                     }
                     assert !receiverIds.hasNext() && !offsets.hasNext() && !javaKindOrdinals.hasNext() : "information is not properly synced";
-                    singleton.updateInfoMap = Collections.unmodifiableMap(map);
+                    singleton.updateInfoMap = ImageLayerBuildingSupport.buildingSharedLayer() ? new ConcurrentHashMap<>(map) : Collections.unmodifiableMap(map);
                 }
             });
         }

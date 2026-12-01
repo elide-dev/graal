@@ -274,8 +274,8 @@ public final class NativeImageHeapWriter {
             if (pwc.getWord() instanceof MethodOffset methodOffset) {
                 ResolvedJavaMethod method = MethodRefSupport.getMethod(methodOffset);
                 HostedMethod hMethod = (method instanceof HostedMethod hm) ? hm : metaAccess.getUniverse().lookup(method);
-                if (imageLayer && NativeImage.isInjectedNotCompiled(hMethod)) {
-                    // Will be patched in a future layer (even if it ends up not compiled at all)
+                if (imageLayer && (NativeImage.isInjectedNotCompiled(hMethod) || NativeImage.needsPriorCodeSectionRelocation(hMethod))) {
+                    // Resolve to an absolute address before runtime converts it to a code-base offset.
                     addWordConstantRelocation(buffer, index, methodOffset);
                 } else {
                     HostedMethod target = NativeImage.getMethodRefTargetMethod(metaAccess, hMethod);

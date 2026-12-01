@@ -41,6 +41,7 @@ import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph.Stage;
 import com.oracle.graal.pointsto.heap.ImageHeapArray;
 import com.oracle.graal.pointsto.meta.AnalysisField;
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.ParsingReason;
@@ -209,7 +210,14 @@ public final class StaticFinalFieldFoldingFeature implements InternalFeature {
     private static void addFoldedValue(SVMImageLayerLoader imageLayerLoader, int fid, JavaConstantSupplier javaConstantSupplier, Map<AnalysisField, JavaConstant> singleton) {
         JavaConstant javaConstant = javaConstantSupplier.get(imageLayerLoader);
         if (javaConstant != null) {
-            singleton.put(imageLayerLoader.getAnalysisFieldForBaseLayerId(fid), javaConstant);
+            var field = imageLayerLoader.getAnalysisFieldForBaseLayerId(fid);
+            singleton.put(field, javaConstant);
+            if (ImageLayerBuildingSupport.buildingSharedLayer()) {
+                field.registerAsTrackedAcrossLayers("Inherited folded field");
+                if (javaConstant instanceof ImageHeapConstant constant) {
+                    HostedImageLayerBuildingSupport.singleton().getWriter().forcePersistConstant(constant);
+                }
+            }
         }
     }
 

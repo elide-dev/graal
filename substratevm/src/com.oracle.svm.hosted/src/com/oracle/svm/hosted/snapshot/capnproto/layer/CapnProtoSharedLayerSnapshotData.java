@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.hosted.snapshot.capnproto.layer;
 
+import java.util.function.IntFunction;
+
 import static com.oracle.svm.hosted.snapshot.capnproto.CapnProtoAdapters.wrapIntListLoader;
 import static com.oracle.svm.hosted.snapshot.capnproto.CapnProtoAdapters.wrapIntListWriter;
 import static com.oracle.svm.hosted.snapshot.capnproto.CapnProtoAdapters.wrapStringListLoader;
@@ -136,23 +138,51 @@ final class SnapshotWriterAdapter implements SharedLayerSnapshotData.Writer {
     }
 
     @Override
-    public SnapshotStructList.Writer<PersistedAnalysisTypeData.Writer> initTypes(int size) {
-        return wrapStructListWriter(delegate.initTypes(size), CapnProtoPersistedAnalysisTypeData::writer);
+    public SnapshotStructList.Writer<PersistedAnalysisTypeData.Writer> initTypes(int size, IntFunction<PersistedAnalysisTypeData.Loader> inheritedType) {
+        var types = delegate.initTypes(size);
+        for (int i = 0; i < size; i++) {
+            var prior = inheritedType.apply(i);
+            if (prior != null) {
+                CapnProtoPersistedAnalysisTypeData.copy(types, i, prior);
+            }
+        }
+        return wrapStructListWriter(types, CapnProtoPersistedAnalysisTypeData::writer);
     }
 
     @Override
-    public SnapshotStructList.Writer<DynamicHubInfoData.Writer> initDynamicHubInfos(int size) {
-        return wrapStructListWriter(delegate.initDynamicHubInfos(size), CapnProtoDynamicHubInfoData::writer);
+    public SnapshotStructList.Writer<DynamicHubInfoData.Writer> initDynamicHubInfos(int size, IntFunction<DynamicHubInfoData.Loader> inherited) {
+        var records = delegate.initDynamicHubInfos(size);
+        for (int i = 0; i < size; i++) {
+            var prior = inherited.apply(i);
+            if (prior != null) {
+                CapnProtoDynamicHubInfoData.copy(records, i, prior);
+            }
+        }
+        return wrapStructListWriter(records, CapnProtoDynamicHubInfoData::writer);
     }
 
     @Override
-    public SnapshotStructList.Writer<PersistedAnalysisMethodData.Writer> initMethods(int size) {
-        return wrapStructListWriter(delegate.initMethods(size), CapnProtoPersistedAnalysisMethodData::writer);
+    public SnapshotStructList.Writer<PersistedAnalysisMethodData.Writer> initMethods(int size, IntFunction<PersistedAnalysisMethodData.Loader> inherited) {
+        var records = delegate.initMethods(size);
+        for (int i = 0; i < size; i++) {
+            var prior = inherited.apply(i);
+            if (prior != null) {
+                CapnProtoPersistedAnalysisMethodData.copy(records, i, prior);
+            }
+        }
+        return wrapStructListWriter(records, CapnProtoPersistedAnalysisMethodData::writer);
     }
 
     @Override
-    public SnapshotStructList.Writer<PersistedAnalysisFieldData.Writer> initFields(int size) {
-        return wrapStructListWriter(delegate.initFields(size), CapnProtoPersistedAnalysisFieldData::writer);
+    public SnapshotStructList.Writer<PersistedAnalysisFieldData.Writer> initFields(int size, IntFunction<PersistedAnalysisFieldData.Loader> inherited) {
+        var records = delegate.initFields(size);
+        for (int i = 0; i < size; i++) {
+            var prior = inherited.apply(i);
+            if (prior != null) {
+                CapnProtoPersistedAnalysisFieldData.copy(records, i, prior);
+            }
+        }
+        return wrapStructListWriter(records, CapnProtoPersistedAnalysisFieldData::writer);
     }
 
     @Override
@@ -161,13 +191,27 @@ final class SnapshotWriterAdapter implements SharedLayerSnapshotData.Writer {
     }
 
     @Override
-    public SnapshotStructList.Writer<PersistedHostedMethodData.Writer> initHostedMethods(int size) {
-        return wrapStructListWriter(delegate.initHostedMethods(size), CapnProtoPersistedHostedMethodData::writer);
+    public SnapshotStructList.Writer<PersistedHostedMethodData.Writer> initHostedMethods(int size, IntFunction<PersistedHostedMethodData.Loader> inherited) {
+        var records = delegate.initHostedMethods(size);
+        for (int i = 0; i < size; i++) {
+            var prior = inherited.apply(i);
+            if (prior != null) {
+                CapnProtoPersistedHostedMethodData.copy(records, i, prior);
+            }
+        }
+        return wrapStructListWriter(records, CapnProtoPersistedHostedMethodData::writer);
     }
 
     @Override
-    public SnapshotStructList.Writer<PersistedConstantData.Writer> initConstants(int size) {
-        return wrapStructListWriter(delegate.initConstants(size), CapnProtoPersistedConstantData::writer);
+    public SnapshotStructList.Writer<PersistedConstantData.Writer> initConstants(int size, IntFunction<PersistedConstantData.Loader> inheritedConstant) {
+        var constants = delegate.initConstants(size);
+        for (int i = 0; i < size; i++) {
+            var prior = inheritedConstant.apply(i);
+            if (prior != null) {
+                CapnProtoPersistedConstantData.copy(constants, i, prior);
+            }
+        }
+        return wrapStructListWriter(constants, CapnProtoPersistedConstantData::writer);
     }
 
     @Override

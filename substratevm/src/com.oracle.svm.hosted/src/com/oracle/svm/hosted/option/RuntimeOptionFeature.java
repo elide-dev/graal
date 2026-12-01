@@ -98,30 +98,22 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
             runtimeOptionParser = new RuntimeOptionParser();
             ImageSingletons.add(RuntimeOptionParser.class, runtimeOptionParser);
             ImageSingletons.add(RuntimeOptionsSupport.class, RuntimeOptionValues.createRuntimeOptionsSupport());
+        }
 
-            if (ImageLayerBuildingSupport.buildingImageLayer()) {
-                /*
-                 * For layered images we build the payload only in the application layer. In shared
-                 * layers we create symbolic references which refer to the cglobal which is
-                 * installed in the final layer.
-                 */
-                defaultValues = CGlobalDataFactory.forApplicationLayerSymbol(LAYERED_DEFAULT_VALUES_NAME);
-                defaultStrings = CGlobalDataFactory.forApplicationLayerSymbol(LAYERED_DEFAULT_STRINGS_NAME);
-            } else {
-                /*
-                 * In a traditional build we can directly create the cglobal with a payload.
-                 */
-                defaultValues = CGlobalDataFactory.createBytes(IsolateArgumentParser::createDefaultValues);
-                defaultStrings = CGlobalDataFactory.createBytes(IsolateArgumentParser::createDefaultStrings);
-            }
-        } else {
-            assert ImageLayerBuildingSupport.buildingApplicationLayer();
+        if (ImageLayerBuildingSupport.buildingSharedLayer()) {
+            // Every shared layer references the payload installed by the final application.
+            defaultValues = CGlobalDataFactory.forApplicationLayerSymbol(LAYERED_DEFAULT_VALUES_NAME);
+            defaultStrings = CGlobalDataFactory.forApplicationLayerSymbol(LAYERED_DEFAULT_STRINGS_NAME);
+        } else if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
             HostedOptionParser optionParser = ((FeatureImpl.AfterRegistrationAccessImpl) access).getImageClassLoader().classLoaderSupport.getHostedOptionParser();
             defaultValues = CGlobalDataFactory.createBytes(() -> layeredCreateDefaultValues(optionParser), LAYERED_DEFAULT_VALUES_NAME);
             defaultStrings = CGlobalDataFactory.createBytes(() -> layeredCreateDefaultStrings(optionParser), LAYERED_DEFAULT_STRINGS_NAME);
             AppLayerCGlobalTracking appLayerTracking = CGlobalDataFeature.singleton().getAppLayerCGlobalTracking();
             appLayerTracking.registerCGlobalWithPriorLayerReference(defaultValues);
             appLayerTracking.registerCGlobalWithPriorLayerReference(defaultStrings);
+        } else {
+            defaultValues = CGlobalDataFactory.createBytes(IsolateArgumentParser::createDefaultValues);
+            defaultStrings = CGlobalDataFactory.createBytes(IsolateArgumentParser::createDefaultStrings);
         }
         ImageSingletons.add(IsolateArgumentParser.DefaultValuesProvider.class, this);
     }
@@ -139,7 +131,9 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
                 OptionKey<?> optionKey = hostedValuesProvider.asObject(OptionKey.class, object);
                 collectOptionKeysExtension(analysisAccess, optionKey, reason);
             }, GuestAccess.elements().jdk_graal_compiler_options_OptionKey);
-            ImageHeapObjectAdder.singleton().registerObjectAdder(this::addDefaultValuesObject);
+            if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
+                ImageHeapObjectAdder.singleton().registerObjectAdder(this::addDefaultValuesObject);
+            }
         }
     }
 
@@ -173,7 +167,7 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
 
         if (firstImage) {
             IsolateArgumentParser.singleton().sealOptions();
-        } else {
+        } else if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
             /* Ensure that the default values are registered and seen by the analysis. */
             CGlobalDataFeature.singleton().registerWithGlobalSymbol(defaultValues);
             CGlobalDataFeature.singleton().registerWithGlobalSymbol(defaultStrings);

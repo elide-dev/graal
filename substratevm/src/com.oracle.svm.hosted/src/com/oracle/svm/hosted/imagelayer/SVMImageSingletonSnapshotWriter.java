@@ -31,6 +31,8 @@ import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.UNDEFIN
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
@@ -71,7 +73,25 @@ final class SVMImageSingletonSnapshotWriter {
         /*
          * First write the image singleton keys
          */
-        SnapshotStructList.Writer<ImageSingletonKeyData.Writer> singletonsBuilder = snapshotWriter.initSingletonKeys(layeredImageSingletons.size());
+        List<ImageSingletonKeyData.Loader> inheritedForbidden = new ArrayList<>();
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            for (var key : HostedImageLayerBuildingSupport.singleton().getSnapshot().getSingletonKeys()) {
+                if (key.getPersistFlag() == LayeredPersistFlags.FORBIDDEN.ordinal()) {
+                    inheritedForbidden.add(key);
+                }
+            }
+        }
+        SnapshotStructList.Writer<ImageSingletonKeyData.Writer> singletonsBuilder = snapshotWriter.initSingletonKeys(layeredImageSingletons.size() + inheritedForbidden.size());
+        for (int i = 0; i < inheritedForbidden.size(); i++) {
+            var prior = inheritedForbidden.get(i);
+            var key = singletonsBuilder.get(layeredImageSingletons.size() + i);
+            key.setKeyClassName(prior.getKeyClassName());
+            key.setPersistFlag(prior.getPersistFlag());
+            key.setIsInitialLayerOnly(prior.getIsInitialLayerOnly());
+            key.setConstantId(prior.getConstantId());
+            key.setObjectId(UNDEFINED_SINGLETON_OBJ_ID);
+            key.setKeyStoreId(UNDEFINED_KEY_STORE_ID);
+        }
         Map<Object, SingletonPersistInfo> singletonPersistInfoMap = new IdentityHashMap<>();
         int nextSingletonId = 0;
         int nextKeyStoreId = 0;
