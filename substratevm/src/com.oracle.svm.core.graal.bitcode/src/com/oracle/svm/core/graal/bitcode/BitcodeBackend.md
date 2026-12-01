@@ -44,7 +44,7 @@ The compiled batches are then linked into `llvm.o`, as with the LLVM backend.
 
 These LLVM backend options also apply to the bitcode backend:
 * `-H:LLVMOptimizationPipeline=<passes>`: an LLVM pass pipeline that runs before statepoints are inserted. It is unsafe for most pipelines, because LLVM may turn GC pointers into integers before the GC can see them.
-* `-H:LLVMLateOptimizationPipeline=<passes>`: an LLVM pass pipeline that runs after statepoints are inserted, for example `default<O2>`.
+* `-H:LLVMLateOptimizationPipeline=<passes>`: an LLVM pass pipeline that runs after statepoints are inserted. The bitcode backend defaults to `default<O2>`; `-H:LLVMLateOptimizationPipeline=` (empty) runs no late pipeline.
 * `-H:LLVMMaxFunctionsPerBatch=`, `-H:DumpLLVMStackMap=`, `-H:IncludeLLVMDebugInfo=` and `-H:CustomLD=`: see the [LLVM backend](../../../../../../../../com.oracle.svm.core.graal.llvm/src/com/oracle/svm/core/graal/llvm/LLVMBackend.md).
 
 ## Limitations

@@ -55,6 +55,21 @@ public class LLVMToolchainUtils {
         };
     }
 
+    /** The bitcode backend runs LLVM's O2 pipeline after statepoint insertion by default. */
+    public static final String BITCODE_DEFAULT_LATE_PIPELINE = "default<O2>";
+
+    /**
+     * {@link LLVMOptions#LLVMLateOptimizationPipeline} if it is set (an empty value runs no late
+     * pipeline), otherwise the backend's default: {@link #BITCODE_DEFAULT_LATE_PIPELINE} for the
+     * bitcode backend and none for the LLVM backend.
+     */
+    public static String lateOptimizationPipeline() {
+        if (LLVMOptions.LLVMLateOptimizationPipeline.hasBeenSet() || !SubstrateOptions.useBitcodeBackend()) {
+            return LLVMOptions.LLVMLateOptimizationPipeline.getValue();
+        }
+        return BITCODE_DEFAULT_LATE_PIPELINE;
+    }
+
     /** The new pass manager pipeline that prepares a batch's bitcode for code generation. */
     public static String optimizationPipeline() {
         List<String> passes = new ArrayList<>();
@@ -73,7 +88,7 @@ public class LLVMToolchainUtils {
         }
         passes.add("rewrite-statepoints-for-gc");
         passes.add("always-inline");
-        String latePipeline = LLVMOptions.LLVMLateOptimizationPipeline.getValue();
+        String latePipeline = lateOptimizationPipeline();
         if (!latePipeline.isBlank()) {
             /*
              * After statepoint insertion every relocation is an explicit gc.relocate, so an integer
@@ -106,7 +121,7 @@ public class LLVMToolchainUtils {
     /** LLVM code generator options (cl::opt) for the statepoints that the optimization pipeline leaves. */
     public static List<String> statepointCodegenOptions() {
         List<String> options = new ArrayList<>();
-        if (!LLVMOptions.LLVMLateOptimizationPipeline.getValue().isBlank()) {
+        if (!lateOptimizationPipeline().isBlank()) {
             /*
              * By default llc spills the GC values of a statepoint to stack slots while it selects
              * instructions, and when a value is a gc.relocate of an earlier statepoint it reuses
