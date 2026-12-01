@@ -135,7 +135,7 @@ public class LLVMExceptionUnwind {
     private static final class IncludeForLLVMOnly implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return SubstrateOptions.useLLVMBackend();
+            return SubstrateOptions.useLLVMCodegen();
         }
     }
 

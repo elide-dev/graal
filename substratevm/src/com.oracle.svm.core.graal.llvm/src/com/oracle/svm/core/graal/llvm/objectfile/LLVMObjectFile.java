@@ -60,7 +60,6 @@ import com.oracle.svm.core.graal.llvm.LLVMToolchainUtils.BatchExecutor;
 import com.oracle.svm.core.graal.llvm.util.LLVMIRBuilder;
 import com.oracle.svm.core.graal.llvm.util.LLVMOptions;
 import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMValueRef;
-import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.debug.DebugContext;
 
@@ -377,14 +376,5 @@ public class LLVMObjectFile extends ObjectFile {
             // We return a dummy word to avoid having another section with an offset of 0.
             return Long.BYTES;
         }
-    }
-
-    public static String getLld() {
-        return switch (getNativeFormat()) {
-            case ELF -> "ld.lld";
-            case PECOFF -> "lld-link";
-            case MACH_O -> "ld64.lld";
-            case LLVM -> throw VMError.shouldNotReachHere("Cannot have LLVM has native file format as it is linked to OS.");
-        };
     }
 }

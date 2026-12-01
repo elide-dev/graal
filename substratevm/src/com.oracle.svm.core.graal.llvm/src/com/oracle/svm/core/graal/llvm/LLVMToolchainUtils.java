@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.core.graal.llvm;
 
-import static com.oracle.svm.core.graal.llvm.objectfile.LLVMObjectFile.getLld;
-
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,12 +38,22 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.llvm.util.LLVMOptions;
 import com.oracle.svm.core.graal.llvm.util.LLVMTargetSpecific;
 import com.oracle.svm.hosted.image.LLVMToolchain;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.GraalError;
 
 public class LLVMToolchainUtils {
     private static final int MAX_TOOL_OUTPUT_LINES = 40;
+
+    public static String getLld() {
+        return switch (ObjectFile.getNativeFormat()) {
+            case ELF -> "ld.lld";
+            case PECOFF -> "lld-link";
+            case MACH_O -> "ld64.lld";
+            case LLVM -> throw VMError.shouldNotReachHere("Cannot have LLVM has native file format as it is linked to OS.");
+        };
+    }
 
     public static void llvmOptimize(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
         List<String> args = new ArrayList<>();
