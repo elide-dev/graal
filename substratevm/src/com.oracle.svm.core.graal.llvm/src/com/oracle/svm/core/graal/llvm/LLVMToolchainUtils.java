@@ -65,6 +65,16 @@ public class LLVMToolchainUtils {
         }
         passes.add("rewrite-statepoints-for-gc");
         passes.add("always-inline");
+        String latePipeline = LLVMOptions.LLVMLateOptimizationPipeline.getValue();
+        if (!latePipeline.isBlank()) {
+            /*
+             * After statepoint insertion every relocation is an explicit gc.relocate, so an integer
+             * derived from an object address before a safepoint cannot be merged with one derived
+             * after it. The IR still converts object addresses to integers (barriers, address
+             * arithmetic), which makes optimizing before statepoint insertion unsafe for now.
+             */
+            passes.add(latePipeline.strip());
+        }
 
         args.add("--passes=" + String.join(",", passes));
 

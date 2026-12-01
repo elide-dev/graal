@@ -55,6 +55,9 @@ public class LLVMOptions {
     @Option(help = "LLVM new-pass-manager pipeline that opt runs on each batch before statepoints are inserted, e.g. 'default<O2>' or 'function(sroa,instcombine,gvn)'. Empty runs none.", type = OptionType.Expert)//
     public static final HostedOptionKey<String> LLVMOptimizationPipeline = new HostedOptionKey<>("");
 
+    @Option(help = "LLVM new-pass-manager pipeline that opt runs on each batch after statepoints are inserted and the helper functions inlined, e.g. 'default<O2>'. Empty runs none.", type = OptionType.Expert)//
+    public static final HostedOptionKey<String> LLVMLateOptimizationPipeline = new HostedOptionKey<>("");
+
     public static final List<HostedOptionKey<?>> allOptions = Arrays.asList(IncludeLLVMDebugInfo, DumpLLVMStackMap, LLVMMaxFunctionsPerBatch, CustomLD, UseLLVMDataSection,
-                    LLVMDataSectionBatchSizeFactor, LLVMOptimizationPipeline);
+                    LLVMDataSectionBatchSizeFactor, LLVMOptimizationPipeline, LLVMLateOptimizationPipeline);
 }

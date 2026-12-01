@@ -296,6 +296,13 @@ public class LLVMStackMapInfo {
         EconomicSet<Integer> compressedOffsets = EconomicSet.create();
         for (int i = STATEPOINT_HEADER_LOCATION_COUNT; i < STATEPOINT_HEADER_LOCATION_COUNT + deoptCount; ++i) {
             Location loc = locations[i];
+            if (loc.type == Location.Type.Constant || loc.type == Location.Type.ConstantIndex) {
+                /*
+                 * The optimizer proved the compressed reference constant (null, or an image heap
+                 * object that never moves): it occupies no stack slot and needs no relocation.
+                 */
+                continue;
+            }
             guaranteeValidStatepoint(loc.type == Location.Type.Indirect, patchpointID, instructionOffset,
                             "expected compressed addrspace(2) location at index %s to be indirect, found %s", i, formatLocation(loc));
             int[] offsets = getStackOffsets(patchpointID, loc);
@@ -357,6 +364,19 @@ public class LLVMStackMapInfo {
                                     baseOffset, derivedOffset, formatOffsets(compressedOffsets));
                     callback.accept(derivedOffset, baseOffset, compressedDerived);
                 }
+            }
+        }
+
+        for (int baseOffset : seenBases) {
+            if (!seenOffsets.contains(baseOffset)) {
+                /*
+                 * After optimization a derived pointer can be live at a safepoint while its base is
+                 * otherwise dead. LLVM then spills the base for this statepoint but reports it only
+                 * as the base of the derived pointer. The reference map needs every base as a
+                 * reference too; the slot holds a valid object pointer.
+                 */
+                seenOffsets.add(baseOffset);
+                callback.accept(baseOffset, baseOffset, compressedOffsets.contains(baseOffset));
             }
         }
 
