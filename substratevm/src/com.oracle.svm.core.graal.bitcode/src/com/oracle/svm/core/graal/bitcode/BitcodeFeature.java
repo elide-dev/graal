@@ -105,10 +105,8 @@ public class BitcodeFeature implements InternalFeature {
             }
             return false;
         }
-        for (HostedOptionKey<?> unsupported : new HostedOptionKey<?>[]{LLVMOptions.UseLLVMDataSection, LLVMOptions.LLVMOptimizationPipeline}) {
-            if (unsupported.hasBeenSet()) {
-                throw UserError.abort("Flag %s is not supported by the bitcode backend", unsupported.getName());
-            }
+        if (LLVMOptions.UseLLVMDataSection.hasBeenSet()) {
+            throw UserError.abort("Flag %s is not supported by the bitcode backend", LLVMOptions.UseLLVMDataSection.getName());
         }
         return true;
     }
