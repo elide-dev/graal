@@ -79,6 +79,14 @@ public class LayeredCompilationSupportFeature extends LayeredCompilationSupport 
             AnalysisMethod aMethod = metaAccess.lookupJavaMethod(registration.method);
             registerCompilationBehavior(aMethod, registration.behavior);
         }
+        if (ImageLayerBuildingSupport.buildingSharedLayer() && ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            var support = HostedImageLayerBuildingSupport.singleton();
+            for (var method : support.getSnapshot().getMethods()) {
+                if (method.getCompilationBehaviorOrdinal() != LayeredCompilationBehavior.Behavior.DEFAULT.ordinal()) {
+                    support.getLoader().getAnalysisMethodForBaseLayerId(method.getId()).registerAsTrackedAcrossLayers("Inherited layered compilation behavior");
+                }
+            }
+        }
         queueRegistrations = null;
     }
 

@@ -183,6 +183,18 @@ final class ImageLayerConstantLoader {
         }
     }
 
+    void preserveFieldOrigins(SVMImageLayerWriter writer) {
+        for (var data : snapshot.getConstants()) {
+            if (data.isObject() && data.getObject().getRelinking().isFieldConstant()) {
+                var field = loader.getAnalysisFieldForBaseLayerId(data.getObject().getRelinking().getFieldConstant().getOriginFieldId());
+                var constant = getOrCreateConstant(data.getId());
+                constant.setOrigin(field);
+                field.registerAsTrackedAcrossLayers("Inherited constant field origin");
+                writer.persistConstant(constant);
+            }
+        }
+    }
+
     private void prepareFieldDeclaringTypes(boolean isLateLoading) {
         Set<Integer> loadedDeclaringTypes = new HashSet<>();
         for (int i = 0; i < snapshot.getConstants().size(); i++) {
@@ -224,7 +236,7 @@ final class ImageLayerConstantLoader {
         }
     }
 
-    private PersistedConstantData.Loader findConstant(int id) {
+    PersistedConstantData.Loader findConstant(int id) {
         return SnapshotAdapters.binarySearchUnique(id, snapshot.getConstants(), PersistedConstantData.Loader::getId);
     }
 
@@ -321,39 +333,6 @@ final class ImageLayerConstantLoader {
 
     boolean hasValueForHub(DynamicHub hub) {
         return hasValueForType(hubToType(hub));
-    }
-
-    PersistedHubLayout getPersistedHubLayout(AnalysisType type) {
-        Integer constantId = typeToConstant.get(type.getId());
-        if (constantId == null) {
-            return null;
-        }
-        PersistedConstantData.Loader hub = findConstant(constantId);
-        if (hub.getObjectOffset() == -1) {
-            return null;
-        }
-        /* Read the persisted values because the hosted hub is populated again in each layer. */
-        AnalysisType hubType = loader.getAnalysisTypeForBaseLayerId(hub.getTypeId());
-        int layoutEncoding = readPersistedHubIntField(hub, hubType, "layoutEncoding");
-        int monitorOffset = readPersistedHubIntField(hub, hubType, "monitorOffset");
-        int identityHashOffset = readPersistedHubIntField(hub, hubType, "identityHashOffset");
-        return new PersistedHubLayout(layoutEncoding, monitorOffset, identityHashOffset);
-    }
-
-    private static int readPersistedHubIntField(PersistedConstantData.Loader hub, AnalysisType hubType, String name) {
-        for (var field : hubType.getInstanceFields(true)) {
-            if (!field.getName().equals(name)) {
-                continue;
-            }
-
-            int position = ((AnalysisField) field).getPosition();
-            var value = hub.getObject().getData().get(position);
-            VMError.guarantee(value.kind() == ConstantReferenceData.Kind.PRIMITIVE_VALUE, "Persisted hub field %s must be a primitive value.", name);
-            var primitiveValue = value.getPrimitiveValue();
-            VMError.guarantee(primitiveValue.getTypeChar() == 'I', "Persisted hub field %s must be an int.", name);
-            return (int) primitiveValue.getRawValue();
-        }
-        throw VMError.shouldNotReachHere("Missing persisted hub field: " + name);
     }
 
     ImageHeapConstant getValueForConstant(JavaConstant javaConstant) {
@@ -867,6 +846,4 @@ final class ImageLayerConstantLoader {
         };
     }
 
-    record PersistedHubLayout(int layoutEncoding, int monitorOffset, int identityHashOffset) {
-    }
 }

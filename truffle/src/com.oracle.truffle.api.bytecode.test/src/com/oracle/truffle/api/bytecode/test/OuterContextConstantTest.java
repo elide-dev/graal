@@ -59,6 +59,7 @@ import org.junit.Test;
 import com.oracle.truffle.api.bytecode.BytecodeConfig;
 import com.oracle.truffle.api.bytecode.BytecodeParser;
 import com.oracle.truffle.api.bytecode.BytecodeRootNode;
+import com.oracle.truffle.api.bytecode.BytecodeVersion;
 import com.oracle.truffle.api.bytecode.GenerateBytecode;
 import com.oracle.truffle.api.bytecode.Operation;
 import com.oracle.truffle.api.bytecode.serialization.BytecodeDeserializer;
@@ -152,9 +153,9 @@ public class OuterContextConstantTest {
     private OuterContextConstantRootNode roundTrip(BytecodeParser<OuterContextConstantRootNodeGen.Builder> parser) {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try {
-            OuterContextConstantRootNodeGen.BYTECODE.serialize(new DataOutputStream(output), serializer, parser);
+            OuterContextConstantRootNodeGen.BYTECODE.serializeBuilderBytecode(new DataOutputStream(output), serializer, parser);
             Supplier<DataInput> input = () -> SerializationUtils.createByteBufferDataInput(ByteBuffer.wrap(output.toByteArray()));
-            return OuterContextConstantRootNodeGen.BYTECODE.deserialize(null, BytecodeConfig.DEFAULT, input, deserializer).getNode(0);
+            return OuterContextConstantRootNodeGen.BYTECODE.deserializeBuilderBytecode(null, BytecodeConfig.DEFAULT, input, deserializer).getNode(0);
         } catch (IOException ex) {
             throw new AssertionError(ex);
         }
@@ -313,7 +314,7 @@ public class OuterContextConstantTest {
 
 }
 
-@GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, enableSerialization = true)
+@GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, enableSerialization = true)
 abstract class OuterContextConstantRootNode extends RootNode implements BytecodeRootNode {
 
     protected OuterContextConstantRootNode(BytecodeDSLTestLanguage language, FrameDescriptor fd) {

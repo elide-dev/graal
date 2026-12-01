@@ -31,11 +31,13 @@ import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.c.NonmovableArray;
-import com.oracle.svm.core.c.NonmovableObjectArray;
+import com.oracle.svm.guest.staging.core.c.NonmovableArray;
+import com.oracle.svm.guest.staging.core.c.NonmovableObjectArray;
 import com.oracle.svm.core.code.InstalledCodeObserver.InstalledCodeObserverHandle;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
-import com.oracle.svm.core.heap.RuntimeCodeInfoGCSupport;
+import com.oracle.svm.guest.staging.core.heap.RuntimeCodeInfoGCSupport;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.shared.util.DuplicatedInNativeCode;
 import com.oracle.svm.shared.util.VMError;
 
@@ -168,6 +170,29 @@ interface CodeInfoImpl extends CodeInfo {
 
     @RawField
     void setCodeAndDataMemorySize(UnsignedWord codeAndDataMemorySize);
+
+    /**
+     * The sizes that {@link RuntimeCodeInfoMemory} currently includes in its counters for this
+     * code info. The sizes of a runtime-compiled code info are only known after it was added to
+     * {@link RuntimeCodeInfoMemory}, so the counters must subtract exactly what they added.
+     */
+    @RawField
+    UnsignedWord getAccountedCodeSize();
+
+    @RawField
+    void setAccountedCodeSize(UnsignedWord size);
+
+    @RawField
+    UnsignedWord getAccountedCodeAndDataMemorySize();
+
+    @RawField
+    void setAccountedCodeAndDataMemorySize(UnsignedWord size);
+
+    @RawField
+    UnsignedWord getAccountedNativeMetadataSize();
+
+    @RawField
+    void setAccountedNativeMetadataSize(UnsignedWord size);
 
     @RawField
     void setRelativeIPOffset(UnsignedWord offset);

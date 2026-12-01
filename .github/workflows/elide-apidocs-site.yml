@@ -1,0 +1,232 @@
+#
+# Builds the Elide GraalVM API reference (the SDK and Truffle modules, as Oracle publishes them)
+# with elide-dev/doclet and its GraalVM theme, and deploys the versioned catalog to
+# https://graalvm.elide.help, a Cloudflare Worker serving static assets (ci/elide/apidocs/).
+#
+#   https://graalvm.elide.help/<version>/api/<module>/   one module of one release
+#   https://graalvm.elide.help/latest/                   the newest release
+#
+# The job builds the sdk and truffle suites of the tagged commit with mx, deploys their Maven
+# artifacts to a local directory and renders each module from its sources jar
+# (ci/elide/apidocs.py jars, the same step that renders the release's -javadoc.jar files). Older
+# versions come from the live catalog's _archive/ (ci/elide/apidocs.py fetch-site), so every page
+# lists every release.
+#
+# Triggers:
+#   - Push a tag `gvm-elide-<version>`: build and deploy. A tag ending in `-dryrun` builds only.
+#   - Manual dispatch (with --ref <tag or branch>): builds only unless `deploy` is set.
+# Any other event builds only. Deploying needs the CLOUDFLARE_API_TOKEN secret (Workers Scripts:
+# Edit and Workers Routes: Edit on the Elide account and the elide.help zone) and the
+# CLOUDFLARE_ACCOUNT_ID secret; without the token the job builds and uploads the site as an
+# artifact.
+#
+name: Elide API reference site
+
+on:
+  push:
+    tags:
+      - "gvm-elide-*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 25.6.0-elide.5"
+        required: true
+        type: string
+      deploy:
+        description: "Deploy to graalvm.elide.help (otherwise a dry run)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  # One deployment at a time: each one rebuilds the catalog from the live site.
+  group: elide-apidocs-site
+  cancel-in-progress: false
+
+env:
+  # The released elide-dev/doclet (dev.elide:elide-doclet on maven.elide.dev), a self-contained jar
+  # with the packaged GraalVM theme.
+  DOCLET_VERSION: 0.6.0
+  DOCLET_SHA256: f66969918ca9257ae64f119475aa74d90eb394479fe7e0b19f65330463dfab2f
+  WRANGLER_VERSION: 4.169.1
+  SITE_URL: https://graalvm.elide.help
+
+jobs:
+  site:
+    name: Build and deploy the API reference
+    runs-on: linux-amd64-cipool
+    timeout-minutes: 60
+    steps:
+      - id: meta
+        name: Determine version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DEPLOY: ${{ inputs.deploy }}
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          deploy=false
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version=${GITHUB_REF_NAME#gvm-elide-}
+            deploy=true
+            if [[ "${version}" == *-dryrun ]]; then
+              version=${version%-dryrun}
+              deploy=false
+            fi
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            version=${INPUT_VERSION}
+            deploy=${INPUT_DEPLOY}
+          else
+            version=25.6.0-elide.0
+          fi
+          if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-elide\.[0-9]+$ ]]; then
+            echo "::error::invalid release version '${version}'"
+            exit 1
+          fi
+          if [ "${deploy}" = true ] && [ "${HAS_TOKEN}" != true ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN is not set; building only"
+            deploy=false
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "deploy=${deploy}" >> "${GITHUB_OUTPUT}"
+          echo "API reference ${version} at ${GITHUB_SHA}, deploy=${deploy}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Checkout graal
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          path: graal
+          persist-credentials: false
+      - name: Set up environment
+        shell: bash
+        run: |
+          ws=$(pwd)
+          echo "WS=${ws}" >> "${GITHUB_ENV}"
+          echo "MX=${ws}/mx/mx" >> "${GITHUB_ENV}"
+          echo "JAVA_HOME=${ws}/labsjdk" >> "${GITHUB_ENV}"
+          echo "MX_GIT_CACHE=refcache" >> "${GITHUB_ENV}"
+          echo "LANG=C.UTF-8" >> "${GITHUB_ENV}"
+          echo "LC_ALL=C.UTF-8" >> "${GITHUB_ENV}"
+          echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
+          rm -rf out
+      - name: Checkout mx
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: graalvm/mx
+          ref: ${{ env.MX_VERSION }}
+          path: mx
+          persist-credentials: false
+      - name: Fetch LabsJDK
+        shell: bash
+        working-directory: graal
+        run: |
+          mkdir -p "${RUNNER_TEMP}/jdks"
+          for attempt in 1 2 3 4 5; do
+            if "${MX}" --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to "${RUNNER_TEMP}/jdks" --alias "${JAVA_HOME}"; then
+              break
+            fi
+            [ "${attempt}" -lt 5 ] || { echo "::error::fetch-jdk failed 5 times"; exit 1; }
+            sleep $((attempt * 30))
+          done
+          "${JAVA_HOME}/bin/java" -version
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Download the doclet
+        shell: bash
+        run: |
+          mkdir -p doclet
+          jar="doclet/elide-doclet-${DOCLET_VERSION}.jar"
+          curl -sSfL --retry 5 --retry-all-errors -A elide-apidocs/1.0 -o "${jar}" \
+            "https://maven.elide.dev/dev/elide/elide-doclet/${DOCLET_VERSION}/elide-doclet-${DOCLET_VERSION}.jar"
+          echo "${DOCLET_SHA256}  ${jar}" | sha256sum -c -
+          echo "DOCLET_JAR=${WS}/${jar}" >> "${GITHUB_ENV}"
+
+      - name: Build and deploy the SDK and Truffle artifacts locally
+        shell: bash
+        working-directory: graal/truffle
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          "${MX}" --java-home "${JAVA_HOME}" build
+          "${MX}" --java-home "${JAVA_HOME}" maven-deploy --all-suites --version-string "${VERSION}" \
+            --licenses GPLv2-CPE,UPL,MIT,BSD-new,Apache-2.0,ICU,PSF-License local "file://${WS}/out/maven"
+
+      - name: Render the modules
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          snippets=$(find "${WS}/graal/sdk/src" "${WS}/graal/truffle/src" -mindepth 2 -maxdepth 2 -type d -name src | paste -sd:)
+          modules=$(python3 -c "import sys; sys.path.insert(0, 'graal/ci/elide'); import apidocs; print(','.join(c.split(':')[1] for c in apidocs.SITE_MODULES.values()))")
+          python3 graal/ci/elide/apidocs.py jars --repo out/maven --version "${VERSION}" --doclet "${DOCLET_JAR}" \
+            --out "out/modules/${VERSION}" --work out/work --snippet-path "${snippets}" --source-ref "${GITHUB_SHA}" \
+            --only "${modules}" --no-replace --strict
+
+      - name: Fetch the published versions
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python3 graal/ci/elide/apidocs.py fetch-site --url "${SITE_URL}" --out out/modules --skip "${VERSION}" --list out/versions.txt
+
+      - name: Build the catalog
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mapfile -t older < out/versions.txt
+          python3 graal/ci/elide/apidocs.py site --archive --out out/site --doclet "${DOCLET_JAR}" \
+            "${VERSION}=out/modules/${VERSION}" "${older[@]}"
+          {
+            echo "### Catalog"
+            echo
+            echo "| Versions | Files | Size |"
+            echo "| --- | ---: | ---: |"
+            echo "| $(python3 -c "import json; print(', '.join(v['id'] for v in json.load(open('out/site/versions.json'))['versions']))") | $(find out/site -type f | wc -l) | $(du -sh out/site | cut -f1) |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          tar -C out -czf out/apidocs-site.tar.gz site
+
+      - name: Keep the site
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: apidocs-site-${{ steps.meta.outputs.version }}
+          path: out/apidocs-site.tar.gz
+          retention-days: 14
+
+      - name: Deploy to graalvm.elide.help
+        if: steps.meta.outputs.deploy == 'true'
+        shell: bash
+        working-directory: graal/ci/elide/apidocs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          npx --yes "wrangler@${WRANGLER_VERSION}" deploy --assets "${WS}/out/site" \
+            --message "API reference ${VERSION} (${GITHUB_SHA})"
+
+      - name: Verify the deployment
+        if: steps.meta.outputs.deploy == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl -sSfL "${SITE_URL}/versions.json" | grep -q "\"${VERSION}\"" \
+                && curl -sSfL -o /dev/null "${SITE_URL}/${VERSION}/api/polyglot/org/graalvm/polyglot/Context.html"; then
+              echo "${SITE_URL}/${VERSION}/" | tee -a "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::${SITE_URL} does not serve ${VERSION}"
+          exit 1
+
+      # The runners are persistent.
+      - name: Clean up
+        if: always()
+        run: rm -rf graal doclet mx out labsjdk "${RUNNER_TEMP}/jdks"

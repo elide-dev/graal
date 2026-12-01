@@ -40,14 +40,12 @@
  */
 package org.graalvm.truffle.benchmark.interop;
 
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.HostAccess;
+import org.graalvm.polyglot.HostAccess.Optimized;
 import org.graalvm.polyglot.Value;
-import org.graalvm.polyglot.Value.Optimized;
 import org.graalvm.truffle.benchmark.TruffleBenchmark;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -66,45 +64,6 @@ public class FunctionProxyBenchmark extends TruffleBenchmark {
 
     private static final int OPERATIONS = 100;
     private static final int INPUT_MASK = 63;
-
-    static final Map<Long, AllocationProbe> ALLOCATION_PROBES = new ConcurrentHashMap<>();
-
-    static final class AllocationProbe {
-
-        private Value counter;
-        private final long guestThreadId;
-        private long closedBytes = -1;
-
-        AllocationProbe(Value counter) {
-            this.counter = counter;
-            this.guestThreadId = counter.execute().asLong();
-        }
-
-        long read() {
-            return closedBytes >= 0 ? closedBytes : counter.execute(guestThreadId).asLong();
-        }
-
-        void close() {
-            closedBytes = read();
-            counter = null;
-        }
-    }
-
-    @SuppressWarnings("deprecation") // Keep these benchmarks compatible with Java 17.
-    private static void registerAllocationProbe(Context context) {
-        if (Boolean.getBoolean("functionProxyBenchmark.measureGuestAllocation")) {
-            Value counter = context.eval(FunctionProxyBenchmarkLanguage.ID, "allocation");
-            ALLOCATION_PROBES.put(Thread.currentThread().getId(), new AllocationProbe(counter));
-        }
-    }
-
-    @SuppressWarnings("deprecation") // Keep these benchmarks compatible with Java 17.
-    private static void finishAllocationProbe() {
-        AllocationProbe probe = ALLOCATION_PROBES.get(Thread.currentThread().getId());
-        if (probe != null) {
-            probe.close();
-        }
-    }
 
     @FunctionalInterface
     public interface NoArguments {
@@ -210,12 +169,10 @@ public class FunctionProxyBenchmark extends TruffleBenchmark {
             value = context.eval(FunctionProxyBenchmarkLanguage.ID, "0");
             dynamic = value.as(NoArguments.class);
             generated = value.as(GeneratedNoArguments.class);
-            registerAllocationProbe(context);
         }
 
         @TearDown
         public void tearDown() {
-            finishAllocationProbe();
             context.close();
         }
     }
@@ -333,7 +290,6 @@ public class FunctionProxyBenchmark extends TruffleBenchmark {
             value = context.eval(FunctionProxyBenchmarkLanguage.ID, "string");
             dynamic = value.as(StringAndInt.class);
             generated = value.as(GeneratedStringAndInt.class);
-            registerAllocationProbe(context);
             for (int i = 0; i < strings.length; i++) {
                 strings[i] = "x".repeat(base + i);
             }
@@ -341,7 +297,6 @@ public class FunctionProxyBenchmark extends TruffleBenchmark {
 
         @TearDown
         public void tearDown() {
-            finishAllocationProbe();
             context.close();
         }
     }
@@ -583,12 +538,10 @@ public class FunctionProxyBenchmark extends TruffleBenchmark {
             value = context.eval(FunctionProxyBenchmarkLanguage.ID, "17");
             dynamic = value.as(SeventeenArguments.class);
             generated = value.as(GeneratedSeventeenArguments.class);
-            registerAllocationProbe(context);
         }
 
         @TearDown
         public void tearDown() {
-            finishAllocationProbe();
             context.close();
         }
     }

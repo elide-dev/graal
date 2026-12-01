@@ -225,6 +225,14 @@ suite = {
             },
             "moduleName" : "com.github.luben.zstd_jni",
         },
+        # Upstream release archive; the digest matches the release's zstd-<version>.tar.gz.sha256.
+        # com.oracle.svm.native.libzstd builds its decoder from it, and its LICENSE file applies.
+        "ZSTD_SOURCES": {
+            "resource": True,
+            "version": "1.5.7",
+            "urls": ["https://github.com/facebook/zstd/releases/download/v{version}/zstd-{version}.tar.gz"],
+            "digest": "sha256:eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
+        },
     },
 
     "projects": {
@@ -360,7 +368,6 @@ suite = {
                 "SVM_GUEST_STAGING",
                 "SVM_SHARED",
                 "SVM_JVMCI_SHARED",
-                "espresso-shared:ESPRESSO_SVM",
             ],
             "requires" : [
                 "java.compiler",
@@ -760,6 +767,7 @@ suite = {
         },
 
         "com.oracle.graal.pointsto.standalone.test": {
+            "description": "Tests for the standalone points-to analysis, run with mx standalone-pointsto-unittest.",
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
@@ -1021,10 +1029,27 @@ suite = {
         },
 
         "com.oracle.svm.native.libzstd": {
+            "class": "ZstdDecoderProject",
             "subDir": "src",
             "native": "static_lib",
             "deliverable": "zstd",
-            "description": "Decoder-only build of zstd 1.5.7 (BSD), linked statically into images that inflate compressed image-heap blobs at run time.",
+            "description": "Decoder-only build of zstd (BSD), linked statically into images that inflate compressed image-heap blobs at run time.",
+            "dependencies": ["ZSTD_SOURCES"],
+            # Compiled from the extracted ZSTD_SOURCES archive, relative to sourceRoot.
+            "sourceRoot": "zstd-{version}/lib",
+            "sourceFiles": [
+                "common/debug.c",
+                "common/entropy_common.c",
+                "common/error_private.c",
+                "common/fse_decompress.c",
+                "common/xxhash.c",
+                "common/zstd_common.c",
+                "decompress/huf_decompress.c",
+                "decompress/zstd_ddict.c",
+                "decompress/zstd_decompress.c",
+                "decompress/zstd_decompress_block.c",
+            ],
+            "includeDirs": [".", "common", "decompress"],
             "multitarget": {
                 "libc": ["glibc", "musl", "default"],
                 "compiler": ["svm-lto", "host", "*"],
@@ -1232,30 +1257,15 @@ suite = {
             "jacoco" : "exclude",
         },
 
-        "com.oracle.svm.driver.test": {
-            "subDir": "src",
-            "sourceDirs": ["src"],
-            "dependencies": [
-                "mx:JUNIT_TOOL",
-                "com.oracle.svm.driver",
-            ],
-            "checkstyle": "com.oracle.svm.test",
-            "workingSets": "SVM",
-            "annotationProcessors": [
-                "compiler:GRAAL_PROCESSOR",
-                "SVM_PROCESSOR",
-            ],
-            "javaCompliance": "24+",
-            "jacoco": "exclude",
-            "testProject": True,
-        },
-
-        "com.oracle.svm.hosted.test": {
+        "com.oracle.svm.test.junit.hosted": {
+            "description": "JUnit tests that run on HotSpot with mx unittest, including tests for the Native Image builder and driver.",
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
                 "mx:JUNIT_TOOL",
                 "SVM",
+                "SVM_DRIVER",
+                "SVM_CONFIGURE",
                 "compiler:GRAAL_TEST",
             ],
             "requiresConcealed" : {
@@ -1325,12 +1335,48 @@ suite = {
         },
 
         "com.oracle.svm.test": {
+            "description": "Standalone Java agent and class-initialization tests, run with mx javaagenttest and mx clinittest.",
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "mx:JUNIT",
+                "sdk:NATIVEIMAGE",
+                "SVM",
+            ],
+            "requires": [
+                "java.instrument",
+            ],
+            "requiresConcealed": {
+                "java.base": ["jdk.internal.misc"],
+            },
+            "checkstyle": "com.oracle.svm.test",
+            "checkstyleVersion" : "10.21.0",
+            "javaCompliance": "24+",
+            "workingSets": "SVM,Test",
+            "testProject": True,
+            "jacoco": "exclude",
+        },
+
+        "com.oracle.svm.test.api": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [],
+            "checkstyle": "com.oracle.svm.test",
+            "javaCompliance": "24+",
+            "workingSets": "SVM,Test",
+            "testProject": True,
+            "jacoco": "exclude",
+        },
+
+        "com.oracle.svm.test.junit.nativeimage": {
+            "description": "Native Image-specific JUnit tests that run with mx native-unittest.",
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
                 "mx:JUNIT_TOOL",
                 "sdk:NATIVEIMAGE",
                 "SVM",
+                "SVM_TEST_API",
             ],
             "requires": [
                 "java.compiler",
@@ -1339,7 +1385,6 @@ suite = {
                 "java.xml",
                 "java.management",
                 "jdk.management.jfr",
-                "java.instrument",
                 "java.rmi",
                 "jdk.incubator.vector",
             ],
@@ -1358,10 +1403,10 @@ suite = {
                 ]
             },
             "checkstyle": "com.oracle.svm.test",
-            "checkstyleVersion" : "10.21.0",
             "workingSets": "SVM",
             # warning: [incubating] using incubating module(s): jdk.incubator.vector
             "javac.lint.overrides" : "-incubating",
+            "testProject": True,
             "annotationProcessors": [
                 "compiler:GRAAL_PROCESSOR",
                 "SVM_PROCESSOR",
@@ -1374,16 +1419,69 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.test",
+                "mx:JUNIT",
+                "SVM",
+                "SVM_TEST_API",
                 "truffle:TRUFFLE_API",
+            ],
+            "requires": [
+                "jdk.incubator.vector",
             ],
             "checkstyle": "com.oracle.svm.test",
             "workingSets": "SVM",
+            # warning: [incubating] using incubating module(s): jdk.incubator.vector
+            "javac.lint.overrides" : "-incubating",
             "javaCompliance" : "24+",
             "jacoco" : "exclude",
         },
 
+        "com.oracle.svm.test.junit.shared": {
+            "description": "JUnit tests that run on HotSpot with mx unittest and in Native Image with mx native-unittest.",
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "mx:JUNIT",
+                "SVM",
+                "SVM_CONFIGURE",
+                "SVM_TEST_API",
+            ],
+            "requires": [
+                "java.management",
+            ],
+            "requiresConcealed": {
+                "jdk.internal.vm.ci": ["jdk.vm.ci.meta"],
+            },
+            "checkstyle": "com.oracle.svm.test",
+            "javaCompliance": "24+",
+            "workingSets": "SVM,Test",
+            "testProject": True,
+            "jacoco": "exclude",
+        },
+
+        "com.oracle.svm.test.junit.desktop": {
+            "description": "JUnit tests for java.desktop and native library linkage. Run them with mx gate --tags java_desktop_integration.",
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "mx:JUNIT",
+                "sdk:NATIVEIMAGE",
+                "SVM",
+                "SVM_TEST_API",
+            ],
+            "requires": ["java.desktop"],
+            "checkstyle": "com.oracle.svm.test",
+            "workingSets": "SVM,Test",
+            "testProject": True,
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "javaCompliance": "24+",
+            "jacoco": "exclude",
+        },
+
         "com.oracle.svm.test.debug": {
+            "description": "Standalone tests for Native Image debug information and GDB support.",
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
@@ -1448,13 +1546,8 @@ suite = {
                 "mx:JUNIT_TOOL",
                 "sdk:NATIVEIMAGE",
                 "com.oracle.svm.configure",
+                "SVM_TEST_API",
             ],
-            "requiresConcealed": {
-                "jdk.internal.vm.ci": [
-                    "jdk.vm.ci.meta",
-                    "jdk.vm.ci.meta.annotation",
-                ],
-            },
             "checkstyle": "com.oracle.svm.test",
             "workingSets": "SVM",
             "annotationProcessors": [
@@ -1542,32 +1635,6 @@ suite = {
             ],
         },
 
-        "com.oracle.svm.graal.test": {
-            "subDir": "src",
-            "sourceDirs": ["src"],
-            "dependencies": [
-                "mx:JUNIT_TOOL",
-                "sdk:NATIVEIMAGE",
-                "com.oracle.svm.graal",
-            ],
-            "requiresConcealed" : {
-                "jdk.internal.vm.ci" : [
-                    "jdk.vm.ci.code.stack",
-                    "jdk.vm.ci.meta",
-                    "jdk.vm.ci.meta.annotation",
-                ],
-            },
-            "checkstyle": "com.oracle.svm.test",
-            "workingSets": "SVM",
-            "annotationProcessors": [
-                "compiler:GRAAL_PROCESSOR",
-                "SVM_PROCESSOR",
-            ],
-            "javaCompliance" : "24+",
-            "testProject": True,
-            "jacoco" : "exclude",
-        },
-
         "com.oracle.svm.graalos": {
             "subDir": "src",
             "sourceDirs": ["src"],
@@ -1640,6 +1707,7 @@ suite = {
                 "sdk:NATIVEIMAGE",
                 "sdk:COLLECTIONS",
                 "compiler:GRAAL_OPTIONS",
+                "espresso-shared:ESPRESSO_SVM",
             ],
             "requiresConcealed" : {
                 "java.base" : [
@@ -1775,6 +1843,9 @@ suite = {
             "dependencies": [
                 "com.oracle.svm.truffle",
             ],
+            "requiresConcealed": {
+                "jdk.internal.vm.ci": ["jdk.vm.ci.meta"],
+            },
             "checkstyle": "com.oracle.svm.hosted",
             "javaCompliance" : "24+",
             "annotationProcessors": [
@@ -2061,6 +2132,7 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
+                "SVM_GUEST_STAGING",
                 "SVM_SHARED",
             ],
             "requiresConcealed" : {
@@ -2179,7 +2251,6 @@ suite = {
                 "SVM_JVMCI_GUEST_STAGING",
                 "SVM_JVMCI_SHARED",
                 "compiler:HOSTVMACCESS",
-                "espresso-shared:ESPRESSO_SVM",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.builder",
@@ -2314,6 +2385,7 @@ suite = {
                 "sdk:NATIVEIMAGE",
                 "sdk:COLLECTIONS",
                 "compiler:GRAAL_OPTIONS",
+                "espresso-shared:ESPRESSO_SVM",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.shared",
@@ -2349,6 +2421,7 @@ suite = {
                 "opens" : [],
                 "requires": [
                     "transitive org.graalvm.nativeimage",
+                    "transitive org.graalvm.espresso.shared.svm",
                 ],
                 "uses" : [
                     "org.graalvm.nativeimage.Platform",
@@ -3132,45 +3205,48 @@ suite = {
             "testDistribution" : True,
         },
 
-        "SVM_DRIVER_TESTS" : {
-          "subDir": "src",
-          "relpath" : True,
-          "dependencies" : [
-            "com.oracle.svm.driver.test",
-          ],
-          "unittestConfig" : "svm-driver-unittest",
-          "distDependencies": [
-            "mx:JUNIT_TOOL",
-            "sdk:NATIVEIMAGE",
-            "SVM_DRIVER",
-          ],
-          "testDistribution" : True,
-        },
-
         "SVM_HOSTED_TESTS" : {
           "subDir": "src",
           "relpath" : True,
           "dependencies" : [
-            "com.oracle.svm.hosted.test",
+            "com.oracle.svm.test.junit.hosted",
+            "com.oracle.svm.configure.test",
           ],
-          "unittestConfig" : "svm-invariants-tests",
+          "unittestConfig" : "svm-hosted-tests",
           "distDependencies": [
             "mx:JUNIT_TOOL",
             "SVM",
+            "SVM_DRIVER",
+            "SVM_CONFIGURE",
+            "SVM_TEST_API",
             "compiler:GRAAL_TEST",
           ],
           "testDistribution" : True,
         },
 
-        "SVM_TESTS" : {
+        "SVM_TEST_API": {
+            "subDir": "src",
+            "description": "Shared declarations for Native Image tests",
+            "dependencies": [
+                "com.oracle.svm.test.api",
+            ],
+            "moduleInfo": {
+                "name": "org.graalvm.nativeimage.test.api",
+                "exports": [
+                    "com.oracle.svm.test.api",
+                ],
+            },
+            "maven": False,
+            "testDistribution": True,
+        },
+
+        "SVM_NATIVE_UNITTESTS" : {
           "subDir": "src",
           "relpath" : True,
           "dependencies" : [
-            "com.oracle.svm.test",
-            "com.oracle.svm.configure.test",
-            "com.oracle.svm.graal.test",
-            "com.oracle.svm.test.debug",
-            "com.oracle.svm.test.debug.missing.classes",
+            "com.oracle.svm.test.junit.desktop",
+            "com.oracle.svm.test.junit.nativeimage",
+            "com.oracle.svm.test.junit.shared",
             "SVM_TEST_RESOURCE_WITH_SPACE",
           ],
           "distDependencies": [
@@ -3178,11 +3254,12 @@ suite = {
             "sdk:NATIVEIMAGE",
             "SVM",
             "SVM_CONFIGURE",
+            "SVM_TEST_API",
           ],
           "testDistribution" : True,
         },
 
-        # Tests that need the Truffle API (built with --macro:truffle); kept out of SVM_TESTS so the
+        # Tests that need the Truffle API (built with --macro:truffle); kept out of SVM_NATIVE_UNITTESTS so the
         # default svmjunit image does not include Truffle.
         "SVM_TRUFFLE_TESTS" : {
           "subDir": "src",
@@ -3194,7 +3271,7 @@ suite = {
             "mx:JUNIT_TOOL",
             "sdk:NATIVEIMAGE",
             "SVM",
-            "SVM_TESTS",
+            "SVM_TEST_API",
             "truffle:TRUFFLE_API",
           ],
           "testDistribution" : True,

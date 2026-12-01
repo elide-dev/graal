@@ -75,15 +75,15 @@ import com.oracle.svm.core.code.RuntimeCodeInstallation;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.core.heap.FillerArray;
 import com.oracle.svm.core.heap.FillerObject;
-import com.oracle.svm.core.heap.GC;
-import com.oracle.svm.core.heap.GCCause;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.InstanceReferenceMapEncoder;
+import com.oracle.svm.guest.staging.core.heap.GC;
+import com.oracle.svm.guest.staging.core.heap.GCCause;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.InstanceReferenceMapDecoder;
 import com.oracle.svm.core.heap.NoAllocationVerifier;
-import com.oracle.svm.core.heap.ObjectHeader;
-import com.oracle.svm.core.heap.ObjectVisitor;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
-import com.oracle.svm.core.heap.RuntimeCodeInfoGCSupport;
+import com.oracle.svm.guest.staging.core.heap.RuntimeCodeInfoGCSupport;
 import com.oracle.svm.core.heap.StoredContinuation;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.core.hub.DynamicHub;
@@ -94,7 +94,7 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.NotifyGCRuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.thread.PlatformThreads;
 import com.oracle.svm.core.thread.Safepoint;
 import com.oracle.svm.guest.staging.core.thread.ThreadStatus;
@@ -180,7 +180,7 @@ public final class ShenandoahHeap extends Heap {
         Word vmOperationThread = Word.objectToUntrackedWord(VMOperationControl.getDedicatedVMOperationThread());
         Word safepointMaster = Word.objectToUntrackedWord(Safepoint.singleton());
         Word runtimeCodeInfoMemory = Word.objectToUntrackedWord(RuntimeCodeInfoMemory.singleton());
-        int referenceMapCompressedOffsetShift = InstanceReferenceMapEncoder.REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT;
+        int referenceMapCompressedOffsetShift = InstanceReferenceMapDecoder.REFERENCE_MAP_COMPRESSED_OFFSET_SHIFT;
         Word threadLocalsReferenceMap = NonmovableArrays.addressOf(threadLocalSupport.getThreadLocalsReferenceMap(), threadLocalSupport.getThreadLocalsReferenceMapIndex());
         Word classesAssumedReachableForCodeUnloading = getClassesAssumedReachableForCodeUnloading();
         boolean perfDataSupport = VMInspectionOptions.hasJvmstatSupport();
@@ -573,7 +573,7 @@ public final class ShenandoahHeap extends Heap {
 
         if (objectHeader.isEncodedObjectHeader((Word) value)) {
             log.string("is the encoded object header for an object of type ");
-            DynamicHub hub = objectHeader.dynamicHubFromObjectHeader((Word) value);
+            DynamicHub hub = (DynamicHub) objectHeader.dynamicHubFromObjectHeader((Word) value);
             log.string(hub.getName());
             return true;
         }
@@ -610,12 +610,16 @@ public final class ShenandoahHeap extends Heap {
         return false;
     }
 
-    @SuppressWarnings("unused")
     private static boolean printGCInternalLocationInfo(Log log, Pointer ptr) {
         ShenandoahInternalState state = UnsafeStackValue.get(ShenandoahInternalState.class);
         fillGCInternalState(state);
 
-        throw VMError.shouldNotReachHere("Unimplemented: check if this is a GC-internal location and print some debugging output in that case");
+        Pointer cardTableStart = state.cardTableStart();
+        if (cardTableStart.isNonNull() && ptr.aboveOrEqual(cardTableStart) && ptr.belowThan(cardTableStart.add(state.cardTableSize()))) {
+            log.string("points into the card table");
+            return true;
+        }
+        return false;
     }
 
     @Override

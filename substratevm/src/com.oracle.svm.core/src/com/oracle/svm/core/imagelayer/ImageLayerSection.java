@@ -39,6 +39,7 @@ import jdk.graal.compiler.api.replacements.Fold;
  * runtime. See {@code ImageLayerSectionFeature} for details.
  */
 public abstract class ImageLayerSection {
+    public static final String WINDOWS_SECTION_TABLE = "__svm_layer_sections";
 
     protected final CGlobalData<Pointer> initialSectionStart;
     protected final CGlobalData<WordPointer> cachedImageFDs;

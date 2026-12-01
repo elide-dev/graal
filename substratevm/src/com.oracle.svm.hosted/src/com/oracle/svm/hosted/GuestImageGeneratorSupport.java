@@ -35,21 +35,26 @@ import org.graalvm.nativeimage.impl.RuntimeClassInitializationSupport;
 
 import com.oracle.svm.core.GuestImageSingletonSupport;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.layeredimagesingleton.LoadedLayeredImageSingletonInfo;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.ArgsSupport;
+import com.oracle.svm.guest.staging.core.heap.GCCauseSupport;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
 import com.oracle.svm.guest.staging.JavaMainSupport;
 import com.oracle.svm.guest.staging.config.SubstrateGuestTarget;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.shared.ImageLayerBuildingSupportProvider;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.shared.config.ObjectLayout.IdentityHashMode;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -122,6 +127,32 @@ final class GuestImageGeneratorSupport {
         }
         ResolvedJavaMethod install = access.lookupMethod(parserType, "install", IsolateArgumentParser.class);
         access.invoke(install, null, guestParser);
+    }
+
+    /**
+     * Installs the GCCause support singleton in the builder and guest registries. The manual
+     * registration can be removed when guest-staging types support automatic singleton
+     * registration (GR-76716).
+     */
+    static void installGCCauseSupport() {
+        if (ImageSingletons.lookup(LoadedLayeredImageSingletonInfo.class).handledDuringLoading(GCCauseSupport.class)) {
+            return;
+        }
+
+        GCCauseSupport support = new GCCauseSupport();
+        GCCauseSupport.install(support);
+
+        GuestAccess access = GuestAccess.get();
+        ResolvedJavaType supportType = access.lookupType(GCCauseSupport.class);
+        ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(supportType);
+        JavaConstant guestSupport;
+        try {
+            guestSupport = access.invoke(ctor, null);
+        } catch (InvocationException ex) {
+            throw VMError.shouldNotReachHere("Error creating GCCause support in the guest context", ex);
+        }
+        ResolvedJavaMethod install = access.lookupMethod(supportType, "install", GCCauseSupport.class);
+        access.invoke(install, null, guestSupport);
     }
 
     /**
@@ -219,4 +250,57 @@ final class GuestImageGeneratorSupport {
         GuestImageSingletonSupport.add(SubstrateGuestTarget.class, guestTargetDescription);
     }
 
+    /**
+     * Installs a guest copy of the builder-selected object layout for fully isolated builds.
+     * Non-isolated builds already share the builder's singleton registry.
+     */
+    static void setupObjectLayout() {
+        GuestAccess access = GuestAccess.get();
+        if (!access.isFullyIsolated()) {
+            return;
+        }
+        ObjectLayout layout = ObjectLayout.singleton();
+        ResolvedJavaType guestLayoutType = access.lookupType(ObjectLayout.class);
+        ResolvedJavaType guestIdentityHashModeType = access.lookupType(IdentityHashMode.class);
+        ResolvedJavaType guestIntType = access.lookupType(int.class);
+        ResolvedJavaMethod ctor = JVMCIReflectionUtil.getDeclaredConstructor(guestLayoutType,
+                        guestIntType, guestIntType, guestIntType, guestIntType,
+                        guestIntType, guestIntType, guestIntType, guestIntType,
+                        guestIdentityHashModeType, guestIntType, guestIntType);
+        IdentityHashMode identityHashMode;
+        if (layout.isIdentityHashFieldInObjectHeader()) {
+            identityHashMode = IdentityHashMode.OBJECT_HEADER;
+        } else if (layout.isIdentityHashFieldAtTypeSpecificOffset()) {
+            identityHashMode = IdentityHashMode.TYPE_SPECIFIC;
+        } else {
+            VMError.guarantee(layout.isIdentityHashFieldOptional());
+            identityHashMode = IdentityHashMode.OPTIONAL;
+        }
+        int headerIdentityHashOffset = layout.isIdentityHashFieldOptional()
+                        ? -1
+                        : layout.getObjectHeaderIdentityHashOffset();
+        ResolvedJavaMethod valueOf = JVMCIReflectionUtil.getUniqueDeclaredMethod(
+                        access.getProviders().getMetaAccess(), guestIdentityHashModeType,
+                        "valueOf", String.class);
+        JavaConstant guestLayout;
+        try {
+            JavaConstant guestIdentityHashMode = access.invoke(valueOf, null,
+                            access.asGuestString(identityHashMode.name()));
+            guestLayout = access.invoke(ctor, null,
+                            JavaConstant.forInt(layout.getReferenceSize()),
+                            JavaConstant.forInt(layout.getAlignment()),
+                            JavaConstant.forInt(layout.getHubSize()),
+                            JavaConstant.forInt(layout.getHubOffset()),
+                            JavaConstant.forInt(layout.getFirstFieldOffset()),
+                            JavaConstant.forInt(layout.getArrayLengthOffset()),
+                            JavaConstant.forInt(ObjectLayoutCompilerSupport.getArrayBaseOffset(layout, JavaKind.Byte)),
+                            JavaConstant.forInt(headerIdentityHashOffset),
+                            guestIdentityHashMode,
+                            JavaConstant.forInt(layout.getIdentityHashCodeNumBits()),
+                            JavaConstant.forInt(layout.getIdentityHashCodeShift()));
+        } catch (InvocationException ex) {
+            throw VMError.shouldNotReachHere("Error creating the object layout in the guest context", ex);
+        }
+        GuestImageSingletonSupport.add(guestLayoutType, guestLayout);
+    }
 }

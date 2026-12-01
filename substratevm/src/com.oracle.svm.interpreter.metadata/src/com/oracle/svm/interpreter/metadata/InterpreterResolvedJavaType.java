@@ -37,7 +37,10 @@ import org.graalvm.word.WordBase;
 
 import com.oracle.svm.core.SubstrateMetadata;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.graal.meta.TypeCheckInfoProvider.TypeCheckInfo;
 import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubProvider;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.registry.SymbolsSupport;
 import com.oracle.svm.espresso.classfile.descriptors.Name;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
@@ -56,7 +59,7 @@ import jdk.vm.ci.meta.UnresolvedJavaType;
  * Represents a primitive or reference resolved Java type, including additional capabilities of the
  * closed world e.g. instantiable, instantiated, effectively final ...
  */
-public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated implements ResolvedJavaType, CremaTypeAccess, SubstrateMetadata {
+public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated implements ResolvedJavaType, CremaTypeAccess, SubstrateMetadata, DynamicHubProvider {
     public static final InterpreterResolvedJavaType[] EMPTY_ARRAY = new InterpreterResolvedJavaType[0];
 
     private final Symbol<Type> type;
@@ -134,9 +137,10 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
     }
 
     public static InterpreterResolvedJavaType fromClass(Class<?> javaClass) {
-        return (InterpreterResolvedJavaType) DynamicHub.fromClass(javaClass).getInterpreterType();
+        return (InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(javaClass));
     }
 
+    @Override
     public final DynamicHub getHub() {
         return DynamicHub.fromClass(getJavaClass());
     }
@@ -145,6 +149,12 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public final DynamicHub peekHub() {
         return DynamicHub.fromClass(clazz);
+    }
+
+    @Override
+    public final TypeCheckInfo getTypeCheckInfo() {
+        DynamicHub hub = getHub();
+        return new TypeCheckInfo(hub.getTypeCheckStart(), hub.getTypeCheckRange(), hub.getTypeCheckSlot());
     }
 
     public final boolean isWordType() {
@@ -394,7 +404,7 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
     @Override
     public final InterpreterResolvedObjectType getArrayClass() {
         DynamicHub arrayHub = DynamicHub.fromClass(clazz).getOrCreateArrayHub();
-        return (InterpreterResolvedObjectType) arrayHub.getInterpreterType();
+        return (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(arrayHub);
     }
 
     @Override

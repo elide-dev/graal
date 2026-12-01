@@ -26,6 +26,7 @@ package com.oracle.svm.core.gc.shenandoah;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.word.Pointer;
 
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
@@ -54,5 +55,30 @@ public final class ShenandoahPinnedObjectSupport extends AbstractPinnedObjectSup
     @Uninterruptible(reason = "Use untracked pointers. Ensure that pinned object counts and PinnedObjects are consistent.", callerMustBe = true)
     protected void unpinObject(Object object) {
         ShenandoahLibrary.unpinObject(Word.objectToUntrackedWord(object));
+    }
+
+    @Override
+    public boolean supportsPinnedAllocation() {
+        return false;
+    }
+
+    @Override
+    public <T> T allocateInstance(Class<T> clazz) throws InstantiationException {
+        throw new UnsupportedOperationException("Pinned allocation is not supported with the Shenandoah garbage collector.");
+    }
+
+    @Override
+    public Pointer addressOfPinnedObject(Object object) {
+        throw new UnsupportedOperationException("Pinned allocation is not supported with the Shenandoah garbage collector.");
+    }
+
+    @Override
+    public Object newArray(Class<?> componentType, int length) {
+        throw new UnsupportedOperationException("Pinned allocation is not supported with the Shenandoah garbage collector.");
+    }
+
+    @Override
+    public Pointer addressOfPinnedArrayElement(Object array, int index) {
+        throw new UnsupportedOperationException("Pinned allocation is not supported with the Shenandoah garbage collector.");
     }
 }

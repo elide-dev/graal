@@ -1,0 +1,15 @@
+name: Qualify Graal with rules_mx
+on:
+  push:
+    branches: [elide-25.6.x]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  bazel:
+    uses: elide-dev/rules_mx/.github/workflows/fork-tip.yml@a8c7adfe842d392493ebb733cf0afc9391d126e5
+    with:
+      graal_revision: ${{ github.sha }}

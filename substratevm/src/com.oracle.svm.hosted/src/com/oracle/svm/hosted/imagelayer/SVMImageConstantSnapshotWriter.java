@@ -31,8 +31,11 @@ import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.STRING;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.UNDEFINED_CONSTANT_ID;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.UNDEFINED_FIELD_INDEX;
 import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initInts;
-import static com.oracle.svm.hosted.imagelayer.SnapshotWriters.initSortedArray;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -61,6 +64,8 @@ import com.oracle.graal.pointsto.heap.ImageHeapRelocatableConstant;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.graal.pointsto.meta.BaseLayerType;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.graal.pointsto.util.AnalysisFuture;
@@ -130,6 +135,20 @@ final class SVMImageConstantSnapshotWriter {
         this.guestAccess = GuestAccess.get();
         this.classGetClassLoader = guestAccess.lookupMethod(guestAccess.elements.java_lang_Class, "getClassLoader");
         this.classLoaderGetName = guestAccess.lookupMethod(guestAccess.lookupBootClassLoaderType("java.lang.ClassLoader"), "getName");
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            var archive = HostedImageLayerBuildingSupport.singleton().getLoadLayerArchiveSupport();
+            var hashes = archive.layerDir.resolve(LayerArchiveSupport.CLASS_IDENTITY_HASH_CODES_FILE_NAME);
+            try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(hashes)))) {
+                VMError.guarantee(in.readInt() == WriteLayerArchiveSupport.CLASS_IDENTITY_HASH_CODES_MAGIC, "Invalid class identity hash file");
+                int count = in.readInt();
+                for (int i = 0; i < count; i++) {
+                    int hash = in.readInt();
+                    classIdentityHashCodes.put(new ClassIdentity(in.readUTF(), in.readUTF()), hash);
+                }
+            } catch (IOException e) {
+                throw VMError.shouldNotReachHere("Reading inherited class identity hashes", e);
+            }
+        }
     }
 
     void collectConstants(ImageHeap imageHeap, Collection<ImageHeapConstant> constantsToPersist) {
@@ -151,13 +170,32 @@ final class SVMImageConstantSnapshotWriter {
     }
 
     void writeConstants(SharedLayerSnapshotData.Writer snapshotWriter) {
-        @SuppressWarnings({"unchecked", "cast"})
-        Entry<ImageHeapConstant, ConstantParent>[] constantsToPersist = (Entry<ImageHeapConstant, ConstantParent>[]) constantsMap.entrySet().stream()
-                        .sorted(Comparator.comparingInt(a -> ImageHeapConstant.getConstantID(a.getKey())))
-                        .toArray(Entry[]::new);
+        var current = HashMap.<Integer, Entry<ImageHeapConstant, ConstantParent>>newHashMap(constantsMap.size());
+        constantsMap.entrySet().forEach(entry -> current.put(ImageHeapConstant.getConstantID(entry.getKey()), entry));
+        Map<Integer, PersistedConstantData.Loader> inherited = new HashMap<>();
         Set<Integer> constantsToRelink = new HashSet<>(); // noEconomicSet(streaming)
-        initSortedArray(snapshotWriter::initConstants, constantsToPersist,
-                        (entry, builderSupplier) -> persistConstant(entry.getKey(), entry.getValue(), builderSupplier.get(), constantsToRelink));
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            var snapshot = HostedImageLayerBuildingSupport.singleton().getSnapshot();
+            for (var constant : snapshot.getConstants()) {
+                var entry = current.get(constant.getId());
+                if (entry == null || entry.getKey().isWrittenInPreviousLayer() || entry.getValue() == ConstantParent.UNMATERIALIZED) {
+                    inherited.put(constant.getId(), constant);
+                    current.remove(constant.getId());
+                }
+            }
+            var relink = snapshot.getConstantsToRelink();
+            for (int i = 0; i < relink.size(); i++) {
+                constantsToRelink.add(relink.get(i));
+            }
+        }
+        int[] ids = java.util.stream.Stream.concat(current.keySet().stream(), inherited.keySet().stream()).mapToInt(Integer::intValue).sorted().toArray();
+        var output = snapshotWriter.initConstants(ids.length, index -> inherited.get(ids[index]));
+        for (int i = 0; i < ids.length; i++) {
+            var entry = current.get(ids[i]);
+            if (entry != null) {
+                persistConstant(entry.getKey(), entry.getValue(), output.get(i), constantsToRelink);
+            }
+        }
         initInts(snapshotWriter::initConstantsToRelink, constantsToRelink.stream().mapToInt(i -> i).sorted());
         constantsWritten = true;
     }
@@ -181,7 +219,11 @@ final class SVMImageConstantSnapshotWriter {
 
     private void persistConstant(ImageHeapConstant imageHeapConstant, ConstantParent parent, PersistedConstantData.Writer builder, Set<Integer> constantsToRelink) {
         ObjectInfo objectInfo = nativeImageHeap.getConstantInfo(imageHeapConstant);
-        builder.setObjectOffset((objectInfo == null) ? -1 : objectInfo.getOffset());
+        if (imageHeapConstant.isWrittenInPreviousLayer()) {
+            builder.setObjectOffset(HostedImageLayerBuildingSupport.singleton().getLoader().getObjectOffset(imageHeapConstant));
+        } else {
+            builder.setObjectOffset(objectInfo == null ? -1 : objectInfo.getOffset());
+        }
 
         int id = ImageHeapConstant.getConstantID(imageHeapConstant);
         builder.setId(id);
@@ -280,6 +322,16 @@ final class SVMImageConstantSnapshotWriter {
                 constantsToRelink.add(id);
                 tryStaticFinalFieldRelink = false;
             }
+            if (tryStaticFinalFieldRelink && imageHeapConstant.isInSharedLayer()) {
+                var source = HostedImageLayerBuildingSupport.singleton().getLoader().findPersistedConstant(id);
+                if (source != null && source.isObject() && source.getObject().getRelinking().isFieldConstant()) {
+                    var origin = source.getObject().getRelinking().getFieldConstant();
+                    var copy = relinkingBuilder.initFieldConstant();
+                    copy.setOriginFieldId(origin.getOriginFieldId());
+                    copy.setRequiresLateLoading(origin.getRequiresLateLoading());
+                    return;
+                }
+            }
             if (tryStaticFinalFieldRelink && shouldRelinkConstant(imageHeapConstant) && imageHeapConstant.getOrigin() != null) {
                 AnalysisField field = imageHeapConstant.getOrigin();
                 if (shouldRelinkField(field)) {
@@ -301,8 +353,8 @@ final class SVMImageConstantSnapshotWriter {
             componentType = componentType.getComponentType();
             arrayRank++;
         }
-        if (componentType.isHidden()) {
-            /* The JVM computes stable hashes for hidden classes and their arrays. */
+        if (componentType.getWrapped() instanceof BaseLayerType || componentType.isHidden()) {
+            /* The parent supplies hashes for unavailable classes. Hidden classes use stable VM hashes. */
             return;
         }
         String loaderName = classIdentityHashCodeLoaderName(type);

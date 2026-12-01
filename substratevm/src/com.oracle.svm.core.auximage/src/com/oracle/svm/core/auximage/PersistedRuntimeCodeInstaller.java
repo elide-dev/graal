@@ -35,9 +35,9 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.AssertionsSupport;
-import com.oracle.svm.core.c.NonmovableArray;
+import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.core.code.AbstractRuntimeCodeInstaller;
-import com.oracle.svm.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.InstalledCodeObserver;
 import com.oracle.svm.core.code.InstalledCodeObserverSupport;
@@ -126,13 +126,10 @@ final class PersistedRuntimeCodeInstaller extends AbstractRuntimeCodeInstaller {
             CodeInfo info = RuntimeCodeInfoAccess.allocateMethodInfo(fromImageHeap(persisted.preparedObjectData));
             Object tether = UntetheredCodeInfoAccess.getTetherUnsafe(info); // already tethered
             try {
-                /* The code and metadata attached below change the sizes accounted for info. */
-                RuntimeCodeInfoMemory.singleton().beforeSizeChange(info);
-                try {
-                    attachCodeAndMetadata(info, codeSize, dataOffset, dataSize, codeAndDataMemorySize, observerHandles);
-                } finally {
-                    RuntimeCodeInfoMemory.singleton().afterSizeChange(info);
-                }
+                attachCodeAndMetadata(info, codeSize, dataOffset, dataSize, codeAndDataMemorySize, observerHandles);
+
+                /* The code info was added with empty sizes and all objects are in the image heap now. */
+                RuntimeCodeInfoMemory.singleton().updateSizeCounters(info, true);
 
                 doInstallPreparedAndTethered(persisted.method, info, persisted.installedCode);
 

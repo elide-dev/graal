@@ -56,7 +56,7 @@ These deprecated URL protocol options are omitted from the generated table; see 
 | `--exact-reachability-metadata` | String | enables exact and user-friendly handling of reflection, resources, JNI, and serialization. |  | `--exact-reachability-metadata=exact-reachability-metadata` |
 | `--exact-reachability-metadata-path` | String | trigger exact handling of reflection, resources, JNI, and serialization from all types in the given class-path or module-path entries. | None | `--exact-reachability-metadata-path=exact-reachability-metadata-path` |
 | `--features` | String | a comma-separated list of fully qualified Feature implementation classes | None | `--features=features` |
-| `--future-defaults` | String | enable options that are planned to become defaults in future releases. Comma-separated list can contain 'all', 'none', 'run-time-initialize-jdk', 'class-for-name-respects-class-loader', 'run-time-initialize-file-system-providers', 'run-time-initialize-security-providers', 'run-time-initialize-resource-bundles', 'explicit-feature-singleton-registration'. The preferred usage is '--future-defaults=all'. | &lt;default-value&gt; | `--future-defaults=future-defaults` |
+| `--future-defaults` | String | enable options that are planned to become defaults in future releases. Comma-separated list can contain 'all', 'none', 'run-time-initialize-jdk', 'class-for-name-respects-class-loader', 'exact-reflection', 'run-time-initialize-file-system-providers', 'run-time-initialize-security-providers', 'run-time-initialize-resource-bundles', 'run-time-initialize-xml', 'explicit-feature-singleton-registration'. The preferred usage is '--future-defaults=all'. | &lt;default-value&gt; | `--future-defaults=future-defaults` |
 | `--initialize-at-build-time` | String | a comma-separated list of packages and classes (and implicitly all of their superclasses) that are initialized during image generation. An empty string designates all packages. |  | `--initialize-at-build-time=initialize-at-build-time` |
 | `--initialize-at-run-time` | String | a comma-separated list of packages and classes (and implicitly all of their subclasses) that must be initialized at runtime and not during image building. An empty string is currently not supported. |  | `--initialize-at-run-time=initialize-at-run-time` |
 | `--libc` | String | selects the libc implementation to use. Available implementations: glibc, musl, bionic | None | `--libc=libc` |
@@ -84,7 +84,7 @@ These deprecated URL protocol options are omitted from the generated table; see 
 | `-ea` | String | also -ea[:[packagename]...\|:classname] or -enableassertions[:[packagename]...\|:classname]. Enable assertions with specified granularity at run time. |  | `-ea=-ea` |
 | `-esa` | String | also -enablesystemassertions. Enables assertions in all system classes at run time. | None | `-esa=-esa` |
 | `-g` | String | generate debugging information | 2 | `-g=-g` |
-| `-march` | String | generate instructions for a specific machine type. Defaults to 'x86-64-v3' on AMD64 and 'armv8.1-a' on AArch64. Use -march=compatibility for best compatibility, or -march=native for best performance if the native executable is deployed on the same machine or on a machine with the same CPU features. To list all available machine types, use -march=list. | None | `-march=-march` |
+| `-march` | String | generate instructions for a specific machine type. Defaults to 'x86-64-v3' on AMD64, 'armv8.1-a' on Linux AArch64, and 'apple-m1' on macOS AArch64. Use -march=compatibility for best compatibility, or -march=native for best performance if the native executable is deployed on the same machine or on a machine with the same CPU features. To list all available machine types, use -march=list. | None | `-march=-march` |
 | `-o` | String | name of the output file to be generated | None | `-o=-o` |
 | `--gc` | Enum | select native-image garbage collector implementation. Allowed values: 'epsilon', 'serial', 'G1'. | serial | `--gc=<value>` |
 | `--add-modules` | String | root modules to resolve in addition to the initial module. &lt;module name&gt; can also be ALL-DEFAULT, ALL-SYSTEM, ALL-MODULE-PATH. |  | `--add-modules <module name>[,<module name>...]` |
@@ -121,9 +121,14 @@ These deprecated URL protocol options are omitted from the generated table; see 
 
 Native Image argument files use UTF-8 and follow the [Java launcher argument-file specification](https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html#java-command-line-argument-files).
 All of its syntax rules apply.
-To enable option-value continuations, put `# native-image: value-continuations` on the first line of the file.
-The marker must match exactly.
-A standalone `# native-image:` directive must start the first line; unknown settings or misplaced directives are errors.
+Command-line argument-file paths follow the Java launcher's filesystem lookup rules, including symbolic links and `..`.
+For compatibility with the Java launcher, Native Image does not restrict these paths to a containing directory.
+Recursive includes from those files use the same lookup rules.
+A standalone `# native-image:` directive must start the first line; unknown or duplicate settings and misplaced directives are errors.
+Separate settings with one or more spaces.
+Whitespace after the colon and at the end of the directive is optional.
+Use `value-continuations` to enable option-value continuations, and `recursive-argument-files` to let the file include other argument files.
+You can enable both settings on the same line.
 
 An option ending in `=...` starts an option-value continuation.
 Subsequent arguments within the file are joined with commas until an empty or whitespace-only line, another option ending in `=...`, or the end of the file.
@@ -134,7 +139,35 @@ A continuation with no entries produces an empty option value.
 Continuation headers are recognized after Java-style tokenization removes quotes, so `-H:IncludeResources="..."` also starts a continuation.
 To pass `...` as a literal option value, specify the option directly on the command line or in an argument file without the marker.
 
-For example, _preserve.args_ can contain:
+To include another argument file, put its `@file` reference in an argument file whose first line includes the `recursive-argument-files` setting.
+The included file's arguments are inlined at the location of the `@file` reference.
+Resolve nested references relative to the file that contains them.
+Each file controls its own recursion setting, so an unmarked file is a leaf and its `@file` tokens remain literal.
+When a file enables both `value-continuations` and `recursive-argument-files`, Native Image joins its option-value continuations before expanding includes.
+An `@file` token consumed as a continuation value remains a value, and continuations do not cross file boundaries.
+Use `@@file` to pass a literal `@file` token from a file that enables recursive argument files.
+The `--disable-@files` option prevents later argument-file references from being expanded and disables `@@` unescaping.
+When used in an included file, it also affects the remaining arguments in the including files and subsequent command-line arguments in the same preprocessing stream.
+Each _native-image.properties_ file and macro option is processed in a separate stream with its own disable state.
+Native Image reports include cycles with their include chain and rejects nesting deeper than 64 files, including the top-level argument file.
+If the top-level file enables `recursive-argument-files`, its expansion has a cumulative budget of 16,777,216 input characters, measured in Java UTF-16 code units.
+The budget counts the complete contents of the root and every included file before parsing, including comments and whitespace.
+Each inclusion counts again, even when it refers to a previously included file; each top-level file starts with a fresh budget.
+Recursion can turn small files into a huge expansion, so enabling it also selects this more conservative limit.
+Without recursion enabled on the top-level file, the Java launcher's existing per-file ceiling of 2,147,483,647 bytes applies.
+
+For example, _layer.args_ can include _common.args_ before its own options:
+
+```text
+# native-image: value-continuations recursive-argument-files
+
+@common.args
+
+-H:IncludeResources=...
+    my/application/.*
+```
+
+The following _preserve.args_ file groups `-H:Preserve` and `-H:IncludeResources` values using option-value continuations:
 
 ```text
 # native-image: value-continuations
@@ -157,9 +190,13 @@ Running `native-image @preserve.args -cp classes Main` expands the file into:
 ```
 
 You can also use `@file` in the `Args` property of _native-image.properties_.
-File paths must be relative to the directory containing the properties file; for properties embedded in a JAR, the referenced file is read from the same JAR.
+The top-level file path is relative to the directory containing the properties file; nested references are relative to the including file.
+For properties embedded in a JAR, all referenced files are read from that JAR.
 For macro options, paths are relative to the macro option directory.
-References must stay within the containing class-path or module-path entry, or macro option directory; references that escape it are rejected.
+Embedded references must be relative paths that, after normalization of `.` and `..`, stay within the containing class-path or module-path entry, or macro option directory.
+This containment check is lexical: it does not resolve symbolic links.
+For files read from the filesystem, symbolic links are followed and can lead outside that entry or directory.
+These Native Image containment rules apply to both top-level embedded references and their recursive includes.
 Expanded options retain the origin of the properties file and its restrictions.
 
 ## List of Useful Options

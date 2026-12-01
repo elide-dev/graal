@@ -45,6 +45,10 @@ public final class CapnProtoPersistedAnalysisMethodData {
         return new PersistedAnalysisMethodWriterAdapter(delegate);
     }
 
+    public static void copy(com.oracle.svm.shaded.org.capnproto.StructList.Builder<PersistedAnalysisMethod.Builder> list, int index, PersistedAnalysisMethodData.Loader source) {
+        list.setWithCaveats(PersistedAnalysisMethod.factory, index, ((PersistedAnalysisMethodLoaderAdapter) source).delegate());
+    }
+
     public static PersistedAnalysisMethodData.Loader loader(PersistedAnalysisMethod.Reader delegate) {
         return new PersistedAnalysisMethodLoaderAdapter(delegate);
     }
@@ -164,6 +168,11 @@ record PersistedAnalysisMethodWriterAdapter(PersistedAnalysisMethod.Builder dele
     @Override
     public void setIsImplementationInvoked(boolean value) {
         delegate.setIsImplementationInvoked(value);
+    }
+
+    @Override
+    public void setIsInlined(boolean value) {
+        delegate.setIsInlined(value);
     }
 
     @Override
@@ -341,6 +350,11 @@ record PersistedAnalysisMethodLoaderAdapter(PersistedAnalysisMethod.Reader deleg
     @Override
     public boolean getIsImplementationInvoked() {
         return delegate.getIsImplementationInvoked();
+    }
+
+    @Override
+    public boolean getIsInlined() {
+        return delegate.getIsInlined();
     }
 
     @Override

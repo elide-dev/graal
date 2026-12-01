@@ -2,6 +2,19 @@
 
 This changelog summarizes major changes to GraalVM Native Image.
 
+## GraalVM 25.7
+
+* (GR-81985) On macOS AArch64, Native Image now uses a new `apple-m1` target by default. This enables the `AES`, `PMULL`, `SHA1`, and `SHA2` instructions, which are available on Apple M1 and later. Linux AArch64 retains its existing default.
+* (GR-82232) On macOS AArch64, `-march=compatibility` now selects the same CPU features as `-march=apple-m1`.
+* (GR-82232) Added the AMD64 targets `icelake-server`, `diamondrapids`, `znver3`, and `znver4`.
+* (GR-50683) Introduced `--future-defaults=run-time-initialize-xml` that initializes most of the `java.xml` and `java.xml.crypto` modules at run time.
+  When the JDK built-in XML catalog is reachable, Native Image parses it at build time with the builder’s catalog settings and XML parser limits.
+  The `XMLDSig` security provider also stays initialized at build time unless `run-time-initialize-security-providers` is enabled.
+  JAXP configuration set at run time, such as the `java.xml.config.file` and `jdk.xml.overrideDefaultParser` system properties, then takes effect as on the JVM.
+  The image reads `conf/jaxp.properties` from its `java.home` when it has one at run time, and otherwise applies the one of the JDK that built it.
+  Set `java.xml.config.file` at run time to override the configuration in the executable.
+  The value is included in `--future-defaults=run-time-initialize-jdk` and `--future-defaults=all`.
+
 ## GraalVM 25.6
 
 * (GR-80932) Fixed image build failures caused by unused service providers with missing optional dependencies.
@@ -15,9 +28,14 @@ This changelog summarizes major changes to GraalVM Native Image.
 * (GR-80621) Added runtime support for `AbortVMOnCompilationFailure` through the Graal compiler's `CompilationFailureAction` option when runtime compilation is available.
 * (GR-80603) Bundle format version is now 3.0, with numbered directories for captured inputs and output destinations allocated independently of input substitutions.
   Older bundle formats remain readable.
+* (Elide fork) `-H:+VMContinuationsWithRuntimeCompilation` also works with the Shenandoah GC (`--gc=shenandoah`): its native library visits `StoredContinuation.codeTethers`, which keeps the runtime-compiled code of frozen frames alive. G1 is still not supported. Virtual threads on `--gc=shenandoah` no longer crash when they yield while a GC cycle is running (requires the matching labs-openjdk Shenandoah library).
 
 ## GraalVM 25.5 (Internal Version 25.5.5)
 
+* `-H:RuntimeCheckedCPUFeatures` now accepts `AVX512DQ`, `AVX512VL`, `AVX512_VBMI`, `AVX512_VPCLMULQDQ` and `AVX512_VAES` in addition to `AVX`, `AVX2`, `AVX512F` and `AVX512BW`.
+  When they are enabled, the Base64 encode and decode, ChaCha20, CRC32, CRC32C and AES-GCM stubs of AOT-compiled code take their AVX-512 paths on CPUs that support them, and their existing paths elsewhere; CRC32, CRC32C and AES-GCM stubs need CLMUL and AES in the build-time target (e.g., `-march=haswell`).
+  The defaults are unchanged (`AVX,AVX2`).
+  Runtime-compiled code now also uses the AVX-512 VBMI Base64 and the AVX-512 ChaCha20 stubs on CPUs that support them.
 * (GR-65162) Shared arenas (`Arena.ofShared()`) can now be used together with Vector API support.
   Vector API loads and stores from and to memory segments of a shared arena are checked against a concurrent close of the arena like other memory segment accesses.
   Shared arena support is no longer disabled by default when Vector API support is enabled, and enabling both `-H:+SharedArenaSupport` and `-H:+VectorAPISupport` no longer fails the build.

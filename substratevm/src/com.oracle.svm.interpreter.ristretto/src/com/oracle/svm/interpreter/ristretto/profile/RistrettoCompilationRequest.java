@@ -98,11 +98,6 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
     /// Compilation requests are one-shot queue entries.
     private boolean submitted;
 
-    /// Intrusive links used only while this request is tracked for watchdog diagnostics.
-    RistrettoCompilationRequest previousQueuedRequestToReport;
-    RistrettoCompilationRequest nextQueuedRequestToReport;
-    boolean sampledForCompilationWatchdog;
-
     public RistrettoCompilationRequest(RistrettoMethod rMethod, int priority) {
         this(rMethod, priority, RistrettoUtils.INVOCATION_ENTRY_BCI, RistrettoMethod.NO_OSR_COMPILATION_REQUEST);
     }
@@ -126,8 +121,7 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
     @Override
     public InstalledCode call() throws Exception {
         boolean compilationStarted = false;
-        try (DebugContext debug = RuntimeCompilationSupport.get().openDebugContext(RuntimeOptionValues.singleton().get(), RistrettoUtils.getDescription(rMethod),
-                        DebugContext.getDefaultLogStream());
+        try (DebugContext debug = openDebugContext();
                         DebugContext.Activation _ = debug.activate()) {
             compilationStarted = true;
             return compileAndPublish(debug);
@@ -138,6 +132,11 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
             }
             throw t;
         }
+    }
+
+    /** Opens the context owned by {@link #call()}, including code publication and failure cleanup. */
+    protected DebugContext openDebugContext() {
+        return RuntimeCompilationSupport.get().openDebugContext(RuntimeOptionValues.singleton().get(), RistrettoUtils.getDescription(rMethod), DebugContext.getDefaultLogStream());
     }
 
     private InstalledCode compileAndPublish(DebugContext debug) {

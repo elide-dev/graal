@@ -33,6 +33,7 @@ import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.imagelayer.LayeredDispatchTableFeature;
+import com.oracle.svm.hosted.imagelayer.HostedDynamicLayerInfo;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -68,6 +69,11 @@ public class MethodPointerRelocationProvider {
 
     public void markMethodOffsetRelocation(ObjectFile.ProgbitsSectionImpl section, int offset, ObjectFile.RelocationKind relocationKind, HostedMethod target,
                     long addend, MethodOffset methodOffset, boolean isInjectedNotCompiled) {
+        if (imageLayer && NativeImage.needsPriorCodeSectionRelocation(target) && !isInjectedNotCompiled) {
+            String sectionSymbol = HostedDynamicLayerInfo.singleton().getPriorCodeSection(target);
+            section.markRelocationSite(offset, relocationKind, sectionSymbol, addend + target.getCodeAddressOffset());
+            return;
+        }
         if (!imageLayer || !isInjectedNotCompiled) {
             throw VMError.shouldNotReachHere("must be written to image heap without relocation");
         }

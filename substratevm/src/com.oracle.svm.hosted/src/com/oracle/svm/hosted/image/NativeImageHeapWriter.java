@@ -48,8 +48,8 @@ import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
@@ -231,7 +231,8 @@ public final class NativeImageHeapWriter {
             ObjectInfo targetInfo = heap.getConstantInfo(target);
             verifyTargetDidNotChange(target, reason, targetInfo);
             if (usesHeapBase) {
-                writeHeapRelativeReference(buffer, index, targetInfo.getOffset(), compressEncoding);
+                int shift = compressEncoding.getShift();
+                writeReferenceValue(buffer, index, targetInfo.getOffset() >>> shift);
             } else {
                 addDirectRelocationWithoutAddend(buffer, index, referenceSize(), target);
             }
@@ -273,8 +274,8 @@ public final class NativeImageHeapWriter {
             if (pwc.getWord() instanceof MethodOffset methodOffset) {
                 ResolvedJavaMethod method = MethodRefSupport.getMethod(methodOffset);
                 HostedMethod hMethod = (method instanceof HostedMethod hm) ? hm : metaAccess.getUniverse().lookup(method);
-                if (imageLayer && NativeImage.isInjectedNotCompiled(hMethod)) {
-                    // Will be patched in a future layer (even if it ends up not compiled at all)
+                if (imageLayer && (NativeImage.isInjectedNotCompiled(hMethod) || NativeImage.needsPriorCodeSectionRelocation(hMethod))) {
+                    // Resolve to an absolute address before runtime converts it to a code-base offset.
                     addWordConstantRelocation(buffer, index, methodOffset);
                 } else {
                     HostedMethod target = NativeImage.getMethodRefTargetMethod(metaAccess, hMethod);
@@ -379,13 +380,8 @@ public final class NativeImageHeapWriter {
         }
     }
 
-    public static void writeHeapRelativeReference(RelocatableBuffer buffer, int index, long heapOffset, CompressEncoding compressEncoding) {
-        int shift = compressEncoding.getShift();
-        long encodedReference = heapOffset >>> shift;
-        if ((encodedReference << shift) != heapOffset) {
-            throw shouldNotReachHere("Reference compression shift discards non-zero bits: " + Long.toHexString(heapOffset));
-        }
-        writeValue(buffer, index, encodedReference, ObjectLayout.singleton().getReferenceSize());
+    private void writeReferenceValue(RelocatableBuffer buffer, int index, long value) {
+        writeValue(buffer, index, value, referenceSize());
     }
 
     private static void writeValue(RelocatableBuffer buffer, int index, long value, int size) {

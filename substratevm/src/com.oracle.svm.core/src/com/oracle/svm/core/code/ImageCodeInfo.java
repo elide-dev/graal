@@ -35,16 +35,17 @@ import org.graalvm.word.ComparableWord;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.c.NonmovableArray;
+import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.core.c.NonmovableArrays;
-import com.oracle.svm.core.c.NonmovableObjectArray;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.HeapBlobCompression;
 import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.guest.staging.core.c.NonmovableObjectArray;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.core.nmt.NmtCategory;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
@@ -485,6 +486,36 @@ public class ImageCodeInfo {
         @Override
         public void setMethodCount(int count) {
             methodTableEntryCount = count;
+        }
+
+        @Override
+        public UnsignedWord getAccountedCodeSize() {
+            throw VMError.shouldNotReachHere("not supported for image code");
+        }
+
+        @Override
+        public void setAccountedCodeSize(UnsignedWord size) {
+            throw VMError.shouldNotReachHere("not supported for image code");
+        }
+
+        @Override
+        public UnsignedWord getAccountedCodeAndDataMemorySize() {
+            throw VMError.shouldNotReachHere("not supported for image code");
+        }
+
+        @Override
+        public void setAccountedCodeAndDataMemorySize(UnsignedWord size) {
+            throw VMError.shouldNotReachHere("not supported for image code");
+        }
+
+        @Override
+        public UnsignedWord getAccountedNativeMetadataSize() {
+            throw VMError.shouldNotReachHere("not supported for image code");
+        }
+
+        @Override
+        public void setAccountedNativeMetadataSize(UnsignedWord size) {
+            throw VMError.shouldNotReachHere("not supported for image code");
         }
 
         @Override

@@ -132,9 +132,9 @@ public class CGlobalDataFeature implements InternalFeature {
     private final Set<String> appLayerForwardReferenceSymbols = ConcurrentHashMap.newKeySet();
 
     @SuppressWarnings("this-escape") //
-    private final InitialLayerCGlobalTracking initialLayerCGlobalTracking = ImageLayerBuildingSupport.buildingInitialLayer() ? new InitialLayerCGlobalTracking(this) : null;
+    private final InitialLayerCGlobalTracking initialLayerCGlobalTracking = ImageLayerBuildingSupport.buildingSharedLayer() ? new InitialLayerCGlobalTracking(this) : null;
     @SuppressWarnings("this-escape") //
-    private final AppLayerCGlobalTracking appLayerCGlobalTracking = ImageLayerBuildingSupport.buildingApplicationLayer() ? new AppLayerCGlobalTracking(this) : null;
+    private final AppLayerCGlobalTracking appLayerCGlobalTracking = ImageLayerBuildingSupport.buildingExtensionLayer() ? new AppLayerCGlobalTracking(this) : null;
 
     public static CGlobalDataFeature singleton() {
         return ImageSingletons.lookup(CGlobalDataFeature.class);

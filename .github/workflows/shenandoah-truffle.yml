@@ -27,7 +27,7 @@ jobs:
   runtime-compilation:
     runs-on: linux-amd64-cipool
     container: docker.io/library/ubuntu:22.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       LANG: C.UTF-8
       LC_ALL: C.UTF-8
@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: ee65bb39b79ad158544b3676fd5c16dc9d3f294e
+          ref: 85551770deb622bc78d713a6ef018519265b44ac # elide-25.6.x with elide-dev/labs-openjdk#9 and #11 (mx 7.89.0)
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
@@ -87,13 +87,13 @@ jobs:
         working-directory: graal/substratevm
         run: |
           ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
-            com.oracle.svm.test.PackedCompressedReferenceTest \
-            com.oracle.svm.test.ristretto.RistrettoHubExtensionTest \
-            com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest \
-            com.oracle.svm.test.ristretto.RistrettoVarHandleTest \
-            com.oracle.svm.test.ristretto.RistrettoMethodHandleTest \
-            com.oracle.svm.test.ristretto.RistrettoDispatchTest \
-            com.oracle.svm.test.ristretto.RistrettoCallerClassTest \
+            com.oracle.svm.test.junit.nativeimage.PackedCompressedReferenceTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoHubExtensionTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoVarHandleTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoMethodHandleTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDispatchTest \
+            com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoCallerClassTest \
             --build-args -O3 --gc=shenandoah --macro:truffle --language:nfi \
             -H:CLibraryPath="${GITHUB_WORKSPACE}/labs-openjdk/mxbuild/linux-amd64/hotspot/linux-amd64/glibc" \
             -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug \
@@ -101,7 +101,31 @@ jobs:
             -H:-SupportCompileInIsolates -H:Preserve=package=java.util.function -H:-UnlockExperimentalVMOptions \
             -R:+UnlockDiagnosticVMOptions -R:+ShenandoahVerify \
             --add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.interpreter.ristretto=ALL-UNNAMED \
-            --features=com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest\$TestFeature \
+            --features=com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest\$TestFeature \
             --run-args -Dcom.oracle.svm.test.ristretto=true \
             -Dcom.oracle.svm.test.caller.expectStubs=true -Dcom.oracle.svm.test.caller.expectHandlerPairs=true \
             -Xms64m -Xmx256m -XX:-UsePerfData --very-verbose --eager-stacktrace
+      # Continuation-backed virtual threads together with runtime compilation (elide-dev/graal#6):
+      # Shenandoah visits StoredContinuation.codeTethers, which keeps the JIT code of frozen frames
+      # alive, through the frames that NativeGCStackWalker collects. VirtualThreadGCStressTest freezes
+      # and thaws many virtual threads while concurrent cycles run (barriers on freeze and thaw).
+      - name: Verify continuations with runtime compilation
+        working-directory: graal/substratevm
+        run: |
+          libs="${GITHUB_WORKSPACE}/labs-openjdk/mxbuild/linux-amd64/hotspot/linux-amd64/glibc"
+          for gc_mode in satb generational; do
+            ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
+              com.oracle.svm.test.junit.nativeimage.continuations.ContinuationsWithRuntimeCompilationTest \
+              com.oracle.svm.test.junit.nativeimage.continuations.VirtualThreadGCStressTest \
+              --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
+              -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:-UnlockExperimentalVMOptions \
+              --run-args -XX:-UsePerfData -R:+UnlockDiagnosticVMOptions -R:+ShenandoahVerify --verbose
+            ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
+              jdk.graal.compiler.truffle.test.NativeVirtualThreadTruffleTest com.oracle.truffle.api.test.polyglot.LoomTest \
+              --build-args --macro:truffle --language:nfi --add-exports=java.base/jdk.internal.module=ALL-UNNAMED -H:MaxRuntimeCompileMethods=5000 \
+              --gc=shenandoah -H:CLibraryPath="${libs}" \
+              -H:+UnlockExperimentalVMOptions -H:+VMContinuationsWithRuntimeCompilation -H:ShenandoahDebugLevel=fastdebug \
+              -H:ShenandoahGCMode="${gc_mode}" -H:-UnlockExperimentalVMOptions \
+              --features=jdk.graal.compiler.truffle.test.NativeVirtualThreadTruffleTest\$CustomSchedulerFeature --add-opens=java.base/java.lang=ALL-UNNAMED \
+              --run-args --verbose -XX:-UsePerfData -R:+UnlockDiagnosticVMOptions -R:+ShenandoahVerify -Dtruffle.test.RequireContinuationVirtualThreads=true
+          done

@@ -34,6 +34,7 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,7 +47,6 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 import com.oracle.svm.shared.config.ObjectLayout;
@@ -71,7 +71,7 @@ import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.CodeInfoEncoder;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
@@ -86,7 +86,7 @@ import com.oracle.svm.core.configure.ConditionalRuntimeValue;
 import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
 import com.oracle.svm.core.graal.code.SubstrateDataBuilder;
 import com.oracle.svm.core.graal.nodes.TLABObjectHeaderConstant;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.CompressedNullConstant;
@@ -169,7 +169,7 @@ public abstract class NativeImageCodeCache {
 
     protected final Platform targetPlatform;
 
-    protected final DataSection dataSection;
+    private final DataSection dataSection;
 
     private final Map<Constant, Object> constantReasons = new HashMap<>();
 
@@ -299,66 +299,42 @@ public abstract class NativeImageCodeCache {
     public abstract void layoutMethods(DebugContext debug, BigBang bb);
 
     public void layoutConstants() {
-        collectConstants(deterministicCompilationUnitOrderForConstantLayout, (_, compilation) -> dataSection.addAll(compilation.getDataSection()));
-        closeDataSection(dataSection);
-    }
-
-    protected final void collectConstants(List<Pair<HostedMethod, CompilationResult>> compilations, BiConsumer<HostedMethod, CompilationResult> collectData) {
+        ImageHeapReasonSupport reasonSupport = imageHeap.reasonSupport;
         DeadlockWatchdog watchdog = ImageSingletons.lookup(DeadlockWatchdog.class);
-        for (Pair<HostedMethod, CompilationResult> pair : compilations) {
+        for (Pair<HostedMethod, CompilationResult> pair : deterministicCompilationUnitOrderForConstantLayout) {
             CompilationResult compilation = pair.getRight();
-            recordConstantsForCompilation(compilation);
-            collectData.accept(pair.getLeft(), compilation);
+            for (DataSection.Data data : compilation.getDataSection()) {
+                if (data instanceof SubstrateDataBuilder.ObjectData) {
+                    JavaConstant constant = ((SubstrateDataBuilder.ObjectData) data).getConstant();
+                    constantReasons.put(constant, reasonSupport.compilation(compilation));
+                }
+            }
+
+            dataSection.addAll(compilation.getDataSection());
+
+            for (DataPatch patch : compilation.getDataPatches()) {
+                if (patch.reference instanceof ConstantReference) {
+                    VMConstant constant = ((ConstantReference) patch.reference).getConstant();
+                    constantReasons.put(constant, reasonSupport.compilation(compilation));
+                }
+            }
             watchdog.recordActivity();
         }
-    }
-
-    /** Request compilation reasons only for object data or constant-reference patches. */
-    private void recordConstantsForCompilation(CompilationResult compilation) {
-        ImageHeapReasonSupport reasonSupport = imageHeap.reasonSupport;
-
-        for (DataSection.Data data : compilation.getDataSection()) {
-            if (data instanceof SubstrateDataBuilder.ObjectData objectData) {
-                constantReasons.put(objectData.getConstant(), reasonSupport.compilation(compilation));
-            }
-        }
-
-        for (DataPatch patch : compilation.getDataPatches()) {
-            if (patch.reference instanceof ConstantReference) {
-                VMConstant constant = ((ConstantReference) patch.reference).getConstant();
-                constantReasons.put(constant, reasonSupport.compilation(compilation));
-            }
-        }
-    }
-
-    protected static void closeDataSection(DataSection section) {
-        section.close(HostedOptionValues.singleton().get(), 1);
-    }
-
-    protected final List<Pair<HostedMethod, CompilationResult>> getDeterministicCompilationUnitOrderForConstantLayout() {
-        return deterministicCompilationUnitOrderForConstantLayout;
+        dataSection.close(HostedOptionValues.singleton().get(), 1);
     }
 
     /** Get constants embedded in the data section and compilation results. */
     public Map<Constant, Object> initAndGetEmbeddedConstants() {
         VMError.guarantee(BuildPhaseProvider.isCompilationFinished(), "Code cache embedded constants are available only after compilation.");
         VMError.guarantee(embeddedConstants.isEmpty(), "Embedded constants are already computed.");
-        collectEmbeddedConstants(dataSection, deterministicCompilationUnitOrderForConstantLayout);
-        return embeddedConstants;
-    }
+        ImageHeapReasonSupport reasonSupport = imageHeap.reasonSupport;
 
-    protected static void collectDataSectionConstants(DataSection section, Map<Constant, Object> constants, Object reason) {
-        for (DataSection.Data data : section) {
+        for (DataSection.Data data : dataSection) {
             if (data instanceof SubstrateDataBuilder.ObjectData objectData) {
-                constants.putIfAbsent(objectData.getConstant(), reason);
+                embeddedConstants.put(objectData.getConstant(), reasonSupport.dataSection());
             }
         }
-    }
-
-    private void collectEmbeddedConstants(DataSection section, List<Pair<HostedMethod, CompilationResult>> compilations) {
-        collectDataSectionConstants(section, embeddedConstants, imageHeap.reasonSupport.dataSection());
-
-        for (Pair<HostedMethod, CompilationResult> pair : compilations) {
+        for (Pair<HostedMethod, CompilationResult> pair : deterministicCompilationUnitOrderForConstantLayout) {
             BytecodePosition position = AbstractAnalysisEngine.syntheticSourcePosition(pair.getLeft().getWrapped());
             CompilationResult compilationResult = pair.getRight();
             for (DataPatch patch : compilationResult.getDataPatches()) {
@@ -382,6 +358,7 @@ public abstract class NativeImageCodeCache {
                 }
             }
         }
+        return embeddedConstants;
     }
 
     public Map<Constant, Object> getEmbeddedConstants() {
@@ -416,8 +393,12 @@ public abstract class NativeImageCodeCache {
         imageHeap.addConstant((JavaConstant) constant, false, reason != null ? reason : constantReasons.get(constant));
     }
 
+    protected int getConstantsSize() {
+        return dataSection.getSectionSize();
+    }
+
     public int getAlignedConstantsSize() {
-        return ObjectLayout.singleton().alignUp(dataSection.getSectionSize());
+        return ObjectLayout.singleton().alignUp(getConstantsSize());
     }
 
     public void buildRuntimeMetadata(DebugContext debug, SnippetReflectionProvider snippetReflectionProvider) {
@@ -833,18 +814,19 @@ public abstract class NativeImageCodeCache {
         return true;
     }
 
-    /**
-     * Apply patches to compiled code, e.g., for image-heap accesses, direct calls, or references to
-     * the data section. This can add relocations to the provided code buffer.
-     *
-     * @param codeBuffer code buffer to which relocations can be added
+    /*
+     * Constants and code objects are all assigned offsets in the heap. Reference constants can
+     * refer to other heap objects. TODO: is it true that all code-->data references go via a
+     * Constant? It appears so, but I'm not sure. -srk
      */
-    public abstract void patchMethods(DebugContext debug, RelocatableBuffer codeBuffer, ObjectFile objectFile);
+
+    public abstract void patchMethods(DebugContext debug, RelocatableBuffer relocs, ObjectFile objectFile);
 
     public abstract void writeCode(RelocatableBuffer buffer);
 
     public void writeConstants(NativeImageHeapWriter writer, RelocatableBuffer buffer) {
-        dataSection.buildDataSection(buffer.getByteBuffer(), (position, constant) -> {
+        ByteBuffer bb = buffer.getByteBuffer();
+        dataSection.buildDataSection(bb, (position, constant) -> {
             if (constant instanceof TLABObjectHeaderConstant objectHeaderConstant) {
                 writeTLABObjectHeader(buffer, position, objectHeaderConstant);
             } else {
@@ -853,7 +835,7 @@ public abstract class NativeImageCodeCache {
         });
     }
 
-    protected final void writeTLABObjectHeader(RelocatableBuffer buffer, int position, TLABObjectHeaderConstant constant) {
+    private void writeTLABObjectHeader(RelocatableBuffer buffer, int position, TLABObjectHeaderConstant constant) {
         JavaConstant hub = constant.hub();
         long hubOffsetFromHeapBase = imageHeap.getConstantInfo(hub).getOffset();
         VMError.guarantee(hubOffsetFromHeapBase != 0, "hub must be non-null: %s", hub);

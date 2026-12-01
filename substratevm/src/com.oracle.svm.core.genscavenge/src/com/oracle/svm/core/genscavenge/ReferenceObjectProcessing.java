@@ -39,13 +39,13 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
-import com.oracle.svm.core.heap.ObjectReferenceVisitor;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
 import com.oracle.svm.core.heap.ReferenceInternals;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubIntrinsics;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
@@ -124,7 +124,7 @@ final class ReferenceObjectProcessing {
         Object refObject = referentAddr.toObjectNonNull();
         if (willSurviveThisCollection(refObject)) {
             // Either an object that got promoted without being moved or an object in the old gen.
-            RememberedSet.get().dirtyCardIfNecessaryInGC(dr, refObject, getReferentFieldAddress(dr));
+            RememberedSet.get().updateCardIfNecessaryInGC(dr, refObject, getReferentFieldAddress(dr));
             return;
         }
         if (!areAllSoftReferencesWeak() && dr instanceof SoftReference) {
@@ -154,7 +154,7 @@ final class ReferenceObjectProcessing {
     }
 
     /**
-     * Updates remembered references according to the liveness of the referent, dirtying cards, and
+     * Updates remembered references according to the liveness of the referent, updating cards, and
      * clears the discovered status of non-pending references.
      *
      * @return a list of those references which are pending to be added to a {@link ReferenceQueue}.
@@ -197,7 +197,7 @@ final class ReferenceObjectProcessing {
     }
 
     /**
-     * Determine if the referent is live, updating the reference field, and dirtying cards.
+     * Determine if the referent is live, updating the reference field and its card state.
      *
      * @return true if the referent will survive the collection, false otherwise.
      */
@@ -217,7 +217,7 @@ final class ReferenceObjectProcessing {
         }
         Object refObject = refPointer.toObjectNonNull();
         if (willSurviveThisCollection(refObject)) {
-            RememberedSet.get().dirtyCardIfNecessaryInGC(dr, refObject, getReferentFieldAddress(dr));
+            RememberedSet.get().updateCardIfNecessaryInGC(dr, refObject, getReferentFieldAddress(dr));
             return true;
         }
         /*
@@ -251,7 +251,7 @@ final class ReferenceObjectProcessing {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static boolean willSurviveThisCollection(Object obj) {
         if (ObjectHeaderImpl.isMarked(obj)) {
-            // Note that marking is also used in copying collections for pinned objects.
+            // Note that marking is also used in copying collections in chunks with pinned objects.
             return true;
         }
         if (SerialGCOptions.useCompactingOldGen() && GCImpl.getGCImpl().isCompleteCollection()) {

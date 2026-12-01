@@ -24,6 +24,7 @@
 #
 
 import filecmp
+import gzip
 import json
 import os
 import pathlib
@@ -32,13 +33,14 @@ import re
 import shutil
 import tempfile
 import textwrap
+import zlib
 from glob import glob
 from contextlib import contextmanager
 from itertools import islice
 import importlib
 from os.path import join, exists, dirname, basename
 import shlex
-from argparse import ArgumentParser
+from argparse import ArgumentParser, ArgumentTypeError
 import fnmatch
 import collections
 from abc import ABC, abstractmethod
@@ -54,6 +56,7 @@ import mx_sdk_vm_impl
 import mx_javamodules
 import mx_subst
 import mx_util
+import mx_native
 import mx_substratevm_docs
 from mx import is_linux
 from mx_compiler import GraalArchiveParticipant
@@ -264,7 +267,7 @@ GraalTags = Tags([
     'terminus',
     'debuginfotest',
     'standalone_pointsto_unittests',
-    'driver_unittests',
+    'hosted_unittests',
     'native_unittests',
     'generic_field_type',
     'runtime_assertions',
@@ -281,6 +284,9 @@ GraalTags = Tags([
     'check_svm_invariants',
     'java_agent'
 ])
+
+# AVX-512 features that intrinsic stubs check at run time in AOT code (see RuntimeCPUFeatureCheck).
+RUNTIME_CHECKED_AVX512_FEATURES = ['AVX', 'AVX2', 'AVX512F', 'AVX512DQ', 'AVX512BW', 'AVX512VL', 'AVX512_VPCLMULQDQ', 'AVX512_VAES', 'AVX512_VBMI']
 
 NATIVE_UNITTEST_CUSTOM_BATCHES = ('1/2', '2/2')
 
@@ -428,12 +434,12 @@ native_image_context.hosted_assertions = ['-J-ea', '-J-esa']
 # tests as well. Keep them limited to generic test support; do not register product-specific global
 # state or ImageSingleton markers here (for example anything that makes `svmjunit` look like a
 # `libjvm` image).
-_native_unittest_features = '--features=' + ','.join(('com.oracle.svm.test.ImageInfoTest$TestFeature',
-                                                      'com.oracle.svm.test.services.ServiceLoaderTest$TestFeature',
-                                                      'com.oracle.svm.test.services.SecurityServiceTest$TestFeature',
-                                                      'com.oracle.svm.test.ReflectionRegistrationTest$TestFeature',
-                                                      'com.oracle.svm.test.foreign.ForeignTests$TestFeature',
-                                                      'com.oracle.svm.test.BootstrapMethodTest$TestFeature'))
+_native_unittest_features = '--features=' + ','.join(('com.oracle.svm.test.junit.nativeimage.ImageInfoTest$TestFeature',
+                                                      'com.oracle.svm.test.junit.nativeimage.services.ServiceLoaderTest$TestFeature',
+                                                      'com.oracle.svm.test.junit.nativeimage.services.SecurityServiceTest$TestFeature',
+                                                      'com.oracle.svm.test.junit.nativeimage.ReflectionRegistrationTest$TestFeature',
+                                                      'com.oracle.svm.test.junit.nativeimage.foreign.ForeignTests$TestFeature',
+                                                      'com.oracle.svm.test.junit.nativeimage.BootstrapMethodTest$TestFeature'))
 
 IMAGE_ASSERTION_FLAGS = svm_experimental_options(['-H:+VerifyGraalGraphs', '-H:+VerifyPhases'])
 RUNTIME_CLASSLOADERS_INIT_ARG = '--initialize-at-run-time=jdk.internal.loader.ClassLoaders'
@@ -504,6 +510,13 @@ def truffle_unittest_task(extra_build_args=None):
     # class whose initializer is simulated, and an inlined method of a class that is not simulated
     # (elide-dev/graal#209). The test class carries its own @NativeImageBuildArgs (--macro:truffle).
     native_unittest(['com.oracle.svm.truffle.test.SimulatedClassInitializerRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
+    # Intrinsic stubs called from runtime-compiled code reach the stub variant for the host's CPU
+    # features, e.g., the AVX-512 VBMI Base64 variants. The test class carries its own
+    # @NativeImageBuildArgs (--macro:truffle).
+    native_unittest(['com.oracle.svm.truffle.test.IntrinsicStubRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
+    # Vector API loads and stores on shared-arena memory segments from runtime-compiled Truffle
+    # code (elide-dev/graal#261). The test class carries its own @NativeImageBuildArgs.
+    native_unittest(['com.oracle.svm.truffle.test.SharedArenaVectorRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
 
     _truffle_runtime_compilation_test(extra_build_args)
     # Compilation isolates hand the installed code's metadata over to the client isolate, which
@@ -527,11 +540,11 @@ def truffle_unittest_task(extra_build_args=None):
         '-H:Preserve=package=java.util.function',
     ]) + [
         '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.interpreter.ristretto=ALL-UNNAMED',
-        '--features=com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest$TestFeature',
-    ], extra_tests=['com.oracle.svm.test.PackedCompressedReferenceTest',
-                    'com.oracle.svm.test.ristretto.RistrettoDeoptimizationTest', 'com.oracle.svm.test.ristretto.RistrettoVarHandleTest',
-                    'com.oracle.svm.test.ristretto.RistrettoMethodHandleTest', 'com.oracle.svm.test.ristretto.RistrettoDispatchTest',
-                    'com.oracle.svm.test.ristretto.RistrettoCallerClassTest', 'com.oracle.svm.test.ristretto.RistrettoHubExtensionTest',
+        '--features=com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest$TestFeature',
+    ], extra_tests=['com.oracle.svm.test.junit.nativeimage.PackedCompressedReferenceTest',
+                    'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDeoptimizationTest', 'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoVarHandleTest',
+                    'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoMethodHandleTest', 'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoDispatchTest',
+                    'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoCallerClassTest', 'com.oracle.svm.test.junit.nativeimage.ristretto.RistrettoHubExtensionTest',
                     'com.oracle.truffle.sl.test.SLHostExceptionCauseOverrideTest'],
                     # RistrettoCallerClassTest checks that its caller lookups walk generated
                     # bytecode-handler stubs and handlers inlined into them (tail-call threading).
@@ -602,6 +615,8 @@ def svm_gate_body(args, tasks):
             with native_image_context(IMAGE_ASSERTION_FLAGS) as native_image:
                 image_demo_task(args.extra_image_builder_arguments)
                 helloworld(svm_experimental_options(['-H:+RunMainInNewThread']) + args.extra_image_builder_arguments)
+                # GR-81380: primitive tracking without predicates must preserve void returns.
+                helloworld(['--build-only'] + svm_experimental_options(['-H:+TrackPrimitiveValues', '-H:-UsePredicates']) + args.extra_image_builder_arguments)
                 # GR-74135: Instantiate the configured concrete class when its instance main is
                 # inherited from an abstract superclass.
                 helloworld(['--variant', 'inheritedInstance'] + args.extra_image_builder_arguments)
@@ -650,9 +665,10 @@ def svm_gate_body(args, tasks):
                 standalone_pointsto_unittest(['espresso'])
                 standalone_pointsto_unittest(['host'])
 
-    with Task('driver unittests', tasks, tags=[GraalTags.driver_unittests]) as t:
+    with Task('Hosted unit tests', tasks, tags=[GraalTags.hosted_unittests]) as t:
         if t:
-            jvm_unittest_distribution('SVM_DRIVER_TESTS')
+            # This scan runs separately under the check_svm_invariants tag.
+            _hosted_unittests(exclude_tests=['com.oracle.svm.test.junit.hosted.CheckSVMInvariants'])
 
     with Task('native unittests', tasks, tags=[GraalTags.native_unittests, GraalTags.all_native_unittests]) as t:
         if t:
@@ -661,18 +677,24 @@ def svm_gate_body(args, tasks):
                 # Ristretto requires runtime compilation, which no feature configures for the
                 # analysis without Truffle. Downcalls registered at build time must then not be
                 # specialized for runtime compilation (elide-dev/graal#198).
-                native_unittest(['com.oracle.svm.test.foreign.ForeignTests', '--build-args'] + svm_experimental_options([
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.foreign.ForeignTests', '--build-args'] + svm_experimental_options([
                     '-H:+RuntimeClassLoading', '-H:+GraalJITCompileAtRuntime']) + args.extra_image_builder_arguments)
                 if '--static' not in args.extra_image_builder_arguments:
                     native_image_context_run(_foreign_ristretto_shared_library, args.extra_image_builder_arguments)
                 # Shared arenas together with the Vector API (GR-65162). The test class declares the
                 # required build arguments (--add-modules=jdk.incubator.vector, ...) with
                 # @NativeImageBuildArgs, so it is excluded from the default image group above.
-                native_unittest(['com.oracle.svm.test.foreign.SharedArenaVectorAPITest', '--build-args'] + args.extra_image_builder_arguments)
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.foreign.SharedArenaVectorAPITest', '--build-args'] + args.extra_image_builder_arguments)
                 # Code cache size counters (non-heap memory usage) while runtime-compiled code is
                 # installed and freed, with and without compilation isolates (elide-dev/graal#227).
                 # The test class declares its build arguments with @NativeImageBuildArgs.
-                native_unittest(['com.oracle.svm.test.RuntimeCodeMemoryUsageTest', '--build-args'] + args.extra_image_builder_arguments)
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.RuntimeCodeMemoryUsageTest', '--build-args'] + args.extra_image_builder_arguments)
+                # Intrinsic stubs with AVX-512 fast paths behind run-time CPU feature checks. The default
+                # image group runs this test without such checks; this image enables them, with CLMUL
+                # and AES in the baseline so that the CRC32 and AES-GCM stubs exist in AOT code.
+                if mx.get_arch() == 'amd64':
+                    native_unittest(['com.oracle.svm.test.junit.nativeimage.RuntimeCheckedIntrinsicStubsTest', '--build-args', '-H:CPUFeatures=AES,CLMUL'] + svm_experimental_options([
+                        '-H:RuntimeCheckedCPUFeatures=' + ','.join(RUNTIME_CHECKED_AVX512_FEATURES)]) + args.extra_image_builder_arguments)
 
     generic_field_type_tags = [GraalTags.native_unittests, GraalTags.all_native_unittests, GraalTags.generic_field_type]
     with Task('generic field type', tasks, tags=generic_field_type_tags) as t:
@@ -911,17 +933,7 @@ def _run_terminus_gate(args):
     mx.log(mx.colorize("Detected the expected failure pattern!", color="green"))
 
 
-def _compute_native_unittest_args(extra_build_args=None, include_svm_test_features=True):
-    """
-    Compute the arguments and environment necessary to run the native unit tests.
-    This logic is shared by the gate task and the mx native-unittest command.
-    """
-    additional_build_args = []
-    # Windows/JDK specific ignores that affect which tests run
-    if mx.is_windows():
-        # GR-24075
-        mx_unittest.add_global_ignore_glob('com.oracle.svm.test.ProcessPropertiesTest')
-
+def _native_unittest_resource_args():
     # add resources that are not in jar but in the separate directory
     cp_entry_name = join(svmbuild_dir(), 'cpEntryDir')
     resources_from_dir = join(cp_entry_name, 'resourcesFromDir')
@@ -939,11 +951,6 @@ def _compute_native_unittest_args(extra_build_args=None, include_svm_test_featur
             out.write(f"Conditional file{i}\n")
         with open(join(simple_dir, f'simple-resource{i}.txt'), 'w', encoding='utf-8') as out:
             out.write(f"Simple file{i}\n")
-
-    # This trace-processor test uses reflective access to SVM_CONFIGURE internals so that the JVM
-    # unit-test path can apply test-local module exports lazily. Native unit tests cannot apply the
-    # same late exports and would also need extra reflection metadata for the test plumbing.
-    mx_unittest.add_global_ignore_glob('com.oracle.svm.configure.test.config.URLProtocolTraceProcessorTest')
 
     def write_micronaut_style_service_entries(cp_entry, service_name, implementation_names):
         service_dir = join(cp_entry, micronaut_style_service_root, service_name)
@@ -967,35 +974,21 @@ def _compute_native_unittest_args(extra_build_args=None, include_svm_test_featur
         'com.oracle.svm.test.impl.ServiceCImpl',
     ])
 
-    # Always add our extra classpath entry with resources
-    additional_build_args += svm_experimental_options([
+    return svm_experimental_options([
         '-cp', os.pathsep.join([cp_entry_name, micronaut_style_cp_entry_a, micronaut_style_cp_entry_b])
     ])
-    # Only add SVM test-specific security provider/service overrides when running the SVM tests.
-    # Truffle/native unittests (and others) don't have com.oracle.svm.test on the classpath.
-    if include_svm_test_features:
-        additional_build_args += svm_experimental_options([
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.jdk=ALL-UNNAMED',
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.libjvm=ALL-UNNAMED',
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.properties=ALL-UNNAMED',
-            '--add-opens=org.graalvm.nativeimage.builder/com.oracle.svm.core.jdk=ALL-UNNAMED',
-            '-H:AdditionalSecurityProviders=com.oracle.svm.test.services.SecurityServiceTest$NoOpProvider,sun.security.pkcs11.SunPKCS11',
-            '-H:AdditionalSecurityServiceTypes=com.oracle.svm.test.services.SecurityServiceTest$JCACompliantNoOpService',
-        ])
-    if extra_build_args is not None:
-        additional_build_args += extra_build_args
 
-    if get_jdk().javaCompliance == '17':
-        if mx.is_windows():
-            mx_unittest.add_global_ignore_glob('com.oracle.svm.test.SecurityServiceTest')
 
-    # Inject SVM test feature classes only if we are actually running SVM tests.
-    # Truffle unit tests (and other suites) do not have com.oracle.svm.test on the classpath,
-    # so adding these features would fail with "Feature class not found".
-    if include_svm_test_features:
-        return ['--build-args', _native_unittest_features] + additional_build_args
-    else:
-        return ['--build-args'] + additional_build_args
+def _svm_unittest_feature_args():
+    return [_native_unittest_features] + svm_experimental_options([
+        '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.jdk=ALL-UNNAMED',
+        '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.libjvm=ALL-UNNAMED',
+        '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.properties=ALL-UNNAMED',
+        '--add-opens=org.graalvm.nativeimage.builder/com.oracle.svm.core.jdk=ALL-UNNAMED',
+        '-H:AdditionalSecurityProviders=com.oracle.svm.test.junit.nativeimage.services.SecurityServiceTest$NoOpProvider,sun.security.pkcs11.SunPKCS11',
+        '-H:AdditionalSecurityServiceTypes=com.oracle.svm.test.junit.nativeimage.services.SecurityServiceTest$JCACompliantNoOpService',
+    ])
+
 
 # Do not inline this, it's used from the enterprise repository.
 def native_unittests_task(
@@ -1003,10 +996,9 @@ def native_unittests_task(
         include_custom_test_groups=False,
         include_default_test_group=True,
         custom_batch=None):
-    # native_unittests runs the SVM test suite => include SVM test features.
-    computed = _compute_native_unittest_args(extra_build_args, include_svm_test_features=True)
-    if include_custom_test_groups:
-        computed = computed + ['--all']
+    computed = ['--build-args'] + (extra_build_args or [])
+    if not include_custom_test_groups:
+        computed = computed + ['--exclude-custom']
     if not include_default_test_group:
         computed = computed + ['--custom-only']
     native_image_context_run(
@@ -1014,6 +1006,7 @@ def native_unittests_task(
             native_image,
             native_unittest_args,
             custom_batch=custom_batch,
+            configure_svm_tests=True,
         ),
         computed,
     )
@@ -1146,7 +1139,7 @@ def runtime_assertionstest(args):
 def crema_class_loading_benchmark(args):
     """
     Builds and runs a native image that measures how long Crema needs to parse and verify classes
-    that are loaded at run time (com.oracle.svm.test.CremaClassLoadingBenchmark).
+    that are loaded at run time (com.oracle.svm.test.junit.nativeimage.CremaClassLoadingBenchmark).
 
     --no-verification builds the image without bytecode verification, to show what verification
     costs. Remaining arguments are passed to the image, for example -Dcrema.bench.rounds=20.
@@ -1155,14 +1148,14 @@ def crema_class_loading_benchmark(args):
     parser.add_argument('--no-verification', action='store_true', help='Build the image with -R:ClassVerification=NONE')
     parser.add_argument('benchmark_args', nargs='*', default=[], help='Arguments passed to the image when it runs')
     parsed = parser.parse_args(args)
-    svm_tests_jar = mx.distribution('substratevm:SVM_TESTS').path
+    svm_tests_jar = mx.distribution('substratevm:SVM_NATIVE_UNITTESTS').path
     output_path = join(svmbuild_dir(suite), 'crema-class-loading-benchmark')
     mx_util.ensure_dir_exists(output_path)
     image_path = join(output_path, 'cremaclassloadingbenchmark')
     build_args = ['-cp', svm_tests_jar] + svm_experimental_options(['-H:+RuntimeClassLoading'])
     if parsed.no_verification:
         build_args.append('-R:ClassVerification=NONE')
-    build_args += ['-o', image_path, 'com.oracle.svm.test.CremaClassLoadingBenchmark']
+    build_args += ['-o', image_path, 'com.oracle.svm.test.junit.nativeimage.CremaClassLoadingBenchmark']
 
     def build_and_run(native_image, _):
         native_image(build_args)
@@ -1199,8 +1192,8 @@ def shenandoah_metaspace_test(args):
                 join(payload_dir, 'RuntimeLoadedPayload.class')], timeout=120)
         mx.run([mx.get_jdk().javac, '-cp', mx.classpath(['SVM']), '-d', classes_dir, join(source_dir, 'MetaspaceAllocationProbe.java')])
         allocation_image = native_image(build_args + args + [
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.metaspace=ALL-UNNAMED',
-            '--add-exports=org.graalvm.nativeimage.builder/com.oracle.svm.core.heap=ALL-UNNAMED',
+            '--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.metaspace=ALL-UNNAMED',
+            '--add-exports=org.graalvm.nativeimage.guest.staging/com.oracle.svm.guest.staging.core.heap=ALL-UNNAMED',
             '-cp', classes_dir, '-o', join(output_dir, 'allocation-test'), 'MetaspaceAllocationProbe'])
         mx.run([allocation_image, '-Xms32m', '-Xmx64m', '-XX:-UsePerfData'] + runtime_args, timeout=120)
 
@@ -1258,7 +1251,7 @@ def shenandoah_code_roots_test(args):
 def shenandoah_truffle_test(args):
     """Build and run Truffle runtime compilation and option validation with Shenandoah."""
     _truffle_runtime_compilation_test(['--gc=shenandoah'] + svm_experimental_options(['-H:-SupportCompileInIsolates']) + args,
-                                    extra_tests=['com.oracle.svm.test.ShenandoahRuntimeCompilationTest', 'com.oracle.truffle.sl.test.SLShenandoahCompilationTest'],
+                                    extra_tests=['com.oracle.svm.test.junit.nativeimage.ShenandoahRuntimeCompilationTest', 'com.oracle.truffle.sl.test.SLShenandoahCompilationTest'],
                                     extra_run_args=['-XX:-UsePerfData', '-Xms32m', '-Xmx128m', '-Dcom.oracle.truffle.sl.test.shenandoah=true'])
 
 
@@ -1276,30 +1269,45 @@ def shenandoah_gc_stress(args):
         mx.run([image, '-Xms32m', '-Xmx64m', '-XX:+UnlockDiagnosticVMOptions', '-XX:+PrintGC'], timeout=120)
 
 
+@mx.command(suite.name, 'shenandoah-safepoint-stress', '[native-image options]')
+def shenandoah_safepoint_stress(args):
+    """Build and run old-generation cycles of generational Shenandoah under a storm of non-GC safepoints."""
+    output_dir = join(svmbuild_dir(), platform_name(), 'shenandoah-safepoint-stress')
+    mx_util.ensure_dir_exists(output_dir)
+    source = join(suite.dir, 'src', 'native-image-tests', 'shenandoah', 'GenerationalSafepointStress.java')
+    mx.run([mx.get_jdk().javac, '-d', output_dir, source])
+    with native_image_context(IMAGE_ASSERTION_FLAGS) as native_image:
+        build_args = ['--gc=shenandoah'] + args + svm_experimental_options(['-H:ShenandoahGCMode=generational'])
+        image = native_image(build_args + ['-cp', output_dir, '-o', join(output_dir, 'safepointstress'), 'GenerationalSafepointStress'])
+        # Promote early so that old-generation cycles (and their coalesce-and-fill phase) run often. Heap verification
+        # makes every pause so slow that old cycles hardly run, so it is disabled even if requested (elide-dev/graal#203).
+        mx.run([image, '-Xms32m', '-Xmx128m', '-XX:MaxTenuringThreshold=1', '-XX:+UnlockDiagnosticVMOptions', '-XX:-ShenandoahVerify', '-XX:+PrintGC'], timeout=300)
+
+
 def runtime_classpath_resource_test_task(extra_build_args=None):
-    svm_tests_jar = mx.distribution('substratevm:SVM_TESTS').path
+    svm_tests_jar = mx.distribution('substratevm:SVM_NATIVE_UNITTESTS').path
     build_args = svm_experimental_options(['-H:+ClassForNameRespectsClassLoader']) + [
         RUNTIME_CLASSLOADERS_INIT_ARG,
     ]
     if extra_build_args is not None:
         build_args += extra_build_args
 
-    computed = _compute_native_unittest_args(build_args, include_svm_test_features=True)
     # First exercise the regular embedded-resource tests with loader-aware resource lookup enabled.
     # This keeps their expected resource: URL semantics independent from the runtime classpath jar.
-    native_image_context_run(_native_unittest, [
-        'com.oracle.svm.test.NativeImageResourceTest',
-    ] + computed)
+    native_unittest([
+        'com.oracle.svm.test.junit.nativeimage.NativeImageResourceTest',
+        '--build-args',
+    ] + build_args)
 
     runtime_classpath_build_args = build_args + [
         '-Dsvm.test.expectRuntimeClassPathResource=true',
     ]
-    computed = _compute_native_unittest_args(runtime_classpath_build_args, include_svm_test_features=True)
     # Then exercise runtime classpath lookup in isolation. The SVM tests jar is intentionally added
     # only to this image run, because it changes URL/resource behavior for embedded-resource tests.
-    native_image_context_run(_native_unittest, [
-        'com.oracle.svm.test.NativeImageRuntimeClassPathResourceTest',
-    ] + computed + [
+    native_unittest([
+        'com.oracle.svm.test.junit.nativeimage.NativeImageRuntimeClassPathResourceTest',
+        '--build-args',
+    ] + runtime_classpath_build_args + [
         '--run-args',
         '--verbose',
         '-Dsvm.test.expectRuntimeClassPathResource=true',
@@ -1307,17 +1315,18 @@ def runtime_classpath_resource_test_task(extra_build_args=None):
     ])
 
 
+_java_desktop_junit_project = 'com.oracle.svm.test.junit.desktop'
+
+
 def java_desktop_integration_task(native_image, extra_build_args=None):
-    build_args = _compute_native_unittest_args(extra_build_args, include_svm_test_features=False)
+    build_args = _native_unittest_resource_args() + (extra_build_args or [])
     build_args += svm_experimental_options(['-H:Preserve=module=java.desktop'])
     _native_unittest(native_image, [
         '--test-classes-per-run', '1',
-        'com.oracle.svm.integrationtest.HeadlessJavaDesktopTest',
-        'com.oracle.svm.integrationtest.NonHeadlessJavaDesktopTest',
-        'com.oracle.svm.integrationtest.DynamicJavaLibraryLinkageTest',
-        'com.oracle.svm.integrationtest.DynamicJDKLibraryLinkageTest',
-        'com.oracle.svm.integrationtest.UserProvidedStaticLibraryTest',
+        _java_desktop_junit_project + '.',
+        '--build-args',
     ] + build_args)
+
 
 def conditional_config_task(native_image):
     agent_path = build_native_image_agent(native_image)
@@ -1496,6 +1505,7 @@ def batched(iterable, n):
 def _native_junit(
         native_image,
         unittest_args,
+        candidates,
         build_args=None,
         run_args=None,
         blacklist=None,
@@ -1504,14 +1514,14 @@ def _native_junit(
         test_classes_per_run=None,
         include_custom_test_groups=True,
         include_default_test_group=True,
-        custom_batch=None):
+        custom_batch=None,
+        configure_svm_test_features=False):
     """
     Builds and runs native JUnit images for the selected tests.
 
     Selected tests are grouped by their effective @NativeImageBuildArgs, and each group is built
-    into its own image. The default no-argument native-unittest flow keeps the run cheap by
-    excluding non-default groups, while explicit selectors or --all opt into the additional images
-    required by custom build arguments.
+    into its own image. All groups run by default. --exclude-custom selects the default group,
+    and --custom-only selects the custom groups.
     """
     build_args = build_args or []
     for key, value in get_java_properties().items():
@@ -1525,13 +1535,17 @@ def _native_junit(
     # NativeImageBuildArgs grouping can place multiple image-specific subdirectories under this root.
     junit_root_dir = junit_native_dir if preserve_image else tempfile.mkdtemp(dir=junit_native_dir)
     try:
-        unittest_deps = []
-        def dummy_harness(test_deps, vm_launcher, vm_args):
-            unittest_deps.extend(test_deps)
         unittest_file = join(junit_root_dir, 'svmjunit.tests')
-        _run_tests(unittest_args, dummy_harness, _VMLauncher('dummy_launcher', None, mx_compiler.jdk), ['@Test', '@Parameters'], unittest_file, blacklist, whitelist, None, None)
+        # An empty selection produces no file. Discard any selection from a preserved image.
+        pathlib.Path(unittest_file).unlink(missing_ok=True)
+        _run_tests(unittest_args, lambda *_: None, _VMLauncher('dummy_launcher', None, mx_compiler.jdk), ['@Test', '@Parameters'], unittest_file, blacklist, whitelist, None, None)
         if not exists(unittest_file):
             mx.abort('No matching unit tests found. Skip image build and execution.')
+        # mx filters the test list but reports dependencies from before filtering.
+        with open(unittest_file, encoding='utf-8') as f:
+            selected_tests = f.read().splitlines()
+        test_deps = {test: candidates[test.partition('#')[0]] for test in selected_tests}
+        unittest_deps = list(dict.fromkeys(test_deps.values()))
         # The Java helper inspects the selected test classes and emits a grouped manifest so the
         # Python side only needs to decide which groups to build and run.
         test_groups, skipped_custom_tests = _partition_native_unittest_groups(
@@ -1540,8 +1554,8 @@ def _native_junit(
             include_default_test_group
         )
         if skipped_custom_tests:
-            mx.log('Skipping tests that require custom @NativeImageBuildArgs in the default native-unittest run. '
-                   'Re-run with --all or select the tests explicitly: ' + ' '.join(skipped_custom_tests))
+            mx.log('Skipping tests that require custom @NativeImageBuildArgs because --exclude-custom was requested. '
+                   'Run without --exclude-custom to include them: ' + ' '.join(skipped_custom_tests))
         if not test_groups:
             mx.abort('No tests remain after applying native-unittest group filters.')
         if not include_default_test_group:
@@ -1550,7 +1564,7 @@ def _native_junit(
             if not test_groups:
                 mx.log(f"No custom native-unittest groups are assigned to batch {selected_batch}.")
                 return
-        extra_image_args = mx.get_runtime_jvm_args(unittest_deps, jdk=mx_compiler.jdk, exclude_names=mx_sdk_vm_impl.NativePropertiesBuildTask.implicit_excludes)
+        exclude_names = mx_sdk_vm_impl.NativePropertiesBuildTask.implicit_excludes
         failures = []
         for group_index, (group_build_args, group_tests) in enumerate(test_groups.items()):
             group_dir = _native_junit_group_dir(junit_root_dir, len(test_groups), group_index, len(group_build_args) != 0)
@@ -1559,7 +1573,13 @@ def _native_junit(
                 for test_class in group_tests:
                     print(test_class, file=f)
             mx.log('Building junit image for matching: ' + ' '.join(group_tests))
-            group_image_args = ['-ea', '-esa'] + build_args + list(group_build_args) + extra_image_args + ['--macro:junit=' + group_unittest_file] + svm_experimental_options(['-H:Path=' + group_dir])
+            group_deps = list(dict.fromkeys(test_deps[test] for test in group_tests))
+            extra_image_args = mx.get_runtime_jvm_args(group_deps, jdk=mx_compiler.jdk, exclude_names=exclude_names)
+            # Other groups and transitive dependencies must not enable SVM security providers in this image.
+            feature_args = []
+            if configure_svm_test_features and mx.distribution('substratevm:SVM_NATIVE_UNITTESTS') in group_deps:
+                feature_args = _svm_unittest_feature_args()
+            group_image_args = ['-ea', '-esa'] + feature_args + build_args + list(group_build_args) + extra_image_args + ['--macro:junit=' + group_unittest_file] + svm_experimental_options(['-H:Path=' + group_dir])
             unittest_image = native_image(group_image_args)
             image_pattern_replacement = unittest_image + ".exe" if mx.is_windows() else unittest_image
             group_run_args = [arg.replace('${unittest.image}', image_pattern_replacement) for arg in run_args]
@@ -1614,8 +1634,6 @@ def _partition_native_unittest_groups(grouped_test_specs, include_custom_test_gr
     skipped_custom_tests = []
     for group_key, test_classes in grouped_test_specs:
         is_default_group = len(group_key) == 0
-        # The default no-argument command remains cheap by only running the empty-args group.
-        # Explicit selectors or --all opt into the extra images required by custom build args.
         if (is_default_group and include_default_test_group) or (not is_default_group and include_custom_test_groups):
             grouped_tests[group_key] = test_classes
         elif not is_default_group:
@@ -1666,75 +1684,200 @@ def unmask(args):
     return [arg.replace(_mask_str, '-') for arg in args]
 
 
+def _read_native_unittest_filter(masked_path):
+    path = unmask([masked_path])[0]
+    try:
+        with open(path, encoding='utf-8') as fp:
+            return [re.compile(fnmatch.translate(line.rstrip())) for line in fp if not line.startswith('#')]
+    except OSError as error:
+        raise ArgumentTypeError(str(error)) from error
+    except UnicodeDecodeError as error:
+        raise ArgumentTypeError(f'{path}: {error}') from error
+
+
 def _parse_native_unittest_args(cmdline_args):
     parser = ArgumentParser(prog='mx native-unittest', description='Run unittests as native image.')
-    all_args = ['--build-args', '--run-args', '--blacklist', '--whitelist', '-p', '--preserve-image', '--test-classes-per-run', '--all', '--custom-only']
+    all_args = ['--build-args', '--run-args', '--blacklist', '--whitelist', '-p', '--preserve-image', '--test-classes-per-run', '--all', '--exclude-custom', '--custom-only']
     cmdline_args = [_mask(arg, all_args) for arg in cmdline_args]
     parser.add_argument(all_args[0], metavar='ARG', nargs='*', default=[])
     parser.add_argument(all_args[1], metavar='ARG', nargs='*', default=[])
-    parser.add_argument('--blacklist', help='run all testcases not specified in <file>', metavar='<file>')
-    parser.add_argument('--whitelist', help='run testcases specified in <file> only', metavar='<file>')
+    parser.add_argument('--blacklist', help='run all testcases not specified in <file>', metavar='<file>', type=_read_native_unittest_filter)
+    parser.add_argument('--whitelist', help='run testcases specified in <file> only', metavar='<file>', type=_read_native_unittest_filter)
     parser.add_argument('-p', '--preserve-image', help='do not delete the generated native image', action='store_true')
     parser.add_argument('--test-classes-per-run', help='run N test classes per image run, instead of all tests at once', nargs=1, type=int)
-    parser.add_argument('--all', help='include tests that require custom @NativeImageBuildArgs and build one image per effective build-arg group', action='store_true')
-    parser.add_argument('--custom-only', help='exclude the default test group and include all custom build-argument groups (i.e., implies --all)', action='store_true')
+    group_selection = parser.add_mutually_exclusive_group()
+    # Retain --all for compatibility with commands written before all groups ran by default.
+    group_selection.add_argument('--all', help='run all selected build-argument groups (the default)', action='store_true')
+    group_selection.add_argument('--exclude-custom', help='run only tests without custom @NativeImageBuildArgs', action='store_true')
+    group_selection.add_argument('--custom-only', help='run only tests with custom @NativeImageBuildArgs', action='store_true')
     parser.add_argument('unittest_args', metavar='TEST_ARG', nargs='*')
     return parser.parse_args(cmdline_args)
 
 
-def _native_unittest(native_image, cmdline_args, custom_batch=None):
-    pargs = _parse_native_unittest_args(cmdline_args)
-    if pargs.custom_only:
-        pargs.all = True
+def _native_unittest(native_image, cmdline_args, custom_batch=None, configure_svm_tests=False):
+    return _run_native_unittest(native_image, _parse_native_unittest_args(cmdline_args), custom_batch=custom_batch, configure_svm_tests=configure_svm_tests)
 
-    blacklist = unmask([pargs.blacklist])[0] if pargs.blacklist else None
-    whitelist = unmask([pargs.whitelist])[0] if pargs.whitelist else None
+
+_default_native_only_junit_projects = ['com.oracle.svm.test.junit.nativeimage', 'com.oracle.svm.with.space.test']
+
+
+def _run_native_unittest(native_image, pargs, custom_batch=None, configure_svm_tests=False):
+    build_args = unmask(pargs.build_args)
+    if configure_svm_tests:
+        build_args = _native_unittest_resource_args() + build_args
+    blacklist = list(pargs.blacklist or [])
+    whitelist = pargs.whitelist
     test_classes_per_run = pargs.test_classes_per_run[0] if pargs.test_classes_per_run else None
 
-    if whitelist:
-        try:
-            with open(whitelist, encoding='utf-8') as fp:
-                whitelist = [re.compile(fnmatch.translate(l.rstrip())) for l in fp.readlines() if not l.startswith('#')]
-        except OSError:
-            mx.log('warning: could not read whitelist: ' + whitelist)
-    if blacklist:
-        try:
-            with open(blacklist, encoding='utf-8') as fp:
-                blacklist = [re.compile(fnmatch.translate(l.rstrip())) for l in fp.readlines() if not l.startswith('#')]
-        except OSError:
-            mx.log('warning: could not read blacklist: ' + blacklist)
-
-    user_unittest_args = unmask(pargs.unittest_args)
-    unittest_args = user_unittest_args if user_unittest_args else ['com.oracle.svm.test', 'com.oracle.svm.configure.test']
-    # Keep the no-argument path cheap for presubmit and GitHub-action usage by only running the
-    # default image group. Explicit selectors or --all opt into additional custom-arg images.
-    include_custom_test_groups = pargs.all or bool(user_unittest_args)
+    unittest_args = unmask(pargs.unittest_args)
+    vm_args, selectors = mx.extract_VM_args(unittest_args)
+    candidates = mx_unittest.find_test_candidates(['@Test', '@Parameters'], None, mx_compiler.jdk)
+    if selectors:
+        # The truffle_unittests gate relies on explicit selectors to run tests from other suites.
+        # Exclude the hosted tests and tracing-agent fixtures because they run on the JVM.
+        excluded_tests = _junit_project_classes(candidates, ['com.oracle.svm.test.junit.hosted', 'com.oracle.svm.configure.test'])
+        blacklist.extend(re.compile(re.escape(c) + r'(?:#|$)') for c in excluded_tests)
+    else:
+        test_classes = _junit_project_classes(candidates, _default_native_only_junit_projects + ['com.oracle.svm.test.junit.shared'])
+        if whitelist:
+            test_classes = [c for c in test_classes if any(pattern.match(c) for pattern in whitelist)]
+        unittest_args = vm_args
+        whitelist = [re.compile(_junit_test_pattern(sorted(test_classes)))]
     _native_junit(
         native_image,
         unittest_args,
-        unmask(pargs.build_args),
+        candidates,
+        build_args,
         unmask(pargs.run_args),
         blacklist,
         whitelist,
         pargs.preserve_image,
         test_classes_per_run,
-        include_custom_test_groups=include_custom_test_groups,
+        include_custom_test_groups=not pargs.exclude_custom,
         include_default_test_group=not pargs.custom_only,
         custom_batch=custom_batch,
+        configure_svm_test_features=configure_svm_tests,
     )
 
 
-def jvm_unittest(args):
-    return mx_unittest.unittest(['--suite', 'substratevm'] + args)
+@mx.command(suite.name, 'unittest', usage_msg='[unittest options] [--] [VM options] [filters...]')
+def unittest(args):
+    """Run JUnit tests from the hosted and shared projects on HotSpot."""
+    # Apply this restriction only when substratevm is the primary suite so importing suites
+    # keep their own test selection.
+    if mx.primary_suite() != suite or '-h' in args or '--help' in args:
+        return _unittest_on_hotspot(args)
+
+    return _hosted_unittests(args)
 
 
-def jvm_unittest_distribution(distribution_name):
-    distribution = mx.distribution(distribution_name)
-    candidates = mx_unittest.find_test_candidates(['@Theory', '@Test', '@Parameters'], suite, get_jdk())
-    test_classes = sorted(test_class for test_class, dependency in candidates.items() if dependency == distribution)
+def _hosted_unittests(args=(), *, exclude_tests=()):
+    return _project_unittests(['com.oracle.svm.test.junit.hosted', 'com.oracle.svm.test.junit.shared'], args, exclude_tests=exclude_tests)
+
+
+def _project_unittests(project_names, args, *, exclude_tests=()):
+    candidates = mx_unittest.find_test_candidates(['@Theory', '@Test', '@Parameters'], None, get_jdk())
+    allowed = _junit_project_classes(candidates, project_names)
+    allowed.difference_update(exclude_tests)
+    if not allowed:
+        mx.abort('No matching unit tests found. Did you forget to run "mx build"?')
+    # Exclude tests outside the selected projects so user filters can only narrow the selection.
+    return jvm_unittest(args, excluded_test_classes=sorted(candidates.keys() - allowed))
+
+
+def _junit_test_classes(project_names, annotations=('@Theory', '@Test', '@Parameters')):
+    candidates = mx_unittest.find_test_candidates(list(annotations), suite, get_jdk())
+    return sorted(_junit_project_classes(candidates, project_names))
+
+
+def _junit_project_classes(candidates, project_names):
+    output_dirs = [mx.project(name).output_dir() for name in project_names]
+    # Use class files to identify the owning project because test packages can differ
+    # from project names and several projects can share one distribution.
+    return {c for c in candidates if any(exists(join(output_dir, c.replace('.', os.sep) + '.class')) for output_dir in output_dirs)}
+
+
+def _junit_test_pattern(test_classes):
     if not test_classes:
-        mx.abort(f'No unit tests found in {distribution_name}. Did you forget to run "mx build"?')
-    return jvm_unittest(test_classes)
+        # Match nothing so the native JUnit runner reports its usual empty-selection error.
+        return r'(?!)'
+    return r'^(?:' + '|'.join(re.escape(c) for c in test_classes) + r')$'
+
+
+def jvm_unittest(args, *, excluded_test_classes=None):
+    args = ['--suite', 'substratevm'] + list(args)
+    if excluded_test_classes is None:
+        return mx_unittest.unittest(args)
+    return _unittest_on_hotspot(args, excluded_test_classes=excluded_test_classes)
+
+
+def _unittest_on_hotspot(args, *, excluded_test_classes=None):
+    if '-h' in args or '--help' in args:
+        return mx_unittest.unittest(args)
+
+    # Only parse runner options. Arguments after '--' belong to the VM and test selectors.
+    delimiter = args.index('--') if '--' in args else len(args)
+    parser = ArgumentParser(add_help=False)
+    parser.add_argument('--blacklist')
+    if excluded_test_classes is not None:
+        parser.add_argument('--json-results')
+    parsed, remaining = parser.parse_known_args(args[:delimiter])
+    remaining += args[delimiter:]
+
+    excluded_tests = excluded_test_classes
+    if excluded_tests is None:
+        excluded_tests = _junit_test_classes(_default_native_only_junit_projects + [_java_desktop_junit_project])
+    with tempfile.TemporaryDirectory(prefix='svm-unittest-') as directory:
+        blacklist = join(directory, 'excluded-tests.txt')
+        with open(blacklist, 'w', encoding='utf-8') as output:
+            if parsed.blacklist:
+                with open(parsed.blacklist, encoding='utf-8') as user_blacklist:
+                    output.write(user_blacklist.read())
+                output.write('\n')
+            for test_class in excluded_tests:
+                output.write(test_class + '\n')
+                # mx retains the method suffix when applying exclusion patterns.
+                output.write(test_class + '#*\n')
+        unittest_args = ['--blacklist', blacklist] + remaining
+        if excluded_test_classes is None:
+            return mx_unittest.unittest(unittest_args)
+
+        # mx can succeed when filters leave no tests. Always request a fresh
+        # report to verify that this invocation ran tests.
+        report_path = parsed.json_results
+        # mx writes gzip-compressed JSON when the --json-results filename ends in .gz.
+        # Use the same suffix for the temporary file because we copy the report byte for byte.
+        results_file = join(directory, 'results.json.gz' if report_path and report_path.endswith('.gz') else 'results.json')
+        try:
+            result = mx_unittest.unittest(['--json-results', results_file] + unittest_args)
+        except BaseException:
+            # A failed test produces a report. An interrupted JVM can leave a partial file.
+            if report_path and exists(results_file):
+                try:
+                    _finish_junit_report(results_file, report_path)
+                except (OSError, EOFError, ValueError, zlib.error) as report_error:
+                    mx.warn(f'Could not publish JUnit report to {report_path}: {report_error}')
+            raise
+        if not _finish_junit_report(results_file, report_path):
+            mx.abort('No tests executed. Check the test selectors, filters, project restrictions, and skipped tests.')
+        return result
+
+
+def _finish_junit_report(results_file, report_path):
+    open_results = gzip.open if results_file.endswith('.gz') else open
+    if not exists(results_file):
+        # mx returns without starting JUnit when its filters remove all tests.
+        if report_path:
+            with open_results(report_path, 'wt', encoding='utf-8') as results:
+                json.dump([], results)
+        return False
+
+    with open_results(results_file, 'rt', encoding='utf-8') as results:
+        executed_tests = any(test['status'] != 'IGNORED' for test in json.load(results))
+    if report_path:
+        with open(results_file, 'rb') as source, open(report_path, 'wb') as target:
+            shutil.copyfileobj(source, target)
+    return executed_tests
 
 
 @mx.command(suite_name=suite.name, command_name='standalone-pointsto-unittest', usage_msg='[host|espresso] [test-spec] [analysis-option ...]')
@@ -1783,7 +1926,7 @@ def standalone_pointsto_unittest(args):
     unittest_args.append(requested_test_spec)
     if requested_vmaccess == 'espresso':
         unittest_args = espresso_vmargs() + unittest_args
-    return jvm_unittest(unittest_args)
+    return _project_unittests(['com.oracle.graal.pointsto.standalone.test'], unittest_args)
 
 
 def js_image_test(jslib, bench_location, name, warmup_iterations, iterations, timeout=None, bin_args=None, pre_args=None):
@@ -1855,8 +1998,8 @@ def _foreign_ristretto_shared_library(native_image, extra_image_args):
     Builds a shared library that registers downcalls, with Ristretto as its only runtime compiler
     and the options of Elide's libjvmtools image (elide-dev/graal#198).
     """
-    native_image(['--shared', '-cp', classpath(['com.oracle.svm.test']),
-                  '--features=com.oracle.svm.test.foreign.ForeignTests$TestFeature',
+    native_image(['--shared', '-cp', classpath(['com.oracle.svm.test.junit.nativeimage']),
+                  '--features=com.oracle.svm.test.junit.nativeimage.foreign.ForeignTests$TestFeature',
                   '-o', join(svmbuild_dir(), 'libforeignristretto')] + svm_experimental_options([
                       '-H:+RuntimeClassLoading', '-H:+GraalJITCompileAtRuntime', '-H:+ForeignAPISupport',
                       '-H:+ParseRuntimeOptions', '-H:+UseServiceLoaderFeature', '-H:+AllowJRTFileSystem',
@@ -2408,7 +2551,19 @@ svm = mx_sdk_vm.GraalVmJreComponent(
     # On the other hand, SVM_SHARED contains code that is shared between the guest and the builder. Conceptually, the
     # module is loaded twice, once in the guest and once in the builder. Thus, it can not be used for data sharing,
     # e.g., via static fields. It is only for sharing implementation for functionality that is used in both.
-    jar_distributions=['substratevm:LIBRARY_SUPPORT', 'substratevm:SVM_GUEST', 'substratevm:SVM_GUEST_STAGING', 'substratevm:SVM_SHARED', 'substratevm:SVM_JVMCI_GUEST', 'substratevm:SVM_JVMCI_GUEST_STAGING', 'substratevm:SVM_JVMCI_SHARED', 'sdk:VMACCESS_GUEST'],
+    # ESPRESSO_SVM is a dependency of SVM_SHARED, so it must be available in both the guest and
+    # the builder.
+    jar_distributions=[
+        'substratevm:LIBRARY_SUPPORT',
+        'substratevm:SVM_GUEST',
+        'substratevm:SVM_GUEST_STAGING',
+        'substratevm:SVM_SHARED',
+        'substratevm:SVM_JVMCI_GUEST',
+        'substratevm:SVM_JVMCI_GUEST_STAGING',
+        'substratevm:SVM_JVMCI_SHARED',
+        'espresso-shared:ESPRESSO_SVM',
+        'sdk:VMACCESS_GUEST',
+    ],
     builder_jar_distributions=[
         'substratevm:SVM',
         'substratevm:SVM_CONFIGURE',
@@ -2969,7 +3124,8 @@ lib_jvm_preserved_modules = [
 ]
 
 # Keep 'resource' available for application filesystem providers.
-lib_jvm_experimental_build_args = (['-H:ResourceProtocol=org.graalvm.nativeimage.libjvm.resource'] +
+lib_jvm_experimental_build_args = (['-H:ResourceProtocol=org.graalvm.nativeimage.libjvm.resource',
+                                    '-H:-PreserveIncludesJNI'] +
                                    ['-H:Preserve=module=' + module for module in lib_jvm_preserved_modules] +
                                    ['-H:Preserve=package=' + pkg for pkg in lib_jvm_preserved_packages])
 if mx.is_linux():
@@ -3532,6 +3688,7 @@ def clinittest(args):
                 '-o', binary_path,
                 '-H:+ReportExceptionStackTraces',
                 '-H:Class=com.oracle.svm.test.clinit.TestClassInitialization',
+                '--initialize-at-run-time=com.oracle.svm.test.clinit',
                 '-H:ConfigurationFileDirectories=' + join(suite.dir, 'src', 'com.oracle.svm.test', 'src', 'com', 'oracle', 'svm', 'test', 'clinit', 'typereached'),
                 '--features=com.oracle.svm.test.clinit.TestClassInitializationFeature',
             ] + svm_experimental_options([
@@ -3820,6 +3977,101 @@ JNIEXPORT void JNICALL {0}() {{
 
     def __str__(self):
         return f'JvmFuncsFallbacksBuildTask {self.subject}'
+
+
+class ZstdDecoderProject(mx_native.DefaultNativeProject):
+    """
+    The decoder-only static zstd library that images link to inflate compressed image-heap blobs.
+    Its sources are not checked in: the project's only dependency is the upstream release archive
+    (a resource library with urls and a digest, so the mx cache and MX_URLREWRITES apply). Each
+    build extracts it once into the project output directory and compiles the "sourceFiles", with
+    the "includeDirs" on the include path, both relative to "sourceRoot" in the archive ("{version}"
+    is the library's version). Otherwise this is a plain DefaultNativeProject: cflags, multitarget
+    and the deliverable come from suite.py as usual.
+    """
+
+    def __init__(self, suite, name, deps, workingSets, theLicense=None, **attrs):
+        context = 'project ' + name
+        sub_dir = attrs.pop('subDir')
+        kind = attrs.pop('native')
+        self._source_root_template = attrs.pop('sourceRoot')
+        self._source_files = mx.Suite._pop_list(attrs, 'sourceFiles', context)
+        self._include_dirs = mx.Suite._pop_list(attrs, 'includeDirs', context)
+        super().__init__(suite, name, sub_dir, [], deps, workingSets, join(suite.dir, sub_dir, name), kind, theLicense=theLicense, **attrs)
+        self._extracted_dir = join(self.out_dir, 'sources')
+
+    @property
+    def sources_library(self):
+        assert len(self.deps) == 1, f'{self.name} must depend only on its source archive'
+        return self.deps[0]
+
+    def _stamp(self):
+        return join(self._extracted_dir, '.mx-digest')
+
+    def sources_extracted(self):
+        stamp = self._stamp()
+        if not exists(stamp):
+            return False
+        with open(stamp, encoding='utf-8') as f:
+            return f.read() == str(self.sources_library.digest)
+
+    def extract_sources(self):
+        if self.sources_extracted():
+            return
+        mx_util.ensure_dir_exists(self.out_dir)
+        tmp = tempfile.mkdtemp(prefix='sources.', dir=self.out_dir)
+        try:
+            archive = self.sources_library.get_path(True)
+            mx.log(f'Extracting {archive}...')
+            mx.Extractor.create(archive).extract(tmp)
+            with open(join(tmp, '.mx-digest'), 'w', encoding='utf-8') as f:
+                f.write(str(self.sources_library.digest))
+            if exists(self._extracted_dir):
+                mx.rmtree(self._extracted_dir)
+            os.replace(tmp, self._extracted_dir)
+        finally:
+            if exists(tmp):
+                mx.rmtree(tmp)
+
+    @property
+    def _source_root(self):
+        return join(self._extracted_dir, self._source_root_template.format(version=self.sources_library.version))
+
+    @mx_native.lazy_default
+    def _source(self):
+        files = collections.defaultdict(list)
+        for f in self._source_files:
+            files[os.path.splitext(f)[1]].append(join(self._source_root, f))
+        # DefaultNativeProject puts the directories of the header files on the include path.
+        files['.h'] = [join(os.path.normpath(join(self._source_root, d)), '') for d in self._include_dirs]
+        return {'tree': [], 'files': files}
+
+    @property
+    def cflags(self):
+        flags = super().cflags
+        if mx.is_linux() or mx.is_freebsd() or mx.is_darwin():
+            # Do not leak the output root via DWARF debug info, whatever MX_ALT_OUTPUT_ROOT is.
+            flags = flags + [f'-fdebug-prefix-map={self._extracted_dir}={self.name}']
+        return flags
+
+    def _build_task(self, target_arch, args, toolchain=None):
+        return ZstdDecoderBuildTask(args, self, target_arch, toolchain=toolchain)
+
+
+class ZstdDecoderBuildTask(mx_native.NinjaBuildTask):
+    def needsBuild(self, newestInput):
+        if not self.subject.sources_extracted():
+            return True, f'{self.subject.sources_library} is not extracted'
+        return super().needsBuild(newestInput)
+
+    def build(self):
+        self.subject.extract_sources()
+        super().build()
+
+    def clean(self, forBuild=False):
+        super().clean(forBuild)
+        if not forBuild:
+            mx.rmtree(self.subject._extracted_dir, ignore_errors=True)
 
 
 class StaticLibrarySymbolsBuilder(mx.ArchivableProject, ABC):
@@ -4457,27 +4709,13 @@ def _debug_args():
         return [f'--vm.{arg[1:]}' for arg in debug_args]
     return []
 
+
 @mx.command(suite.name, 'native-unittest')
 def native_unittest(args):
-    """Builds a native image of JUnit tests and runs them."""
-    arg_list = list(args)
-    # Decide whether to include the SVM test feature injections based on the selectors provided.
-    # If no selectors were provided, native-unittest will default to SVM tests, so include features.
-    def _is_svm_selector(a: str) -> bool:
-        return a.startswith('com.oracle.svm.test')
-    unittest_args = unmask(_parse_native_unittest_args(arg_list).unittest_args)
-    include_svm_test_features = not unittest_args or any(_is_svm_selector(a) for a in unittest_args)
-    computed = _compute_native_unittest_args(include_svm_test_features=include_svm_test_features)
-    # Merge computed build args into an existing --build-args block if present, otherwise append.
-    if '--build-args' in arg_list:
-        idx = arg_list.index('--build-args')
-        # Insert everything after the token so argparse collects both user and computed values.
-        arg_list[idx+1:idx+1] = computed[1:]  # skip the '--build-args' token
-        merged_args = arg_list
-    else:
-        merged_args = arg_list + computed
-    # Important: keep user-provided selectors/args order intact.
-    native_image_context_run(_native_unittest, merged_args)
+    """Builds and runs native JUnit images, grouped by required build arguments."""
+    pargs = _parse_native_unittest_args(args)
+    with native_image_context() as native_image:
+        _run_native_unittest(native_image, pargs, configure_svm_tests=True)
 
 @mx.command(suite, 'javac-image', '[image-options]')
 def javac_image(args):
@@ -4706,13 +4944,14 @@ class StandalonePointstoUnittestsConfig(mx_unittest.MxUnittestConfig):
 mx_unittest.register_unittest_config(StandalonePointstoUnittestsConfig())
 
 
-class SVMInvariantsUnittestConfig(mx_compiler.GraalUnittestConfig):
+class SVMHostedUnittestsConfig(mx_compiler.GraalUnittestConfig):
 
     def __init__(self):
-        super().__init__('svm-invariants-tests')
+        super().__init__('svm-hosted-tests')
 
     def apply(self, config):
         vmArgs, mainClass, mainClassArgs = super().apply(config)
+        mainClassArgs.extend(['-JUnitOpenPackages', 'org.graalvm.nativeimage/*=ALL-UNNAMED'])
         mainClassArgs.extend(['-JUnitOpenPackages', 'org.graalvm.espresso.shared.svm/*=ALL-UNNAMED'])
         mainClassArgs.extend(['-JUnitOpenPackages', 'jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=jdk.graal.compiler.vmaccess'])
         mainClassArgs.extend(['-JUnitOpenPackages', 'java.base/jdk.internal.module=jdk.graal.compiler.vmaccess'])
@@ -4728,35 +4967,7 @@ class SVMInvariantsUnittestConfig(mx_compiler.GraalUnittestConfig):
         return [d for s in svmSuites for d in s.dists if d.isJARDistribution() and not d.is_test_distribution()]
 
 
-mx_unittest.register_unittest_config(SVMInvariantsUnittestConfig())
-
-
-class SVMDriverUnittestsConfig(mx_unittest.MxUnittestConfig):
-
-    def __init__(self):
-        super().__init__('svm-driver-unittest')
-
-    def apply(self, config):
-        vmArgs, mainClass, mainClassArgs = config
-
-        vmArgs.extend([
-            '--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta=ALL-UNNAMED',
-            '--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=ALL-UNNAMED',
-            '--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=jdk.graal.compiler.vmaccess',
-            '--add-exports=jdk.internal.vm.ci/jdk.vm.ci.code=ALL-UNNAMED',
-            '--add-exports=jdk.graal.compiler/jdk.graal.compiler.core.common.util=ALL-UNNAMED',
-            '--add-exports=jdk.graal.compiler/jdk.graal.compiler.hotspot=ALL-UNNAMED',
-            '--add-exports=jdk.graal.compiler/jdk.graal.compiler.phases.util=ALL-UNNAMED',
-            '--add-exports=jdk.graal.compiler/jdk.graal.compiler.util.json=ALL-UNNAMED',
-            '--add-exports=java.base/jdk.internal.module=jdk.graal.compiler.vmaccess',
-        ])
-
-        mainClassArgs.extend(['-JUnitOpenPackages', 'jdk.internal.vm.ci/*=jdk.graal.compiler,ALL-UNNAMED'])
-        mainClassArgs.extend(['-JUnitOpenPackages', 'org.graalvm.nativeimage/*=ALL-UNNAMED'])
-
-        return (vmArgs, mainClass, mainClassArgs)
-
-mx_unittest.register_unittest_config(SVMDriverUnittestsConfig())
+mx_unittest.register_unittest_config(SVMHostedUnittestsConfig())
 
 
 @mx.command(suite, 'update-build-options-table', usage_msg='[--check] - Update or verify the BuildOptions.md table')

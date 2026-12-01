@@ -40,13 +40,7 @@
  */
 package org.graalvm.truffle.benchmark.interop;
 
-import java.lang.management.ManagementFactory;
-
-import org.graalvm.nativeimage.CurrentIsolate;
-import org.graalvm.nativeimage.ImageInfo;
-
 import com.oracle.truffle.api.CallTarget;
-import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.dsl.Cached;
 import com.oracle.truffle.api.dsl.Specialization;
@@ -75,9 +69,6 @@ public class FunctionProxyBenchmarkLanguage extends TruffleLanguage<TruffleLangu
     @Override
     protected CallTarget parse(ParsingRequest request) {
         String source = request.getSource().getCharacters().toString();
-        if (source.equals("allocation")) {
-            return RootNode.createConstantNode(new AllocationCounter()).getCallTarget();
-        }
         if (source.equals("members")) {
             return RootNode.createConstantNode(new SumObject()).getCallTarget();
         }
@@ -89,96 +80,6 @@ public class FunctionProxyBenchmarkLanguage extends TruffleLanguage<TruffleLangu
         }
         int arity = Integer.parseInt(source);
         return RootNode.createConstantNode(new SumFunction(arity)).getCallTarget();
-    }
-
-    @ExportLibrary(InteropLibrary.class)
-    @SuppressWarnings("static-method")
-    static final class AllocationCounter implements TruffleObject {
-
-        private final com.sun.management.ThreadMXBean bean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
-        private volatile byte[] allocation;
-
-        AllocationCounter() {
-            bean.setThreadAllocatedMemoryEnabled(true);
-        }
-
-        @ExportMessage
-        boolean isExecutable() {
-            return true;
-        }
-
-        @ExportMessage
-        @TruffleBoundary
-        @SuppressWarnings("deprecation") // Keep these benchmarks compatible with Java 17.
-        Object execute(Object[] arguments) {
-            if (arguments.length == 0) {
-                return Thread.currentThread().getId();
-            } else if (arguments.length == 2) {
-                allocation = new byte[(int) arguments[1]];
-                return allocation.length;
-            }
-            return bean.getThreadAllocatedBytes((long) arguments[0]);
-        }
-
-        @ExportMessage
-        boolean hasMembers() {
-            return true;
-        }
-
-        @ExportMessage
-        Object getMembers(@SuppressWarnings("unused") boolean includeInternal) {
-            return AllocationCounterNames.INSTANCE;
-        }
-
-        @ExportMessage
-        boolean isMemberReadable(String member) {
-            return member.equals("imageRuntime") || member.equals("isolateAddress");
-        }
-
-        @ExportMessage
-        @TruffleBoundary
-        Object readMember(String member) throws UnknownIdentifierException {
-            switch (member) {
-                case "imageRuntime":
-                    return ImageInfo.inImageRuntimeCode();
-                case "isolateAddress":
-                    return ImageInfo.inImageRuntimeCode() ? CurrentIsolate.getIsolate().rawValue() : 0L;
-                default:
-                    throw UnknownIdentifierException.create(member);
-            }
-        }
-    }
-
-    @ExportLibrary(InteropLibrary.class)
-    @SuppressWarnings("static-method")
-    static final class AllocationCounterNames implements TruffleObject {
-
-        static final AllocationCounterNames INSTANCE = new AllocationCounterNames();
-
-        @ExportMessage
-        boolean hasArrayElements() {
-            return true;
-        }
-
-        @ExportMessage
-        long getArraySize() {
-            return 2;
-        }
-
-        @ExportMessage
-        boolean isArrayElementReadable(long index) {
-            return index >= 0 && index < 2;
-        }
-
-        @ExportMessage
-        String readArrayElement(long index) throws InvalidArrayIndexException {
-            if (index == 0) {
-                return "imageRuntime";
-            } else if (index == 1) {
-                return "isolateAddress";
-            }
-            throw InvalidArrayIndexException.create(index);
-        }
     }
 
     @ExportLibrary(InteropLibrary.class)

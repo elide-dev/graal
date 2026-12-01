@@ -2,28 +2,23 @@
 
 This changelog summarizes major changes between Truffle versions relevant to languages implementors building upon the Truffle framework. The main focus is on APIs exported by Truffle.
 
-## Version 25.5
+## Version 25.7
 
 * GR-81626: Bytecode DSL: Added `InstructionDescriptor.getOperationClass()` to identify the custom operation class behind an instruction, including quickened instructions and operation proxies.
-* Bytecode DSL: Added `BytecodeRootNode.getInstrumentationNodeObject(TagTreeNode)` to supply tag-specific metadata, including variable names for read/write instrumentation.
-
-* GR-80881: Bytecode DSL: `Float` and `Double` constants are now compared by their raw bits, so distinct NaN payloads no longer share a constant-pool slot.
-* Bytecode DSL: Fixed null results in boxing-eliminated slow paths and code generation for roots with instruction tracing disabled.
-* GR-79669: Instrument lookup is now supported during context preinitialization. Added `TruffleInstrument.onPreinitialize(Env)` for instruments to support retention during engine preinitialization.
-* GR-79534: Added `HostCompilerDirectives.BytecodeInterpreterHandlerConfig.enableTailDuplication()` to opt threaded bytecode handlers into dispatch-tail duplication; disabled by default.
-* GR-71613: Added `CompilerDirectives.mergeExplodeKey` method for explicitly marking a local variable as a key for `@ExplodeLoop(MERGE_EXPLODE)` methods. It is recommended to migrate all merge exploded loops to use this method to catch unintended graph size explosions.
-* GR-79855: Extended `HostCompilerDirectives.BytecodeInterpreterHandlerConfig.Argument.Field.templateVariable()` to support per-field template variant counts for bytecode handler threading and added template-aware main dispatch from the switch loop.
-* GR-71613: Added `CompilerDirectives.mergeExplodeKey` method for explicitly marking a local variable as a key for `@ExplodeLoop(MERGE_EXPLODE)` methods. It is recommended to migrate all merge exploded loops to use this method to catch unintended graph size explosions.
-* GR-80089: Bytecode DSL: Made the ClearLocal builtin non-optional. Custom operations that conflict with this builtin should be renamed.
-* GR-13989: `TruffleFile.newByteChannel` now returns `FileChannel`, enabling file regions to be mapped to `MemorySegment` instances on JDK 22 and later.
-* GR-79068: `FileChannel` instances returned by `TruffleFile.newByteChannel` now expose file locking through the `lock` and `tryLock` methods when supported by the underlying file system.
-* GR-79950: Added `DynamicObject.SetAllPropertyFlagsNode` for updating flags of multiple existing properties without assigning their values. It supports uniform flags, per-key flags, and remove/add masks.
-* GR-80293: Added `HostCompilerDirectives.BytecodeInterpreterHandlerConfig.Argument.expandedType()` to select an exact concrete class for virtual argument expansion. Added `Argument.Field.validWhen()` and `valid()` to control incoming field validity by template state.
-* GR-79562: Bytecode DSL: Added `GenerateBytecode.unwindExceptions` to select exceptions that run finally cleanup while bypassing guest catches and exception interception, preserving exception identity across suspension and resumption.
-* GR-80124: Added `PropertyGetter.getShape()` to expose the shape accepted by a property getter.
+* GR-81866: Fixed `TruffleString.ParseDoubleNode` to throw `TruffleString.NumberFormatException` for hexadecimal literals without significand digits, including literals with very large exponents.
+* GR-80168: Bytecode DSL: Added `BytecodeConfig.matches` to compare configurations for a particular interpreter.
+* GR-80168: Bytecode DSL: Added `serializeBuilderBytecode`, `deserializeBuilderBytecode`, `serializeExecutionBytecode`, and `deserializeExecutionBytecode` methods. Execution bytecode can be loaded without reading or replaying builder calls. Deprecated the builder-only `serialize` and `deserialize` methods.
+* GR-79412: Restored automatic splitting during interpreter direct-call execution instead of compilation preparation. See [Splitting](docs/splitting/Splitting.md) for details.
+* GR-81915: NFI upcalls run with any earlier pending exception temporarily cleared, so subsequent callbacks and their nested native calls see a clean exception state.
+  The earlier exception is restored when the upcall finishes and takes precedence over any new exception, while successful callbacks still return their results to native code.
+* GR-81970: Bytecode DSL: Added `GenerateBytecode.version` to select behaviour versions for breaking changes requiring migration. The list of versions and their migration details is maintained in the `BytecodeVersion` enum. Specify a fixed version or `BytecodeVersion.LATEST`. Version 1 is temporarily selected by default; in the future, an explicit version will be required.
+* GR-81970: Bytecode DSL: Introduced `BytecodeVersion.V2`. `BytecodeNode.getLocalValue` now returns `BytecodeNode.INVALID` for illegal slots, and `setLocalValue` marks a slot illegal when passed that marker. Java null remains a valid null value. This preserves illegal slots during get/set round trips and `copyLocalValues`.
+* GR-81389: Bytecode DSL: Avoid polluting cached local type profiles with configured default values during uncached-to-cached transitions, continuation resumption, and local copying. Setting a configured default value through `BytecodeNode.setLocalValue` or `setLocalValues` preserves the type profile.
+* GR-81868: Added the Native Image option `-H:TruffleCheckUnsupportedRuntimeCompilationMethods` to fail image building when analysis finds methods reachable from runtime-compiled code that do not support runtime compilation. The check is enabled by default and can be disabled with `-H:-TruffleCheckUnsupportedRuntimeCompilationMethods`.
 
 ## Version 25.6
 
+* GR-81582: Compiled guest code no longer polls guest safepoints before every remaining method call, including `TruffleBoundary` calls.
 * (breaking-change) GR-79412: Changed automatic splitting to clone marked direct-call targets during root compilation preparation instead of direct-call execution. `RootNode.cloneUninitialized` is now invoked without an entered language context during automatic splitting; the root language remains entered, so implementations can still use `LanguageReference`. See [Splitting](docs/splitting/Splitting.md) for details.
 * GR-79412: Added `RootNode.visitCloneableNodes` so roots can expose node trees stored outside ordinary child fields.
 * GR-79412: The root node's language is now entered during root and inline compilation preparation, allowing implementations of `RootNode.prepareForCompilation` to use `LanguageReference`.
@@ -38,6 +33,8 @@ This changelog summarizes major changes between Truffle versions relevant to lan
 * GR-72833: Added `BytecodeNode.setBytecodeIndex(Node, Frame, int)` to store or clear the current bytecode index from nested nodes, with an encapsulating-node fallback for uncached execution.
 * GR-72833: Bytecode DSL: Added execution-metadata options on `OperationProxy.Proxyable` (`bindFrame`, `bindBytecodeNode`, `bindBytecodeIndex`) and `@Bind("$bytecodeIndex")`. AST indices default to `-1` unless explicitly bound.
 * GR-72833: Specialization DSL: Fixed empty variadic child validation when execute methods provide all evaluated operands.
+* GR-81544: Bytecode DSL: Added `BytecodeRootNode.getInstrumentationNodeObject(TagTreeNode)` to supply tag-specific metadata, including variable names for read/write instrumentation.
+* GR-81694: `SandboxPolicy.UNTRUSTED` now automatically enables `engine.ForceStaticObjectSafetyChecks`. Explicitly setting this option to `false` in an untrusted context is rejected.
 
 ## Version 25.5
 
@@ -51,9 +48,10 @@ This changelog summarizes major changes between Truffle versions relevant to lan
 * GR-80293: Added `HostCompilerDirectives.BytecodeInterpreterHandlerConfig.Argument.expandedType()` to select an exact concrete class for virtual argument expansion. Added `Argument.Field.validWhen()` and `valid()` to control incoming field validity by template state.
 * GR-79562: Bytecode DSL: Added `GenerateBytecode.unwindExceptions` to select exceptions that run finally cleanup while bypassing guest catches and exception interception, preserving exception identity across suspension and resumption.
 * GR-80124: Added `PropertyGetter.getShape()` to expose the shape accepted by a property getter.
+* Bytecode DSL: Fixed null results in boxing-eliminated slow paths and code generation for roots with instruction tracing disabled.
+* GR-79669: Instrument lookup is now supported during context preinitialization. Added `TruffleInstrument.onPreinitialize(Env)` for instruments to support retention during engine preinitialization.
 
 ## Version 25.4
-* (Elide fork) On Native Image built with `-H:+VMContinuationsWithRuntimeCompilation`, polyglot contexts run on continuation-backed virtual threads with runtime compilation. Instead of the "one platform thread per VirtualThread" warning, the engine warns that virtual threads whose caller frames were accessed in write or materialize mode stay pinned to their carrier thread.
 * GR-77721: Removed Truffle Object APIs deprecated in 22.2 and no longer in use.
 * GR-77721: Removed Truffle Strings methods deprecated in 23.0 or earlier.
 * GR-77721: Removed `InteropException.initCause(Throwable)`, deprecated since 20.2.
@@ -65,6 +63,7 @@ This changelog summarizes major changes between Truffle versions relevant to lan
 * GR-79418: Guest-language inlining now uses Graal IR call-site frequencies instead of runtime direct-call counters. Language implementations should ensure that injected branch probabilities are accurate because inaccurate probabilities are likely to cause peak-performance regressions.
 * GR-61178: Bytecode DSL: Added support for `StackValue`s, handles to temporary stack operands. Languages can use `BindStackValue` to obtain a `StackValue` and then access the current operand value with `LoadStackValue` and `StoreStackValue`. Stack values are useful for supporting common subexpressions/temporary values without using locals.
 * GR-72480: Bytecode DSL: Implemented compressed source information, configurable with `@GenerateBytecode(enableCompressedSources = true|false)`. Compression is enabled by default and reduces the source-table memory footprint, at the cost of slower decoding when source information is accessed.
+* (Elide fork) On Native Image built with `-H:+VMContinuationsWithRuntimeCompilation`, polyglot contexts run on continuation-backed virtual threads with runtime compilation. Instead of the "one platform thread per VirtualThread" warning, the engine warns that virtual threads whose caller frames were accessed in write or materialize mode stay pinned to their carrier thread.
 * Context pre-initialization can now parse, but never execute, sources of the application: list them with the `polyglot.image-build-time.PreinitializeSources` image build time system property, or register them with `org.graalvm.polyglot.PreinitializedSources`. A context that uses the pre-initialized context and parses an equal source uses the call target parsed at build time. Sources that a language parses itself during pre-initialization are now also kept in the image heap. See [Parsing Sources During Context Pre-Initialization](../docs/reference-manual/native-image/TruffleContextPreinitializationSources.md).
 
 ## Version 25.3

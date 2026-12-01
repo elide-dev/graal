@@ -1,0 +1,12 @@
+{
+  "extends": "graalvm",
+  "brand": "Elide GraalVM",
+  "footer": "API reference for Elide's fork of GraalVM. GraalVM is a trademark of Oracle and/or its affiliates.",
+  "links": {
+    "footer": [
+      {"label": "Source", "url": "https://github.com/elide-dev/graal"},
+      {"label": "Maven", "url": "https://maven.elide.dev/gvm-elide/"},
+      {"label": "Elide", "url": "https://elide.dev"}
+    ]
+  }
+}

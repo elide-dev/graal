@@ -11,6 +11,7 @@ fld public final static com.oracle.truffle.api.bytecode.BytecodeConfig DEFAULT
 fld public final static com.oracle.truffle.api.bytecode.BytecodeConfig WITH_SOURCE
 fld public final static com.oracle.truffle.api.bytecode.BytecodeConfig WITH_SOURCE_CONTENT
 innr public final static Builder
+meth public boolean matches(com.oracle.truffle.api.bytecode.BytecodeConfig)
 meth public static com.oracle.truffle.api.bytecode.BytecodeConfig$Builder newBuilder(com.oracle.truffle.api.bytecode.BytecodeConfigEncoder)
 supr java.lang.Object
 hfds SOURCE_ENCODING,SOURCE_WITH_CONTENT_ENCODING,encoder,encoding
@@ -29,6 +30,8 @@ CLSS public abstract com.oracle.truffle.api.bytecode.BytecodeConfigEncoder
 cons protected init(java.lang.Object)
 meth protected abstract long encodeInstrumentation(java.lang.Class<?>)
 meth protected abstract long encodeTag(java.lang.Class<?>)
+meth protected long normalizeEncoding(long)
+meth protected static com.oracle.truffle.api.bytecode.BytecodeConfig decode(com.oracle.truffle.api.bytecode.BytecodeConfigEncoder,long)
 meth protected static com.oracle.truffle.api.bytecode.BytecodeConfigEncoder getEncoder(com.oracle.truffle.api.bytecode.BytecodeConfig)
 meth protected static long getEncoding(com.oracle.truffle.api.bytecode.BytecodeConfig)
 supr java.lang.Object
@@ -42,6 +45,16 @@ meth public abstract com.oracle.truffle.api.memory.ByteArraySupport getByteArray
 meth public abstract int readInt(int[],int)
 meth public abstract void writeInt(int[],int,int)
 meth public final java.lang.Object getSerializationKey(java.lang.Object)
+meth public final com.oracle.truffle.api.bytecode.LocalAccessor getLocalAccessorConstant(int,int)
+meth public final com.oracle.truffle.api.bytecode.LocalRangeAccessor getLocalRangeAccessorConstant(int,int,int)
+meth public final com.oracle.truffle.api.bytecode.MaterializedLocalAccessor getMaterializedLocalAccessorConstant(int,int,int)
+meth public final int getLocalIndex(com.oracle.truffle.api.bytecode.LocalAccessor)
+meth public final int getLocalIndex(com.oracle.truffle.api.bytecode.MaterializedLocalAccessor)
+meth public final int getLocalOffset(com.oracle.truffle.api.bytecode.LocalAccessor)
+meth public final int getLocalOffset(com.oracle.truffle.api.bytecode.MaterializedLocalAccessor)
+meth public final int getRootIndex(com.oracle.truffle.api.bytecode.MaterializedLocalAccessor)
+meth public final int getStartIndex(com.oracle.truffle.api.bytecode.LocalRangeAccessor)
+meth public final int getStartOffset(com.oracle.truffle.api.bytecode.LocalRangeAccessor)
 meth public final static com.oracle.truffle.api.bytecode.BytecodeDSLAccess lookup(java.lang.Object,boolean)
 supr java.lang.Object
 hfds safeSingleton,unsafeSingleton
@@ -61,12 +74,18 @@ meth public abstract java.lang.Class<{com.oracle.truffle.api.bytecode.BytecodeDe
 meth public abstract java.util.List<com.oracle.truffle.api.bytecode.InstructionDescriptor> getInstructionDescriptors()
 meth public abstract {com.oracle.truffle.api.bytecode.BytecodeDescriptor%0} cast(com.oracle.truffle.api.nodes.RootNode)
 meth public com.oracle.truffle.api.bytecode.BytecodeRootNodes<{com.oracle.truffle.api.bytecode.BytecodeDescriptor%0}> deserialize({com.oracle.truffle.api.bytecode.BytecodeDescriptor%1},com.oracle.truffle.api.bytecode.BytecodeConfig,java.util.function.Supplier<java.io.DataInput>,com.oracle.truffle.api.bytecode.serialization.BytecodeDeserializer) throws java.io.IOException
+ anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="25.7")
+meth public com.oracle.truffle.api.bytecode.BytecodeRootNodes<{com.oracle.truffle.api.bytecode.BytecodeDescriptor%0}> deserializeBuilderBytecode({com.oracle.truffle.api.bytecode.BytecodeDescriptor%1},com.oracle.truffle.api.bytecode.BytecodeConfig,java.util.function.Supplier<java.io.DataInput>,com.oracle.truffle.api.bytecode.serialization.BytecodeDeserializer) throws java.io.IOException
+meth public com.oracle.truffle.api.bytecode.BytecodeRootNodes<{com.oracle.truffle.api.bytecode.BytecodeDescriptor%0}> deserializeExecutionBytecode({com.oracle.truffle.api.bytecode.BytecodeDescriptor%1},com.oracle.truffle.api.bytecode.BytecodeConfig,java.util.function.Supplier<java.io.DataInput>,java.util.function.Function<com.oracle.truffle.api.bytecode.BytecodeConfig,java.io.DataInput>,com.oracle.truffle.api.bytecode.serialization.BytecodeDeserializer) throws java.io.IOException
 meth public final {com.oracle.truffle.api.bytecode.BytecodeDescriptor%0} cast(com.oracle.truffle.api.CallTarget)
 meth public java.lang.String dump()
 meth public java.lang.String toString()
 meth public void addInstructionTracer({com.oracle.truffle.api.bytecode.BytecodeDescriptor%1},com.oracle.truffle.api.bytecode.InstructionTracer)
 meth public void removeInstructionTracer({com.oracle.truffle.api.bytecode.BytecodeDescriptor%1},com.oracle.truffle.api.bytecode.InstructionTracer)
 meth public void serialize(java.io.DataOutput,com.oracle.truffle.api.bytecode.serialization.BytecodeSerializer,com.oracle.truffle.api.bytecode.BytecodeParser<{com.oracle.truffle.api.bytecode.BytecodeDescriptor%2}>) throws java.io.IOException
+ anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="25.7")
+meth public void serializeBuilderBytecode(java.io.DataOutput,com.oracle.truffle.api.bytecode.serialization.BytecodeSerializer,com.oracle.truffle.api.bytecode.BytecodeParser<{com.oracle.truffle.api.bytecode.BytecodeDescriptor%2}>) throws java.io.IOException
+meth public void serializeExecutionBytecode({com.oracle.truffle.api.bytecode.BytecodeDescriptor%1},java.io.DataOutput,com.oracle.truffle.api.bytecode.BytecodeConfig,com.oracle.truffle.api.bytecode.serialization.BytecodeSerializer,com.oracle.truffle.api.bytecode.BytecodeParser<{com.oracle.truffle.api.bytecode.BytecodeDescriptor%2}>) throws java.io.IOException
 meth public void update({com.oracle.truffle.api.bytecode.BytecodeDescriptor%1},com.oracle.truffle.api.bytecode.BytecodeConfig)
 supr java.lang.Object
 hfds descriptorLookupEnabled,engineDescriptorLookupEnabled
@@ -140,6 +159,7 @@ hfds bytecodeIndex,bytecodes
 
 CLSS public abstract com.oracle.truffle.api.bytecode.BytecodeNode
 cons protected init(java.lang.Object)
+fld public final static java.lang.Object INVALID
 meth protected abstract boolean isLocalClearedInternal(com.oracle.truffle.api.frame.Frame,int,int)
 meth protected abstract boolean validateBytecodeIndex(int)
 meth protected abstract com.oracle.truffle.api.bytecode.BytecodeTransition createTransition(com.oracle.truffle.api.bytecode.BytecodeNode,int,com.oracle.truffle.api.bytecode.BytecodeNode,int,boolean)
@@ -259,6 +279,9 @@ meth public java.lang.String toString()
 meth public void addInstructionTracer(com.oracle.truffle.api.bytecode.InstructionTracer)
 meth public void removeInstructionTracer(com.oracle.truffle.api.bytecode.InstructionTracer)
 meth public void serialize(java.io.DataOutput,com.oracle.truffle.api.bytecode.serialization.BytecodeSerializer) throws java.io.IOException
+ anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="25.7")
+meth public void serializeBuilderBytecode(java.io.DataOutput,com.oracle.truffle.api.bytecode.serialization.BytecodeSerializer) throws java.io.IOException
+meth public void serializeExecutionBytecode(java.io.DataOutput,com.oracle.truffle.api.bytecode.BytecodeConfig,com.oracle.truffle.api.bytecode.serialization.BytecodeSerializer) throws java.io.IOException
 supr java.lang.Object
 hfds parser
 
@@ -303,6 +326,14 @@ meth public abstract java.util.Set<java.lang.Class<?>> getAddedInstrumentations(
 meth public abstract java.util.Set<java.lang.Class<?>> getAddedTags()
 meth public java.lang.String toString()
 supr java.lang.Object
+
+CLSS public final !enum com.oracle.truffle.api.bytecode.BytecodeVersion
+fld public final static com.oracle.truffle.api.bytecode.BytecodeVersion LATEST
+fld public final static com.oracle.truffle.api.bytecode.BytecodeVersion V1
+fld public final static com.oracle.truffle.api.bytecode.BytecodeVersion V2
+meth public static com.oracle.truffle.api.bytecode.BytecodeVersion valueOf(java.lang.String)
+meth public static com.oracle.truffle.api.bytecode.BytecodeVersion[] values()
+supr java.lang.Enum<com.oracle.truffle.api.bytecode.BytecodeVersion>
 
 CLSS public abstract interface !annotation com.oracle.truffle.api.bytecode.ConstantOperand
  anno 0 java.lang.annotation.Repeatable(java.lang.Class<? extends java.lang.annotation.Annotation> value=class com.oracle.truffle.api.bytecode.ConstantOperand$Repeat)
@@ -417,6 +448,7 @@ meth public abstract !hasdefault boolean enableYield()
 meth public abstract !hasdefault boolean inlinePrimitiveConstants()
 meth public abstract !hasdefault boolean storeBytecodeIndexInFrame()
 meth public abstract !hasdefault com.oracle.truffle.api.bytecode.BytecodeIndexMode bytecodeIndexMode()
+meth public abstract !hasdefault com.oracle.truffle.api.bytecode.BytecodeVersion version()
 meth public abstract !hasdefault java.lang.Class<? extends java.lang.RuntimeException> illegalLocalException()
 meth public abstract !hasdefault java.lang.Class<? extends java.lang.Throwable>[] unwindExceptions()
 meth public abstract !hasdefault java.lang.Class<?> tagTreeNodeLibrary()

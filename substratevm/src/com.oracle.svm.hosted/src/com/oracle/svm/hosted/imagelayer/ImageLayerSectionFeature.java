@@ -55,7 +55,6 @@ import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerSection;
-import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.hosted.FeatureImpl;
@@ -149,10 +148,6 @@ public final class ImageLayerSectionFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
-        if (Platform.includedIn(Platform.WINDOWS.class) && ImageLayerBuildingSupport.buildingSharedLayer() && ImageLayerBuildingSupport.buildingExtensionLayer()) {
-            throw UserError.abort("PE/COFF image layers currently support only one shared layer before the final application layer.");
-        }
-
         CGlobalData<Pointer> initialSectionStart = ImageLayerBuildingSupport.buildingInitialLayer() ? CGlobalDataFactory.forSymbol(getLayerName(DynamicImageLayerInfo.getCurrentLayerNumber())) : null;
 
         CGlobalData<WordPointer> cachedImageFDs;
@@ -238,6 +233,8 @@ public final class ImageLayerSectionFeature implements InternalFeature {
              * the table layout, see CrossLayerConstantRegistryFeature#generateRelocationPatchArray.
              */
             sectionMaxSize += Integer.BYTES * CrossLayerConstantRegistryFeature.singleton().computeRelocationPatchesLength();
+        }
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
             /*
              * Patches for updated fields. For a description of the table layout see
              * CrossLayerFieldUpdatersFeature#generateUpdatePatchArray.
@@ -258,20 +255,11 @@ public final class ImageLayerSectionFeature implements InternalFeature {
 
         if (ImageLayerBuildingSupport.buildingSharedLayer()) {
             String nextLayerSymbolName = getLayerName(DynamicImageLayerInfo.singleton().nextLayerNumber);
-            if (Platform.includedIn(Platform.WINDOWS.class)) {
-                /*
-                 * PE/COFF needs a link-time definition; runtime patches the initial layer section
-                 * with the final application layer section.
-                 *
-                 * GR-58631: Middle shared layers are rejected above. Add per-layer section
-                 * metadata/exporting to patch the full chain.
-                 */
-                objectFile.createDefinedSymbol(nextLayerSymbolName, layeredImageSection, 0, 0, false, false, false);
-            } else {
+            if (!Platform.includedIn(Platform.WINDOWS.class)) {
                 // this symbol will be defined in the next layer's layer section
                 objectFile.createUndefinedSymbol(nextLayerSymbolName, false);
+                layeredSectionData.markRelocationSite(NEXT_SECTION_OFFSET, ObjectFile.RelocationKind.DIRECT_8, nextLayerSymbolName, 0);
             }
-            layeredSectionData.markRelocationSite(NEXT_SECTION_OFFSET, ObjectFile.RelocationKind.DIRECT_8, nextLayerSymbolName, 0);
         } else {
             /*
              * Note because we provide a byte buffer initialized to zeros nothing needs to be done.
@@ -282,12 +270,36 @@ public final class ImageLayerSectionFeature implements InternalFeature {
 
         // this symbol must be global when it will be read by the prior section
         boolean layerNameIsGlobal = ImageLayerBuildingSupport.buildingExtensionLayer();
-        boolean layerNameIsExported = ImageLayerBuildingSupport.buildingApplicationLayer();
+        boolean layerNameIsExported = ImageLayerBuildingSupport.buildingApplicationLayer() || (layerNameIsGlobal && Platform.includedIn(Platform.WINDOWS.class));
         objectFile.createDefinedSymbol(getLayerName(DynamicImageLayerInfo.getCurrentLayerNumber()), layeredImageSection, 0, 0, false, layerNameIsGlobal, layerNameIsExported);
+
+        if (Platform.includedIn(Platform.WINDOWS.class) && ImageLayerBuildingSupport.buildingApplicationLayer() && DynamicImageLayerInfo.getCurrentLayerNumber() > 1) {
+            createWindowsSectionTable(objectFile);
+        }
 
         if (numSingletonSlots != 0) {
             assert ImageLayerBuildingSupport.buildingApplicationLayer() : "Currently only application layer is supported";
             objectFile.createDefinedSymbol(AccessImageSingletonFeature.CROSS_LAYER_SINGLETON_TABLE_SYMBOL, layeredImageSection, getFirstSingletonOffset(), 0, false, true, true);
+        }
+    }
+
+    /** The application owns the ordered list of section imports. The last entry points directly at its own section. */
+    private static void createWindowsSectionTable(ObjectFile objectFile) {
+        int appLayer = DynamicImageLayerInfo.getCurrentLayerNumber();
+        byte[] bytes = new byte[(appLayer + 1) * Long.BYTES];
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putLong(appLayer);
+        var data = new BasicProgbitsSectionImpl(bytes);
+        var section = objectFile.newProgbitsSection(".svm_lnk", objectFile.getPageSize(), false, false, data);
+        objectFile.createDefinedSymbol(ImageLayerSection.WINDOWS_SECTION_TABLE, section, 0, bytes.length, false, true, true);
+        for (int layer = 1; layer <= appLayer; layer++) {
+            String symbol = getLayerName(layer);
+            if (layer < appLayer) {
+                symbol = "__imp_" + symbol;
+                if (objectFile.getSymbolTable().getSymbol(symbol) == null) {
+                    objectFile.createUndefinedSymbol(symbol, true);
+                }
+            }
+            data.markRelocationSite(layer * Long.BYTES, ObjectFile.RelocationKind.DIRECT_8, symbol, 0);
         }
     }
 
@@ -361,12 +373,10 @@ public final class ImageLayerSectionFeature implements InternalFeature {
                 buffer.putInt(value);
             }
 
-            /*
-             * Currently we place field update patches exclusively in the application layer.
-             *
-             * See CrossLayerFieldUpdatersFeature#generateUpdatePatchArray for a thorough
-             * description of the field update patch info layout.
-             */
+        } else {
+            buffer.putLong(0);
+        }
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
             byte[] fieldUpdatePatches = CrossLayerFieldUpdaterFeature.singleton().getUpdatePatches();
             buffer.putLong(fieldUpdatePatches.length);
             if (fieldUpdatePatches.length != 0) {
@@ -374,7 +384,6 @@ public final class ImageLayerSectionFeature implements InternalFeature {
                 buffer.put(fieldUpdatePatches);
             }
         } else {
-            buffer.putLong(0); // no image heap reference patches
             buffer.putLong(0); // no image heap field update patches
         }
 

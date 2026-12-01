@@ -87,7 +87,7 @@ import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
 import com.oracle.svm.core.graal.code.CGlobalDataDirectReference;
 import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.graal.nodes.TLABObjectHeaderConstant;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
@@ -752,7 +752,7 @@ public abstract class NativeImage extends AbstractImage {
 
         assert checkCodeRelocationKind(info);
         if (targetObject instanceof MethodOffset methodOffset) {
-            VMError.guarantee(injectedNotCompiled, "offset of a method compiled in this image does not require relocation entry");
+            VMError.guarantee(injectedNotCompiled || needsPriorCodeSectionRelocation(hMethod), "unexpected method offset relocation");
             relocationProvider.markMethodOffsetRelocation(sectionImpl, offset, info.getRelocationKind(), target, info.getAddend(), methodOffset, injectedNotCompiled);
         } else {
             relocationProvider.markMethodPointerRelocation(sectionImpl, offset, info.getRelocationKind(), target, info.getAddend(), (MethodPointer) targetObject, injectedNotCompiled);
@@ -765,6 +765,10 @@ public abstract class NativeImage extends AbstractImage {
      */
     static boolean isInjectedNotCompiled(HostedMethod target) {
         return !target.isCompiled() && !target.isCompiledInPriorLayer();
+    }
+
+    public static boolean needsPriorCodeSectionRelocation(HostedMethod target) {
+        return target.isCompiledInPriorLayer() && HostedDynamicLayerInfo.singleton().getPriorMethodLayer(target) > 0;
     }
 
     public static HostedMethod getMethodRefTargetMethod(HostedMetaAccess metaAccess, HostedMethod method) {

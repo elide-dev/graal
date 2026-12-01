@@ -323,6 +323,7 @@ fld public final static org.graalvm.polyglot.HostAccess UNTRUSTED
 innr public abstract interface static !annotation DisableMethodScoping
 innr public abstract interface static !annotation Export
 innr public abstract interface static !annotation Implementable
+innr public abstract interface static !annotation Optimized
 innr public final Builder
 innr public final static !enum MutableTargetMapping
 innr public final static !enum TargetMappingPrecedence
@@ -397,6 +398,13 @@ fld public final static org.graalvm.polyglot.HostAccess$MutableTargetMapping MEM
 meth public static org.graalvm.polyglot.HostAccess$MutableTargetMapping valueOf(java.lang.String)
 meth public static org.graalvm.polyglot.HostAccess$MutableTargetMapping[] values()
 supr java.lang.Enum<org.graalvm.polyglot.HostAccess$MutableTargetMapping>
+
+CLSS public abstract interface static !annotation org.graalvm.polyglot.HostAccess$Optimized
+ outer org.graalvm.polyglot.HostAccess
+ anno 0 java.lang.annotation.Documented()
+ anno 0 java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy value=RUNTIME)
+ anno 0 java.lang.annotation.Target(java.lang.annotation.ElementType[] value=[TYPE])
+intf java.lang.annotation.Annotation
 
 CLSS public final static !enum org.graalvm.polyglot.HostAccess$TargetMappingPrecedence
  outer org.graalvm.polyglot.HostAccess
@@ -634,7 +642,6 @@ supr java.lang.Object
 hfds rawType,type
 
 CLSS public final org.graalvm.polyglot.Value
-innr public abstract interface static !annotation Optimized
 innr public final static StringEncoding
 meth public !varargs org.graalvm.polyglot.Value execute(java.lang.Object[])
 meth public !varargs org.graalvm.polyglot.Value invokeMember(java.lang.String,java.lang.Object[])
@@ -747,13 +754,6 @@ meth public void writeBufferInt(java.nio.ByteOrder,long,int)
 meth public void writeBufferLong(java.nio.ByteOrder,long,long)
 meth public void writeBufferShort(java.nio.ByteOrder,long,short)
 supr java.lang.Object
-
-CLSS public abstract interface static !annotation org.graalvm.polyglot.Value$Optimized
- outer org.graalvm.polyglot.Value
- anno 0 java.lang.annotation.Documented()
- anno 0 java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy value=RUNTIME)
- anno 0 java.lang.annotation.Target(java.lang.annotation.ElementType[] value=[TYPE])
-intf java.lang.annotation.Annotation
 
 CLSS public final static org.graalvm.polyglot.Value$StringEncoding
  outer org.graalvm.polyglot.Value

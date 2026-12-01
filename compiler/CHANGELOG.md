@@ -2,6 +2,11 @@
 
 This changelog summarizes newly introduced optimizations and other compiler related changes.
 
+## GraalVM 25.7
+* (GR-81861): Added Vector API intrinsification to the economy compiler configuration on AMD64 and AArch64.
+  Eligible operations can now use SIMD instructions, for example in Native Image quick builds (`-Ob`) or
+  in Truffle first-tier compilations of Wasm SIMD workloads.
+
 ## GraalVM 25.5 (Internal Version 25.5.5)
 
 * Fixed boxed integer identity comparisons when the configured cache limit is below the minimum required by the JDK.

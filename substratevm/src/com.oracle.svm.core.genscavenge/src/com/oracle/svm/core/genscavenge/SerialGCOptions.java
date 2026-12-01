@@ -68,8 +68,14 @@ public final class SerialGCOptions {
     @Option(help = "Determines if a full GC collects the young generation separately or together with the old generation. Serial GC only.", type = OptionType.Expert) //
     public static final RuntimeOptionKey<Boolean> CollectYoungGenerationSeparately = new RuntimeOptionKey<>(null, null, SERIAL_GC_ONLY);
 
+    @Option(help = "Pin objects in survivor spaces during young collections. Serial GC only.", type = OptionType.Expert) //
+    public static final HostedOptionKey<Boolean> PinSurvivorSpaceObjectsDuringYoungGC = new HostedOptionKey<>(false, SerialGCOptions::validateSerialHostedOption);
+
     @Option(help = "Enables card marking for image heap objects, which arranges them in chunks. Automatically enabled when supported. Serial GC only.", type = OptionType.Expert) //
     public static final HostedOptionKey<Boolean> ImageHeapCardMarking = new HostedOptionKey<>(null, SerialGCOptions::validateSerialHostedOption);
+
+    @Option(help = "Track image heap and metaspace cards with no surviving young references separately so young collections can skip them. Serial GC only.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> SkipOldOnlyCardsInYoungGC = new HostedOptionKey<>(true, SerialGCOptions::validateSerialHostedOption);
 
     @Option(help = "Print summary GC information after application main method returns. Serial GC only.", type = OptionType.Debug)//
     public static final RuntimeOptionKey<Boolean> PrintGCSummary = new RuntimeOptionKey<>(false, null, SERIAL_GC_ONLY);

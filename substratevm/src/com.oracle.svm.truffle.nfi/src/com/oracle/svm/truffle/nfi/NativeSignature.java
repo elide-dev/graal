@@ -45,6 +45,8 @@ import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
+
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.handles.PrimitiveArrayView;
 import com.oracle.svm.core.headers.LibC;
@@ -58,6 +60,8 @@ import com.oracle.svm.truffle.nfi.libffi.LibFFI.ffi_cif;
 import com.oracle.svm.truffle.nfi.libffi.LibFFI.ffi_type;
 import com.oracle.svm.truffle.nfi.libffi.LibFFI.ffi_type_array;
 import com.oracle.svm.truffle.nfi.libffi.LibFFIHeaderDirectives;
+
+import jdk.vm.ci.meta.JavaKind;
 
 final class NativeSignature {
 
@@ -168,7 +172,7 @@ final class NativeSignature {
                     } else if (tag == Target_com_oracle_truffle_nfi_backend_libffi_NativeArgumentBuffer_TypeTag.STRING) {
                         String str = (String) obj;
                         byte[] utf8 = str.getBytes(StandardCharsets.UTF_8);
-                        if (stackStringsUsed + utf8.length + 1 <= MAX_STACK_STRING_BYTES) {
+                        if (utf8.length < MAX_STACK_STRING_BYTES - stackStringsUsed) {
                             // Like a pinned copy, the string is only valid during the call.
                             Pointer copy = stackStrings.add(stackStringsUsed);
                             copyToNative(utf8, copy, utf8.length);
@@ -201,7 +205,7 @@ final class NativeSignature {
         }
 
         private static void copyToNative(byte[] array, Pointer destination, int length) {
-            copyToNative(array, ObjectLayout.singleton().getArrayBaseOffset(Byte.BYTES), destination, length);
+            copyToNative(array, ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), JavaKind.Byte), destination, length);
         }
 
         @Uninterruptible(reason = "Reads the array through its address, so the GC must not move it.")

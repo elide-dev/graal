@@ -39,6 +39,7 @@ import org.graalvm.nativeimage.Platform;
 import com.oracle.svm.core.BuildArtifacts;
 import com.oracle.svm.core.BuildArtifacts.ArtifactType;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.util.ArchiveSupport;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.NativeImageClassLoaderSupport;
@@ -47,7 +48,7 @@ import com.oracle.svm.shared.option.SubstrateOptionsParser;
 
 /* Builds an image layer, either initial or intermediate. */
 public class WriteLayerArchiveSupport extends LayerArchiveSupport {
-    private static final int CLASS_IDENTITY_HASH_CODES_MAGIC = 0x4A434948;
+    static final int CLASS_IDENTITY_HASH_CODES_MAGIC = 0x4A434948;
 
     record ClassIdentityHashCode(int identityHashCode, String loaderName, String className) {
     }
@@ -147,6 +148,32 @@ public class WriteLayerArchiveSupport extends LayerArchiveSupport {
             // copy the shared object file to the jar
             Path sharedLibFile = BuildArtifacts.singleton().get(BuildArtifacts.ArtifactType.IMAGE_LAYER).getFirst();
             archiveSupport.addFileToJar(NativeImageGenerator.getOutputDirectory(), sharedLibFile, layerFile, jarOutStream);
+            if (current instanceof Platform.WINDOWS) {
+                Path importLibrary = sharedLibFile.resolveSibling(layerProperties.layerName() + ".lib");
+                archiveSupport.addFileToJar(NativeImageGenerator.getOutputDirectory(), importLibrary, layerFile, jarOutStream);
+            }
+            if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+                var parent = HostedImageLayerBuildingSupport.singleton().getLoadLayerArchiveSupport();
+                var names = parent.layerProperties.libraryNames();
+                layerProperties.setAncestors(names);
+                String suffix = sharedLibFile.getFileName().toString().substring(layerProperties.layerName().length());
+                for (String name : names) {
+                    archiveSupport.addFileToJar(parent.layerDir, parent.layerDir.resolve(name + suffix), layerFile, jarOutStream);
+                    if (current instanceof Platform.WINDOWS) {
+                        Path importLibrary = parent.layerDir.resolve(name + ".lib");
+                        if (!Files.exists(importLibrary)) {
+                            // Older producers wrote the import library beside the bundle.
+                            Path directory = parent.layerFile.toAbsolutePath().getParent();
+                            archiveSupport.addFileToJar(directory, directory.resolve(name + ".lib"), layerFile, jarOutStream);
+                        } else {
+                            archiveSupport.addFileToJar(parent.layerDir, importLibrary, layerFile, jarOutStream);
+                        }
+                    }
+                }
+            }
+            Path dispatchSymbols = layerDir.resolve(UNRESOLVED_DISPATCH_SYMBOLS);
+            Files.write(dispatchSymbols, LayeredDispatchTableFeature.singleton().remainingDispatchSymbols());
+            archiveSupport.addFileToJar(layerDir, dispatchSymbols, layerFile, jarOutStream);
             // write properties file and add to jar
             layerProperties.write(current);
             archiveSupport.addFileToJar(layerDir, getLayerPropertiesFile(), layerFile, jarOutStream);

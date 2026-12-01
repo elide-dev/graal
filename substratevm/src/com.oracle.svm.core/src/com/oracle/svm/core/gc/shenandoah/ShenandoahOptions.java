@@ -123,9 +123,11 @@ public class ShenandoahOptions {
         /*
          * Shenandoah checks UnlockDiagnosticVMOptions before it accepts diagnostic GC modes and
          * heuristics (e.g., the passive mode). The option itself is defined once for all of Native
-         * Image in SubstrateGuestOptions, so only pass that field on to the C++ code.
+         * Image in SubstrateGuestOptions, so only pass that field on to the C++ code. Look it up by
+         * its field name: an option key only gets its name once its descriptors are loaded, which
+         * need not have happened yet (elide-dev/graal#257).
          */
-        result.add(ReflectionUtil.lookupField(SubstrateGuestOptions.class, SubstrateGuestOptions.UnlockDiagnosticVMOptions.getName()));
+        result.add(ReflectionUtil.lookupField(SubstrateGuestOptions.class, "UnlockDiagnosticVMOptions"));
         return result;
     }
 

@@ -528,25 +528,18 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
     public static void setupSharedLayerLibrary(NativeLibraries nativeLibs) {
         LoadLayerArchiveSupport archiveSupport = HostedImageLayerBuildingSupport.singleton().getLoadLayerArchiveSupport();
         nativeLibs.getLibraryPaths().add(archiveSupport.getSharedLibraryPath().toString());
-        String libName = archiveSupport.getSharedLibraryBaseName();
-        if (Platform.includedIn(Platform.WINDOWS.class)) {
-            /*
-             * On Windows, the linker doesn't auto-prepend "lib" like Unix linkers do (-lfoo finds
-             * libfoo.so). Use the full layer name so the linker finds the import library.
-             */
-            libName = LayerArchiveSupport.SHARED_LIB_NAME_PREFIX + libName;
-            /*
-             * The import library (.lib) is not included in the .nil archive - only the DLL is. Add
-             * the directory containing the .nil file as a library path so the linker can find the
-             * import library that was generated alongside the layer file.
-             */
-            Path nilDir = archiveSupport.getLayerFileDirectory();
-            if (nilDir != null) {
-                nativeLibs.getLibraryPaths().add(nilDir.toString());
-            }
+        boolean windows = Platform.includedIn(Platform.WINDOWS.class);
+        if (windows && archiveSupport.getLayerFileDirectory() != null) {
+            // Legacy bundles keep their import library beside the archive.
+            nativeLibs.getLibraryPaths().add(archiveSupport.getLayerFileDirectory().toString());
         }
-        HostedDynamicLayerInfo.singleton().registerLibName(libName);
-        nativeLibs.addDynamicLibrary(libName);
+        for (String name : archiveSupport.layerProperties.libraryNames()) {
+            String libName = windows ? name : name.substring(LayerArchiveSupport.SHARED_LIB_NAME_PREFIX.length());
+            if (!HostedDynamicLayerInfo.singleton().isImageLayerLib(libName)) {
+                HostedDynamicLayerInfo.singleton().registerLibName(libName);
+            }
+            nativeLibs.addDynamicLibrary(libName);
+        }
     }
 
     public static void registerBaseLayerTypes(BigBang bb, GuestTypes guestTypes) {

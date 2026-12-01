@@ -34,6 +34,7 @@ import java.util.EnumSet;
 import java.util.concurrent.atomic.AtomicLong;
 
 import com.oracle.graal.pointsto.util.AnalysisError;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.NumUtil;
@@ -50,8 +51,12 @@ public final class ImageLayerGraphStore {
 
     public static ImageLayerGraphStore openForWriting(Path snapshotGraphsPath) {
         try {
-            Files.createFile(snapshotGraphsPath);
-            return new ImageLayerGraphStore(FileChannel.open(snapshotGraphsPath, EnumSet.of(StandardOpenOption.WRITE)), new AtomicLong(0));
+            if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+                Files.copy(HostedImageLayerBuildingSupport.singleton().getLoadLayerArchiveSupport().getSnapshotGraphsPath(), snapshotGraphsPath);
+            } else {
+                Files.createFile(snapshotGraphsPath);
+            }
+            return new ImageLayerGraphStore(FileChannel.open(snapshotGraphsPath, EnumSet.of(StandardOpenOption.WRITE)), new AtomicLong(Files.size(snapshotGraphsPath)));
         } catch (IOException e) {
             throw VMError.shouldNotReachHere("Error opening temporary graphs file " + snapshotGraphsPath, e);
         }

@@ -57,6 +57,7 @@ final class ImageLayerGraphWriter {
     /**
      * Used to encode {@link NodeClass} ids in {@link #persistGraph}.
      */
+    private final Map<NodeClassMap, String> inheritedNodeClassMaps = new ConcurrentHashMap<>();
     private final NodeClassMap nodeClassMap = GraphEncoder.GLOBAL_NODE_CLASS_MAP;
 
     private record MethodGraphsInfo(String analysisGraphLocation, boolean analysisGraphIsIntrinsic,
@@ -92,16 +93,32 @@ final class ImageLayerGraphWriter {
 
     void writeMethodGraphs(AnalysisMethod method, PersistedAnalysisMethodData.Writer builder) {
         MethodGraphsInfo graphsInfo = methodsMap.putIfAbsent(method, MethodGraphsInfo.NO_GRAPHS);
+        var support = HostedImageLayerBuildingSupport.singleton();
+        var prior = method.isInSharedLayer() && !method.isDelayed() ? support.getLoader().findMethod(method.getId()) : null;
         if (graphsInfo != null && graphsInfo.analysisGraphLocation != null) {
             assert !method.isDelayed() : "The method " + method + " has an analysis graph, but is delayed to the application layer";
             builder.setAnalysisGraphLocation(graphsInfo.analysisGraphLocation);
             builder.setAnalysisGraphIsIntrinsic(graphsInfo.analysisGraphIsIntrinsic);
             initInts(builder::initClosedFieldWrites, graphsInfo.closedFieldWrites.stream().mapToInt(AnalysisField::getId).sorted());
+        } else if (prior != null && prior.hasAnalysisGraphLocation()) {
+            builder.setAnalysisGraphLocation(inheritedGraphLocation(prior.getAnalysisGraphLocation(), support.getSnapshot()));
+            builder.setAnalysisGraphIsIntrinsic(prior.getAnalysisGraphIsIntrinsic());
+            var writes = prior.getClosedFieldWrites();
+            var output = builder.initClosedFieldWrites(writes.size());
+            for (int i = 0; i < writes.size(); i++) {
+                output.set(i, writes.get(i));
+            }
         }
         if (graphsInfo != null && graphsInfo.strengthenedGraphLocation != null) {
             assert !method.isDelayed() : "The method " + method + " has a strengthened graph, but is delayed to the application layer";
             builder.setStrengthenedGraphLocation(graphsInfo.strengthenedGraphLocation);
+        } else if (prior != null && prior.hasStrengthenedGraphLocation()) {
+            builder.setStrengthenedGraphLocation(inheritedGraphLocation(prior.getStrengthenedGraphLocation(), support.getSnapshot()));
         }
+    }
+
+    static String inheritedGraphLocation(String location, SharedLayerSnapshotData.Loader prior) {
+        return location.indexOf('|') >= 0 ? location : location + "|" + prior.getNodeClassMapLocation();
     }
 
     void persistAnalysisParsedGraph(AnalysisMethod method, AnalysisParsedGraph analysisParsedGraph) {
@@ -153,11 +170,19 @@ final class ImageLayerGraphWriter {
              */
             return null;
         }
-        byte[] encodedGraph = ObjectCopier.encode(imageLayerSnapshotUtil.getGraphEncoder(nodeClassMap), analyzedGraph);
+        var graphMap = analyzedGraph.getNodeClasses();
+        byte[] encodedGraph = ObjectCopier.encode(imageLayerSnapshotUtil.getGraphEncoder(graphMap), analyzedGraph);
         if (contains(encodedGraph, LambdaUtils.LAMBDA_CLASS_NAME_SUBSTRING.getBytes(StandardCharsets.UTF_8))) {
             throw AnalysisError.shouldNotReachHere("The graph for the method %s contains a reference to a lambda type, which cannot be decoded: %s".formatted(method, encodedGraph));
         }
-        return graphStore.write(encodedGraph);
+        String graphLocation = graphStore.write(encodedGraph);
+        if (graphMap == nodeClassMap) {
+            return graphLocation;
+        }
+        // Node ids embedded in inherited graph bytes refer to the dictionary of their producer.
+        String dictionary = inheritedNodeClassMaps.computeIfAbsent(graphMap,
+                        map -> graphStore.write(ObjectCopier.encode(imageLayerSnapshotUtil.getGraphEncoder(null), map)));
+        return graphLocation + "|" + dictionary;
     }
 
     private static boolean contains(byte[] data, byte[] seq) {

@@ -32,6 +32,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.nativeimage.ImageSingletons;
@@ -41,7 +42,7 @@ import com.oracle.graal.pointsto.heap.ImageHeapRelocatableConstant;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.PriorLayerMarker;
 import com.oracle.svm.guest.staging.util.ObservableImageHeapMapProvider;
@@ -127,6 +128,14 @@ public class CrossLayerConstantRegistryFeature implements InternalFeature, Cross
         // JVMCI migration blocked by GR-80021: Adapt the CrossLayerConstantRegistry for Terminus
         accessImpl.registerJVMCIObjectToConstantReplacer(constant -> replacePriorMarkersWithConstant(registry,
                         hostedValuesProvider.asObject(Object.class, constant)));
+    }
+
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (ImageLayerBuildingSupport.buildingExtensionLayer() && ImageLayerBuildingSupport.buildingSharedLayer()) {
+            var writer = HostedImageLayerBuildingSupport.singleton().getWriter();
+            tracker.persistInheritedConstants(loader, writer);
+        }
     }
 
     /**
@@ -298,6 +307,10 @@ public class CrossLayerConstantRegistryFeature implements InternalFeature, Cross
         return true;
     }
 
+    Set<String> inheritedKeys() {
+        return tracker.keys();
+    }
+
     @Override
     public boolean constantExists(String keyName) {
         return tracker.getTrackingInfo(keyName) != null;
@@ -399,6 +412,7 @@ public class CrossLayerConstantRegistryFeature implements InternalFeature, Cross
     public void markFutureHeapConstantPatchSite(ImageHeapRelocatableConstant constant, int heapOffset) {
         VMError.guarantee(!patchingSealed, "Cross layer patching is sealed");
         var data = constant.getConstantData();
+        HostedImageLayerBuildingSupport.singleton().getWriter().persistConstant(constant);
         tracker.registerPatchSite(data.key, heapOffset);
         tracker.updateFutureTrackingInfo(new FutureTrackingInfo(data.key, FutureTrackingInfo.State.Relocatable, ImageHeapConstant.getConstantID(constant), INVALID));
     }
@@ -434,8 +448,26 @@ class ImageLayerIdTrackingSingleton {
     ImageLayerIdTrackingSingleton() {
     }
 
+    Set<String> keys() {
+        return Set.copyOf(keyToTrackingInfoMap.keySet());
+    }
+
     TrackingInfo getTrackingInfo(String key) {
         return keyToTrackingInfoMap.get(key);
+    }
+
+    void persistInheritedConstants(SVMImageLayerLoader loader, SVMImageLayerWriter writer) {
+        for (var info : List.copyOf(keyToTrackingInfoMap.values())) {
+            if (info instanceof PriorTrackingInfo prior) {
+                writer.forcePersistConstant(loader.getOrCreateConstant(prior.constantId()));
+            } else if (info instanceof FutureTrackingInfo future && future.loaderId() > 0) {
+                if (future.state() == FutureTrackingInfo.State.Type) {
+                    loader.getAnalysisTypeForBaseLayerId(future.loaderId()).registerAsTrackedAcrossLayers("Future cross-layer constant type");
+                } else if (loader.hasPersistedConstant(future.loaderId())) {
+                    writer.persistConstant(loader.getOrCreateConstant(future.loaderId()));
+                }
+            }
+        }
     }
 
     void registerPriorTrackingInfo(String key, int constantId) {

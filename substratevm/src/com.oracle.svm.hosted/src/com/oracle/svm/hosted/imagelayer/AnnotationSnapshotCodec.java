@@ -27,6 +27,7 @@ package com.oracle.svm.hosted.imagelayer;
 import java.lang.reflect.Array;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Collection;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.function.IntFunction;
@@ -34,6 +35,8 @@ import java.util.function.IntFunction;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.MapCursor;
 
+import com.oracle.graal.pointsto.meta.AnalysisElement;
+import com.oracle.svm.util.AnnotationsContainer;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnnotationData;
 import com.oracle.svm.hosted.snapshot.elements.PersistedAnnotationElementData;
@@ -107,14 +110,16 @@ final class AnnotationSnapshotCodec {
     }
 
     static void writeAnnotations(Annotated annotated, IntFunction<SnapshotStructList.Writer<PersistedAnnotationData.Writer>> builder) {
-        Map<ResolvedJavaType, AnnotationValue> annotationValues = AnnotationValueSupport.getDeclaredAnnotationValues(annotated);
+        Collection<AnnotationValue> annotationValues = annotated instanceof AnalysisElement element && element.getWrapped() instanceof AnnotationsContainer stored
+                        ? stored.getContainedAnnotations()
+                        : AnnotationValueSupport.getDeclaredAnnotationValues(annotated).values();
         var list = builder.apply(annotationValues.size());
         int i = 0;
-        for (var entry : annotationValues.entrySet()) {
-            ResolvedJavaType annotationClass = entry.getKey();
+        for (var annotation : annotationValues) {
+            ResolvedJavaType annotationClass = annotation.getAnnotationType();
             PersistedAnnotationData.Writer annotationBuilder = list.get(i++);
             annotationBuilder.setTypeName(annotationClass.toJavaName());
-            writeAnnotationElements(entry.getValue(), annotationBuilder::initValues);
+            writeAnnotationElements(annotation, annotationBuilder::initValues);
         }
     }
 

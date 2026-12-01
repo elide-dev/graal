@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -39,6 +40,7 @@ import java.util.Properties;
 
 import org.graalvm.nativeimage.Platform;
 
+import com.oracle.svm.core.FutureDefaultsOptions;
 import com.oracle.svm.core.SharedConstants;
 import com.oracle.svm.core.util.ArchiveSupport;
 import com.oracle.svm.core.util.UserError;
@@ -47,6 +49,7 @@ import com.oracle.svm.shared.util.VMError;
 
 public class LayerArchiveSupport {
 
+    static final String UNRESOLVED_DISPATCH_SYMBOLS = "unresolved-dispatch-symbols.txt";
     public static final String CLASS_IDENTITY_HASH_CODES_FILE_NAME = "class-identity-hash-codes.bin";
     public static final String LAYER_FILE_EXTENSION = ".nil";
 
@@ -116,10 +119,6 @@ public class LayerArchiveSupport {
         return layerFile.getParent();
     }
 
-    public String getSharedLibraryBaseName() {
-        return layerProperties.layerName().substring(SHARED_LIB_NAME_PREFIX.length());
-    }
-
     private static final Path layerPropertiesFileName = Path.of("META-INF/nilayer.properties");
 
     protected Path getLayerPropertiesFile() {
@@ -153,6 +152,8 @@ public class LayerArchiveSupport {
         private static final String PROPERTY_KEY_LAYER_FILE_CREATION_TIMESTAMP = "LayerFileCreationTimestamp";
         private static final String PROPERTY_KEY_LAYER_BUILDER_VM_PLATFORM = "BuilderVMPlatform";
         private static final String PROPERTY_KEY_IMAGE_LAYER_NAME = "LayerName";
+
+        private static final String PROPERTY_KEY_XML_RUNTIME_INIT = "XmlInitializedAtRunTime";
 
         private final Map<String, String> properties;
 
@@ -247,7 +248,15 @@ public class LayerArchiveSupport {
             }
         }
 
+        void verifyXmlInitialization(boolean current) {
+            /* Images predating the XML future default initialized XML at build time. */
+            String previous = properties.getOrDefault(PROPERTY_KEY_XML_RUNTIME_INIT, "false");
+            UserError.guarantee(Boolean.toString(current).equals(previous),
+                            "Incompatible run-time-initialize-xml setting: previous layer %s, current layer %s.", previous, current);
+        }
+
         void write(Platform current) {
+            properties.put(PROPERTY_KEY_XML_RUNTIME_INIT, Boolean.toString(FutureDefaultsOptions.xmlInitializedAtRunTime()));
             properties.put(PROPERTY_KEY_LAYER_FILE_CREATION_TIMESTAMP, ArchiveSupport.currentTime());
             properties.put(PROPERTY_KEY_LAYER_BUILDER_VM_PLATFORM, asString(current));
             BuilderVMIdentifier.system().store(properties);
@@ -263,6 +272,26 @@ public class LayerArchiveSupport {
                 p.store(outputStream, "Native Image Layer file properties");
             } catch (IOException e) {
                 throw VMError.shouldNotReachHere("Creating layer properties file " + layerPropertiesFile + " failed", e);
+            }
+        }
+
+        List<String> libraryNames() {
+            List<String> names = new ArrayList<>();
+            names.add(layerName());
+            for (int i = 0; properties.containsKey("AncestorLibrary." + i); i++) {
+                names.add(properties.get("AncestorLibrary." + i));
+            }
+            for (String name : names) {
+                UserError.guarantee(name.startsWith(SHARED_LIB_NAME_PREFIX) && !name.contains("/") && !name.contains("\\"),
+                                "Invalid layer library name: %s", name);
+            }
+            return names;
+        }
+
+        void setAncestors(List<String> names) {
+            UserError.guarantee(!names.contains(layerName()), "Layer library name %s already exists in an ancestor", layerName());
+            for (int i = 0; i < names.size(); i++) {
+                properties.put("AncestorLibrary." + i, names.get(i));
             }
         }
 

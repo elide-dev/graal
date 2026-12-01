@@ -126,6 +126,29 @@ public final class LayeredFoldFeature implements InternalFeature, LayeredFoldSup
         ImageSingletons.add(LayeredFoldSupport.class, this);
     }
 
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (ImageLayerBuildingSupport.buildingSharedLayer() && ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            var support = HostedImageLayerBuildingSupport.singleton();
+            var loader = support.getLoader();
+            for (String key : CrossLayerConstantRegistryFeature.singleton().inheritedKeys()) {
+                if (key.startsWith(KEY_PREFIX)) {
+                    String encoded = key.endsWith(NULL_KEY_SUFFIX) ? key.substring(0, key.length() - NULL_KEY_SUFFIX.length()) : key;
+                    int separator = encoded.indexOf(':', KEY_PREFIX.length());
+                    int methodId = Integer.parseInt(encoded.substring(KEY_PREFIX.length(), separator));
+                    loader.getAnalysisMethodForBaseLayerId(methodId).registerAsTrackedAcrossLayers("Inherited layered Fold");
+                    for (String arg : encoded.substring(separator + 1).split(",")) {
+                        if (arg.startsWith("T")) {
+                            loader.getAnalysisTypeForBaseLayerId(Integer.parseInt(arg.substring(1))).registerAsTrackedAcrossLayers("Inherited layered Fold argument");
+                        } else if (arg.startsWith("O")) {
+                            support.getWriter().persistConstant(loader.getOrCreateConstant(Integer.parseInt(arg.substring(1))));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     public void preparePendingApplicationFolds() {
         CrossLayerConstantRegistryFeature registry = CrossLayerConstantRegistryFeature.singleton();
         for (FoldInvocation invocation : pendingApplicationFolds.stream().sorted(Comparator.comparing(FoldInvocation::key)).toList()) {

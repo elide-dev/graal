@@ -60,60 +60,94 @@ import com.oracle.truffle.api.impl.asm.commons.InstructionAdapter;
 import com.oracle.truffle.polyglot.PolyglotGeneratedProxy.DefaultMethodFallbackException;
 
 /**
- * Generates interface implementations. Exact helpers provide the boxed fallback for runtime-specific
- * typed dispatch:
+ * Generates interface implementations extending {@link PolyglotGeneratedProxy}.
+ * <p>
+ * Complete pseudocode for a sample interface and its generated exact-entry layout (class names are
+ * shortened). The method plan is ordered by name: {@code apply} uses {@code targets[0]} and
+ * {@code reset} uses {@code targets[1]}.
  *
  * <pre>
- * final class GeneratedImplementation extends PolyglotGeneratedProxy implements Interface {
+ * public interface Sample {
+ *     int apply(int value) throws IOException;
+ *
+ *     default void reset(String reason) {
+ *     }
+ * }
+ *
+ * public final class SampleProxy extends PolyglotGeneratedProxy implements Sample {
  *     private final CallTarget[] targets;
  *
- *     public int specialized(int value) {
- *         return specialized$exact(targets[0], languageContext, receiver, value);
+ *     public SampleProxy(Object languageContext, Object receiver, Object contextAnchor,
+ *                     CallTarget equalsTarget, CallTarget hashCodeTarget, CallTarget toStringTarget,
+ *                     CallTarget[] targets) {
+ *         super(languageContext, receiver, contextAnchor, equalsTarget, hashCodeTarget, toStringTarget);
+ *         this.targets = targets;
  *     }
  *
- *     private static int specialized$exact(CallTarget target, Object languageContext, Object receiver, int value) {
- *         return (int) target.call(new Object[]{languageContext, receiver, value});
- *     }
- *
- *     public Object generic(Object value) {
- *         return targets[1].call(new Object[]{languageContext, receiver, value});
- *     }
- *
- *     public Object defaultMethod(Object value) {
- *         if (targets[2] == null) {
- *             return Interface.super.defaultMethod(value);
- *         }
+ *     public final int apply(int value) throws IOException {
  *         try {
- *             return targets[2].call(new Object[]{languageContext, receiver, value});
- *         } catch (DefaultMethodFallbackException | UnsupportedOperationException original) {
- *             try {
- *                 return Interface.super.defaultMethod(value);
- *             } catch (Exception fallbackFailure) {
- *                 throw PolyglotGeneratedProxy.fallbackFailure(original, "defaultMethod", fallbackFailure);
- *             }
+ *             CallTarget target = targets[0];
+ *             return apply$exact(target, languageContext, receiver, value);
+ *         } catch (RuntimeException | Error failure) {
+ *             throw failure;
+ *         } catch (IOException failure) {
+ *             throw failure;
+ *         } catch (Throwable failure) {
+ *             throw new UndeclaredThrowableException(failure);
  *         }
+ *     }
+ *
+ *     private static int apply$exact(CallTarget target, Object languageContext, Object receiver,
+ *                     int value) throws IOException {
+ *         return ((Integer) target.call(new Object[]{languageContext, receiver, Integer.valueOf(value)})).intValue();
+ *     }
+ *
+ *     public final void reset(String reason) {
+ *         try {
+ *             CallTarget target = targets[1];
+ *             if (target == null) {
+ *                 Sample.super.reset(reason);
+ *                 return;
+ *             }
+ *             try {
+ *                 reset$exact(target, languageContext, receiver, reason);
+ *             } catch (DefaultMethodFallbackException | UnsupportedOperationException original) {
+ *                 try {
+ *                     Sample.super.reset(reason);
+ *                 } catch (Exception fallbackFailure) {
+ *                     throw PolyglotGeneratedProxy.fallbackFailure(original, "reset", fallbackFailure);
+ *                 }
+ *             }
+ *             return;
+ *         } catch (RuntimeException | Error failure) {
+ *             throw failure;
+ *         } catch (Throwable failure) {
+ *             throw new UndeclaredThrowableException(failure);
+ *         }
+ *     }
+ *
+ *     private static Object reset$exact(CallTarget target, Object languageContext, Object receiver,
+ *                     String reason) {
+ *         return target.call(new Object[]{languageContext, receiver, reason});
  *     }
  * }
  * </pre>
  *
- * A null target selects the Java default for functional proxies. Object proxies try guest dispatch
- * first. Never mutate the shared fallback signal: if the Java default also fails,
- * {@code fallbackFailure} replaces the signal with a fresh guest failure before suppressing the
- * default exception. Errors propagate without suppression.
- *
- * Public methods preserve declared checked exceptions and wrap undeclared ones, like JDK proxies:
- *
- * <pre>
- * try {
- *     // Exact, generic, or default-method dispatch above.
- * } catch (RuntimeException | Error failure) {
- *     throw failure;
- * } catch (DeclaredCheckedException failure) {
- *     throw failure;
- * } catch (Throwable failure) {
- *     throw new UndeclaredThrowableException(failure);
- * }
- * </pre>
+ * The generated class inherits {@code languageContext}, {@code receiver}, and the implementations of
+ * {@code equals}, {@code hashCode}, and {@code toString} from {@link PolyglotGeneratedProxy}; it emits
+ * no overrides for those methods. Functional proxies leave default-method targets null, while object
+ * proxies try guest dispatch before falling back to the Java default.
+ * <p>
+ * Exact helpers retain the interface parameter and return types, except that a void method's helper
+ * returns Object, which its caller discards. Their bodies above are boxed fallbacks. Native Image
+ * replaces calls to these helpers with one indirect call to compatible typed compiled code or a C2I
+ * adapter, selecting the helper's AOT body if the specialized entry is zero. This replacement is not
+ * additional Java dispatch emitted by this generator.
+ * <p>
+ * For methods without an exact entry (including all methods on HotSpot), no helper is emitted. The
+ * interface method instead invokes {@code target.call} with the same boxed argument array directly,
+ * then casts/unboxes the result or discards it for void. The default and exception handlers remain
+ * the same.
  */
 final class PolyglotProxyGenerator {
 
@@ -127,14 +161,21 @@ final class PolyglotProxyGenerator {
     private static final String DEFAULT_METHOD_FALLBACK_EXCEPTION_NAME = Type.getInternalName(DefaultMethodFallbackException.class);
     private static final String TARGETS_FIELD = "targets";
 
-    private final ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+    private final ClassWriter writer;
     private final String className;
     private final Type classType;
     private final String interfaceName;
     private final Class<?> interfaceType;
     private final String[] exactEntryNames;
 
-    private PolyglotProxyGenerator(String className, Class<?> interfaceType, String[] exactEntryNames) {
+    private PolyglotProxyGenerator(String className, Class<?> interfaceType, String[] exactEntryNames, ClassLoader proxyLoader) {
+        writer = new ClassWriter(ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS) {
+            @Override
+            protected ClassLoader getClassLoader() {
+                // Frame merges must resolve application and Truffle types as the generated proxy does.
+                return proxyLoader;
+            }
+        };
         this.className = className;
         classType = Type.getObjectType(className);
         interfaceName = Type.getInternalName(interfaceType);
@@ -142,9 +183,9 @@ final class PolyglotProxyGenerator {
         this.exactEntryNames = exactEntryNames;
     }
 
-    static byte[] generate(String className, Class<?> interfaceType, Method[] methods, String[] exactEntryNames) {
+    static byte[] generate(String className, Class<?> interfaceType, Method[] methods, String[] exactEntryNames, ClassLoader proxyLoader) {
         assert methods.length == exactEntryNames.length;
-        return new PolyglotProxyGenerator(className, interfaceType, exactEntryNames).generate(methods);
+        return new PolyglotProxyGenerator(className, interfaceType, exactEntryNames, proxyLoader).generate(methods);
     }
 
     private byte[] generate(Method[] methods) {
@@ -158,6 +199,7 @@ final class PolyglotProxyGenerator {
         return writer.toByteArray();
     }
 
+    /** Emits the {@code SampleProxy} constructor shown above, passing shared state to the base. */
     private void emitConstructor() {
         String descriptor = Type.getMethodDescriptor(Type.VOID_TYPE, OBJECT_TYPE, OBJECT_TYPE, OBJECT_TYPE, CALL_TARGET_TYPE, CALL_TARGET_TYPE, CALL_TARGET_TYPE, TARGET_ARRAY_TYPE);
         InstructionAdapter method = new InstructionAdapter(writer.visitMethod(ACC_PUBLIC, "<init>", descriptor, null, null));
@@ -178,6 +220,20 @@ final class PolyglotProxyGenerator {
         endMethod(method);
     }
 
+    /**
+     * Emits a public final interface method, for example:
+     *
+     * <pre>
+     * public final int apply(int value) throws IOException {
+     *     // Inside the outer try/catch emitted by emitExceptionHandlers:
+     *     CallTarget target = targets[0];
+     *     return apply$exact(target, languageContext, receiver, value);
+     * }
+     * </pre>
+     *
+     * This is the dispatch portion of {@code SampleProxy.apply} above. Generic methods call the
+     * target directly; {@code SampleProxy.reset} uses {@link #emitDefaultDispatch}.
+     */
     private void emitMethod(Method reflected, int index) {
         String descriptor = Type.getMethodDescriptor(reflected);
         Type[] argumentTypes = Type.getArgumentTypes(descriptor);
@@ -209,6 +265,19 @@ final class PolyglotProxyGenerator {
         endMethod(method);
     }
 
+    /**
+     * Emits the boxed fallback for runtime-specific typed dispatch, for example:
+     *
+     * <pre>
+     * private static int apply$exact(CallTarget target, Object languageContext, Object receiver,
+     *                 int value) throws IOException {
+     *     return ((Integer) target.call(new Object[]{languageContext, receiver, Integer.valueOf(value)})).intValue();
+     * }
+     * </pre>
+     *
+     * The sample's {@code reset$exact} instead returns Object, and {@code reset} discards that result
+     * because the interface method returns void.
+     */
     private String emitExactEntry(int index, Type[] argumentTypes, Type returnType, String[] exceptions) {
         Type[] exactArguments = new Type[argumentTypes.length + 3];
         exactArguments[0] = CALL_TARGET_TYPE;
@@ -232,6 +301,18 @@ final class PolyglotProxyGenerator {
         return descriptor;
     }
 
+    /**
+     * Emits a target invocation, with the target already on the operand stack:
+     *
+     * <pre>
+     * // Exact dispatch:
+     * apply$exact(target, languageContext, receiver, value)
+     * // Generic dispatch for the same Sample.apply method, if no exact entry was requested:
+     * target.call(new Object[]{languageContext, receiver, Integer.valueOf(value)})
+     * </pre>
+     *
+     * {@link #emitDispatchReturn} emits the return, including any cast, unboxing, or discarded result.
+     */
     private void emitTargetCall(InstructionAdapter method, int index, Type[] argumentTypes, String exactDescriptor) {
         if (exactDescriptor != null) {
             method.load(0, classType);
@@ -257,6 +338,26 @@ final class PolyglotProxyGenerator {
         }
     }
 
+    /**
+     * Emits the dispatch portion of {@code SampleProxy.reset}, with {@code target = targets[1]}.
+     *
+     * <pre>
+     * if (target == null) {
+     *     Sample.super.reset(reason);
+     *     return;
+     * }
+     * try {
+     *     reset$exact(target, languageContext, receiver, reason);
+     * } catch (DefaultMethodFallbackException | UnsupportedOperationException original) {
+     *     try {
+     *         Sample.super.reset(reason);
+     *     } catch (Exception fallbackFailure) {
+     *         throw PolyglotGeneratedProxy.fallbackFailure(original, "reset", fallbackFailure);
+     *     }
+     * }
+     * return;
+     * </pre>
+     */
     private void emitDefaultDispatch(InstructionAdapter method, String name, String descriptor, int index, Type[] argumentTypes, Type returnType, int targetLocal,
                     String exactDescriptor) {
         Label targetDispatch = new Label();
@@ -294,6 +395,24 @@ final class PolyglotProxyGenerator {
         method.athrow();
     }
 
+    /**
+     * Emits outer handlers preserving declared checked exceptions and wrapping undeclared ones, like
+     * JDK proxies. The checked handlers use the intersection of matching interface declarations:
+     *
+     * <pre>
+     * try {
+     *     // SampleProxy.apply dispatch, including target lookup.
+     *     CallTarget target = targets[0];
+     *     return apply$exact(target, languageContext, receiver, value);
+     * } catch (RuntimeException | Error failure) {
+     *     throw failure;
+     * } catch (IOException failure) {
+     *     throw failure;
+     * } catch (Throwable failure) {
+     *     throw new UndeclaredThrowableException(failure);
+     * }
+     * </pre>
+     */
     private static void emitExceptionHandlers(InstructionAdapter method, Label methodStart, String[] exceptions, int failureLocal) {
         Label methodEnd = new Label();
         Label rethrow = new Label();
@@ -318,6 +437,7 @@ final class PolyglotProxyGenerator {
         method.athrow();
     }
 
+    /** Emits {@code Sample.super.reset(reason); return;} for the sample's void default method. */
     private void emitDefaultCall(InstructionAdapter method, String name, String descriptor, Type[] argumentTypes, Type returnType) {
         method.load(0, classType);
         loadParameters(method, argumentTypes, 1);
@@ -325,6 +445,11 @@ final class PolyglotProxyGenerator {
         method.areturn(returnType);
     }
 
+    /**
+     * Emits {@code new Object[]{languageContext, receiver, Integer.valueOf(value)}} for
+     * {@code apply}, or {@code new Object[]{languageContext, receiver, reason}} for {@code reset}.
+     * Exact helper bodies read context/receiver parameters; generic dispatch reads inherited fields.
+     */
     private void emitTargetArgumentArray(InstructionAdapter method, Type[] types, int firstParameterLocal, boolean exactEntry) {
         method.iconst(types.length + 2);
         method.newarray(OBJECT_TYPE);
