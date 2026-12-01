@@ -1,0 +1,71 @@
+name: Publish qualified Bazel release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Elide release version
+        required: true
+        type: string
+      run_id:
+        description: Successful main-branch rules_mx release qualification run
+        required: true
+        type: string
+      publish:
+        description: Publish the verified version to R2 and GitHub Releases
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bazel-publication-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    runs-on: linux-amd64-cipool
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Select the successful qualification run and download its assets
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-elide\.[0-9]+$ ]]
+          repo=elide-dev/rules_mx
+          gh api "repos/$repo/actions/runs/$RUN_ID" > run.json
+          jq -e '.head_repository.full_name == "elide-dev/rules_mx" and .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/qualify-release.yml" and .conclusion == "success"' run.json
+          echo "RULES_REVISION=$(jq -r .head_sha run.json)" >> "$GITHUB_ENV"
+          gh run download "$RUN_ID" -R "$repo" -D inputs -p "release-qualification-$VERSION" -p "distributions-$VERSION-*" -p "sanitizers-$VERSION-*" -p "api-references-$VERSION" -p "maven-$VERSION"
+      - name: Install R2 client
+        if: inputs.publish
+        run: python -m pip install boto3==1.42.49
+      - name: Verify release files and publish the requested version
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          R2_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          options=()
+          if [[ "$PUBLISH" == true ]]; then options+=(--r2-account "${R2_ACCOUNT:?}"); fi
+          python ci/elide/publish-bazel-release.py --inputs inputs --version "$VERSION" --rules-revision "$RULES_REVISION" --output stage "${options[@]}"
+      - name: Publish the verified GitHub release
+        if: inputs.publish
+        run: python ci/elide/publish-github-release.py stage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: publication-manifest-${{ inputs.version }}
+          path: stage/release-manifest.json
+          if-no-files-found: error
