@@ -42,7 +42,8 @@ STAGE=$(mktemp -d)
 cp -R "${ROOT}" "${STAGE}/${NAME}"
 
 # The LLVM backend (svml, on Linux) ships as an add-on archive that unpacks over a distribution's
-# home: graalvm-llvm-backend-<version>-<platform>.tar.gz, holding lib/svm/tools/llvm-backend (CE only). Its
+# home: graalvm-llvm-backend-<version>-<platform>.tar.gz, holding lib/svm/tools/llvm-backend (CE only),
+# and lib/svm/tools/bitcode-backend (svmbc) when built, which uses llvm-backend's svm-llvm.jar. Its
 # bytedeco LLVM jar alone is ~100 MB. svml depends on the LLVM.org toolchain component (lib/llvm,
 # ~400 MB), which no archive ships: the backend runs any LLVM 20+ opt/llc/llvm-link/lld, e.g.
 # elide-toolchain's, named with -J-Dllvm.bin.dir=<dir> (ci/elide/check-llvm-backend.sh).
@@ -50,6 +51,9 @@ ADDON_NAME="graalvm-llvm-backend-${VERSION}-${PLATFORM}"
 if [ -d "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" ]; then
   mkdir -p "${STAGE}/addon/lib/svm/tools"
   mv "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" "${STAGE}/addon/lib/svm/tools/"
+  if [ -d "${STAGE}/${NAME}/lib/svm/tools/bitcode-backend" ]; then
+    mv "${STAGE}/${NAME}/lib/svm/tools/bitcode-backend" "${STAGE}/addon/lib/svm/tools/"
+  fi
   tar -C "${STAGE}/addon" -czf "${OUT}/${ADDON_NAME}.tar.gz" lib
   (cd "${OUT}" && { sha256sum "${ADDON_NAME}.tar.gz" 2>/dev/null || shasum -a 256 "${ADDON_NAME}.tar.gz"; } > "${ADDON_NAME}.tar.gz.sha256")
   echo "llvm_backend_addon=${OUT}/${ADDON_NAME}.tar.gz"
