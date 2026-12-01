@@ -2522,15 +2522,16 @@ def _make_llvm_backend_bytedeco_requires_static():
     code cache, lowering, runtime) without it, so the module requires bytedeco's modules statically.
     The platform module names depend on the build platform, so they are resolved here.
     """
-    dist = mx.distribution('substratevm:SVM_LLVM', fatalIfMissing=False)
-    if dist is None or not hasattr(dist, 'moduleInfo'):
-        return
-    requires = dist.moduleInfo.setdefault('requires', [])
-    for name in ('LLVM_WRAPPER_SHADOWED', 'JAVACPP_SHADOWED', 'LLVM_PLATFORM_SPECIFIC_SHADOWED', 'JAVACPP_PLATFORM_SPECIFIC_SHADOWED'):
-        library = mx.library(name, fatalIfMissing=False)
-        module = library.get_declaring_module_name() if library is not None else None
-        if module and ('static ' + module) not in requires:
-            requires.append('static ' + module)
+    for dist_name in ('substratevm:SVM_LLVM', 'substratevm:SVM_BITCODE'):
+        dist = mx.distribution(dist_name, fatalIfMissing=False)
+        if dist is None or not hasattr(dist, 'moduleInfo'):
+            continue
+        requires = dist.moduleInfo.setdefault('requires', [])
+        for name in ('LLVM_WRAPPER_SHADOWED', 'JAVACPP_SHADOWED', 'LLVM_PLATFORM_SPECIFIC_SHADOWED', 'JAVACPP_PLATFORM_SPECIFIC_SHADOWED'):
+            library = mx.library(name, fatalIfMissing=False)
+            module = library.get_declaring_module_name() if library is not None else None
+            if module and ('static ' + module) not in requires:
+                requires.append('static ' + module)
 
 
 def mx_post_parse_cmd_line(opts):
@@ -2771,6 +2772,29 @@ ce_llvm_backend = mx_sdk_vm.GraalVmSvmTool(
 llvm_supported = not (mx.is_windows() or (mx.is_darwin() and mx.get_arch() == "aarch64"))
 if llvm_supported:
     mx_sdk_vm.register_graalvm_component(ce_llvm_backend)
+
+# The bitcode backend reuses the LLVM backend's binding-independent code from svm-llvm.jar (in the
+# llvm-backend tool directory, see tool-bitcode.properties) and reaches LLVM in-process through
+# elide-toolchain's libLLVM-C instead of the bytedeco binding.
+ce_bitcode_backend = mx_sdk_vm.GraalVmSvmTool(
+    suite=suite,
+    name='Native Image Bitcode Backend',
+    short_name='svmbc',
+    dir_name='bitcode-backend',
+    license_files=[],
+    third_party_license_files=[],
+    dependencies=[
+        'Native Image LLVM Backend',
+    ],
+    builder_jar_distributions=[
+        'substratevm:SVM_BITCODE',
+    ],
+    support_distributions=['substratevm:SVM_BITCODE_GRAALVM_SUPPORT'],
+    stability="experimental",
+    jlink=False,
+)
+if llvm_supported and mx.is_linux():
+    mx_sdk_vm.register_graalvm_component(ce_bitcode_backend)
 
 # Legacy Truffle Macro
 mx_sdk_vm.register_graalvm_component(mx_sdk_vm.GraalVMSvmMacro(
