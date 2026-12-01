@@ -61,7 +61,8 @@ import jdk.graal.compiler.debug.GraalError;
  * generation: {@code --frame-pointer=all} as the {@code frame-pointer} function attribute, and
  * {@code --trap-unreachable} as a call to {@code llvm.trap} before every {@code unreachable}.
  * <p>
- * Every call works in its own LLVM context and target machine, so batches compile in parallel.
+ * {@link #compileBatch} keeps a batch in memory from linking to object emission. Every call works
+ * in its own LLVM context and target machine, so batches compile in parallel.
  */
 public final class LLVMInProcessCompiler implements LLVMBatchCompiler {
     private static final String FRAME_POINTER_ALL = "--frame-pointer=all";
@@ -140,18 +141,11 @@ public final class LLVMInProcessCompiler implements LLVMBatchCompiler {
     public void link(DebugContext debug, String outputPath, List<String> inputPaths, Path basePath, Function<String, String> nameFormat) {
         MemorySegment context = seg(LLVMFFM::contextCreate);
         try {
-            MemorySegment dest = readModule(context, basePath.resolve(inputPaths.get(0)), nameFormat);
+            MemorySegment module = readAndLink(context, outputPath, inputPaths, basePath, nameFormat);
             try {
-                for (int i = 1; i < inputPaths.size(); i++) {
-                    MemorySegment src = readModule(context, basePath.resolve(inputPaths.get(i)), nameFormat);
-                    /* LLVMLinkModules2 consumes src. */
-                    if (i32(() -> LLVMFFM.linkModules2(dest, src)) != 0) {
-                        throw new GraalError("LLVM linking failed into " + nameFormat.apply(outputPath) + " at " + nameFormat.apply(inputPaths.get(i)));
-                    }
-                }
-                writeModule(dest, basePath.resolve(outputPath));
+                writeModule(module, basePath.resolve(outputPath));
             } finally {
-                run(() -> LLVMFFM.disposeModule(dest));
+                run(() -> LLVMFFM.disposeModule(module));
             }
         } finally {
             run(() -> LLVMFFM.contextDispose(context));
@@ -160,33 +154,65 @@ public final class LLVMInProcessCompiler implements LLVMBatchCompiler {
 
     @Override
     public void optimize(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> nameFormat) {
-        String pipeline = LLVMToolchainUtils.optimizationPipeline();
-        withModule(basePath.resolve(inputPath), nameFormat, (module, targetMachine) -> {
-            MemorySegment options = seg(LLVMFFM::createPassBuilderOptions);
-            try {
-                MemorySegment error = seg(() -> LLVMFFM.runPasses(module, cString(pipeline), targetMachine, options));
-                if (error.address() != 0) {
-                    throw new GraalError("LLVM optimization failed for " + nameFormat.apply(inputPath) + ": " + errorMessage(error) + System.lineSeparator() + "Passes: " + pipeline);
-                }
-            } finally {
-                run(() -> LLVMFFM.disposePassBuilderOptions(options));
-            }
+        withModule(List.of(inputPath), inputPath, basePath, nameFormat, (module, targetMachine) -> {
+            runPipeline(module, targetMachine, inputPath, nameFormat);
             writeModule(module, basePath.resolve(outputPath));
         });
     }
 
     @Override
     public void compile(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> nameFormat) {
-        withModule(basePath.resolve(inputPath), nameFormat, (module, targetMachine) -> {
-            prepareForCodegen(module);
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment message = arena.allocate(ValueLayout.ADDRESS);
-                String objectPath = basePath.resolve(outputPath).toString();
-                if (i32(() -> LLVMFFM.targetMachineEmitToFile(targetMachine, module, arena.allocateFrom(objectPath), LLVMCodeGenFileType.OBJECT_FILE, message)) != 0) {
-                    throw new GraalError("LLVM compilation failed for " + nameFormat.apply(inputPath) + ": " + LLVMCall.message(message.get(ValueLayout.ADDRESS, 0)));
+        withModule(List.of(inputPath), inputPath, basePath, nameFormat, (module, targetMachine) -> emitObject(module, targetMachine, outputPath, inputPath, basePath, nameFormat));
+    }
+
+    /** Links, optimizes and compiles the batch in one context, without intermediate files. */
+    @Override
+    public void compileBatch(DebugContext debug, List<String> inputPaths, String linkedPath, String optimizedPath, String objectPath, Path basePath, Function<String, String> nameFormat) {
+        withModule(inputPaths, linkedPath, basePath, nameFormat, (module, targetMachine) -> {
+            runPipeline(module, targetMachine, linkedPath, nameFormat);
+            emitObject(module, targetMachine, objectPath, linkedPath, basePath, nameFormat);
+        });
+    }
+
+    private static MemorySegment readAndLink(MemorySegment context, String outputPath, List<String> inputPaths, Path basePath, Function<String, String> nameFormat) {
+        MemorySegment dest = readModule(context, basePath.resolve(inputPaths.get(0)), nameFormat);
+        try {
+            for (int i = 1; i < inputPaths.size(); i++) {
+                MemorySegment src = readModule(context, basePath.resolve(inputPaths.get(i)), nameFormat);
+                /* LLVMLinkModules2 consumes src. */
+                if (i32(() -> LLVMFFM.linkModules2(dest, src)) != 0) {
+                    throw new GraalError("LLVM linking failed into " + nameFormat.apply(outputPath) + " at " + nameFormat.apply(inputPaths.get(i)));
                 }
             }
-        });
+            return dest;
+        } catch (Throwable t) {
+            run(() -> LLVMFFM.disposeModule(dest));
+            throw t;
+        }
+    }
+
+    private static void runPipeline(MemorySegment module, MemorySegment targetMachine, String name, Function<String, String> nameFormat) {
+        String pipeline = LLVMToolchainUtils.optimizationPipeline();
+        MemorySegment options = seg(LLVMFFM::createPassBuilderOptions);
+        try {
+            MemorySegment error = seg(() -> LLVMFFM.runPasses(module, cString(pipeline), targetMachine, options));
+            if (error.address() != 0) {
+                throw new GraalError("LLVM optimization failed for " + nameFormat.apply(name) + ": " + errorMessage(error) + System.lineSeparator() + "Passes: " + pipeline);
+            }
+        } finally {
+            run(() -> LLVMFFM.disposePassBuilderOptions(options));
+        }
+    }
+
+    private void emitObject(MemorySegment module, MemorySegment targetMachine, String outputPath, String name, Path basePath, Function<String, String> nameFormat) {
+        prepareForCodegen(module);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment message = arena.allocate(ValueLayout.ADDRESS);
+            String objectPath = basePath.resolve(outputPath).toString();
+            if (i32(() -> LLVMFFM.targetMachineEmitToFile(targetMachine, module, arena.allocateFrom(objectPath), LLVMCodeGenFileType.OBJECT_FILE, message)) != 0) {
+                throw new GraalError("LLVM compilation failed for " + nameFormat.apply(name) + ": " + LLVMCall.message(message.get(ValueLayout.ADDRESS, 0)));
+            }
+        }
     }
 
     @FunctionalInterface
@@ -194,13 +220,13 @@ public final class LLVMInProcessCompiler implements LLVMBatchCompiler {
         void accept(MemorySegment module, MemorySegment targetMachine);
     }
 
-    /** Reads a module into a fresh context, with the target machine's data layout. */
-    private void withModule(Path path, Function<String, String> nameFormat, ModuleAction action) {
+    /** Reads (and links) a module into a fresh context, with the target machine's data layout. */
+    private void withModule(List<String> inputPaths, String name, Path basePath, Function<String, String> nameFormat, ModuleAction action) {
         MemorySegment context = seg(LLVMFFM::contextCreate);
         try {
             MemorySegment targetMachine = createTargetMachine();
             try {
-                MemorySegment module = readModule(context, path, nameFormat);
+                MemorySegment module = readAndLink(context, name, inputPaths, basePath, nameFormat);
                 try {
                     MemorySegment dataLayout = seg(() -> LLVMFFM.createTargetDataLayout(targetMachine));
                     run(() -> LLVMFFM.setModuleDataLayout(module, dataLayout));

@@ -139,7 +139,7 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
             }
             int numBatches;
             try (StopTimer t = TimerCollection.createTimerAndStart("(prelink)")) {
-                numBatches = createBitcodeBatches(executor, debug);
+                numBatches = createBitcodeBatches();
             }
             try (StopTimer t = TimerCollection.createTimerAndStart("(llvm)")) {
                 compileBitcodeBatches(executor, debug, numBatches);
@@ -165,7 +165,7 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
         });
     }
 
-    private int createBitcodeBatches(BatchExecutor executor, DebugContext debug) {
+    private int createBitcodeBatches() {
         batchSize = LLVMOptions.LLVMMaxFunctionsPerBatch.getValue();
         int numThreads = NativeImageOptions.getActualNumberOfThreads();
         int idealSize = NumUtil.divideAndRoundUp(methodIndex.length, numThreads);
@@ -180,12 +180,6 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
         if (batchSize > 1) {
             /* Avoid empty batches with small batch sizes */
             numBatches -= (numBatches * batchSize - methodIndex.length) / batchSize;
-
-            executor.forEach(numBatches, batchId -> _ -> {
-                List<String> batchInputs = IntStream.range(getBatchStart(batchId), getBatchEnd(batchId)).mapToObj(this::getBitcodeFilename)
-                                .collect(Collectors.toList());
-                batchCompiler.link(debug, getBatchBitcodeFilename(batchId), batchInputs, basePath, this::getFunctionName);
-            });
         }
 
         return numBatches;
@@ -195,8 +189,9 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
         stackMapDumper.startDumpingFunctions();
 
         executor.forEach(numBatches, batchId -> _ -> {
-            batchCompiler.optimize(debug, getBatchOptimizedFilename(batchId), getBatchBitcodeFilename(batchId), basePath, this::getFunctionName);
-            batchCompiler.compile(debug, getBatchCompiledFilename(batchId), getBatchOptimizedFilename(batchId), basePath, this::getFunctionName);
+            List<String> batchInputs = IntStream.range(getBatchStart(batchId), getBatchEnd(batchId)).mapToObj(this::getBitcodeFilename).collect(Collectors.toList());
+            batchCompiler.compileBatch(debug, batchInputs, getBatchBitcodeFilename(batchId), getBatchOptimizedFilename(batchId), getBatchCompiledFilename(batchId), basePath,
+                            this::getFunctionName);
 
             LLVMStackMapInfo stackMap = objectFileReader.parseStackMap(getBatchCompiledPath(batchId));
             IntStream.range(getBatchStart(batchId), getBatchEnd(batchId)).forEach(id -> objectFileReader.readStackMap(stackMap, compilationResultFor(methodIndex[id]), methodIndex[id], id));
