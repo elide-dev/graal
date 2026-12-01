@@ -64,7 +64,7 @@ public class SubstrateControlFlowIntegrity {
     }
 
     public static void validateConfiguration(CFIOptions cfiMode, boolean supportedOperatingSystem, CFIOptions... supportedModes) {
-        validateConfiguration(cfiMode, SubstrateOptions.useLLVMBackend(), supportedOperatingSystem, supportedModes);
+        validateConfiguration(cfiMode, SubstrateOptions.useLLVMCodegen(), supportedOperatingSystem, supportedModes);
     }
 
     static void validateConfiguration(CFIOptions cfiMode, boolean llvmBackend, boolean supportedOperatingSystem, CFIOptions... supportedModes) {

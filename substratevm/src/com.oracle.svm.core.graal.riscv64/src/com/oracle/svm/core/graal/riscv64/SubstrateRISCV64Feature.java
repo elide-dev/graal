@@ -55,7 +55,7 @@ class SubstrateRISCV64Feature implements InternalFeature {
 
         ImageSingletons.add(ReservedRegisters.class, new RISCV64ReservedRegisters());
 
-        if (!SubstrateOptions.useLLVMBackend()) {
+        if (SubstrateOptions.useLIRBackend()) {
             throw GraalError.unimplemented("The RISC-V native backend is currently unimplemented. Use the LLVM backend.");
         }
     }

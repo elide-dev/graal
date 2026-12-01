@@ -1153,7 +1153,7 @@ public class SubstrateOptions {
     public static final HostedOptionKey<String> CompilerBackend = new HostedOptionKey<>("lir") {
         @Override
         protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
-            if ("llvm".equals(newValue)) {
+            if (isLLVMCodegenBackend(newValue)) {
                 /* See GR-14405, https://github.com/oracle/graal/issues/1056 */
                 GraalOptions.EmitStringSubstitutions.update(values, false);
                 /*
@@ -1170,9 +1170,30 @@ public class SubstrateOptions {
         }
     };
 
+    /** Backends that compile to LLVM bitcode: the original LLVM backend and the Myna-bound one. */
+    private static boolean isLLVMCodegenBackend(String backend) {
+        return "llvm".equals(backend) || "myna".equals(backend);
+    }
+
+    /** True for the original LLVM backend (bytedeco bindings) only. */
     @Fold
     public static boolean useLLVMBackend() {
         return "llvm".equals(CompilerBackend.getValue());
+    }
+
+    /** True for the Myna-bound LLVM backend only. */
+    @Fold
+    public static boolean useMynaBackend() {
+        return "myna".equals(CompilerBackend.getValue());
+    }
+
+    /**
+     * True when the image's code is compiled through LLVM bitcode, by either LLVM backend. Checks
+     * of what LLVM code generation supports should use this rather than a specific backend.
+     */
+    @Fold
+    public static boolean useLLVMCodegen() {
+        return isLLVMCodegenBackend(CompilerBackend.getValue());
     }
 
     @Fold
@@ -1667,7 +1688,7 @@ public class SubstrateOptions {
         public static final HostedOptionKey<Boolean> ForeignAPISupport = new HostedOptionKey<>(null, ConcealedOptions::validateForeignAPISupport);
 
         private static void validateForeignAPISupport(HostedOptionKey<Boolean> optionKey) {
-            if (Boolean.TRUE.equals(optionKey.getValue()) && useLLVMBackend()) {
+            if (Boolean.TRUE.equals(optionKey.getValue()) && useLLVMCodegen()) {
                 throw UserError.invalidOptionValue(optionKey, true, "Support for the Foreign Function and Memory API is not available with the LLVM backend.");
             }
         }
@@ -1884,7 +1905,7 @@ public class SubstrateOptions {
             return value;
         }
         /* Enabled by default but disabled for the LLVM backend. */
-        return !useLLVMBackend();
+        return !useLLVMCodegen();
     }
 
     @Option(help = "Support for intrinsics from the Java Vector API", type = Expert) //
@@ -2035,7 +2056,7 @@ public class SubstrateOptions {
     public static boolean useRelativeCodePointers() {
         return ConcealedOptions.RelativeCodePointers.getValue() &&
                         (Platform.includedIn(PLATFORM_JNI.class) || Platform.includedIn(NATIVE_ONLY.class)) &&
-                        !useLLVMBackend();
+                        !useLLVMCodegen();
     }
 
     /** @see #useRelativeCodePointers() */
@@ -2049,7 +2070,7 @@ public class SubstrateOptions {
         UserError.guarantee(Platform.includedIn(PLATFORM_JNI.class) || Platform.includedIn(NATIVE_ONLY.class), "%s is supported only with hardware target platforms.", enabledOption);
 
         // The concept of a code base would need to be introduced in the LLVM backend first.
-        UserError.guarantee(!useLLVMBackend(), "%s is currently not supported with the LLVM backend.", enabledOption);
+        UserError.guarantee(!useLLVMCodegen(), "%s is currently not supported with the LLVM backend.", enabledOption);
     }
 
     public static boolean hasDumpRuntimeCompiledMethodsSupport() {
