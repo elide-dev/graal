@@ -61,11 +61,27 @@ jobs:
           options=()
           if [[ "$PUBLISH" == true ]]; then options+=(--r2-account "${R2_ACCOUNT:?}"); fi
           python ci/elide/publish-bazel-release.py --inputs inputs --version "$VERSION" --rules-revision "$RULES_REVISION" --output stage "${options[@]}"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.publish
+        with:
+          repository: elide-dev/rules_mx
+          ref: ${{ env.RULES_REVISION }}
+          path: rules_mx
+          persist-credentials: false
+      - name: Resolve and execute the public Maven release using its own CE JDK
+        if: inputs.publish
+        run: |
+          jdk=$(mktemp -d)
+          tar -C "$jdk" --strip-components=1 -xf "stage/dist/graalvm-ce-$VERSION-linux-amd64.tar.gz"
+          export JAVA_HOME="$jdk" PATH="$jdk/bin:$PATH"
+          rules_mx/tools/check-graal-maven stage --version "$VERSION" --public-url "https://maven.elide.dev/gvm-elide/$VERSION" --native-resources ci/elide/SanitizerNativeResourcesProbe.java --report public-consumer.json
       - name: Publish the verified GitHub release
         if: inputs.publish
         run: python ci/elide/publish-github-release.py stage
       - uses: actions/upload-artifact@v4
         with:
           name: publication-manifest-${{ inputs.version }}
-          path: stage/release-manifest.json
+          path: |
+            stage/release-manifest.json
+            public-consumer.json
           if-no-files-found: error
