@@ -102,6 +102,25 @@ public class LLVMToolchainUtils {
         args.add("--trap-unreachable");
         args.add("-march=" + LLVMTargetSpecific.get().getLLVMArchName());
         args.addAll(LLVMTargetSpecific.get().getLLCAdditionalOptions());
+        if (!LLVMOptions.LLVMLateOptimizationPipeline.getValue().isBlank()) {
+            /*
+             * By default llc spills the GC values of a statepoint to stack slots while it selects
+             * instructions, and when a value is a gc.relocate of an earlier statepoint it reuses
+             * that statepoint's slot without storing the value again. This assumes that no
+             * relocated value is live across a statepoint that does not list it, which holds for
+             * the output of rewrite-statepoints-for-gc but not after optimizing it: once a
+             * relocated reference is known to be null on a path, the statepoints on that path stop
+             * listing it (null needs no relocation) and give its slot to another value, while code
+             * after them still uses it and finds the other value in the slot.
+             *
+             * Passing GC values to statepoints in virtual registers leaves their placement to the
+             * register allocator, which sees their real liveness. Values that are in a register at
+             * a statepoint are still spilled around the call, callee-saved registers included, so
+             * the stack map keeps reporting every reference in a stack slot.
+             */
+            args.add("-max-registers-for-gc-values=" + Integer.MAX_VALUE);
+            args.add("-use-registers-for-gc-values-in-landing-pad");
+        }
         args.add("-O" + optimizationLevel());
         args.add("-filetype=obj");
         args.add("-o");
