@@ -1476,7 +1476,7 @@ public class NativeImage {
         if (!useJVMCINativeLibrary) {
             if (hostFlags.hasUseJVMCICompiler()) {
                 Boolean useJVMCICompiler = getXXBoolArg(suffixVmArgs, "UseJVMCICompiler");
-                if (useJVMCICompiler == Boolean.TRUE) {
+                if (Boolean.TRUE.equals(useJVMCICompiler)) {
                     throw NativeImage.showError("Using jargraal as JIT (i.e. -XX:+UseJVMCICompiler -XX:-UseJVMCINativeLibrary) is not supported when Native Image is running on HotSpot.");
                 }
                 if (useJVMCICompiler == null) {
