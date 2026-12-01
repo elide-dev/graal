@@ -2,7 +2,8 @@
 # Checks the LLVM backend add-on against a distribution archive, as users get them: the
 # distribution alone has no LLVM backend and no lib/llvm, and still builds images; unpacked over
 # it, the add-on builds and runs an image with the LLVM backend, using the LLVM tools in
-# <llvm-bin-dir> (elide-toolchain's) rather than a bundled LLVM.org toolchain.
+# <llvm-bin-dir> (elide-toolchain's) rather than a bundled LLVM.org toolchain, and with the
+# bitcode backend, which also loads <llvm-bin-dir>/../lib/libLLVM-C.so.
 #
 # Usage: check-llvm-backend.sh <distribution.tar.gz> <llvm-backend-addon.tar.gz> <llvm-bin-dir> <work-dir>
 set -euo pipefail
@@ -18,7 +19,7 @@ tar -C "${work}" -xzf "${dist}"
 home=$(find "${work}" -mindepth 1 -maxdepth 1 -type d | head -1)
 
 status=0
-for path in lib/llvm lib/svm/tools/llvm-backend 3rd_party_license_llvm-toolchain.txt; do
+for path in lib/llvm lib/svm/tools/llvm-backend lib/svm/tools/bitcode-backend 3rd_party_license_llvm-toolchain.txt; do
   if [ -e "${home}/${path}" ]; then
     echo "$(basename "${dist}") ships ${path}"
     status=1
@@ -35,6 +36,10 @@ tar -C "${home}" -xzf "${addon}"
 "${home}/bin/native-image" -J-Dllvm.bin.dir="${llvm_bin}" --tool:llvm-backend -cp . Hello hello-llvm | tee hello-llvm.log
 grep -q "tool option 'llvm-backend@" hello-llvm.log || { echo "the image did not use the LLVM backend"; status=1; }
 [ "$(./hello-llvm a b)" = "hello 2" ] || { echo "hello-llvm printed the wrong output"; status=1; }
+
+"${home}/bin/native-image" -J-Dllvm.bin.dir="${llvm_bin}" --tool:bitcode-backend -cp . Hello hello-bitcode | tee hello-bitcode.log
+grep -q "tool option 'bitcode-backend@" hello-bitcode.log || { echo "the image did not use the bitcode backend"; status=1; }
+[ "$(./hello-bitcode a b)" = "hello 2" ] || { echo "hello-bitcode printed the wrong output"; status=1; }
 
 if [ "${status}" -ne 0 ]; then
   echo "LLVM backend check failed"
