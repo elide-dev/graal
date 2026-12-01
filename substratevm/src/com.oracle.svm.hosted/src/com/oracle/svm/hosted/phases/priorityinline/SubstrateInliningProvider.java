@@ -115,7 +115,7 @@ public class SubstrateInliningProvider extends DefaultInliningProvider {
 
     @Override
     public boolean useMethodChecks(OptionValues options) {
-        final boolean useLLVMBackend = SubstrateOptions.useLLVMBackend();
+        final boolean useLLVMBackend = SubstrateOptions.useLLVMCodegen();
         final boolean darwinShared = Platform.includedIn(Platform.DARWIN.class) && SubstrateOptions.SharedLibrary.getValue();
         return UseMethodChecks.getValue(options) && !useLLVMBackend && !darwinShared;
     }

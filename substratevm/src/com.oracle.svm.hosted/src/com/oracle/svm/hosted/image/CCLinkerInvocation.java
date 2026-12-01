@@ -116,7 +116,7 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
             Set<String> globalHiddenSymbols = CGlobalDataFeature.singleton().getGlobalHiddenSymbols();
             stream = stream.filter(symbol -> symbol.isGlobal() && !globalHiddenSymbols.contains(symbol.getName()));
         }
-        if (!SubstrateOptions.useLLVMBackend()) {
+        if (!SubstrateOptions.useLLVMCodegen()) {
             stream = stream.filter(ObjectFile.Symbol::isDefined);
         }
         return stream.map(this::getSymbolName).collect(Collectors.toList());
@@ -464,7 +464,7 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
                 }
             }
 
-            if (!SubstrateOptions.useLLVMBackend() && !useLld) {
+            if (!SubstrateOptions.useLLVMCodegen() && !useLld) {
                 /* flag is not understood by LLVM linker */
                 additionalPreOptions.add("-Wl,-no_compact_unwind");
             }

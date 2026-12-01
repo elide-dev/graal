@@ -39,7 +39,7 @@ public final class VectorAPIEnabled implements BooleanSupplier {
     }
 
     public static boolean getValue() {
-        return SubstrateOptions.VectorAPISupport.getValue() && !SubstrateOptions.useLLVMBackend() && isVectorAPIModulePresent();
+        return SubstrateOptions.VectorAPISupport.getValue() && !SubstrateOptions.useLLVMCodegen() && isVectorAPIModulePresent();
     }
 
     @Override

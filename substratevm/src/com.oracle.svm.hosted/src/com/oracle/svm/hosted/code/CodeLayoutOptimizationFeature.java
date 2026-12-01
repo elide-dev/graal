@@ -40,7 +40,7 @@ public class CodeLayoutOptimizationFeature implements InternalFeature {
     }
 
     protected CodeSectionLayouter createCodeSectionLayoutOptimizer() {
-        if (SubstrateOptions.useLLVMBackend()) {
+        if (SubstrateOptions.useLLVMCodegen()) {
             return new DefaultCodeSectionLayouter();
         } else {
             return new SortByMethodNameCodeSectionLayouter();

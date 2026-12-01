@@ -162,7 +162,7 @@ final class DigestBaseSubstitutionSupport {
 
     @Fold
     static boolean supportsStubBasedIntrinsics() {
-        return Platform.includedIn(NATIVE_ONLY.class) && !SubstrateOptions.useLLVMBackend();
+        return Platform.includedIn(NATIVE_ONLY.class) && !SubstrateOptions.useLLVMCodegen();
     }
 }
 

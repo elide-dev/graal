@@ -2515,10 +2515,29 @@ def benchmark(args):
     #     truffle_language_ensure('js')
     return orig_command_benchmark(args)
 
+def _make_llvm_backend_bytedeco_requires_static():
+    """
+    The bytedeco LLVM binding is needed only by the original LLVM backend (CompilerBackend=llvm).
+    The bitcode backend reuses the rest of org.graalvm.nativeimage.llvm (stack maps, object reading,
+    code cache, lowering, runtime) without it, so the module requires bytedeco's modules statically.
+    The platform module names depend on the build platform, so they are resolved here.
+    """
+    dist = mx.distribution('substratevm:SVM_LLVM', fatalIfMissing=False)
+    if dist is None or not hasattr(dist, 'moduleInfo'):
+        return
+    requires = dist.moduleInfo.setdefault('requires', [])
+    for name in ('LLVM_WRAPPER_SHADOWED', 'JAVACPP_SHADOWED', 'LLVM_PLATFORM_SPECIFIC_SHADOWED', 'JAVACPP_PLATFORM_SPECIFIC_SHADOWED'):
+        library = mx.library(name, fatalIfMissing=False)
+        module = library.get_declaring_module_name() if library is not None else None
+        if module and ('static ' + module) not in requires:
+            requires.append('static ' + module)
+
+
 def mx_post_parse_cmd_line(opts):
     for dist in suite.dists:
         if dist.isJARDistribution():
             dist.set_archiveparticipant(GraalArchiveParticipant(dist, isTest=dist.name.endswith('_TEST')))
+    _make_llvm_backend_bytedeco_requires_static()
     # Compilation of module-info.java classes need upgrade-module path arguments to
     # when javac is invoked. This is in particular needed when the base JDK includes no
     # JMODs.

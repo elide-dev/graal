@@ -446,7 +446,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
 
     @Override
     public void duringSetup(DuringSetupAccess c) {
-        if (SubstrateOptions.useLLVMBackend()) {
+        if (SubstrateOptions.useLLVMCodegen()) {
             throw UserError.abort("Runtime compilation is currently unimplemented on the LLVM backend (GR-43073).");
         }
         ImageSingletons.add(RuntimeCompilationSupport.class, new RuntimeCompilationSupport());
@@ -491,7 +491,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
                         runtimeProviders.getLoopsDataProvider());
 
         FeatureHandler featureHandler = config.getFeatureHandler();
-        final boolean supportsStubBasedPlugins = !SubstrateOptions.useLLVMBackend();
+        final boolean supportsStubBasedPlugins = !SubstrateOptions.useLLVMCodegen();
 
         SubstrateTarget target = SubstrateTarget.singleton();
         NativeImageGenerator.registerGraphBuilderPlugins(featureHandler, hostedProviders, config.getMetaAccess(), config.getNativeLibraries(),

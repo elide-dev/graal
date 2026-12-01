@@ -1668,7 +1668,7 @@ public class NativeImageGenerator {
     }
 
     protected boolean isStubBasedPluginsSupported() {
-        return !SubstrateOptions.useLLVMBackend();
+        return !SubstrateOptions.useLLVMCodegen();
     }
 
     /**

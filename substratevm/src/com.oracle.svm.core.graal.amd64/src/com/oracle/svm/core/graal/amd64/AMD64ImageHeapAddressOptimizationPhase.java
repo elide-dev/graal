@@ -118,7 +118,7 @@ class AMD64ImageHeapAddressOptimizationPhase extends BasePhase<CoreProviders> {
     }
 
     static boolean phaseEnabled() {
-        return Options.OptInlineImageHeapConstants.getValue() && !SubstrateOptions.useLLVMBackend();
+        return Options.OptInlineImageHeapConstants.getValue() && !SubstrateOptions.useLLVMCodegen();
     }
 
     static boolean canOptimize(CompressibleConstant constant, ConstantReflectionProvider constantReflection) {

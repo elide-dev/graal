@@ -87,7 +87,7 @@ class MacroOptionHandler extends NativeImage.OptionHandler<NativeImage> {
         enabledOption.forEachPropertyValue(config,
                         "ImageProvidedJars", entry -> nativeImage.addImageProvidedJars(Path.of(entry)), PATH_SEPARATOR_REGEX);
         enabledOption.forEachPropertyValue(config,
-                        "ImageBuilderModulePath", entry -> nativeImage.addImageBuilderModulePath(Path.of(entry)), PATH_SEPARATOR_REGEX);
+                        "ImageBuilderModulePath", entry -> nativeImage.addMacroImageBuilderModulePath(Path.of(entry)), PATH_SEPARATOR_REGEX);
         boolean explicitImageModulePath = enabledOption.forEachPropertyValue(config,
                         "ImageModulePath", entry -> nativeImage.addImageModulePath(Path.of((entry))), PATH_SEPARATOR_REGEX);
         boolean explicitImageClasspath = enabledOption.forEachPropertyValue(config,

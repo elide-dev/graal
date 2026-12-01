@@ -70,7 +70,7 @@ class SubstrateAMD64Feature implements InternalFeature {
 
         ImageSingletons.add(ReservedRegisters.class, new AMD64ReservedRegisters());
 
-        if (!SubstrateOptions.useLLVMBackend()) {
+        if (SubstrateOptions.useLIRBackend()) {
 
             ImageSingletons.add(SubstrateBackendFactory.class, new SubstrateAMD64BackendFactory());
 
@@ -83,7 +83,7 @@ class SubstrateAMD64Feature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
-        if (!SubstrateOptions.useLLVMBackend()) {
+        if (SubstrateOptions.useLIRBackend()) {
             AMD64CalleeSavedRegisters.createAndRegister();
         }
     }
@@ -111,7 +111,7 @@ class SubstrateAMD64LoweringProviderFactory extends SubstrateVectorArchitectureF
     @Override
     public DefaultJavaLoweringProvider newLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
                     MetaAccessExtensionProvider metaAccessExtensionProvider, TargetDescription target) {
-        VectorArchitecture vectorArchitecture = getSingletonVectorArchitecture(VectorAMD64::new, (AMD64) SubstrateTarget.getArchitecture(), !SubstrateOptions.useLLVMBackend(),
+        VectorArchitecture vectorArchitecture = getSingletonVectorArchitecture(VectorAMD64::new, (AMD64) SubstrateTarget.getArchitecture(), !SubstrateOptions.useLLVMCodegen(),
                         ObjectLayout.singleton().getReferenceSize(), ObjectLayout.singleton().getAlignment(), platformConfig.getBarrierSet());
         return new SubstrateAMD64LoweringProvider(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, vectorArchitecture);
     }

@@ -151,7 +151,7 @@ public abstract class FrameAccess {
          */
         VMError.guarantee(SubstrateOptions.PreserveFramePointer.getValue());
 
-        VMError.guarantee(!SubstrateOptions.useLLVMBackend(), "unsupported: LLVM frame layouts can deviate");
+        VMError.guarantee(!SubstrateOptions.useLLVMCodegen(), "unsupported: LLVM frame layouts can deviate");
         return unsafeReturnAddressLocation(sourceSp).subtract(SubstrateTarget.getWordSize());
     }
 

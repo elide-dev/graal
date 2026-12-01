@@ -185,7 +185,7 @@ public class StubForeignCallsFeatureBase implements InternalFeature {
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return !SubstrateOptions.useLLVMBackend();
+        return !SubstrateOptions.useLLVMCodegen();
     }
 
     @Override

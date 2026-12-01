@@ -109,7 +109,7 @@ public class ContinuationsFeature implements InternalFeature {
                 }
             }
             boolean deoptCompatible = !DeoptimizationSupport.enabled() || runtimeCompilationCompatible();
-            supported = hostSupport && deoptCompatible && !SubstrateOptions.useLLVMBackend() && SubstrateControlFlowIntegrity.singleton().continuationsSupported();
+            supported = hostSupport && deoptCompatible && !SubstrateOptions.useLLVMCodegen() && SubstrateControlFlowIntegrity.singleton().continuationsSupported();
             UserError.guarantee(supported || !SubstrateOptions.VMContinuations.hasBeenSet(),
                             "Continuation support has been explicitly enabled with option %s but is not available " +
                                             "because of the runtime compilation, LLVM backend, or control flow integrity features. " +
