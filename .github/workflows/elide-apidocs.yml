@@ -53,7 +53,7 @@ concurrency:
 env:
   # elide-dev/rules_mx with the //graal/apidocs targets (elide-dev/rules_mx#22).
   RULES_MX_REPOSITORY: elide-dev/rules_mx
-  RULES_MX_REF: 26626a702db9306fa709440028aa998713aab055  # Elide doclet 0.7.0
+  RULES_MX_REF: 2ce852c89db5abb7699736417ab2f91ad3448db1  # Elide doclet 0.7.0
   BAZELISK_VERSION: v1.30.0
   BAZELISK_SHA256: a248ae2b2b62b5baebb748f6fba7203bff1a27e5d01b55399a8406744cb539e8
   R2_BUCKET: elide-userdata-public
