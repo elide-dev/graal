@@ -887,7 +887,24 @@ public class NodeLLVMBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRBuil
                 LLVMValueRef base = LLVMUtils.getVal(wrappedBase);
                 LLVMTypeRef baseType = LLVMIRBuilder.typeOf(base);
                 if (LLVMIRBuilder.isWordType(baseType)) {
-                    base = builder.buildIntToPtr(base, builder.rawPointerType());
+                    if (index != null && !index.equals(Value.ILLEGAL) && LLVMIRBuilder.isIntegerType(LLVMIRBuilder.typeOf(LLVMUtils.getVal(index)))) {
+                        /*
+                         * Form an absolute address in the integer domain, then convert it. A word
+                         * base is often the constant 0 (an address held in the index), and
+                         * inttoptr(0) folds to null: a GEP off null yields a pointer to no object,
+                         * so LLVM's optimizer treats loads and stores through it as undefined and
+                         * deletes the code that follows them.
+                         */
+                        LLVMValueRef indexValue = LLVMUtils.getVal(index);
+                        int wordBits = LLVMIRBuilder.integerTypeWidth(baseType);
+                        if (LLVMIRBuilder.integerTypeWidth(LLVMIRBuilder.typeOf(indexValue)) < wordBits) {
+                            indexValue = builder.buildSExt(indexValue, wordBits);
+                        }
+                        base = builder.buildIntToPtr(builder.buildAdd(base, indexValue), builder.rawPointerType());
+                        index = null;
+                    } else {
+                        base = builder.buildIntToPtr(base, builder.rawPointerType());
+                    }
                 } else if (LLVMIRBuilder.isObjectType(baseType)) {
                     typeOverride = true;
                 } else {

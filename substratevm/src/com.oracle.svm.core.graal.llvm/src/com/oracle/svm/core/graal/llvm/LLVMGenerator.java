@@ -903,7 +903,25 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
 
     @Override
     public void emitMembar(int barriers) {
-        builder.buildFence();
+        /*
+         * Use the weakest LLVM fence that covers the requested barriers. A sequentially consistent
+         * fence for every barrier put a full fence (lock or on AMD64) after each allocation, where
+         * the Graal backends only need a store-store barrier, which is free on AMD64.
+         */
+        if (barriers == 0) {
+            return;
+        }
+        int ordering;
+        if ((barriers & MemoryBarriers.STORE_LOAD) != 0) {
+            ordering = LLVM.LLVMAtomicOrderingSequentiallyConsistent;
+        } else if ((barriers & ~(MemoryBarriers.LOAD_LOAD | MemoryBarriers.LOAD_STORE)) == 0) {
+            ordering = LLVM.LLVMAtomicOrderingAcquire;
+        } else if ((barriers & ~(MemoryBarriers.STORE_STORE | MemoryBarriers.LOAD_STORE)) == 0) {
+            ordering = LLVM.LLVMAtomicOrderingRelease;
+        } else {
+            ordering = LLVM.LLVMAtomicOrderingAcquireRelease;
+        }
+        builder.buildFence(ordering);
     }
 
     @Override
