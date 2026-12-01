@@ -60,6 +60,7 @@ SITE_MODULES = {
 }
 
 POM = "{http://maven.apache.org/POM/4.0.0}"
+ASSET_LIMIT = 25 * 1024 * 1024
 
 
 # Python's default User-Agent (Python-urllib/<version>) gets HTTP 403 from Cloudflare's bot
@@ -466,6 +467,14 @@ def cmd_site(args):
                 info = tarfile.TarInfo("modules.json")
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
+    # Workers static assets take files of at most 25 MiB. The archives come closest: with the
+    # doclet's link-preview images (0.6.0), one version's archive is about 24.3 MiB.
+    for dirpath, _, files in os.walk(args.out):
+        for name in files:
+            path = os.path.join(dirpath, name)
+            if os.path.getsize(path) > ASSET_LIMIT:
+                sys.exit(f"{os.path.relpath(path, args.out)}: {os.path.getsize(path)} bytes, over the "
+                         f"{ASSET_LIMIT}-byte Workers asset limit")
     log(f"catalog with {len(versions)} versions in {args.out}")
 
 
