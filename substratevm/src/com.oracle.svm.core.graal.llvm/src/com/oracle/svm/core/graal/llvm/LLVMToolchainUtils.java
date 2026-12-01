@@ -55,6 +55,14 @@ public class LLVMToolchainUtils {
          * supported for statepoints.
          */
         passes.add("function(mem2reg)");
+        String pipeline = LLVMOptions.LLVMOptimizationPipeline.getValue();
+        if (!pipeline.isBlank()) {
+            /*
+             * General optimizations run on the GC-pointer-typed IR before statepoints are made
+             * explicit, the order LLVM's statepoint documentation recommends.
+             */
+            passes.add(pipeline.strip());
+        }
         passes.add("rewrite-statepoints-for-gc");
         passes.add("always-inline");
 

@@ -52,6 +52,9 @@ public class LLVMOptions {
     @Option(help = "Factor used to multiply the page size of the machine to obtain the data section batch size.")//
     public static final HostedOptionKey<Integer> LLVMDataSectionBatchSizeFactor = new HostedOptionKey<>(10);
 
+    @Option(help = "LLVM new-pass-manager pipeline that opt runs on each batch before statepoints are inserted, e.g. 'default<O2>' or 'function(sroa,instcombine,gvn)'. Empty runs none.", type = OptionType.Expert)//
+    public static final HostedOptionKey<String> LLVMOptimizationPipeline = new HostedOptionKey<>("");
+
     public static final List<HostedOptionKey<?>> allOptions = Arrays.asList(IncludeLLVMDebugInfo, DumpLLVMStackMap, LLVMMaxFunctionsPerBatch, CustomLD, UseLLVMDataSection,
-                    LLVMDataSectionBatchSizeFactor);
+                    LLVMDataSectionBatchSizeFactor, LLVMOptimizationPipeline);
 }
