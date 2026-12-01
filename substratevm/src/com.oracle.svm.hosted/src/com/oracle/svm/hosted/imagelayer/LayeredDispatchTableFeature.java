@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.hosted.imagelayer;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -33,6 +35,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -117,6 +120,11 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     private final boolean buildingExtensionLayer = ImageLayerBuildingSupport.buildingExtensionLayer();
 
     private int wordSize;
+    private final Set<String> remainingDispatchSymbols = new TreeSet<>();
+
+    Iterable<String> remainingDispatchSymbols() {
+        return remainingDispatchSymbols;
+    }
     private HostedUniverse hUniverse;
 
     final Map<HostedType, PriorDispatchTable> priorDispatchTableCache = buildingExtensionLayer ? new ConcurrentHashMap<>() : null;
@@ -264,6 +272,16 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     }
 
     private static Iterable<String> getPriorUnresolvedSymbols() {
+        var archive = HostedImageLayerBuildingSupport.singleton().getLoadLayerArchiveSupport();
+        var path = archive.layerDir.resolve(LayerArchiveSupport.UNRESOLVED_DISPATCH_SYMBOLS);
+        if (Files.exists(path)) {
+            try {
+                return Files.readAllLines(path);
+            } catch (IOException e) {
+                throw VMError.shouldNotReachHere("Unable to read inherited dispatch symbols", e);
+            }
+        }
+        // Bundles produced before the symbol manifest was introduced store the names in hub slots.
         EconomicSet<String> unresolvedSymbols = EconomicSet.create();
         var hubInfos = HostedImageLayerBuildingSupport.singleton().getLoader().getDynamicHubInfos();
         for (var hubInfo : hubInfos) {
@@ -570,7 +588,8 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         final var unresolvedSlotCount = IntStream.iterate(0, i -> i + 1).iterator();
         Supplier<String> symbolNameSupplier = () -> {
             int count = unresolvedSlotCount.nextInt();
-            return String.format("%s_%s", UNRESOLVED_VTABLE_ENTRY_SYMBOL, count);
+            return buildingInitialLayer ? String.format("%s_%s", UNRESOLVED_VTABLE_ENTRY_SYMBOL, count)
+                            : String.format("%s%d_%d", UNRESOLVED_VTABLE_ENTRY_SYMBOL, HostedDynamicLayerInfo.getCurrentLayerNumber(), count);
         };
 
         /*
@@ -629,6 +648,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
 
                         var priorInfo = getPriorDispatchTable(slotInfo.dispatchTable.type);
                         var symName = priorInfo.slots[slotInfo.slotIndex].slotSymbolName;
+                        slotInfo.status = SlotResolutionStatus.CURRENT_LAYER;
                         var prev = resolvedPriorVTableMap.put(symName, slotInfo.resolvedMethod);
                         /*
                          * All slots with the same symbol name should have the same resolved method.
@@ -652,6 +672,13 @@ public class LayeredDispatchTableFeature implements InternalFeature {
          * Finally, in the application layer we need to make sure all remaining undefined symbols
          * are defined to be linked to the invalid method handler.
          */
+        if (buildingSharedLayer) {
+            if (!buildingInitialLayer) {
+                getPriorUnresolvedSymbols().forEach(remainingDispatchSymbols::add);
+                remainingDispatchSymbols.removeAll(resolvedPriorVTableMap.keySet());
+            }
+            unresolvedVTableSymbolNames.forEach(remainingDispatchSymbols::add);
+        }
         if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
             getPriorUnresolvedSymbols().forEach(symbol -> {
                 if (!resolvedPriorVTableMap.containsKey(symbol)) {

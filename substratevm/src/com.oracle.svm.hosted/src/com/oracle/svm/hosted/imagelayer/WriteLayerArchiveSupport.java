@@ -171,6 +171,9 @@ public class WriteLayerArchiveSupport extends LayerArchiveSupport {
                     }
                 }
             }
+            Path dispatchSymbols = layerDir.resolve(UNRESOLVED_DISPATCH_SYMBOLS);
+            Files.write(dispatchSymbols, LayeredDispatchTableFeature.singleton().remainingDispatchSymbols());
+            archiveSupport.addFileToJar(layerDir, dispatchSymbols, layerFile, jarOutStream);
             // write properties file and add to jar
             layerProperties.write(current);
             archiveSupport.addFileToJar(layerDir, getLayerPropertiesFile(), layerFile, jarOutStream);

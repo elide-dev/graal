@@ -48,6 +48,7 @@ import com.oracle.svm.shared.util.VMError;
 
 public class LayerArchiveSupport {
 
+    static final String UNRESOLVED_DISPATCH_SYMBOLS = "unresolved-dispatch-symbols.txt";
     public static final String CLASS_IDENTITY_HASH_CODES_FILE_NAME = "class-identity-hash-codes.bin";
     public static final String LAYER_FILE_EXTENSION = ".nil";
 
