@@ -70,6 +70,7 @@ import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.VectorAPIEnabled;
 import com.oracle.svm.core.option.GCOptionValue;
+import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMOperationControl;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.IsolateArgumentParser;
@@ -1272,7 +1273,7 @@ public class SubstrateOptions {
     };
 
     private static void validateGenerateDebugInfo(HostedOptionKey<Integer> optionKey) {
-        if (OS.getCurrent() == OS.DARWIN && optionKey.hasBeenSet() && optionKey.getValue() > 0) {
+        if (OS.DARWIN.isCurrent() && optionKey.hasBeenSet() && optionKey.getValue() > 0) {
             LogUtils.warning("Using %s is not supported on macOS", SubstrateOptionsParser.commandArgument(optionKey, optionKey.getValue().toString()));
         }
     }
@@ -1307,14 +1308,14 @@ public class SubstrateOptions {
     }
 
     @Option(help = "Use a separate file for debug info.")//
-    public static final HostedOptionKey<Boolean> StripDebugInfo = new HostedOptionKey<>(OS.getCurrent() != OS.DARWIN, SubstrateOptions::validateStripDebugInfo);
+    public static final HostedOptionKey<Boolean> StripDebugInfo = new HostedOptionKey<>(!OS.DARWIN.isCurrent(), SubstrateOptions::validateStripDebugInfo);
 
     private static void validateStripDebugInfo(HostedOptionKey<Boolean> optionKey) {
         Boolean optionValue = optionKey.getValue();
-        if (OS.getCurrent() == OS.DARWIN && optionKey.hasBeenSet() && optionKey.getValue()) {
+        if (OS.DARWIN.isCurrent() && optionKey.hasBeenSet() && optionKey.getValue()) {
             throw UserError.invalidOptionValue(optionKey, optionValue, "The option is not supported on macOS");
         }
-        if (OS.getCurrent() == OS.WINDOWS && optionKey.hasBeenSet() && !optionKey.getValue()) {
+        if (OS.WINDOWS.isCurrent() && optionKey.hasBeenSet() && !optionKey.getValue()) {
             throw UserError.invalidOptionValue(optionKey, optionValue, "The option is not supported on Windows (debug info is always generated in a separate file)");
         }
     }
@@ -1609,6 +1610,9 @@ public class SubstrateOptions {
                 }
                 if (SubstrateOptions.SupportCompileInIsolates.getValue()) {
                     throw UserError.abort("Cannot enable Ristretto compilation if SupportCompileInIsolates is enabled.");
+                }
+                if (RecurringCallbackSupport.ConcealedOptions.SupportRecurringCallback.getValue()) {
+                    throw UserError.abort("Cannot enable Ristretto compilation if SupportRecurringCallback is enabled.");
                 }
             }
         }

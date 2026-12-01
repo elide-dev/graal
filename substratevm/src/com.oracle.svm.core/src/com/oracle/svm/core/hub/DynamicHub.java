@@ -1705,7 +1705,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
             if (MetadataTracer.enabled() && MetadataTracer.shouldTraceMetadata(dynamicAccessMetadata == null, metadataRegisteredForReplay)) {
                 traceFieldLookup(fieldName, field, publicOnly, negative);
             }
-            if (throwMissingErrors && hiding) {
+            if (throwMissingErrors && (hiding || (dynamicAccessMetadata != null && !dynamicAccessMetadata.queryConditions().satisfied()))) {
                 MissingReflectionRegistrationUtils.reportFieldQuery(clazz, fieldName);
             }
             if (negative || hiding) {
@@ -1797,7 +1797,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
             if (MetadataTracer.enabled() && MetadataTracer.shouldTraceMetadata(dynamicAccessMetadata == null, metadataRegisteredForReplay)) {
                 traceMethodLookup(methodName, parameterTypes, method, publicOnly, negative);
             }
-            if (throwMissingErrors && hiding) {
+            if (throwMissingErrors && (hiding || (dynamicAccessMetadata != null && !dynamicAccessMetadata.queryConditions().satisfied()))) {
                 MissingReflectionRegistrationUtils.reportMethodQuery(clazz, methodName, parameterTypes);
             }
             return !(negative || hiding);
@@ -1822,7 +1822,11 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     }
 
     private boolean allElementsRegistered(boolean publicOnly, int allDeclaredElementsFlag, int allPublicElementsFlag) {
-        return isClassFlagSet(allDeclaredElementsFlag) || (publicOnly && isClassFlagSet(allPublicElementsFlag));
+        if (isClassFlagSet(allDeclaredElementsFlag) || (publicOnly && isClassFlagSet(allPublicElementsFlag))) {
+            RuntimeDynamicAccessMetadata metadata = getDynamicAccessMetadata();
+            return metadata == null || metadata.satisfied();
+        }
+        return false;
     }
 
     private static RuntimeDynamicAccessMetadata getDynamicAccessMetadata(AnnotatedElement element) {
@@ -1903,6 +1907,14 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
         return getReflectionFactory().copyMethod(method);
     }
 
+    /** Returns the declared method matching the complete JVM descriptor. */
+    public Method getDeclaredMethodByDescriptor(String methodName, Class<?> returnType, Class<?>[] parameterTypes) throws NoSuchMethodException {
+        Objects.requireNonNull(methodName);
+        Method method = searchMethods(privateGetDeclaredMethods(false), methodName, returnType, parameterTypes);
+        checkMethod(methodName, parameterTypes, method, false);
+        return getReflectionFactory().copyMethod(method);
+    }
+
     @KeepOriginal
     private native Constructor<?> getDeclaredConstructor(Class<?>... parameterTypes);
 
@@ -1967,6 +1979,17 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     @KeepOriginal
     private static native Method searchMethods(Method[] allMethods, String name, Class<?>[] parameterTypes);
+
+    private static Method searchMethods(Method[] allMethods, String name, Class<?> returnType, Class<?>[] parameterTypes) {
+        ReflectionFactory reflectionFactory = getReflectionFactory();
+        for (Method m : allMethods) {
+            if (m.getName().equals(name) && m.getReturnType() == returnType &&
+                            arrayContentsEq(parameterTypes, reflectionFactory.getExecutableSharedParameterTypes(m))) {
+                return m;
+            }
+        }
+        return null;
+    }
 
     @Substitute
     private Constructor<?> getConstructor0(Class<?>[] parameterTypes, int which) throws NoSuchMethodException {
