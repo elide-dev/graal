@@ -310,6 +310,8 @@ public class NativeImage {
     private final ArrayList<String> imageBuilderArgs = new ArrayList<>();
     private final Set<String> imageBuilderUniqueLeftoverArgs = Collections.newSetFromMap(new IdentityHashMap<>());
     private final LinkedHashSet<Path> imageBuilderModulePath = new LinkedHashSet<>();
+    /** The builder module path entries contributed by macro options (tools such as llvm-backend). */
+    private final LinkedHashSet<Path> macroImageBuilderModulePath = new LinkedHashSet<>();
     private final LinkedHashSet<Path> imageProvidedJars = new LinkedHashSet<>();
     private final ArrayList<String> imageBuilderJavaArgs = new ArrayList<>();
     private final LinkedHashSet<Path> imageClasspath = new LinkedHashSet<>();
@@ -1391,6 +1393,14 @@ public class NativeImage {
         // allow native access for all modules on the image builder module path
         var enableNativeAccessModules = getModulesFromPath(imageBuilderModulePath).keySet();
         imageBuilderJavaArgs.add("--enable-native-access=" + String.join(",", enableNativeAccessModules));
+        /*
+         * Resolve the modules a selected tool puts on the builder module path, even those no other
+         * module requires (or requires only statically, like the LLVM backend's bytedeco binding).
+         */
+        var macroBuilderModules = getModulesFromPath(macroImageBuilderModulePath).keySet();
+        if (!macroBuilderModules.isEmpty()) {
+            imageBuilderJavaArgs.add(DefaultOptionHandler.addModulesOption + "=" + String.join(",", macroBuilderModules));
+        }
         // pass the number of warnings to the builder process
         imageBuilderArgs.add(oH(SubstrateOptions.DriverWarningsCount) + LogUtils.getWarningsCount());
 
@@ -2327,6 +2337,11 @@ public class NativeImage {
         } catch (IOException e) {
             throw showError("Invalid Path entry " + path, e);
         }
+    }
+
+    public void addMacroImageBuilderModulePath(Path modulePathEntry) {
+        macroImageBuilderModulePath.add(canonicalize(modulePathEntry));
+        addImageBuilderModulePath(modulePathEntry);
     }
 
     public void addImageBuilderModulePath(Path modulePathEntry) {
