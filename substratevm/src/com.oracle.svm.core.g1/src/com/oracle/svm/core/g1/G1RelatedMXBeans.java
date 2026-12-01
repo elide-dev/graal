@@ -41,10 +41,10 @@ public final class G1RelatedMXBeans extends GCRelatedMXBeans {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public G1RelatedMXBeans() {
+        new G1MXBeanSupport().registerMXBeans(beans, G1MXBeanSupport.POOL_NAMES, G1MXBeanSupport.POOL_MANAGER_NAMES, G1MXBeanSupport.MANAGER_NAMES,
+                        G1MXBeanSupport.MANAGER_POOL_NAMES);
         beans.addSingleton(java.lang.management.MemoryMXBean.class, new G1MemoryMXBean());
-        /* GR-15504: the following MX beans are not yet implemented for G1. */
-        beans.addList(java.lang.management.MemoryPoolMXBean.class, Collections.emptyList());
+        /* Buffer pools are not yet implemented for G1. */
         beans.addList(java.lang.management.BufferPoolMXBean.class, Collections.emptyList());
-        beans.addList(com.sun.management.GarbageCollectorMXBean.class, Collections.emptyList());
     }
 }

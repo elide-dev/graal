@@ -25,15 +25,31 @@
 package com.oracle.svm.core.genscavenge;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 
 import com.oracle.svm.core.MemoryWalker;
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.heap.ObjectVisitor;
 
 import jdk.graal.compiler.api.replacements.Fold;
 
 public interface AuxiliaryImageHeap {
+    /** Returns true if auxiliary images are supported, i.e., if there is an auxiliary image heap. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    static boolean isSupported() {
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            return false;
+        }
+        if (!SubstrateOptions.useSerialGC() && !SubstrateOptions.useEpsilonGC()) {
+            return false;
+        }
+        return Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class);
+    }
+
     @Fold
     static boolean isPresent() {
         return ImageSingletons.contains(AuxiliaryImageHeap.class);

@@ -394,7 +394,7 @@ public final class Space {
      * might wrongly include chunks that will be freed at the end of the GC.
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    UnsignedWord getChunkBytes() {
+    public UnsignedWord getChunkBytes() {
         assert !isEdenSpace() || areEdenBytesCorrect() : "eden bytes are only accurate during a GC, or at a safepoint after a TLAB flush";
         return getAlignedChunkBytes().add(accounting.getUnalignedChunkBytes());
     }

@@ -173,6 +173,29 @@ interface CodeInfoImpl extends CodeInfo {
     void setRelativeIPOffset(UnsignedWord offset);
 
     /**
+     * The sizes that {@link RuntimeCodeInfoMemory} accounted for this structure. The sizes can grow
+     * after the structure was added (e.g., while the code is installed), so the accounted sizes are
+     * stored to subtract exactly the same values when the structure is removed.
+     */
+    @RawField
+    UnsignedWord getAccountedCodeSize();
+
+    @RawField
+    void setAccountedCodeSize(UnsignedWord size);
+
+    @RawField
+    UnsignedWord getAccountedCodeAndDataMemorySize();
+
+    @RawField
+    void setAccountedCodeAndDataMemorySize(UnsignedWord size);
+
+    @RawField
+    UnsignedWord getAccountedNativeMetadataSize();
+
+    @RawField
+    void setAccountedNativeMetadataSize(UnsignedWord size);
+
+    /**
      * An offset that enables us to store code in different memory regions while keeping the code
      * info encoding as if it were part of a single continuous memory region.
      */

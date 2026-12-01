@@ -29,7 +29,9 @@ import java.lang.management.MemoryUsage;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.gc.shared.NativeGCStructs.MemoryPoolUsage;
 import com.oracle.svm.core.heap.AbstractMemoryMXBean;
+import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.core.g1.nativelib.G1Library;
 
 public final class G1MemoryMXBean extends AbstractMemoryMXBean {
@@ -37,11 +39,14 @@ public final class G1MemoryMXBean extends AbstractMemoryMXBean {
     public G1MemoryMXBean() {
     }
 
+    /**
+     * Like in HotSpot, the heap usage is {@code CollectedHeap::memory_usage()}, which is consistent
+     * with the heap pools. It does not include the image heap and the metaspace.
+     */
     @Override
     public MemoryUsage getHeapMemoryUsage() {
-        long used = G1Library.getUsedMemory();
-        long committed = G1Library.getTotalMemory();
-        long max = G1Library.getMaxMemory();
-        return new MemoryUsage(UNDEFINED_MEMORY_USAGE, used, committed, max);
+        MemoryPoolUsage usage = UnsafeStackValue.get(MemoryPoolUsage.class);
+        G1Library.getHeapMemoryUsage(usage);
+        return new MemoryUsage(usage.init(), usage.used(), usage.committed(), usage.max());
     }
 }

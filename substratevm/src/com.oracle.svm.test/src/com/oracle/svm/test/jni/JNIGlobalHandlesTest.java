@@ -37,6 +37,7 @@ import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.jni.JNIObjectHandles;
 import com.oracle.svm.core.jni.headers.JNIObjectHandle;
 import com.oracle.svm.core.jni.headers.JNIObjectRefType;
@@ -97,6 +98,7 @@ public class JNIGlobalHandlesTest {
     @Test
     public void isolateIdOwnerTagDoesNotRepeatWhenIsolateAddressIsReused() {
         assumeNativeImageRuntime();
+        assumeMultipleIsolatesSupported();
 
         IsolateSnapshot staleIsolate = createIsolateSnapshot();
         Isolates.tearDownIsolate(staleIsolate.thread);
@@ -119,6 +121,7 @@ public class JNIGlobalHandlesTest {
     @Test
     public void staleGlobalHandleRejectedWhenIsolateAddressIsReused() {
         assumeNativeImageRuntime();
+        assumeMultipleIsolatesSupported();
 
         IsolateWithGlobalHandle staleIsolate = createIsolateWithGlobalHandle();
         Isolates.tearDownIsolate(staleIsolate.thread);
@@ -190,6 +193,12 @@ public class JNIGlobalHandlesTest {
 
     private static void assumeNativeImageRuntime() {
         Assume.assumeTrue(ImageInfo.inImageRuntimeCode());
+    }
+
+    /** The native GCs (G1 and Shenandoah) support only a single isolate per process. */
+    private static void assumeMultipleIsolatesSupported() {
+        Assume.assumeFalse("G1 does not support multiple isolates.", SubstrateOptions.useG1GC());
+        Assume.assumeFalse("Shenandoah does not support multiple isolates.", SubstrateOptions.useShenandoahGC());
     }
 
     private static JNIObjectHandle newGlobalRef(Object object) {

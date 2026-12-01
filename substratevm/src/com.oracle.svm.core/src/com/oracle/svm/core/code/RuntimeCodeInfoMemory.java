@@ -117,12 +117,56 @@ public class RuntimeCodeInfoMemory {
         lock = new ReentrantLock();
     }
 
+    /** Resets the peak to the current value (see {@link java.lang.management.MemoryPoolMXBean#resetPeakUsage}). */
     public void clearPeakCodeAndDataCounters() {
-        peakCodeAndDataMemorySize = Word.zero();
+        lock.lock();
+        try {
+            resetPeakCodeAndDataCounters();
+        } finally {
+            lock.unlock();
+        }
     }
 
+    @Uninterruptible(reason = "Manipulate the counters atomically with regard to GC.")
+    private void resetPeakCodeAndDataCounters() {
+        peakCodeAndDataMemorySize = codeAndDataMemorySize;
+    }
+
+    /** Resets the peak to the current value (see {@link java.lang.management.MemoryPoolMXBean#resetPeakUsage}). */
     public void clearPeakNativeMetadataCounters() {
-        peakNativeMetadataSize = Word.zero();
+        lock.lock();
+        try {
+            resetPeakNativeMetadataCounters();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Uninterruptible(reason = "Manipulate the counters atomically with regard to GC.")
+    private void resetPeakNativeMetadataCounters() {
+        peakNativeMetadataSize = nativeMetadataSize;
+    }
+
+    /**
+     * Accounts the current sizes of {@code info}, which may have grown since it was
+     * {@linkplain #add added}: the non-isolated code installers add the structure right after its
+     * allocation (to make it visible to the GC) and only then allocate the code memory and the
+     * metadata. Must be called before the code is installed.
+     */
+    public void updateSizeCounters(CodeInfo info) {
+        assert info.isNonNull();
+        lock.lock();
+        try {
+            updateSizeCounters0(info);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Uninterruptible(reason = "Manipulate the counters atomically with regard to GC.")
+    private void updateSizeCounters0(CodeInfo codeInfo) {
+        subtractToSizeCounters(codeInfo);
+        addToSizeCounters(codeInfo);
     }
 
     @Uninterruptible(reason = "Manipulate the counters atomically with regard to GC.")
@@ -131,6 +175,10 @@ public class RuntimeCodeInfoMemory {
         UnsignedWord code = CodeInfoAccess.getCodeSize(codeInfo);
         UnsignedWord codeAndDataMemory = CodeInfoAccess.getCodeAndDataMemorySize(codeInfo);
         UnsignedWord nativeMetadata = CodeInfoAccess.getNativeMetadataSize(codeInfo);
+        CodeInfoImpl impl = (CodeInfoImpl) codeInfo;
+        impl.setAccountedCodeSize(code);
+        impl.setAccountedCodeAndDataMemorySize(codeAndDataMemory);
+        impl.setAccountedNativeMetadataSize(nativeMetadata);
         codeSize = codeSize.add(code);
         codeAndDataMemorySize = codeAndDataMemorySize.add(codeAndDataMemory);
         nativeMetadataSize = nativeMetadataSize.add(nativeMetadata);
@@ -153,10 +201,12 @@ public class RuntimeCodeInfoMemory {
     private void subtractToSizeCounters(CodeInfo codeInfo) {
         // This is done when the code info is removed the table
         // code and data might actually have been released earlier in
-        // RuntimeCodeInfoAccess.freePartially
-        UnsignedWord code = CodeInfoAccess.getCodeSize(codeInfo);
-        UnsignedWord codeAndDataMemory = CodeInfoAccess.getCodeAndDataMemorySize(codeInfo);
-        UnsignedWord nativeMetadata = CodeInfoAccess.getNativeMetadataSize(codeInfo);
+        // RuntimeCodeInfoAccess.freePartially. Subtract what was accounted (the sizes may have
+        // grown after the code info was added, see updateSizeCounters).
+        CodeInfoImpl impl = (CodeInfoImpl) codeInfo;
+        UnsignedWord code = impl.getAccountedCodeSize();
+        UnsignedWord codeAndDataMemory = impl.getAccountedCodeAndDataMemorySize();
+        UnsignedWord nativeMetadata = impl.getAccountedNativeMetadataSize();
         codeSize = codeSize.subtract(code);
         codeAndDataMemorySize = codeAndDataMemorySize.subtract(codeAndDataMemory);
         nativeMetadataSize = nativeMetadataSize.subtract(nativeMetadata);

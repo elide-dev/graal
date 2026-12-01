@@ -36,6 +36,8 @@ import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.guest.staging.c.function.CFunctionOptions;
 import com.oracle.svm.core.code.CodeInfo;
+import com.oracle.svm.core.gc.shared.NativeGCStructs.LastGCStatistics;
+import com.oracle.svm.core.gc.shared.NativeGCStructs.MemoryPoolUsage;
 import com.oracle.svm.core.gc.shared.NativeGCStructs.MetaspaceStatistics;
 import com.oracle.svm.core.gc.shared.NativeGCVMOperationSupport.NativeGCVMOperationData;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahStructs.ShenandoahHeapOptions;
@@ -252,4 +254,29 @@ public class ShenandoahLibrary {
 
     @CFunction(value = "svm_gc_get_used_memory_after_last_gc", transition = Transition.NO_TRANSITION)
     public static native UnsignedWord getUsedMemoryAfterLastGC();
+
+    @CFunction(value = "svm_gc_get_heap_memory_usage", transition = Transition.NO_TRANSITION)
+    public static native void getHeapMemoryUsage(MemoryPoolUsage result);
+
+    @CFunction(value = "svm_gc_get_collection_count", transition = Transition.NO_TRANSITION)
+    public static native long getCollectionCount(int managerIndex);
+
+    @CFunction(value = "svm_gc_get_collection_time", transition = Transition.NO_TRANSITION)
+    public static native long getCollectionTime(int managerIndex);
+
+    @CFunction(value = "svm_gc_get_memory_pool_usage", transition = Transition.NO_TRANSITION)
+    public static native void getMemoryPoolUsage(int poolIndex, MemoryPoolUsage result);
+
+    @CFunction(value = "svm_gc_get_memory_pool_peak_usage", transition = Transition.NO_TRANSITION)
+    public static native void getMemoryPoolPeakUsage(int poolIndex, MemoryPoolUsage result);
+
+    @CFunction(value = "svm_gc_get_memory_pool_collection_usage", transition = Transition.NO_TRANSITION)
+    public static native void getMemoryPoolCollectionUsage(int poolIndex, MemoryPoolUsage result);
+
+    @CFunction(value = "svm_gc_reset_memory_pool_peak_usage", transition = Transition.NO_TRANSITION)
+    public static native void resetMemoryPoolPeakUsage(int poolIndex);
+
+    @CFunctionOptions(transition = CFunctionOptions.Transition.TO_VM)
+    @CFunction(value = "svm_gc_get_last_gc_stat")
+    public static native void getLastGCStat(int managerIndex, LastGCStatistics result, MemoryPoolUsage usageBeforeGC, MemoryPoolUsage usageAfterGC, int poolCount);
 }

@@ -102,6 +102,8 @@ public class AbstractRuntimeCodeInstaller {
      * unless they explicitly manage tether ownership.
      */
     protected static void doInstallPreparedAndTethered(SharedMethod method, CodeInfo codeInfo, SubstrateInstalledCode installedCode) {
+        /* The code and its metadata are complete now, so account their final sizes. */
+        RuntimeCodeInfoMemory.singleton().updateSizeCounters(codeInfo);
         InstallCodeOperation vmOp = new InstallCodeOperation(method, codeInfo, installedCode);
         vmOp.enqueue();
         if (vmOp.error != null) {
