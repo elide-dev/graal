@@ -665,12 +665,12 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
                 cmd.add(library + ".lib");
             }
 
-            if (imageKind.isExecutable && ImageLayerBuildingSupport.buildingApplicationLayer()) {
+            if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
                 /*
-                 * Application layer executables can be small enough that the link does not pull in
+                 * Extension DLLs and executables can be small enough that the link does not pull in
                  * any MSVC-built object with a /DEFAULTLIB:msvcrt directive. The GraalVM-generated
                  * object file does not contain such directives, so add the CRT import library
-                 * explicitly for mainCRTStartup.
+                 * explicitly for _DllMainCRTStartup or mainCRTStartup.
                  */
                 cmd.add("msvcrt.lib");
             }
