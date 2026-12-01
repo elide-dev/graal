@@ -15,7 +15,7 @@ Then virtual threads can block inside code that was compiled at run time, and ma
 
 ## Enabling the Option
 
-The option requires the serial garbage collector (the default) and lazy deoptimization (also the default).
+The option requires lazy deoptimization (the default) and the serial garbage collector (the default) or the Shenandoah garbage collector (`--gc=shenandoah`).
 It is not supported with the G1 garbage collector (`--gc=G1`) or the LLVM backend.
 
 To build a native executable with continuation-backed virtual threads and runtime compilation, run:

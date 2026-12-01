@@ -451,7 +451,13 @@ public class MethodHandleInvokerRenamingSubstitutionProcessor extends Substituti
         } else if (value.getClass().isArray()) {
             appendArray(key, value, state);
         } else {
-            throw VMError.shouldNotReachHere("Lambda form value %s is of type %s which might produce an unstable name.", value, value.getClass());
+            /*
+             * An arbitrary object, e.g. the receiver of MethodHandle.bindTo(Unsafe). Its identity
+             * and string representation are not stable across builds, so only its class is part of
+             * the key. Distinct handles that share a key get discovery-order suffixes in
+             * findStableName and are reported by isNameAlwaysStable as unstable.
+             */
+            appendString(key, "Object", value.getClass().getName());
         }
     }
 

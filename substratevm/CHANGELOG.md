@@ -7,6 +7,13 @@ This changelog summarizes major changes to GraalVM Native Image.
 * (GR-81985) On macOS AArch64, Native Image now uses a new `apple-m1` target by default. This enables the `AES`, `PMULL`, `SHA1`, and `SHA2` instructions, which are available on Apple M1 and later. Linux AArch64 retains its existing default.
 * (GR-82232) On macOS AArch64, `-march=compatibility` now selects the same CPU features as `-march=apple-m1`.
 * (GR-82232) Added the AMD64 targets `icelake-server`, `diamondrapids`, `znver3`, and `znver4`.
+* (GR-50683) Introduced `--future-defaults=run-time-initialize-xml` that initializes most of the `java.xml` and `java.xml.crypto` modules at run time.
+  When the JDK built-in XML catalog is reachable, Native Image parses it at build time with the builder’s catalog settings and XML parser limits.
+  The `XMLDSig` security provider also stays initialized at build time unless `run-time-initialize-security-providers` is enabled.
+  JAXP configuration set at run time, such as the `java.xml.config.file` and `jdk.xml.overrideDefaultParser` system properties, then takes effect as on the JVM.
+  The image reads `conf/jaxp.properties` from its `java.home` when it has one at run time, and otherwise applies the one of the JDK that built it.
+  Set `java.xml.config.file` at run time to override the configuration in the executable.
+  The value is included in `--future-defaults=run-time-initialize-jdk` and `--future-defaults=all`.
 
 ## GraalVM 25.6
 
@@ -21,6 +28,7 @@ This changelog summarizes major changes to GraalVM Native Image.
 * (GR-80621) Added runtime support for `AbortVMOnCompilationFailure` through the Graal compiler's `CompilationFailureAction` option when runtime compilation is available.
 * (GR-80603) Bundle format version is now 3.0, with numbered directories for captured inputs and output destinations allocated independently of input substitutions.
   Older bundle formats remain readable.
+* (Elide fork) `-H:+VMContinuationsWithRuntimeCompilation` also works with the Shenandoah GC (`--gc=shenandoah`): its native library visits `StoredContinuation.codeTethers`, which keeps the runtime-compiled code of frozen frames alive. G1 is still not supported. Virtual threads on `--gc=shenandoah` no longer crash when they yield while a GC cycle is running (requires the matching labs-openjdk Shenandoah library).
 
 ## GraalVM 25.5 (Internal Version 25.5.5)
 

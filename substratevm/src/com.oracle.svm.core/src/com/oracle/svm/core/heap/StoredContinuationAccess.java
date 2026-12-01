@@ -38,6 +38,7 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
@@ -195,6 +196,14 @@ public final class StoredContinuationAccess {
                 if (tethersOrNull != null) {
                     Object tether = CodeInfoAccess.acquireTether(untethered);
                     tethersOrNull[count] = tether;
+                    /*
+                     * The frames move from the thread stack, a GC root, into a new
+                     * StoredContinuation. A concurrent-marking GC (Shenandoah) treats objects
+                     * allocated during marking as live without scanning them, so the tethers array
+                     * does not mark the tether. Keep it alive like a referent read (SATB), or the
+                     * code could be freed while the continuation is yielded (elide-dev/graal#6).
+                     */
+                    Heap.getHeap().keepReferentAlive(tether);
                     CodeInfoAccess.releaseTether(untethered, tether);
                 }
                 count++;
@@ -206,17 +215,38 @@ public final class StoredContinuationAccess {
     @Uninterruptible(reason = "Prevent modifications to the stack while initializing instance and copying frames.")
     private static long fillUninterruptibly(StoredContinuation stored, CodePointer ip, Pointer sp, int size, Object[] tethers) {
         UnmanagedMemoryUtil.copyWordsForward(sp, getFramesStart(stored), Word.unsigned(size));
-        setIP(stored, ip);
-        setOriginalCarrierSP(stored, sp);
         /*
          * The tethers belong to the StoredContinuation, not to its Continuation: the GC can walk a
          * garbage StoredContinuation in the old generation (via a dirty card) after a young
          * collection freed its Continuation, so the code must live exactly as long as this object.
+         * Store them before the ip: a concurrent native GC visits the object as soon as the ip is
+         * set (setIP orders the earlier stores before it), and the native GCs do not zero the
+         * object at allocation.
          */
         setCodeTethers(stored, tethers);
+        setIP(stored, ip);
+        setOriginalCarrierSP(stored, sp);
         afterFill(stored);
         /* Read inside the uninterruptible copy: no invalidation can happen in between. */
         return CodeInvalidationEpoch.get();
+    }
+
+    /**
+     * Called right before the frames of {@code s} are copied back onto a thread stack, in the same
+     * uninterruptible window as the copy. A concurrent GC (Shenandoah) may have evacuated objects
+     * that the frames reference since they were stored, and once copied, the frames are roots on a
+     * stack that the GC may already have scanned in this cycle. The barriers that the heap applies
+     * to {@code s} replace each reference with the object's current copy and record it for
+     * concurrent marking, as HotSpot does when it thaws a stack chunk that requires barriers.
+     * <p>
+     * The other GCs do not move objects concurrently, so they need nothing here.
+     */
+    @Uninterruptible(reason = "Must run in the same uninterruptible window as the copy of the frames.", callerMustBe = true)
+    public static void beforeThaw(StoredContinuation s) {
+        if (SubstrateOptions.useShenandoahGC() && !Heap.getHeap().isInImageHeap(s)) {
+            // Drop type info to not trigger compiler assertions about StoredContinuation in barriers
+            Heap.getHeap().dirtyAllReferencesOf(GraalDirectives.opaque(s));
+        }
     }
 
     @Uninterruptible(reason = "Prevent modifications to the stack while initializing instance.")
@@ -240,9 +270,10 @@ public final class StoredContinuationAccess {
     @Uninterruptible(reason = "Prevent garbage collection while initializing instance and copying frames.")
     private static StoredContinuation fillCloneUninterruptibly(StoredContinuation cont, StoredContinuation clone, Object preparedData) {
         CodePointer ip = ImageSingletons.lookup(ContinuationSupport.class).copyFrames(cont, clone, preparedData);
+        /* Before the ip, see fillUninterruptibly. */
+        setCodeTethers(clone, cont.codeTethers);
         setIP(clone, ip);
         setOriginalCarrierSP(clone, StoredContinuationAccess.getOriginalCarrierSP(cont));
-        setCodeTethers(clone, cont.codeTethers);
         afterFill(clone);
         return clone;
     }
