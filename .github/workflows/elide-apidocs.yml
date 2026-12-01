@@ -3,7 +3,7 @@
 # elide-dev/doclet, and publishes them to https://static.elideusercontent.com/graalvm/javadoc/:
 #
 #   graalvm/javadoc/<sdk|truffle>/<version>/                the site
-#   graalvm/javadoc/<sdk|truffle>/<sdk|truffle>-<version>.tar.gz  the site as one archive
+#   graalvm/javadoc/<sdk|truffle>/<sdk|truffle>-<version>.tar.zst  the site as one archive
 #   graalvm/javadoc/<sdk|truffle>/latest/index.html          a redirect to the newest version
 #
 # The references are Bazel targets in elide-dev/rules_mx (//graal/apidocs, see rules_mx#22). The
@@ -190,8 +190,10 @@ jobs:
             mkdir -p "${stage}/${ref}/${VERSION}"
             cp -R "${site}/." "${stage}/${ref}/${VERSION}/"
             chmod -R u+w "${stage}/${ref}"
-            cp "${bin}/${ref}.tar.gz" "${stage}/${ref}/${ref}-${VERSION}.tar.gz"
-            cp "${bin}/${ref}.tar.gz" "${GITHUB_WORKSPACE}/archives/${ref}-${VERSION}.tar.gz"
+            archive="${ref}-${VERSION}.tar.zst"
+            gzip -dc "${bin}/${ref}.tar.gz" | zstd -q -T0 -o "${stage}/${ref}/${archive}"
+            zstd -tq "${stage}/${ref}/${archive}"
+            cp "${stage}/${ref}/${archive}" "${GITHUB_WORKSPACE}/archives/${archive}"
             if [ "${LATEST}" = true ]; then
               mkdir -p "${stage}/${ref}/latest"
               cat > "${stage}/${ref}/latest/index.html" <<HTML
@@ -225,7 +227,7 @@ jobs:
               pages=$(find "${ref}/${VERSION}" -name '*.html' | wc -l)
               files=$(find "${ref}/${VERSION}" -type f | wc -l)
               size=$(du -sh "${ref}/${VERSION}" | cut -f1)
-              archive=$(du -h "${ref}/${ref}-${VERSION}.tar.gz" | cut -f1)
+              archive=$(du -h "${ref}/${ref}-${VERSION}.tar.zst" | cut -f1)
               echo "| [${ref}](${PUBLIC_BASE}/${ref}/${VERSION}/index.html) | ${pages} | ${files} | ${size} | ${archive} |"
             done
             echo
@@ -263,5 +265,8 @@ jobs:
             curl -sSfL --retry 5 --retry-all-errors "${url}" -o "${RUNNER_TEMP}/published-api.json"
             grep -q "\"version\":\"${VERSION}\"" "${RUNNER_TEMP}/published-api.json" \
               || { echo "::error::${url} does not serve ${VERSION}"; exit 1; }
+            archive="${ref}-${VERSION}.tar.zst"
+            curl -fsSL --retry 5 --retry-all-errors "${PUBLIC_BASE}/${ref}/${archive}" -o "${RUNNER_TEMP}/${archive}"
+            cmp "${GITHUB_WORKSPACE}/archives/${archive}" "${RUNNER_TEMP}/${archive}"
             echo "${PUBLIC_BASE}/${ref}/${VERSION}/index.html" | tee -a "${GITHUB_STEP_SUMMARY}"
           done
