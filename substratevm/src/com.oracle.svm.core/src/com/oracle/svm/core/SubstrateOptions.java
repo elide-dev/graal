@@ -1170,9 +1170,12 @@ public class SubstrateOptions {
         }
     };
 
-    /** Backends that compile to LLVM bitcode: the original LLVM backend and the Myna-bound one. */
+    /**
+     * Backends that compile through LLVM bitcode: the original LLVM backend and the bitcode backend,
+     * which authors bitcode through LLVM's C API.
+     */
     private static boolean isLLVMCodegenBackend(String backend) {
-        return "llvm".equals(backend) || "myna".equals(backend);
+        return "llvm".equals(backend) || "bitcode".equals(backend);
     }
 
     /** True for the original LLVM backend (bytedeco bindings) only. */
@@ -1181,10 +1184,10 @@ public class SubstrateOptions {
         return "llvm".equals(CompilerBackend.getValue());
     }
 
-    /** True for the Myna-bound LLVM backend only. */
+    /** True for the bitcode backend only. */
     @Fold
-    public static boolean useMynaBackend() {
-        return "myna".equals(CompilerBackend.getValue());
+    public static boolean useBitcodeBackend() {
+        return "bitcode".equals(CompilerBackend.getValue());
     }
 
     /**

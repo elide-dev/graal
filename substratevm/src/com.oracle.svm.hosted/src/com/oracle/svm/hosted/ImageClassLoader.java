@@ -533,8 +533,8 @@ public final class ImageClassLoader {
             HostedModuleSupport.JVMCI_GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));
         }
         if (SubstrateOptions.useLLVMCodegen()) {
-            String llvmBackendModule = SubstrateOptions.useMynaBackend() ? "org.graalvm.nativeimage.myna" : "org.graalvm.nativeimage.llvm";
-            String llvmBackendTool = SubstrateOptions.useMynaBackend() ? "myna-backend" : "llvm-backend";
+            String llvmBackendModule = SubstrateOptions.useBitcodeBackend() ? "org.graalvm.nativeimage.bitcode" : "org.graalvm.nativeimage.llvm";
+            String llvmBackendTool = SubstrateOptions.useBitcodeBackend() ? "bitcode-backend" : "llvm-backend";
             modules.add(guestAccess.bootModuleLayer().findModule(llvmBackendModule)
                             .orElseThrow(() -> UserError.abort("The LLVM backend module '%s' is not available. Use --tool:%s or select a different compiler backend.",
                                             llvmBackendModule, llvmBackendTool)));
