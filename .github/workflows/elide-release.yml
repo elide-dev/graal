@@ -5,7 +5,8 @@
 # (the early-access build from the fork's upstream base, ORACLE_EE_TAG) with the fork's code in place
 # of Oracle's open-source code, for the enterprise features: G1, PGO, code compression, ...
 # On Linux and macOS, both carry the Shenandoah GC (svmgc, built from labs-openjdk's substratevm-gcs).
-# Linux (amd64 and aarch64) also publishes the LLVM backend add-on (graalvm-llvm-backend-*), and
+# Linux (amd64 and aarch64) also publishes the LLVM backend add-on (graalvm-llvm-backend-*, with the
+# LLVM and bitcode backends), and
 # Linux amd64 the ASan, TSan, and MSan native-library add-ons, built by the reusable
 # elide-sanitizer-natives workflow. All three must pass before any release artifacts are published.
 #
@@ -64,7 +65,9 @@ env:
   # (EnterpriseSubstrateBackendFactory), which the LLVM backend replaces.
   # build-dist.sh packages it as the graalvm-llvm-backend-<version>-<platform>.tar.gz add-on, without
   # the LLVM.org toolchain it pulls in; the add-on uses elide-toolchain's LLVM (-J-Dllvm.bin.dir).
-  LLVM_BACKEND_COMPONENTS: svml
+  # The add-on also carries the bitcode backend (svmbc, --tool:bitcode-backend), which reuses svml's
+  # svm-llvm.jar and reaches LLVM through elide-toolchain's lib/libLLVM-C.so instead of bytedeco.
+  LLVM_BACKEND_COMPONENTS: svml,svmbc
   # The languages build: the Maven artifacts and each platform's natives.
   LANGUAGE_IMPORTS: /graal-js,/graalpython,/wasm
   NATIVES_DISTS: TRUFFLE_API,TRUFFLE_NFI_LIBFFI,GRAALPYTHON_RESOURCES
