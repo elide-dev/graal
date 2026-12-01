@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.graal.llvm.util;
 
-import static com.oracle.svm.core.graal.llvm.util.LLVMUtils.FALSE;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 
 import java.nio.ByteBuffer;
@@ -40,10 +39,6 @@ import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMRelocationIteratorRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMSectionIteratorRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMSymbolIteratorRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.global.LLVM;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
@@ -176,8 +171,7 @@ public interface LLVMTargetSpecific {
     /**
      * Extracts the instruction offset from the Stack Map section.
      */
-    default int getInstructionOffset(ByteBuffer buffer, int offset, @SuppressWarnings("unused") LLVMSectionIteratorRef relocationsSectionIteratorRef,
-                    @SuppressWarnings("unused") LLVMRelocationIteratorRef relocationIteratorRef) {
+    default int getInstructionOffset(ByteBuffer buffer, int offset, @SuppressWarnings("unused") List<RelocatableObjectFile.Relocation> stackMapRelocations) {
         return buffer.getInt(offset);
     }
 
@@ -628,21 +622,28 @@ class LLVMRISCV64TargetSpecificFeature implements InternalFeature {
         }
 
         @Override
-        public int getInstructionOffset(ByteBuffer buffer, int offset, LLVMSectionIteratorRef relocationsSectionIteratorRef, LLVMRelocationIteratorRef relocationIteratorRef) {
-            while (LLVM.LLVMIsRelocationIteratorAtEnd(relocationsSectionIteratorRef, relocationIteratorRef) == FALSE) {
-                long relocationOffset = LLVM.LLVMGetRelocationOffset(relocationIteratorRef);
-                if (relocationOffset < offset) {
-                    LLVM.LLVMMoveToNextRelocation(relocationIteratorRef);
-                } else if (relocationOffset == offset) {
-                    LLVMSymbolIteratorRef firstSymbol = LLVM.LLVMGetRelocationSymbol(relocationIteratorRef);
-                    LLVM.LLVMMoveToNextRelocation(relocationIteratorRef);
-                    VMError.guarantee(LLVM.LLVMIsRelocationIteratorAtEnd(relocationsSectionIteratorRef, relocationIteratorRef) == FALSE, "Stack map has only one relocation for offset %d", offset);
-                    VMError.guarantee(offset == LLVM.LLVMGetRelocationOffset(relocationIteratorRef), "Stack map relocation pair has mismatched offsets for offset %d", offset);
-                    LLVMSymbolIteratorRef secondSymbol = LLVM.LLVMGetRelocationSymbol(relocationIteratorRef);
-                    return (int) (LLVM.LLVMGetSymbolAddress(firstSymbol) - LLVM.LLVMGetSymbolAddress(secondSymbol));
+        public int getInstructionOffset(ByteBuffer buffer, int offset, List<RelocatableObjectFile.Relocation> stackMapRelocations) {
+            /*
+             * RISC-V encodes the offset as a pair of relocations (an addition and a subtraction of
+             * two symbols) at the same position; the relocations are ordered by offset.
+             */
+            int low = 0;
+            int high = stackMapRelocations.size();
+            while (low < high) {
+                int mid = (low + high) >>> 1;
+                if (stackMapRelocations.get(mid).offset() < offset) {
+                    low = mid + 1;
                 } else {
-                    break;
+                    high = mid;
                 }
+            }
+            if (low < stackMapRelocations.size() && stackMapRelocations.get(low).offset() == offset) {
+                VMError.guarantee(low + 1 < stackMapRelocations.size(), "Stack map has only one relocation for offset %d", offset);
+                RelocatableObjectFile.Relocation first = stackMapRelocations.get(low);
+                RelocatableObjectFile.Relocation second = stackMapRelocations.get(low + 1);
+                VMError.guarantee(second.offset() == offset, "Stack map relocation pair has mismatched offsets for offset %d", offset);
+                VMError.guarantee(first.symbol() != null && second.symbol() != null, "Stack map relocation pair without symbols for offset %d", offset);
+                return (int) (first.symbol().address() - second.symbol().address());
             }
             return buffer.getInt(offset);
         }

@@ -27,17 +27,16 @@ package com.oracle.svm.core.graal.llvm.util;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import org.graalvm.collections.EconomicSet;
 
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMRelocationIteratorRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMSectionIteratorRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.global.LLVM;
 import jdk.graal.compiler.core.common.NumUtil;
 
 /**
@@ -122,8 +121,8 @@ public class LLVMStackMapInfo {
      * Stack map format specification available at
      * https://llvm.org/docs/StackMaps.html#stack-map-format
      */
-    LLVMStackMapInfo(ByteBuffer buffer, LLVMSectionIteratorRef relocationsSectionIteratorRef) {
-        LLVMRelocationIteratorRef relocationIteratorRef = LLVM.LLVMGetRelocations(relocationsSectionIteratorRef);
+    LLVMStackMapInfo(ByteBuffer stackMapSection, List<RelocatableObjectFile.Relocation> relocations) {
+        ByteBuffer buffer = stackMapSection.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         StackMap stackMap = new StackMap();
 
         int offset = 0;
@@ -182,7 +181,7 @@ public class LLVMStackMapInfo {
             record.patchpointID = buffer.getLong(offset);
             offset += Long.BYTES;
 
-            record.instructionOffset = LLVMTargetSpecific.get().getInstructionOffset(buffer, offset, relocationsSectionIteratorRef, relocationIteratorRef);
+            record.instructionOffset = LLVMTargetSpecific.get().getInstructionOffset(buffer, offset, relocations);
             offset += Integer.BYTES;
 
             record.flags = buffer.getShort(offset);
@@ -243,7 +242,6 @@ public class LLVMStackMapInfo {
             patchpointsByID.computeIfAbsent(record.patchpointID, _ -> new HashSet<>()).add(record); // noEconomicSet(streaming)
         }
 
-        LLVM.LLVMDisposeRelocationIterator(relocationIteratorRef);
     }
 
     private Map<Long, Function> patchpointToFunction = new HashMap<>();

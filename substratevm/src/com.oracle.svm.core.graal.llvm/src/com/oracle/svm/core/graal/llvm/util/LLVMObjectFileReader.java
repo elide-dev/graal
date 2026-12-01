@@ -24,9 +24,6 @@
  */
 package com.oracle.svm.core.graal.llvm.util;
 
-import static com.oracle.svm.core.graal.llvm.util.LLVMUtils.FALSE;
-import static com.oracle.svm.core.graal.llvm.util.LLVMUtils.TRUE;
-
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,13 +41,6 @@ import com.oracle.svm.core.graal.llvm.LLVMGenerator;
 import com.oracle.svm.core.graal.llvm.LLVMNativeImageCodeCache.StackMapDumper;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.hosted.meta.HostedMethod;
-import com.oracle.svm.shadowed.org.bytedeco.javacpp.BytePointer;
-import com.oracle.svm.shadowed.org.bytedeco.javacpp.Pointer;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMMemoryBufferRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMObjectFileRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMSectionIteratorRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.LLVM.LLVMSymbolIteratorRef;
-import com.oracle.svm.shadowed.org.bytedeco.llvm.global.LLVM;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.NumUtil;
@@ -70,98 +60,32 @@ public class LLVMObjectFileReader {
         this.stackMapDumper = stackMapDumper;
     }
 
-    @FunctionalInterface
-    private interface SectionReader<Result> {
-        Result apply(LLVMSectionIteratorRef sectionIterator, LLVMSectionIteratorRef relocationsSectionIterator);
-    }
-
-    @FunctionalInterface
-    private interface SymbolReader<Symbol> {
-        Symbol apply(LLVMSymbolIteratorRef symbolIterator, LLVMSectionIteratorRef sectionIterator);
-    }
-
-    private static final class LLVMSectionInfo<Section, Symbol> {
-        private Section sectionInfo;
-        private List<Symbol> symbolInfo = new ArrayList<>();
-    }
-
-    private static <SectionInfo, SymbolInfo> LLVMSectionInfo<SectionInfo, SymbolInfo> readSection(Path path, SectionName sectionName, SectionReader<SectionInfo> sectionReader,
-                    SymbolReader<SymbolInfo> symbolReader) {
-        byte[] bytes;
+    private static RelocatableObjectFile readObjectFile(Path path) {
         try {
-            bytes = Files.readAllBytes(path);
+            return RelocatableObjectFile.read(Files.readAllBytes(path));
         } catch (IOException e) {
             throw new GraalError(e);
         }
+    }
 
-        LLVMMemoryBufferRef buffer = LLVM.LLVMCreateMemoryBufferWithMemoryRangeCopy(new BytePointer(bytes), bytes.length, new BytePointer(""));
-        LLVMObjectFileRef objectFile = LLVM.LLVMCreateObjectFile(buffer);
-
-        LLVMSectionIteratorRef sectionIterator;
-        LLVMSectionIteratorRef relocationsSectionIterator = LLVM.LLVMGetSections(objectFile);
-        LLVMSectionInfo<SectionInfo, SymbolInfo> result = new LLVMSectionInfo<>();
-        for (sectionIterator = LLVM.LLVMGetSections(objectFile); LLVM.LLVMIsSectionIteratorAtEnd(objectFile, sectionIterator) == FALSE; LLVM.LLVMMoveToNextSection(sectionIterator)) {
-            BytePointer sectionNamePointer = LLVM.LLVMGetSectionName(sectionIterator);
-            String currentSectionName = (sectionNamePointer != null) ? sectionNamePointer.getString() : "";
-            if (currentSectionName.startsWith(sectionName.getFormatDependentName(ObjectFile.getNativeFormat()))) {
-                result.sectionInfo = sectionReader.apply(sectionIterator, relocationsSectionIterator);
-
-                if (symbolReader != null) {
-                    LLVMSymbolIteratorRef symbolIterator;
-                    for (symbolIterator = LLVM.LLVMGetSymbols(objectFile); LLVM.LLVMIsSymbolIteratorAtEnd(objectFile, symbolIterator) == FALSE; LLVM.LLVMMoveToNextSymbol(symbolIterator)) {
-                        if (LLVM.LLVMGetSectionContainsSymbol(sectionIterator, symbolIterator) == TRUE) {
-                            result.symbolInfo.add(symbolReader.apply(symbolIterator, sectionIterator));
-                        }
-                    }
-                    LLVM.LLVMDisposeSymbolIterator(symbolIterator);
-                }
-                break;
-            }
-            LLVM.LLVMMoveToNextSection(relocationsSectionIterator);
+    private static RelocatableObjectFile.Section findSection(RelocatableObjectFile objectFile, SectionName sectionName, Path path) {
+        RelocatableObjectFile.Section section = objectFile.findSection(sectionName.getFormatDependentName(ObjectFile.getNativeFormat()));
+        if (section == null) {
+            throw new GraalError("Section " + sectionName.getFormatDependentName(ObjectFile.getNativeFormat()) + " not found in " + path);
         }
-
-        LLVM.LLVMDisposeSectionIterator(sectionIterator);
-        LLVM.LLVMDisposeSectionIterator(relocationsSectionIterator);
-        LLVM.LLVMDisposeObjectFile(objectFile);
-
-        return result;
+        return section;
     }
 
-    private static final class SymbolOffset {
-        private final String symbol;
-        private final int offset;
-
-        private SymbolOffset(String symbol, int offset) {
-            this.symbol = symbol;
-            this.offset = offset;
-        }
+    public LLVMTextSectionInfo parseCode(Path path) {
+        RelocatableObjectFile objectFile = readObjectFile(path);
+        RelocatableObjectFile.Section text = findSection(objectFile, SectionName.TEXT, path);
+        return new LLVMTextSectionInfo(text, objectFile.symbolsIn(text));
     }
 
-    public LLVMTextSectionInfo parseCode(Path objectFile) {
-        LLVMSectionInfo<Long, SymbolOffset> sectionInfo = readSection(objectFile, SectionName.TEXT, this::parseTextSection, this::handleTextSymbol);
-        return new LLVMTextSectionInfo(sectionInfo);
-    }
-
-    private Long parseTextSection(LLVMSectionIteratorRef sectionIterator, @SuppressWarnings("unused") LLVMSectionIteratorRef relocationsSectionIterator) {
-        return LLVM.LLVMGetSectionSize(sectionIterator);
-    }
-
-    private SymbolOffset handleTextSymbol(LLVMSymbolIteratorRef symbolIterator, LLVMSectionIteratorRef sectionIterator) {
-        long sectionAddress = LLVM.LLVMGetSectionAddress(sectionIterator);
-        int offset = NumUtil.safeToInt(LLVM.LLVMGetSymbolAddress(symbolIterator) - sectionAddress);
-        String symbolName = LLVM.LLVMGetSymbolName(symbolIterator).getString();
-        return new SymbolOffset(symbolName, offset);
-    }
-
-    public LLVMStackMapInfo parseStackMap(Path objectFile) {
-        LLVMSectionInfo<LLVMStackMapInfo, Object> sectionInfo = readSection(objectFile, SectionName.LLVM_STACKMAPS, this::readStackMapSection, null);
-        return sectionInfo.sectionInfo;
-    }
-
-    private LLVMStackMapInfo readStackMapSection(LLVMSectionIteratorRef sectionIterator, LLVMSectionIteratorRef relocationsSectionIterator) {
-        Pointer stackMap = LLVM.LLVMGetSectionContents(sectionIterator).limit(LLVM.LLVMGetSectionSize(sectionIterator));
-        LLVM.LLVMMoveToNextSection(relocationsSectionIterator);
-        return new LLVMStackMapInfo(stackMap.asByteBuffer(), relocationsSectionIterator);
+    public LLVMStackMapInfo parseStackMap(Path path) {
+        RelocatableObjectFile objectFile = readObjectFile(path);
+        RelocatableObjectFile.Section stackMaps = findSection(objectFile, SectionName.LLVM_STACKMAPS, path);
+        return new LLVMStackMapInfo(stackMaps.contents(), objectFile.relocationsFor(stackMaps));
     }
 
     public void readStackMap(LLVMStackMapInfo info, CompilationResult compilation, ResolvedJavaMethod method, int id) {
@@ -232,13 +156,13 @@ public class LLVMObjectFileReader {
         private final Map<Integer, String> offsetToSymbol = new TreeMap<>();
         private final Map<String, Integer> symbolToOffset = new HashMap<>();
 
-        private LLVMTextSectionInfo(LLVMSectionInfo<Long, SymbolOffset> sectionInfo) {
-            this.codeSize = sectionInfo.sectionInfo;
-            for (SymbolOffset symbolOffset : sectionInfo.symbolInfo) {
-                int offset = symbolOffset.offset;
-                if (offset >= 0 && offset < codeSize && LLVMTargetSpecific.get().isSymbolValid(symbolOffset.symbol)) {
-                    offsetToSymbol.put(symbolOffset.offset, symbolOffset.symbol);
-                    symbolToOffset.put(symbolOffset.symbol, symbolOffset.offset);
+        private LLVMTextSectionInfo(RelocatableObjectFile.Section text, List<RelocatableObjectFile.Symbol> symbols) {
+            this.codeSize = text.size();
+            for (RelocatableObjectFile.Symbol symbol : symbols) {
+                int offset = NumUtil.safeToInt(symbol.address() - text.address());
+                if (offset >= 0 && offset < codeSize && LLVMTargetSpecific.get().isSymbolValid(symbol.name())) {
+                    offsetToSymbol.put(offset, symbol.name());
+                    symbolToOffset.put(symbol.name(), offset);
                 }
             }
         }
