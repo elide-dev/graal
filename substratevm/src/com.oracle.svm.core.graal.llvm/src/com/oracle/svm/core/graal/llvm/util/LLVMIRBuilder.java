@@ -1488,7 +1488,11 @@ public class LLVMIRBuilder implements AutoCloseable {
     /* Atomic */
 
     public void buildFence() {
-        LLVM.LLVMBuildFence(builder, LLVM.LLVMAtomicOrderingSequentiallyConsistent, FALSE, DEFAULT_INSTR_NAME);
+        buildFence(LLVM.LLVMAtomicOrderingSequentiallyConsistent);
+    }
+
+    public void buildFence(int ordering) {
+        LLVM.LLVMBuildFence(builder, ordering, FALSE, DEFAULT_INSTR_NAME);
     }
 
     public LLVMValueRef buildCmpxchg(LLVMValueRef address, LLVMValueRef expectedValue, LLVMValueRef newValue, MemoryOrderMode memoryOrder, boolean returnValue) {
