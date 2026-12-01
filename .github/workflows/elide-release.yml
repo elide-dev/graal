@@ -5,8 +5,8 @@
 # (the early-access build from the fork's upstream base, ORACLE_EE_TAG) with the fork's code in place
 # of Oracle's open-source code, for the enterprise features: G1, PGO, code compression, ...
 # On Linux and macOS, both carry the Shenandoah GC (svmgc, built from labs-openjdk's substratevm-gcs).
-# Linux amd64 also publishes the LLVM backend add-on (graalvm-llvm-backend-*), and
-# ASan, TSan, and MSan native-library add-ons, built by the reusable
+# Linux (amd64 and aarch64) also publishes the LLVM backend add-on (graalvm-llvm-backend-*), and
+# Linux amd64 the ASan, TSan, and MSan native-library add-ons, built by the reusable
 # elide-sanitizer-natives workflow. All three must pass before any release artifacts are published.
 #
 # Triggers:
@@ -59,9 +59,8 @@ env:
   DIST_IMPORTS: /web-image
   DIST_COMPONENTS: cmp,gvm,lg,ni,nic,nil,sdkni,svm,svmjdwp,svmt,svmsl,tflc,tflsm,niwasm
   DIST_NATIVE_IMAGES: lib:jvmcicompiler,native-image,lib:native-image-agent,lib:native-image-diagnostics-agent
-  # The LLVM backend, on linux-amd64 only. Upstream registers svml on neither Windows nor macOS
-  # aarch64, and on linux-aarch64 llc fails on its bitcode (to be investigated; llc's output is not
-  # reported). The add-on is for CE: EE's enterprise code needs its own backend factory
+  # The LLVM backend, on Linux only: upstream registers svml on neither Windows nor macOS aarch64.
+  # linux-aarch64 needs the source fixes of #287 (#282). The add-on is for CE: EE's enterprise code needs its own backend factory
   # (EnterpriseSubstrateBackendFactory), which the LLVM backend replaces.
   # build-dist.sh packages it as the graalvm-llvm-backend-<version>-<platform>.tar.gz add-on, without
   # the LLVM.org toolchain it pulls in; the add-on uses elide-toolchain's LLVM (-J-Dllvm.bin.dir).
@@ -318,7 +317,7 @@ jobs:
         if: runner.os != 'Windows'
         env:
           DIST_IMPORTS: ${{ env.DIST_IMPORTS }},${{ env.SVMGC_IMPORTS }}
-          DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }}${{ matrix.platform == 'linux-amd64' && format(',{0}', env.LLVM_BACKEND_COMPONENTS) || '' }}
+          DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }}${{ runner.os == 'Linux' && format(',{0}', env.LLVM_BACKEND_COMPONENTS) || '' }}
         run: ./graal/ci/elide/build-dist.sh "${VERSION}" "${PLATFORM}" "${WS}/out/dist" | tee build-dist.out
       - name: Build GraalVM (Windows)
         if: runner.os == 'Windows'
@@ -375,8 +374,8 @@ jobs:
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
           ./graal/ci/elide/check-lto.sh "${ELIDE_TOOLCHAIN_HOME}/bin" "${LTO_LLVM_MAJOR}" "${home}" lto-check
-      - name: Check the LLVM backend add-on (linux-amd64)
-        if: matrix.platform == 'linux-amd64'
+      - name: Check the LLVM backend add-on (Linux)
+        if: runner.os == 'Linux'
         run: |
           archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
           addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
@@ -731,9 +730,11 @@ jobs:
           else
             [ -z "$(ls stage/${VERSION}/dist/graalvm-ee-* 2>/dev/null)" ] || { echo "::error::EE distributions present with BUILD_EE=false"; exit 1; }
           fi
-          archive="stage/${VERSION}/dist/graalvm-llvm-backend-${VERSION}-linux-amd64.tar.gz"
-          [ -f "${archive}" ] && [ -f "${archive}.sha256" ] || { echo "::error::missing the linux-amd64 LLVM backend add-on"; exit 1; }
-          [ "$(ls stage/${VERSION}/dist/graalvm-llvm-backend-*.sha256 | wc -l)" = "1" ] || { echo "::error::expected 1 LLVM backend add-on"; exit 1; }
+          for platform in linux-amd64 linux-aarch64; do
+            archive="stage/${VERSION}/dist/graalvm-llvm-backend-${VERSION}-${platform}.tar.gz"
+            [ -f "${archive}" ] && [ -f "${archive}.sha256" ] || { echo "::error::missing the ${platform} LLVM backend add-on"; exit 1; }
+          done
+          [ "$(ls stage/${VERSION}/dist/graalvm-llvm-backend-*.sha256 | wc -l)" = "2" ] || { echo "::error::expected 2 LLVM backend add-ons"; exit 1; }
           for sanitizer in asan tsan msan; do
             archive="stage/${VERSION}/dist/graalvm-natives-${VERSION}-linux-amd64-sanitizer-${sanitizer}.tar.xz"
             if [ ! -f "${archive}" ] || [ ! -f "${archive}.sha256" ]; then
