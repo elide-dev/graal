@@ -75,6 +75,7 @@ public class WindowsImageLayerRuntimeSupport extends ImageLayerRuntimeSupport {
         static final Word SUCCESSFUL = Word.unsigned(2);
     }
 
+    private static final CGlobalData<CCharPointer> SECTION_TABLE_NAME = CGlobalDataFactory.createCString(ImageLayerSection.WINDOWS_SECTION_TABLE);
     private static final CGlobalData<Word> FORWARD_SYMBOL_PATCHING_STATE = CGlobalDataFactory.createWord(ForwardSymbolPatchingState.UNINITIALIZED);
 
     private static final CGlobalData<CCharPointer> MSG_GET_MODULE_FAILED = CGlobalDataFactory.createCString("GetModuleHandleA(NULL) failed");
@@ -112,13 +113,8 @@ public class WindowsImageLayerRuntimeSupport extends ImageLayerRuntimeSupport {
     }
 
     /**
-     * Patch the NEXT_SECTION linked list that could not be populated at link time on PE/COFF. Uses
-     * {@code GetProcAddress} to find the final application layer's section symbol in the main
-     * executable module.
-     * <p>
-     * GR-58631: This currently supports one shared layer before the final application layer.
-     * Multi-layer chains need per-layer section metadata/exporting so each shared layer's
-     * NEXT_SECTION entry can be patched to the next layer.
+     * Bind the forward links using the import address slots resolved by the Windows loader.
+     * A two-layer application exposes its section directly.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static void patchNextSectionPointers() {
@@ -137,6 +133,17 @@ public class WindowsImageLayerRuntimeSupport extends ImageLayerRuntimeSupport {
         HMODULE exeModule = LibLoaderAPI.GetModuleHandleA(Word.nullPointer());
         if (exeModule.isNull()) {
             CEntryPointActions.failFatally(0xBAD1, MSG_GET_MODULE_FAILED.get());
+        }
+        Pointer table = (Pointer) LibLoaderAPI.GetProcAddress(exeModule, SECTION_TABLE_NAME.get());
+        if (table.isNonNull()) {
+            int appLayer = (int) table.readLong(0);
+            for (int layer = 1; layer <= appLayer; layer++) {
+                Pointer entry = table.readWord(layer * Long.BYTES);
+                Pointer next = layer == appLayer ? entry : entry.readWord(0);
+                section.writeWord(ImageLayerSection.getEntryOffset(NEXT_SECTION), next);
+                section = next;
+            }
+            return;
         }
         PointerBase nextSection = LibLoaderAPI.GetProcAddress(exeModule, nextSymbolName.get());
         if (nextSection.isNull()) {
@@ -175,14 +182,14 @@ public class WindowsImageLayerRuntimeSupport extends ImageLayerRuntimeSupport {
         while (currentSection.isNonNull()) {
             Pointer fixupTable = currentSection.readWord(ImageLayerSection.getEntryOffset(FIXUP_TABLE));
             if (fixupTable.isNonNull()) {
-                patchForwardReferenceTable(fixupTable, exeModule);
+                patchForwardReferenceTable(fixupTable, exeModule, currentSection.readWord(ImageLayerSection.getEntryOffset(NEXT_SECTION)));
             }
             currentSection = currentSection.readWord(ImageLayerSection.getEntryOffset(NEXT_SECTION));
         }
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static void patchForwardReferenceTable(Pointer fixupTable, HMODULE exeModule) {
+    private static void patchForwardReferenceTable(Pointer fixupTable, HMODULE exeModule, Pointer nextSection) {
         int numEntries = fixupTable.readInt(0);
         if (numEntries == 0) {
             return;
@@ -199,6 +206,16 @@ public class WindowsImageLayerRuntimeSupport extends ImageLayerRuntimeSupport {
             CCharPointer symbolName = (CCharPointer) stringData.add(nameOff);
 
             PointerBase resolved = LibLoaderAPI.GetProcAddress(exeModule, symbolName);
+            // A dispatch slot can acquire its implementation in an intermediate DLL.
+            Pointer section = nextSection;
+            while (resolved.isNull() && section.isNonNull()) {
+                MemoryAPI.MEMORY_BASIC_INFORMATION memory = StackValue.get(MemoryAPI.MEMORY_BASIC_INFORMATION.class);
+                if (MemoryAPI.VirtualQuery(section, memory, SizeOf.unsigned(MemoryAPI.MEMORY_BASIC_INFORMATION.class)).equal(0)) {
+                    CEntryPointActions.failFatally(WinBase.GetLastError(), MSG_VIRTUAL_QUERY_FAILED.get());
+                }
+                resolved = LibLoaderAPI.GetProcAddress((HMODULE) memory.AllocationBase(), symbolName);
+                section = section.readWord(ImageLayerSection.getEntryOffset(NEXT_SECTION));
+            }
             if (resolved.isNonNull()) {
                 patchForwardReferenceSlot(slotAddr, resolved);
             } else {

@@ -239,10 +239,10 @@ jobs:
         ${MX_PATH}/mx --primary-suite-path ${PRIMARY} --java-home=${JAVA_HOME} "${DYNAMIC_IMPORT_ARGS[@]}" gate --strict-mode ${{ matrix.env.GATE_OPTS }}
       if: ${{ matrix.env.GATE_TAGS == '' }}
   build-graalvm-windows:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    if: ${{ github.repository == 'elide-dev/graal' || github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
     name: /substratevm on Windows
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       MX_PYTHON: 'python'
       PYTHONIOENCODING: 'utf-8'
@@ -284,4 +284,9 @@ jobs:
       run: |
         native-image --version
         native-image -m jdk.httpserver
-    
+    - name: Run intermediate layer round trip
+      if: github.repository == 'elide-dev/graal'
+      shell: cmd
+      run: |
+        call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+        python vm/tests/gh_workflows/NILayerTests/intermediate_layer.py
