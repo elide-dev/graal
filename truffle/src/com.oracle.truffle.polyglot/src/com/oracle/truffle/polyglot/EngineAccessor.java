@@ -2469,6 +2469,11 @@ final class EngineAccessor extends Accessor {
         }
 
         @Override
+        public boolean isPanamaIsolateNativeAccess(OptionValues optionValues) {
+            return PolyglotEngineOptions.isPanamaIsolateNativeAccess(optionValues);
+        }
+
+        @Override
         public boolean isUntrustedCodeMitigationPolicySoftware(Enum<?> policy) {
             return policy == PolyglotEngineOptions.UntrustedCodeMitigationPolicy.SOFTWARE;
         }
