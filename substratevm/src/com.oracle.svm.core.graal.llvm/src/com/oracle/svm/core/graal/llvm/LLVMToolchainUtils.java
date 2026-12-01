@@ -45,6 +45,8 @@ import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.GraalError;
 
 public class LLVMToolchainUtils {
+    private static final int MAX_TOOL_OUTPUT_LINES = 40;
+
     public static void llvmOptimize(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
         List<String> args = new ArrayList<>();
         List<String> passes = new ArrayList<>();
@@ -66,7 +68,7 @@ public class LLVMToolchainUtils {
             LLVMToolchain.runLLVMCommand("opt", basePath, args);
         } catch (LLVMToolchain.RunFailureException e) {
             debug.log("%s", e.getOutput());
-            throw new GraalError("LLVM optimization failed for " + outputPathFormat.apply(inputPath) + ": " + e.getStatus() + System.lineSeparator() + "Command: opt " + String.join(" ", args));
+            throw new GraalError("LLVM optimization failed for " + outputPathFormat.apply(inputPath) + ": " + e.getStatus() + System.lineSeparator() + "Command: opt " + String.join(" ", args) + toolOutput(e));
         }
     }
 
@@ -92,7 +94,7 @@ public class LLVMToolchainUtils {
             LLVMToolchain.runLLVMCommand("llc", basePath, args);
         } catch (LLVMToolchain.RunFailureException e) {
             debug.log("%s", e.getOutput());
-            throw new GraalError("LLVM compilation failed for " + outputPathFormat.apply(inputPath) + ": " + e.getStatus() + System.lineSeparator() + "Command: llc " + String.join(" ", args));
+            throw new GraalError("LLVM compilation failed for " + outputPathFormat.apply(inputPath) + ": " + e.getStatus() + System.lineSeparator() + "Command: llc " + String.join(" ", args) + toolOutput(e));
         }
     }
 
@@ -115,7 +117,7 @@ public class LLVMToolchainUtils {
             LLVMToolchain.runLLVMCommand("llvm-link", basePath, args);
         } catch (LLVMToolchain.RunFailureException e) {
             debug.log("%s", e.getOutput());
-            throw new GraalError("LLVM linking failed into " + outputPathFormat.apply(outputPath) + ": " + e.getStatus());
+            throw new GraalError("LLVM linking failed into " + outputPathFormat.apply(outputPath) + ": " + e.getStatus() + toolOutput(e));
         }
     }
 
@@ -137,7 +139,7 @@ public class LLVMToolchainUtils {
             }
         } catch (LLVMToolchain.RunFailureException e) {
             debug.log("%s", e.getOutput());
-            throw new GraalError("Native linking failed into " + outputPathFormat.apply(outputPath) + ": " + e.getStatus());
+            throw new GraalError("Native linking failed into " + outputPathFormat.apply(outputPath) + ": " + e.getStatus() + toolOutput(e));
         }
     }
 
@@ -150,7 +152,7 @@ public class LLVMToolchainUtils {
             LLVMToolchain.runLLVMCommand("llvm-objcopy", basePath, args);
         } catch (LLVMToolchain.RunFailureException e) {
             debug.log("%s", e.getOutput());
-            throw new GraalError("Removing stack maps failed for " + inputPath + ": " + e.getStatus() + System.lineSeparator() + "Command: llvm-objcopy " + String.join(" ", args));
+            throw new GraalError("Removing stack maps failed for " + inputPath + ": " + e.getStatus() + System.lineSeparator() + "Command: llvm-objcopy " + String.join(" ", args) + toolOutput(e));
         }
     }
 
@@ -167,7 +169,7 @@ public class LLVMToolchainUtils {
             LLVMToolchain.runLLVMCommand("llvm-objcopy", basePath, args);
         } catch (LLVMToolchain.RunFailureException e) {
             debug.log("%s", e.getOutput());
-            throw new GraalError("Removing RISC-V attributes failed for " + inputPath + ": " + e.getStatus() + System.lineSeparator() + "Command: llvm-objcopy " + String.join(" ", args));
+            throw new GraalError("Removing RISC-V attributes failed for " + inputPath + ": " + e.getStatus() + System.lineSeparator() + "Command: llvm-objcopy " + String.join(" ", args) + toolOutput(e));
         }
     }
 
@@ -183,8 +185,30 @@ public class LLVMToolchainUtils {
             LLVMToolchain.runLLVMCommand("llvm-objcopy", basePath, args);
         } catch (LLVMToolchain.RunFailureException e) {
             debug.log("%s", e.getOutput());
-            throw new GraalError("Adding text section symbols failed for " + inputPath + ": " + e.getStatus() + System.lineSeparator() + "Command: llvm-objcopy " + String.join(" ", args));
+            throw new GraalError("Adding text section symbols failed for " + inputPath + ": " + e.getStatus() + System.lineSeparator() + "Command: llvm-objcopy " + String.join(" ", args) + toolOutput(e));
         }
+    }
+
+    /**
+     * The end of a failed tool's output (stdout and stderr), for the error message: without it a
+     * failing llc or opt reports only its exit status unless the build runs with debug logging.
+     */
+    private static String toolOutput(LLVMToolchain.RunFailureException e) {
+        String output = e.getOutput();
+        if (output == null || output.isBlank()) {
+            return "";
+        }
+        String[] lines = output.strip().split("\\R");
+        int first = Math.max(0, lines.length - MAX_TOOL_OUTPUT_LINES);
+        StringBuilder sb = new StringBuilder(System.lineSeparator()).append("Output");
+        if (first > 0) {
+            sb.append(" (last ").append(MAX_TOOL_OUTPUT_LINES).append(" of ").append(lines.length).append(" lines)");
+        }
+        sb.append(':');
+        for (int i = first; i < lines.length; i++) {
+            sb.append(System.lineSeparator()).append(lines[i]);
+        }
+        return sb.toString();
     }
 
     public static final class BatchExecutor {
