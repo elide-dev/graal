@@ -49,8 +49,8 @@ concurrency:
 env:
   # The released elide-dev/doclet (dev.elide:elide-doclet on maven.elide.dev), a self-contained jar
   # with the packaged GraalVM theme.
-  DOCLET_VERSION: 0.6.0
-  DOCLET_SHA256: f66969918ca9257ae64f119475aa74d90eb394479fe7e0b19f65330463dfab2f
+  DOCLET_VERSION: 0.7.0
+  DOCLET_SHA256: 4427993424cb80956065d0fb9521d0804206794df6457d194d0f455698893cc1
   WRANGLER_VERSION: 4.169.1
   SITE_URL: https://graalvm.elide.help
 
