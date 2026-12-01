@@ -47,13 +47,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: elide-apidocs-${{ github.ref }}
+  group: elide-bazel-apidocs
   cancel-in-progress: false
 
 env:
   # elide-dev/rules_mx with the //graal/apidocs targets (elide-dev/rules_mx#22).
   RULES_MX_REPOSITORY: elide-dev/rules_mx
-  RULES_MX_REF: 9ccabb71c1c51774a478fecfeb0398521bf63414  # feat/apidocs; move to main once it merges
+  RULES_MX_REF: e0aa5bec92537867d7c321a546091a54927b0870  # rules_mx main
   BAZELISK_VERSION: v1.30.0
   BAZELISK_SHA256: a248ae2b2b62b5baebb748f6fba7203bff1a27e5d01b55399a8406744cb539e8
   R2_BUCKET: elide-userdata-public
@@ -115,8 +115,8 @@ jobs:
         run: |
           for ref in ${REFERENCES}; do
             code=$(curl -s -o /dev/null -w '%{http_code}' "${PUBLIC_BASE}/${ref}/${VERSION}/index.html")
-            if [ "${code}" = "200" ]; then
-              echo "::error::the ${ref} reference for ${VERSION} is already published; versions are immutable"
+            if [ "${code}" != "404" ]; then
+              echo "::error::expected a missing reference before uploading ${ref}/${VERSION}, received HTTP ${code}"
               exit 1
             fi
           done
@@ -260,7 +260,8 @@ jobs:
         run: |
           for ref in ${REFERENCES}; do
             url="${PUBLIC_BASE}/${ref}/${VERSION}/api.json"
-            curl -sSfL --retry 5 --retry-all-errors "${url}" | grep -q "\"version\":\"${VERSION}\"" \
+            curl -sSfL --retry 5 --retry-all-errors "${url}" -o "${RUNNER_TEMP}/published-api.json"
+            grep -q "\"version\":\"${VERSION}\"" "${RUNNER_TEMP}/published-api.json" \
               || { echo "::error::${url} does not serve ${VERSION}"; exit 1; }
             echo "${PUBLIC_BASE}/${ref}/${VERSION}/index.html" | tee -a "${GITHUB_STEP_SUMMARY}"
           done
