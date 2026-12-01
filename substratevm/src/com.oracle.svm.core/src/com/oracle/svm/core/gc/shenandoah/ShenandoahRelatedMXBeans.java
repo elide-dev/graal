@@ -41,10 +41,11 @@ public final class ShenandoahRelatedMXBeans extends GCRelatedMXBeans {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public ShenandoahRelatedMXBeans() {
+        String[] poolNames = ShenandoahMXBeanSupport.getPoolNames();
+        new ShenandoahMXBeanSupport().registerMXBeans(beans, poolNames, ShenandoahMXBeanSupport.getPoolManagerNames(poolNames), ShenandoahMXBeanSupport.MANAGER_NAMES,
+                        ShenandoahMXBeanSupport.getManagerPoolNames(poolNames));
         beans.addSingleton(java.lang.management.MemoryMXBean.class, new ShenandoahMemoryMXBean());
-        /* The following MX beans are not yet implemented for Shenandoah. */
-        beans.addList(java.lang.management.MemoryPoolMXBean.class, Collections.emptyList());
+        /* Buffer pools are not yet implemented for Shenandoah. */
         beans.addList(java.lang.management.BufferPoolMXBean.class, Collections.emptyList());
-        beans.addList(com.sun.management.GarbageCollectorMXBean.class, Collections.emptyList());
     }
 }

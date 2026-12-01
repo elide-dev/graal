@@ -24,6 +24,9 @@
  */
 package com.oracle.svm.core.genscavenge.graal;
 
+import java.lang.management.MemoryManagerMXBean;
+import java.lang.management.MemoryPoolMXBean;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -33,11 +36,16 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.GCRelatedMXBeans;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.genscavenge.AuxiliaryImageHeap;
 import com.oracle.svm.core.genscavenge.CompleteGarbageCollectorMXBean;
 import com.oracle.svm.core.genscavenge.EpsilonGarbageCollectorMXBean;
 import com.oracle.svm.core.genscavenge.GenScavengeMemoryPoolMXBeans;
 import com.oracle.svm.core.genscavenge.HeapImplMemoryMXBean;
+import com.oracle.svm.core.genscavenge.ImageHeapMemoryPoolMXBean;
 import com.oracle.svm.core.genscavenge.IncrementalGarbageCollectorMXBean;
+import com.oracle.svm.core.genscavenge.MetaspaceMemoryPoolMXBean;
+import com.oracle.svm.core.heap.SubstrateMemoryManagerMXBean;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
@@ -59,5 +67,23 @@ public final class GenScavengeRelatedMXBeans extends GCRelatedMXBeans {
         beans.addList(java.lang.management.MemoryPoolMXBean.class, Arrays.asList(memoryPoolMXBeans.getMXBeans()));
         beans.addList(java.lang.management.BufferPoolMXBean.class, Collections.emptyList());
         beans.addList(com.sun.management.GarbageCollectorMXBean.class, garbageCollectors);
+
+        /* The non-heap pools of the image heap and the metaspace, which are never collected. */
+        List<String> imageHeapPoolNames = new ArrayList<>(List.of(ImageHeapMemoryPoolMXBean.READ_ONLY, ImageHeapMemoryPoolMXBean.WRITABLE));
+        if (AuxiliaryImageHeap.isSupported()) {
+            imageHeapPoolNames.add(ImageHeapMemoryPoolMXBean.AUXILIARY);
+        }
+        List<MemoryPoolMXBean> nonHeapPools = new ArrayList<>();
+        for (String name : imageHeapPoolNames) {
+            nonHeapPools.add(new ImageHeapMemoryPoolMXBean(name));
+        }
+        List<MemoryManagerMXBean> managers = new ArrayList<>();
+        managers.add(new SubstrateMemoryManagerMXBean(SubstrateMemoryManagerMXBean.IMAGE_HEAP_MANAGER, imageHeapPoolNames.toArray(new String[0])));
+        if (RuntimeClassLoading.isSupported()) {
+            nonHeapPools.add(new MetaspaceMemoryPoolMXBean());
+            managers.add(new SubstrateMemoryManagerMXBean(SubstrateMemoryManagerMXBean.METASPACE_MANAGER, SubstrateMemoryManagerMXBean.METASPACE_POOL));
+        }
+        beans.addList(MemoryPoolMXBean.class, nonHeapPools);
+        beans.addList(MemoryManagerMXBean.class, managers);
     }
 }

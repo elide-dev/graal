@@ -26,17 +26,20 @@ package com.oracle.svm.core.heap;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
 import java.lang.management.MemoryUsage;
+import java.util.List;
 
 import javax.management.ObjectName;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.GCRelatedMXBeans;
 import com.oracle.svm.core.jdk.management.VMManagementBean;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
-import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
 
 import sun.management.Util;
 
@@ -58,11 +61,33 @@ public abstract class AbstractMemoryMXBean extends AbstractMXBean implements Mem
         return 0;
     }
 
+    /**
+     * Like in HotSpot, the non-heap usage is the sum of the usages of all non-heap pools. The
+     * initial and maximum sizes are undefined if they are undefined for any of the pools (e.g., for
+     * the code cache pools).
+     */
     @Override
     public MemoryUsage getNonHeapMemoryUsage() {
-        RuntimeCodeInfoMemory.SizeCounters counters = RuntimeCodeInfoMemory.singleton().getSizeCounters();
-        long used = counters.totalSize().rawValue();
-        return new MemoryUsage(UNDEFINED_MEMORY_USAGE, used, used, UNDEFINED_MEMORY_USAGE);
+        long init = 0;
+        long used = 0;
+        long committed = 0;
+        long max = 0;
+        boolean undefinedInit = false;
+        boolean undefinedMax = false;
+        @SuppressWarnings("unchecked")
+        List<MemoryPoolMXBean> pools = (List<MemoryPoolMXBean>) GCRelatedMXBeans.mxBeans().get(MemoryPoolMXBean.class);
+        for (MemoryPoolMXBean pool : pools) {
+            if (pool.getType() == MemoryType.NON_HEAP) {
+                MemoryUsage usage = pool.getUsage();
+                used += usage.getUsed();
+                committed += usage.getCommitted();
+                undefinedInit |= usage.getInit() == UNDEFINED_MEMORY_USAGE;
+                init += usage.getInit();
+                undefinedMax |= usage.getMax() == UNDEFINED_MEMORY_USAGE;
+                max += usage.getMax();
+            }
+        }
+        return new MemoryUsage(undefinedInit ? UNDEFINED_MEMORY_USAGE : init, used, committed, undefinedMax ? UNDEFINED_MEMORY_USAGE : max);
     }
 
     @Override
