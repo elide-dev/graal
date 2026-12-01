@@ -55,8 +55,8 @@ public class LLVMToolchainUtils {
         };
     }
 
-    public static void llvmOptimize(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
-        List<String> args = new ArrayList<>();
+    /** The new pass manager pipeline that prepares a batch's bitcode for code generation. */
+    public static String optimizationPipeline() {
         List<String> passes = new ArrayList<>();
         /*
          * Mem2reg has to be run before rewriting statepoints as it promotes allocas, which are not
@@ -84,7 +84,12 @@ public class LLVMToolchainUtils {
             passes.add(latePipeline.strip());
         }
 
-        args.add("--passes=" + String.join(",", passes));
+        return String.join(",", passes);
+    }
+
+    public static void llvmOptimize(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
+        List<String> args = new ArrayList<>();
+        args.add("--passes=" + optimizationPipeline());
 
         args.add("-o");
         args.add(outputPath);
@@ -98,18 +103,9 @@ public class LLVMToolchainUtils {
         }
     }
 
-    public static void llvmCompile(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
-        List<String> args = new ArrayList<>();
-        args.add("-relocation-model=pic");
-        /*
-         * Makes sure that unreachable instructions get emitted into the machine code. This prevents
-         * a situation where a call is the last instruction of a function, resulting in its return
-         * address being located in the next function, which causes trouble with runtime information
-         * emission.
-         */
-        args.add("--trap-unreachable");
-        args.add("-march=" + LLVMTargetSpecific.get().getLLVMArchName());
-        args.addAll(LLVMTargetSpecific.get().getLLCAdditionalOptions());
+    /** LLVM code generator options (cl::opt) for the statepoints that the optimization pipeline leaves. */
+    public static List<String> statepointCodegenOptions() {
+        List<String> options = new ArrayList<>();
         if (!LLVMOptions.LLVMLateOptimizationPipeline.getValue().isBlank()) {
             /*
              * By default llc spills the GC values of a statepoint to stack slots while it selects
@@ -126,9 +122,25 @@ public class LLVMToolchainUtils {
              * a statepoint are still spilled around the call, callee-saved registers included, so
              * the stack map keeps reporting every reference in a stack slot.
              */
-            args.add("-max-registers-for-gc-values=" + Integer.MAX_VALUE);
-            args.add("-use-registers-for-gc-values-in-landing-pad");
+            options.add("-max-registers-for-gc-values=" + Integer.MAX_VALUE);
+            options.add("-use-registers-for-gc-values-in-landing-pad");
         }
+        return options;
+    }
+
+    public static void llvmCompile(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
+        List<String> args = new ArrayList<>();
+        args.add("-relocation-model=pic");
+        /*
+         * Makes sure that unreachable instructions get emitted into the machine code. This prevents
+         * a situation where a call is the last instruction of a function, resulting in its return
+         * address being located in the next function, which causes trouble with runtime information
+         * emission.
+         */
+        args.add("--trap-unreachable");
+        args.add("-march=" + LLVMTargetSpecific.get().getLLVMArchName());
+        args.addAll(LLVMTargetSpecific.get().getLLCAdditionalOptions());
+        args.addAll(statepointCodegenOptions());
         args.add("-O" + optimizationLevel());
         args.add("-filetype=obj");
         args.add("-o");
@@ -143,7 +155,7 @@ public class LLVMToolchainUtils {
         }
     }
 
-    private static int optimizationLevel() {
+    public static int optimizationLevel() {
         return switch (SubstrateOptions.optimizationLevel()) {
             case O0, BUILD_TIME, SIZE -> 0;
             case O1 -> 1;

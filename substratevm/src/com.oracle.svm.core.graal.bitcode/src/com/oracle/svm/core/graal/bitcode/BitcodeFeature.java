@@ -40,6 +40,8 @@ import com.oracle.svm.core.graal.code.SubstrateBackendFactory;
 import com.oracle.svm.core.graal.code.SubstrateLoweringProviderFactory;
 import com.oracle.svm.core.graal.code.SubstrateSuitesCreatorProvider;
 import com.oracle.svm.core.graal.code.SubstrateVectorArchitectureFactory;
+import com.oracle.svm.core.graal.bitcode.ir.LLVMInProcessCompiler;
+import com.oracle.svm.core.graal.llvm.LLVMBatchCompiler;
 import com.oracle.svm.core.graal.llvm.LLVMNativeImageCodeCache;
 import com.oracle.svm.core.graal.llvm.lowering.LLVMLoadExceptionObjectLowering;
 import com.oracle.svm.core.graal.llvm.lowering.ScalarVectorArchitecture;
@@ -96,8 +98,10 @@ public class BitcodeFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
         if (!SubstrateOptions.useBitcodeBackend()) {
-            if (BitcodeOptions.BitcodeLLVMLibrary.hasBeenSet()) {
-                throw UserError.abort("Flag %s can only be used together with -H:CompilerBackend=bitcode", BitcodeOptions.BitcodeLLVMLibrary.getName());
+            for (HostedOptionKey<?> option : new HostedOptionKey<?>[]{BitcodeOptions.BitcodeLLVMLibrary, BitcodeOptions.BitcodeInProcessLLVM}) {
+                if (option.hasBeenSet()) {
+                    throw UserError.abort("Flag %s can only be used together with -H:CompilerBackend=bitcode", option.getName());
+                }
             }
             return false;
         }
@@ -190,7 +194,8 @@ public class BitcodeFeature implements InternalFeature {
     private static final class BitcodeCodeCacheFactory extends NativeImageCodeCacheFactory {
         @Override
         public NativeImageCodeCache newCodeCache(CompileQueue compileQueue, NativeImageHeap heap, org.graalvm.nativeimage.Platform platform, Path tempDir) {
-            return new LLVMNativeImageCodeCache(compileQueue.getCompilationResults(), heap, platform, tempDir);
+            LLVMBatchCompiler batchCompiler = BitcodeOptions.BitcodeInProcessLLVM.getValue() ? new LLVMInProcessCompiler() : LLVMBatchCompiler.EXTERNAL_TOOLS;
+            return new LLVMNativeImageCodeCache(compileQueue.getCompilationResults(), heap, platform, tempDir, batchCompiler);
         }
     }
 

@@ -31,4 +31,7 @@ import jdk.graal.compiler.options.Option;
 public class BitcodeOptions {
     @Option(help = "Path of the libLLVM-C shared library the bitcode backend loads. Defaults to lib/libLLVM-C.so next to the bin directory of the LLVM toolchain (llvm.bin.dir).")//
     public static final HostedOptionKey<String> BitcodeLLVMLibrary = new HostedOptionKey<>("");
+
+    @Option(help = "Link, optimize and compile bitcode batches in-process through libLLVM-C. When disabled, the toolchain's llvm-link, opt and llc run instead.")//
+    public static final HostedOptionKey<Boolean> BitcodeInProcessLLVM = new HostedOptionKey<>(true);
 }
