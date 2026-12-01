@@ -1,5 +1,11 @@
 name: Publish qualified Bazel release
 on:
+  pull_request:
+    paths:
+      - .github/workflows/elide-bazel-publish.yml
+      - ci/elide/publish-bazel-release.py
+      - ci/elide/publish-github-release.py
+      - ci/elide/test-bazel-publication.py
   workflow_dispatch:
     inputs:
       version:
@@ -24,7 +30,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 ci/elide/test-bazel-publication.py
   release:
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
     permissions:
       contents: write
     runs-on: linux-amd64-cipool
