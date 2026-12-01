@@ -269,6 +269,7 @@ GraalTags = Tags([
     'standalone_pointsto_unittests',
     'hosted_unittests',
     'native_unittests',
+    'aarch64_far_branch',
     'generic_field_type',
     'runtime_assertions',
     'all_native_unittests',
@@ -702,6 +703,11 @@ def svm_gate_body(args, tasks):
                     native_unittest(['com.oracle.svm.test.junit.nativeimage.RuntimeCheckedIntrinsicStubsTest', '--build-args', '-H:CPUFeatures=AES,CLMUL'] + svm_experimental_options([
                         '-H:RuntimeCheckedCPUFeatures=' + ','.join(RUNTIME_CHECKED_AVX512_FEATURES)]) + args.extra_image_builder_arguments)
 
+    if mx.is_linux() and mx.get_arch() == 'aarch64':
+        with Task('AArch64 far branch at image startup', tasks, tags=[GraalTags.aarch64_far_branch]) as t:
+            if t:
+                aarch64_far_branch_test(args.extra_image_builder_arguments)
+
     generic_field_type_tags = [GraalTags.native_unittests, GraalTags.all_native_unittests, GraalTags.generic_field_type]
     with Task('generic field type', tasks, tags=generic_field_type_tags) as t:
         if t:
@@ -1016,6 +1022,18 @@ def native_unittests_task(
         ),
         computed,
     )
+
+
+def aarch64_far_branch_test(extra_image_args):
+    test_dir = join(suite.dir, 'src', 'native-image-tests', 'aarch64-far-branch')
+    with tempfile.TemporaryDirectory() as output_dir:
+        branch_object = join(output_dir, 'far-branch.o')
+        mx.run(['cc', '-c', join(test_dir, 'far-branch.S'), '-o', branch_object])
+        # The ELF initializer takes the far branch before HelloWorld.main runs.
+        helloworld(['--output-path', output_dir] + svm_experimental_options([
+            '-H:NativeLinkerOption=' + branch_object,
+            '-H:NativeLinkerOption=-Wl,-T,' + join(test_dir, 'far-branch.ld'),
+        ]) + extra_image_args)
 
 
 def generic_field_type_test_task(extra_build_args=None):
