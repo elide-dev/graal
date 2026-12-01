@@ -76,6 +76,7 @@ jobs:
           INPUT_LATEST: ${{ inputs.latest }}
         run: |
           latest=false
+          source_ref=${GITHUB_SHA}
           if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             version=${GITHUB_REF_NAME#gvm-elide-}
             publish=true
@@ -97,15 +98,18 @@ jobs:
             echo "::error::invalid release version '${version}'"
             exit 1
           fi
-          if [ "${publish}" != true ]; then
+          if [ "${publish}" = true ]; then
+            source_ref="refs/tags/gvm-elide-${version}"
+          else
             latest=false
           fi
           {
             echo "version=${version}"
+            echo "source_ref=${source_ref}"
             echo "publish=${publish}"
             echo "latest=${latest}"
           } >> "${GITHUB_OUTPUT}"
-          echo "API references ${version} at ${GITHUB_SHA}, publish=${publish}, latest=${latest}" >> "${GITHUB_STEP_SUMMARY}"
+          echo "API references ${version} from ${source_ref}, publish=${publish}, latest=${latest}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Refuse to overwrite a published version
         if: steps.meta.outputs.publish == 'true'
@@ -124,6 +128,7 @@ jobs:
       - name: Checkout the Graal sources
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
+          ref: ${{ steps.meta.outputs.source_ref }}
           path: graal
           persist-credentials: false
 
@@ -153,10 +158,12 @@ jobs:
         run: |
           # rules_mx's BUILD overlays list each suite's sources, so regenerate them, and the source
           # pin, for exactly this commit.
-          archive="${RUNNER_TEMP}/graal-${GITHUB_SHA}.tar.gz"
-          git -C "${GITHUB_WORKSPACE}/graal" archive --format=tar.gz --prefix="graal-${GITHUB_SHA}/" -o "${archive}" HEAD
+          source_sha=$(git -C "${GITHUB_WORKSPACE}/graal" rev-parse HEAD)
+          echo "GRAAL_SOURCE_SHA=${source_sha}" >> "${GITHUB_ENV}"
+          archive="${RUNNER_TEMP}/graal-${source_sha}.tar.gz"
+          git -C "${GITHUB_WORKSPACE}/graal" archive --format=tar.gz --prefix="graal-${source_sha}/" -o "${archive}" HEAD
           sha256=$(sha256sum "${archive}" | cut -d' ' -f1)
-          tools/generate-graal --archive "file://${archive}" --sha256 "${sha256}" --strip-prefix "graal-${GITHUB_SHA}" --pin
+          tools/generate-graal --archive "file://${archive}" --sha256 "${sha256}" --strip-prefix "graal-${source_sha}" --pin
           git status --short
 
       - name: Build the API references
@@ -167,7 +174,7 @@ jobs:
         run: |
           bazelisk build --config=apidocs \
             "--//graal/apidocs:version=${VERSION}" \
-            "--//graal/apidocs:source_ref=${GITHUB_SHA}" \
+            "--//graal/apidocs:source_ref=${GRAAL_SOURCE_SHA}" \
             //graal/apidocs:sdk //graal/apidocs:truffle
 
       - name: Stage the API references
