@@ -299,10 +299,10 @@ abstract class HostMethodDesc {
             @TruffleBoundary
             static Throwable unwrapInvocationTargetException(Executable executable, InvocationTargetException e) {
                 Throwable cause = e.getCause();
-                if (cause instanceof InvocationTargetException && checkForDuplicateInvocationTargetException(executable)) {
+                if (cause instanceof InvocationTargetException nested && checkForDuplicateInvocationTargetException(executable)) {
                     // JDK-8304585: Duplicated InvocationTargetException when the invocation of
                     // a caller-sensitive method fails.
-                    cause = cause.getCause();
+                    cause = nested.getCause();
                 }
                 return cause;
             }
