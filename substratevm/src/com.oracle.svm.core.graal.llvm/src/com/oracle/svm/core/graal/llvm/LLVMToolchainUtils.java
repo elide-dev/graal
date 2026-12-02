@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.core.graal.llvm;
 
-import static com.oracle.svm.core.graal.llvm.objectfile.LLVMObjectFile.getLld;
-
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -40,6 +38,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.llvm.util.LLVMOptions;
 import com.oracle.svm.core.graal.llvm.util.LLVMTargetSpecific;
 import com.oracle.svm.hosted.image.LLVMToolchain;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.GraalError;
@@ -47,8 +46,32 @@ import jdk.graal.compiler.debug.GraalError;
 public class LLVMToolchainUtils {
     private static final int MAX_TOOL_OUTPUT_LINES = 40;
 
-    public static void llvmOptimize(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
-        List<String> args = new ArrayList<>();
+    public static String getLld() {
+        return switch (ObjectFile.getNativeFormat()) {
+            case ELF -> "ld.lld";
+            case PECOFF -> "lld-link";
+            case MACH_O -> "ld64.lld";
+            case LLVM -> throw VMError.shouldNotReachHere("Cannot have LLVM has native file format as it is linked to OS.");
+        };
+    }
+
+    /** The bitcode backend runs LLVM's O2 pipeline after statepoint insertion by default. */
+    public static final String BITCODE_DEFAULT_LATE_PIPELINE = "default<O2>";
+
+    /**
+     * {@link LLVMOptions#LLVMLateOptimizationPipeline} if it is set (an empty value runs no late
+     * pipeline), otherwise the backend's default: {@link #BITCODE_DEFAULT_LATE_PIPELINE} for the
+     * bitcode backend and none for the LLVM backend.
+     */
+    public static String lateOptimizationPipeline() {
+        if (LLVMOptions.LLVMLateOptimizationPipeline.hasBeenSet() || !SubstrateOptions.useBitcodeBackend()) {
+            return LLVMOptions.LLVMLateOptimizationPipeline.getValue();
+        }
+        return BITCODE_DEFAULT_LATE_PIPELINE;
+    }
+
+    /** The new pass manager pipeline that prepares a batch's bitcode for code generation. */
+    public static String optimizationPipeline() {
         List<String> passes = new ArrayList<>();
         /*
          * Mem2reg has to be run before rewriting statepoints as it promotes allocas, which are not
@@ -65,7 +88,7 @@ public class LLVMToolchainUtils {
         }
         passes.add("rewrite-statepoints-for-gc");
         passes.add("always-inline");
-        String latePipeline = LLVMOptions.LLVMLateOptimizationPipeline.getValue();
+        String latePipeline = lateOptimizationPipeline();
         if (!latePipeline.isBlank()) {
             /*
              * After statepoint insertion every relocation is an explicit gc.relocate, so an integer
@@ -76,7 +99,12 @@ public class LLVMToolchainUtils {
             passes.add(latePipeline.strip());
         }
 
-        args.add("--passes=" + String.join(",", passes));
+        return String.join(",", passes);
+    }
+
+    public static void llvmOptimize(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
+        List<String> args = new ArrayList<>();
+        args.add("--passes=" + optimizationPipeline());
 
         args.add("-o");
         args.add(outputPath);
@@ -90,19 +118,10 @@ public class LLVMToolchainUtils {
         }
     }
 
-    public static void llvmCompile(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
-        List<String> args = new ArrayList<>();
-        args.add("-relocation-model=pic");
-        /*
-         * Makes sure that unreachable instructions get emitted into the machine code. This prevents
-         * a situation where a call is the last instruction of a function, resulting in its return
-         * address being located in the next function, which causes trouble with runtime information
-         * emission.
-         */
-        args.add("--trap-unreachable");
-        args.add("-march=" + LLVMTargetSpecific.get().getLLVMArchName());
-        args.addAll(LLVMTargetSpecific.get().getLLCAdditionalOptions());
-        if (!LLVMOptions.LLVMLateOptimizationPipeline.getValue().isBlank()) {
+    /** LLVM code generator options (cl::opt) for the statepoints that the optimization pipeline leaves. */
+    public static List<String> statepointCodegenOptions() {
+        List<String> options = new ArrayList<>();
+        if (!lateOptimizationPipeline().isBlank()) {
             /*
              * By default llc spills the GC values of a statepoint to stack slots while it selects
              * instructions, and when a value is a gc.relocate of an earlier statepoint it reuses
@@ -118,9 +137,25 @@ public class LLVMToolchainUtils {
              * a statepoint are still spilled around the call, callee-saved registers included, so
              * the stack map keeps reporting every reference in a stack slot.
              */
-            args.add("-max-registers-for-gc-values=" + Integer.MAX_VALUE);
-            args.add("-use-registers-for-gc-values-in-landing-pad");
+            options.add("-max-registers-for-gc-values=" + Integer.MAX_VALUE);
+            options.add("-use-registers-for-gc-values-in-landing-pad");
         }
+        return options;
+    }
+
+    public static void llvmCompile(DebugContext debug, String outputPath, String inputPath, Path basePath, Function<String, String> outputPathFormat) {
+        List<String> args = new ArrayList<>();
+        args.add("-relocation-model=pic");
+        /*
+         * Makes sure that unreachable instructions get emitted into the machine code. This prevents
+         * a situation where a call is the last instruction of a function, resulting in its return
+         * address being located in the next function, which causes trouble with runtime information
+         * emission.
+         */
+        args.add("--trap-unreachable");
+        args.add("-march=" + LLVMTargetSpecific.get().getLLVMArchName());
+        args.addAll(LLVMTargetSpecific.get().getLLCAdditionalOptions());
+        args.addAll(statepointCodegenOptions());
         args.add("-O" + optimizationLevel());
         args.add("-filetype=obj");
         args.add("-o");
@@ -135,7 +170,7 @@ public class LLVMToolchainUtils {
         }
     }
 
-    private static int optimizationLevel() {
+    public static int optimizationLevel() {
         return switch (SubstrateOptions.optimizationLevel()) {
             case O0, BUILD_TIME, SIZE -> 0;
             case O1 -> 1;

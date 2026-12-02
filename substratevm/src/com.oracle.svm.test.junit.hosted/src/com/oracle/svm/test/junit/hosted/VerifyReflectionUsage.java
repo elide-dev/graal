@@ -119,6 +119,7 @@ public class VerifyReflectionUsage extends VerifyReflectionUsageBase {
                     clazz("com.oracle.svm.core.foreign.Util_java_lang_foreign_SymbolLookup"),
                     clazz("com.oracle.svm.core.graal.aarch64.SubstrateAArch64Backend$SubstrateAArch64ComputedIndirectCallOp"),
                     clazz("com.oracle.svm.core.graal.amd64.SubstrateAMD64Backend$SubstrateAMD64ComputedIndirectCallOp"),
+                    clazz("com.oracle.svm.core.graal.bitcode.NodeBitcodeBuilder"),
                     clazz("com.oracle.svm.core.graal.jdk.SubstrateArraycopySnippets"),
                     clazz("com.oracle.svm.core.graal.llvm.NodeLLVMBuilder"),
                     clazz("com.oracle.svm.core.graal.llvm.runtime.LLVMExceptionUnwind"),

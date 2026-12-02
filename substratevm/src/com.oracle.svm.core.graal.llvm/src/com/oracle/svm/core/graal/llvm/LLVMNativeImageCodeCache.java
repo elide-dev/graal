@@ -27,9 +27,6 @@ package com.oracle.svm.core.graal.llvm;
 import static com.oracle.svm.core.graal.llvm.LLVMToolchainUtils.llvmAddTextSectionSymbols;
 import static com.oracle.svm.core.graal.llvm.LLVMToolchainUtils.llvmCleanupRISCVAttributes;
 import static com.oracle.svm.core.graal.llvm.LLVMToolchainUtils.llvmCleanupStackMaps;
-import static com.oracle.svm.core.graal.llvm.LLVMToolchainUtils.llvmCompile;
-import static com.oracle.svm.core.graal.llvm.LLVMToolchainUtils.llvmLink;
-import static com.oracle.svm.core.graal.llvm.LLVMToolchainUtils.llvmOptimize;
 import static com.oracle.svm.core.graal.llvm.LLVMToolchainUtils.nativeLink;
 import static com.oracle.svm.hosted.image.NativeImage.RWDATA_CGLOBALS_PARTITION_OFFSET;
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereUnexpectedInput;
@@ -96,9 +93,15 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
     private final LLVMObjectFileReader objectFileReader;
     private final List<ObjectFile.Symbol> globalSymbols = new ArrayList<>();
     private final StackMapDumper stackMapDumper;
+    private final LLVMBatchCompiler batchCompiler;
 
-    LLVMNativeImageCodeCache(Map<HostedMethod, CompilationResult> compilations, NativeImageHeap imageHeap, Platform targetPlatform, Path tempDir) {
+    public LLVMNativeImageCodeCache(Map<HostedMethod, CompilationResult> compilations, NativeImageHeap imageHeap, Platform targetPlatform, Path tempDir) {
+        this(compilations, imageHeap, targetPlatform, tempDir, LLVMBatchCompiler.EXTERNAL_TOOLS);
+    }
+
+    public LLVMNativeImageCodeCache(Map<HostedMethod, CompilationResult> compilations, NativeImageHeap imageHeap, Platform targetPlatform, Path tempDir, LLVMBatchCompiler batchCompiler) {
         super(compilations, imageHeap, targetPlatform);
+        this.batchCompiler = batchCompiler;
 
         try {
             basePath = tempDir.resolve("llvm");
@@ -136,7 +139,7 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
             }
             int numBatches;
             try (StopTimer t = TimerCollection.createTimerAndStart("(prelink)")) {
-                numBatches = createBitcodeBatches(executor, debug);
+                numBatches = createBitcodeBatches();
             }
             try (StopTimer t = TimerCollection.createTimerAndStart("(llvm)")) {
                 compileBitcodeBatches(executor, debug, numBatches);
@@ -162,7 +165,7 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
         });
     }
 
-    private int createBitcodeBatches(BatchExecutor executor, DebugContext debug) {
+    private int createBitcodeBatches() {
         batchSize = LLVMOptions.LLVMMaxFunctionsPerBatch.getValue();
         int numThreads = NativeImageOptions.getActualNumberOfThreads();
         int idealSize = NumUtil.divideAndRoundUp(methodIndex.length, numThreads);
@@ -177,12 +180,6 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
         if (batchSize > 1) {
             /* Avoid empty batches with small batch sizes */
             numBatches -= (numBatches * batchSize - methodIndex.length) / batchSize;
-
-            executor.forEach(numBatches, batchId -> _ -> {
-                List<String> batchInputs = IntStream.range(getBatchStart(batchId), getBatchEnd(batchId)).mapToObj(this::getBitcodeFilename)
-                                .collect(Collectors.toList());
-                llvmLink(debug, getBatchBitcodeFilename(batchId), batchInputs, basePath, this::getFunctionName);
-            });
         }
 
         return numBatches;
@@ -192,8 +189,9 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
         stackMapDumper.startDumpingFunctions();
 
         executor.forEach(numBatches, batchId -> _ -> {
-            llvmOptimize(debug, getBatchOptimizedFilename(batchId), getBatchBitcodeFilename(batchId), basePath, this::getFunctionName);
-            llvmCompile(debug, getBatchCompiledFilename(batchId), getBatchOptimizedFilename(batchId), basePath, this::getFunctionName);
+            List<String> batchInputs = IntStream.range(getBatchStart(batchId), getBatchEnd(batchId)).mapToObj(this::getBitcodeFilename).collect(Collectors.toList());
+            batchCompiler.compileBatch(debug, batchInputs, getBatchBitcodeFilename(batchId), getBatchOptimizedFilename(batchId), getBatchCompiledFilename(batchId), basePath,
+                            this::getFunctionName);
 
             LLVMStackMapInfo stackMap = objectFileReader.parseStackMap(getBatchCompiledPath(batchId));
             IntStream.range(getBatchStart(batchId), getBatchEnd(batchId)).forEach(id -> objectFileReader.readStackMap(stackMap, compilationResultFor(methodIndex[id]), methodIndex[id], id));

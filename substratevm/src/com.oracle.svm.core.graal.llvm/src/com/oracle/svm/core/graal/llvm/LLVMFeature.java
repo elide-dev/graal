@@ -97,10 +97,10 @@ public class LLVMFeature implements InternalFeature {
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        if (!SubstrateOptions.useLLVMBackend()) {
+        if (!SubstrateOptions.useLLVMCodegen()) {
             for (HostedOptionKey<?> llvmOption : LLVMOptions.allOptions) {
                 if (llvmOption.hasBeenSet()) {
-                    throw UserError.abort("Flag %s can only be used together with -H:CompilerBackend=llvm", llvmOption.getName());
+                    throw UserError.abort("Flag %s can only be used together with -H:CompilerBackend=llvm or -H:CompilerBackend=bitcode", llvmOption.getName());
                 }
             }
         }

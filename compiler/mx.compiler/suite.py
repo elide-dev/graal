@@ -661,6 +661,7 @@ suite = {
                   org.graalvm.nativeimage.builder,
                   org.graalvm.nativeimage.foreign,
                   org.graalvm.nativeimage.llvm,
+                  org.graalvm.nativeimage.bitcode,
                   com.oracle.svm.svm_enterprise,
                   com.oracle.svm_enterprise.ml_dataset,
                   org.graalvm.nativeimage.base,

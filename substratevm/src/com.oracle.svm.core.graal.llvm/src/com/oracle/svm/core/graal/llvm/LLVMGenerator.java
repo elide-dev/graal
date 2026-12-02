@@ -62,6 +62,7 @@ import com.oracle.svm.core.graal.code.SubstrateDataBuilder;
 import com.oracle.svm.core.graal.code.SubstrateLIRGenerator;
 import com.oracle.svm.core.graal.llvm.replacements.LLVMIntrinsicGenerator;
 import com.oracle.svm.core.graal.llvm.runtime.LLVMExceptionUnwind;
+import com.oracle.svm.core.graal.llvm.util.JavaFrameAnchorReferenceMapSource;
 import com.oracle.svm.core.graal.llvm.util.LLVMIRBuilder;
 import com.oracle.svm.core.graal.llvm.util.LLVMIRBuilder.Attribute;
 import com.oracle.svm.core.graal.llvm.util.LLVMIRBuilder.GCStrategy;
@@ -224,36 +225,7 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
     }
 
     void recordJavaFrameAnchorReferenceMapSource(int anchorPatchpointId, int referenceMapPatchpointId) {
-        compilationResult.addAnnotation(new JavaFrameAnchorReferenceMapSource(anchorPatchpointId, referenceMapPatchpointId));
-    }
-
-    public static Integer getJavaFrameAnchorReferenceMapSource(CompilationResult compilationResult, int anchorPatchpointId) {
-        for (CompilationResult.CodeAnnotation annotation : compilationResult.getCodeAnnotations()) {
-            if (annotation instanceof JavaFrameAnchorReferenceMapSource referenceMapSource && referenceMapSource.getPosition() == anchorPatchpointId) {
-                return referenceMapSource.referenceMapPatchpointId;
-            }
-        }
-        return null;
-    }
-
-    public static final class JavaFrameAnchorReferenceMapSource extends CompilationResult.CodeAnnotation {
-        private final int referenceMapPatchpointId;
-
-        private JavaFrameAnchorReferenceMapSource(int anchorPatchpointId, int referenceMapPatchpointId) {
-            super(anchorPatchpointId);
-            this.referenceMapPatchpointId = referenceMapPatchpointId;
-        }
-
-        @Override
-        public boolean equals(Object obj) {
-            if (this == obj) {
-                return true;
-            }
-            if (obj instanceof JavaFrameAnchorReferenceMapSource other) {
-                return getPosition() == other.getPosition() && referenceMapPatchpointId == other.referenceMapPatchpointId;
-            }
-            return false;
-        }
+        JavaFrameAnchorReferenceMapSource.record(compilationResult, anchorPatchpointId, referenceMapPatchpointId);
     }
 
     public LLVMIRBuilder getBuilder() {

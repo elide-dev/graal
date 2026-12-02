@@ -37,7 +37,6 @@ import java.util.TreeMap;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.objectfile.SectionName;
 import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.core.graal.llvm.LLVMGenerator;
 import com.oracle.svm.core.graal.llvm.LLVMNativeImageCodeCache.StackMapDumper;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.hosted.meta.HostedMethod;
@@ -102,7 +101,7 @@ public class LLVMObjectFileReader {
         for (Infopoint infopoint : compilation.getInfopoints()) {
             if (infopoint instanceof Call) {
                 Call call = (Call) infopoint;
-                Integer referenceMapSourcePatchpointId = LLVMGenerator.getJavaFrameAnchorReferenceMapSource(compilation, call.pcOffset);
+                Integer referenceMapSourcePatchpointId = JavaFrameAnchorReferenceMapSource.lookup(compilation, call.pcOffset);
 
                 /* Optimizations might have duplicated some calls. */
                 for (int actualPcOffset : info.getPatchpointOffsets(call.pcOffset)) {

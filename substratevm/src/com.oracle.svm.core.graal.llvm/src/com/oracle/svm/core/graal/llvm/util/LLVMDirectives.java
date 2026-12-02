@@ -34,7 +34,7 @@ import com.oracle.svm.core.SubstrateOptions;
 public class LLVMDirectives implements CContext.Directives {
     @Override
     public boolean isInConfiguration() {
-        return SubstrateOptions.useLLVMBackend();
+        return SubstrateOptions.useLLVMCodegen();
     }
 
     @Override

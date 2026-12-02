@@ -197,7 +197,7 @@ class LLVMAMD64TargetSpecificFeature implements InternalFeature {
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return SubstrateOptions.useLLVMBackend();
+        return SubstrateOptions.useLLVMCodegen();
     }
 
     @Override
@@ -324,7 +324,7 @@ class LLVMAArch64TargetSpecificFeature implements InternalFeature {
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return SubstrateOptions.useLLVMBackend();
+        return SubstrateOptions.useLLVMCodegen();
     }
 
     @Override
@@ -486,7 +486,7 @@ class LLVMRISCV64TargetSpecificFeature implements InternalFeature {
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return SubstrateOptions.useLLVMBackend();
+        return SubstrateOptions.useLLVMCodegen();
     }
 
     @Override
