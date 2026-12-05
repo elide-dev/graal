@@ -293,6 +293,8 @@ public class ShenandoahFeature implements InternalFeature {
         }
 
         UserError.guarantee(!SubstrateOptions.SupportCompileInIsolates.getValue(), "The Shenandoah garbage collector ('--gc=shenandoah') does not support isolated compilation.");
+        /* The Shenandoah barriers are LIR operations, which the LLVM-based backends do not emit. */
+        UserError.guarantee(!SubstrateOptions.useLLVMCodegen(), "The Shenandoah garbage collector ('--gc=shenandoah') is not supported with the LLVM or bitcode backend.");
 
         SubstrateGCOptions.validateMaxMetaspaceSize(ShenandoahOptions.ShenandoahRegionSize.getValue(), ShenandoahHeap.getNullRegionSize());
     }
