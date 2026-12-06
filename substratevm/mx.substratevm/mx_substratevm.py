@@ -689,6 +689,12 @@ def svm_gate_body(args, tasks):
                 # installed and freed, with and without compilation isolates (elide-dev/graal#227).
                 # The test class declares its build arguments with @NativeImageBuildArgs.
                 native_unittest(['com.oracle.svm.test.junit.nativeimage.RuntimeCodeMemoryUsageTest', '--build-args'] + args.extra_image_builder_arguments)
+                # Continuation-backed virtual threads with runtime compilation (elide-dev/graal#6)
+                # and virtual thread mount listeners. Both test classes declare their build
+                # arguments with @NativeImageBuildArgs, so they are excluded from the default image
+                # group above, which runs the other continuation tests.
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.continuations.ContinuationsWithRuntimeCompilationTest', '--build-args'] + args.extra_image_builder_arguments)
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.continuations.VirtualThreadMountListenerTest', '--build-args'] + args.extra_image_builder_arguments)
                 # Intrinsic stubs with AVX-512 fast paths behind run-time CPU feature checks. The default
                 # image group runs this test without such checks; this image enables them, with CLMUL
                 # and AES in the baseline so that the CRC32 and AES-GCM stubs exist in AOT code.
