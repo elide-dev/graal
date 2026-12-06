@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: e81de879e95226c032678736b0e92dae4b96ca9c # svm/shenandoah-sync-step3: upstream metaspace (cf8a013b253) on interface 250601; move to its merge commit once merged
+          ref: ac34f95ba7ca7a102443f2a58d005aa08c5471f9 # svm/shenandoah-sync-step3: upstream metaspace (cf8a013b253) with our Full GC code-root handling on interface 250601; move to its merge commit once merged
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
