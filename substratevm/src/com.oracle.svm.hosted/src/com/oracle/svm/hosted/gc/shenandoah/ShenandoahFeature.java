@@ -54,6 +54,7 @@ import com.oracle.svm.core.gc.shenandoah.ShenandoahImageHeapInfo;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahMetaspace;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahObjectHeader;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahPinnedObjectSupport;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahRelatedMXBeans;
 import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahAllocationSupport;
@@ -79,6 +80,7 @@ import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jfr.HasJfrSupport;
 import com.oracle.svm.core.jfr.JfrGCNames;
 import com.oracle.svm.core.jvmstat.PerfDataFeature;
+import com.oracle.svm.core.jvmstat.PerfManager;
 import com.oracle.svm.core.metaspace.AbstractMetaspace;
 import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
@@ -148,7 +150,12 @@ public class ShenandoahFeature implements InternalFeature {
             }
         }
 
-        ShenandoahHeap heap = new ShenandoahHeap();
+        ShenandoahPerfData perfData = null;
+        if (ImageSingletons.contains(PerfManager.class)) {
+            perfData = new ShenandoahPerfData();
+        }
+
+        ShenandoahHeap heap = new ShenandoahHeap(perfData);
         ImageSingletons.add(Heap.class, heap);
         ImageSingletons.add(ShenandoahHeap.class, heap);
         ImageSingletons.add(PinnedObjectSupport.class, new ShenandoahPinnedObjectSupport());

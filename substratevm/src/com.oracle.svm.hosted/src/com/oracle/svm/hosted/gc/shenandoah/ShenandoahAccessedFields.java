@@ -33,6 +33,12 @@ import java.lang.ref.SoftReference;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahCollectorPerfData;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahGCCausesPerfData;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahGenerationPerfData;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahSpacePerfData;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahTLABPerfData;
 import com.oracle.svm.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.Target_java_lang_ref_Reference;
 import com.oracle.svm.core.hub.DynamicHub;
@@ -93,6 +99,40 @@ public class ShenandoahAccessedFields {
                                     new InstanceField("ip", FieldAccessKind.READ_WRITE, new ContinuationsSupported())),
                     new AccessedClass(RuntimeCodeInfoMemory.class,
                                     new InstanceField("table", FieldAccessKind.READ)),
+                    new AccessedClass(ShenandoahTLABPerfData.class,
+                                    new InstanceField("allocThreads", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("fills", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("maxFills", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("alloc", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("gcWaste", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("maxGcWaste", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("refillWaste", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("maxRefillWaste", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("slowAlloc", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("maxSlowAlloc", FieldAccessKind.READ, USE_PERF_DATA)),
+                    new AccessedClass(ShenandoahGCCausesPerfData.class,
+                                    new InstanceField("cause", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("lastCause", FieldAccessKind.READ, USE_PERF_DATA)),
+                    new AccessedClass(ShenandoahCollectorPerfData.class,
+                                    new InstanceField("invocations", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("lastEntryTime", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("lastExitTime", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("time", FieldAccessKind.READ, USE_PERF_DATA)),
+                    new AccessedClass(ShenandoahSpacePerfData.class,
+                                    new InstanceField("capacity", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("initCapacity", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("maxCapacity", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("used", FieldAccessKind.READ, USE_PERF_DATA)),
+                    new AccessedClass(ShenandoahGenerationPerfData.class,
+                                    new InstanceField("capacity", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("maxCapacity", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("minCapacity", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("spaces", FieldAccessKind.READ, USE_PERF_DATA)),
+                    new AccessedClass(ShenandoahPerfData.class,
+                                    new InstanceField("tlab", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("gcCauses", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("collectors", FieldAccessKind.READ, USE_PERF_DATA),
+                                    new InstanceField("generations", FieldAccessKind.READ, USE_PERF_DATA)),
                     new AccessedClass(PerfLong.class,
                                     new InstanceField("value", FieldAccessKind.READ_WRITE, USE_PERF_DATA)),
                     new AccessedClass(PerfStringVariable.class,
