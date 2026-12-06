@@ -179,7 +179,6 @@ public class ContinuationSupport {
         Heap.getHeap().prepareStoredContinuationForThaw(storedCont);
         // copyFrames() may do something interruptible before uninterruptibly copying frames.
         // Code must not rely on remaining uninterruptible until after frames were copied.
-        StoredContinuationAccess.beforeThaw(storedCont);
         CodePointer enterIP = singleton().copyFrames(storedCont, topSP, preparedData);
         patchStackAddressesInCopiedFrames(storedCont, enterIP, topSP);
         StoredContinuationAccess.markThawed(storedCont);

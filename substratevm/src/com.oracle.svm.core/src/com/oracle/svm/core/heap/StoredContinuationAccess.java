@@ -38,7 +38,6 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
@@ -229,24 +228,6 @@ public final class StoredContinuationAccess {
         afterFill(stored);
         /* Read inside the uninterruptible copy: no invalidation can happen in between. */
         return CodeInvalidationEpoch.get();
-    }
-
-    /**
-     * Called right before the frames of {@code s} are copied back onto a thread stack, in the same
-     * uninterruptible window as the copy. A concurrent GC (Shenandoah) may have evacuated objects
-     * that the frames reference since they were stored, and once copied, the frames are roots on a
-     * stack that the GC may already have scanned in this cycle. The barriers that the heap applies
-     * to {@code s} replace each reference with the object's current copy and record it for
-     * concurrent marking, as HotSpot does when it thaws a stack chunk that requires barriers.
-     * <p>
-     * The other GCs do not move objects concurrently, so they need nothing here.
-     */
-    @Uninterruptible(reason = "Must run in the same uninterruptible window as the copy of the frames.", callerMustBe = true)
-    public static void beforeThaw(StoredContinuation s) {
-        if (SubstrateOptions.useShenandoahGC() && !Heap.getHeap().isInImageHeap(s)) {
-            // Drop type info to not trigger compiler assertions about StoredContinuation in barriers
-            Heap.getHeap().dirtyAllReferencesOf(GraalDirectives.opaque(s));
-        }
     }
 
     @Uninterruptible(reason = "Prevent modifications to the stack while initializing instance.")

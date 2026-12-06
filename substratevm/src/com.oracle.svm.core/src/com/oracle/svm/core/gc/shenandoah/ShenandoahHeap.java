@@ -676,6 +676,9 @@ public final class ShenandoahHeap extends Heap {
          * that the frames reference and did not update the frames yet, the stack would get stale
          * (from-space) references. Heal them with load barriers first (like HotSpot's thaw).
          */
+        if (isInImageHeap(storedContinuation)) {
+            return;
+        }
         ShenandoahLibrary.prepareStackChunkForThaw(Word.objectToUntrackedWord(storedContinuation));
     }
 
