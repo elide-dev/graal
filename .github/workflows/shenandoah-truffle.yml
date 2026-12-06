@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 970f5fe708c7b10520e006dc157ee65670181fc9 # svm/shenandoah-sync-step4: per-region code roots (interface 250603)
+          ref: 9505ef690e6cc135912d3a547a13c0377f622584 # svm/shenandoah-sync-step5: control thread / VM thread redesign (interface 250604)
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
@@ -129,6 +129,13 @@ jobs:
               --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
               -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:+RuntimeClassLoading -H:-UnlockExperimentalVMOptions \
               --run-args -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
+            # The VM operation thread allocates far more than the heap inside VM operations, so it waits
+            # for the control thread and executes the GC operations that the control thread hands over.
+            ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
+              com.oracle.svm.test.junit.nativeimage.gc.VMThreadAllocationFailureTest \
+              --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
+              -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:-UnlockExperimentalVMOptions \
+              --run-args -Xmx64m -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
             # The stress tests run many GC cycles, which ShenandoahVerify makes too slow with the
             # fastdebug library (VirtualThreadGCStressTest did not finish in 900 seconds), so they
             # run without verification. The fastdebug library's asserts still apply.
