@@ -89,6 +89,13 @@ public class ShenandoahOptions {
     @Option(help = "GC mode to use. The mode is fixed at image build time. Possible values are: [" + SUPPORTED_GC_MODES + "].", type = OptionType.User)//
     public static final HostedOptionKey<String> ShenandoahGCMode = new ShenandoahHostedOptionKey<>("satb", ShenandoahOptions::validateGCMode);
 
+    /**
+     * Unlike the mode, the heuristics only affect when the GC starts a cycle and which regions it
+     * collects, so they can be chosen at isolate creation. Shenandoah validates the value.
+     */
+    @Option(help = "Heuristics that decide when to start a GC cycle and which regions to collect. Possible values are: [adaptive, static, aggressive, compact].", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<String> ShenandoahGCHeuristics = new ShenandoahRuntimeOptionKey<>("adaptive", IsolateCreationOnly);
+
     @Fold
     public static String getGCMode() {
         return ShenandoahGCMode.getValue();
