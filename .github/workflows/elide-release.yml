@@ -97,7 +97,7 @@ env:
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
-  LABS_OPENJDK_REF: 85551770deb622bc78d713a6ef018519265b44ac  # elide-25.6.x (jvmci-25.6-b27): elide.28 Shenandoah safepoint fix (#7), G1 interface 250502 (#8), vthread frame nulls (#9), mx 7.89.0 (#11)
+  LABS_OPENJDK_REF: 76a4aa7c07ef0cdfc37164f46de9e09e13458274  # elide-25.6.x (jvmci-25.6-b27): G1 interface 250502 (#8), G1 conc-mark break (#12), Shenandoah sync steps 2-3 (#13, #14) and PerfData (#15), Shenandoah interface 250602
   SVMGC_IMPORTS: substratevm-gcs
   SVMGC_COMPONENTS: svmgc
   # The doclet that renders the -javadoc.jar files (the javadoc job): the released elide-dev/doclet
