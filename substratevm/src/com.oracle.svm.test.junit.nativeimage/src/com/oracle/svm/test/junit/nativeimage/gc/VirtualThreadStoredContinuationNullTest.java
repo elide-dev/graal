@@ -34,6 +34,7 @@ import org.graalvm.word.UnsignedWord;
 import org.junit.Assume;
 import org.junit.Test;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
@@ -207,6 +208,12 @@ public class VirtualThreadStoredContinuationNullTest {
     private static void run(int threads, int iterations, int minDepth, int minStackBytes) throws Throwable {
         Assume.assumeTrue("Inspects Native Image internals", ImageInfo.inImageRuntimeCode());
         Assume.assumeTrue("Without a heap base, null is always encoded as 0", KnownIntrinsics.heapBase().isNonNull());
+        /*
+         * The serial GC never applies barriers to frozen frames, so the test cannot fail with it.
+         * Its garbage thread also grows the serial heap, which changes the behavior of tests that
+         * run later in the same image (e.g., JFR tests that expect allocations to require a GC).
+         */
+        Assume.assumeFalse("The serial GC applies no barriers to frozen frames", SubstrateOptions.useSerialGC());
 
         AtomicReference<Throwable> failure = new AtomicReference<>();
         Worker[] workers = new Worker[threads];
