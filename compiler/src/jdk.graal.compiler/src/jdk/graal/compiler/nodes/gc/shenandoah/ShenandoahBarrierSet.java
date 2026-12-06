@@ -219,7 +219,7 @@ public class ShenandoahBarrierSet extends BarrierSet {
                          */
                         addShenandoahSATBBarrier(node, node.getAddress(), writtenValue, expectedValue, graph);
                     }
-                    if (!init && useCardBarrier && isInHeap(node.getLocationIdentity()) && !StampTool.isPointerAlwaysNull(writtenValue)) {
+                    if (!init && useCardBarrier && isInHeap(node) && !StampTool.isPointerAlwaysNull(writtenValue)) {
                         graph.addAfterFixed(node, graph.add(new ShenandoahCardBarrierNode(node.getAddress())));
                     }
                 }
@@ -392,5 +392,13 @@ public class ShenandoahBarrierSet extends BarrierSet {
     @SuppressWarnings("unused")
     protected boolean isInHeap(LocationIdentity location) {
         return true;
+    }
+
+    /**
+     * Returns whether the store {@code node} writes into the Java heap and therefore needs a card
+     * barrier. By default, this only depends on the location identity of the store.
+     */
+    protected boolean isInHeap(FixedAccessNode node) {
+        return isInHeap(node.getLocationIdentity());
     }
 }
