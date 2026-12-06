@@ -672,11 +672,23 @@ public final class ShenandoahHeap extends Heap {
     @Uninterruptible(reason = "No GC may occur between this call and copying the frames.", callerMustBe = true)
     public void prepareStoredContinuationForThaw(Object storedContinuation) {
         /*
-         * The frames are copied to the stack with raw memory accesses. If the GC evacuated objects
-         * that the frames reference and did not update the frames yet, the stack would get stale
-         * (from-space) references. Heal them with load barriers first (like HotSpot's thaw).
+         * The frames are copied to the stack with raw memory accesses, so their references need
+         * both barriers first, as HotSpot applies to a stack chunk on thaw:
+         *
+         * - Load barriers heal references to objects that the GC evacuated but did not update in
+         * the frames yet, which would otherwise leave stale (from-space) references on the stack.
+         *
+         * - Store (SATB) barriers keep the referents alive during concurrent marking. Marking may
+         * not have scanned this continuation yet, and after the thaw its frames may only be
+         * reachable from the stack. If they are frozen again later in the same cycle, the new
+         * continuation is allocated after mark start, so it is treated as live without being
+         * traced. Without these barriers, the referents are only marked if the marker still walks
+         * the frames of the thawed continuation (which the SATB barrier of Continuation.stored
+         * keeps reachable), so its frames would have to stay walkable after the thaw.
+         *
+         * dirtyAllReferencesOf applies both.
          */
-        ShenandoahLibrary.prepareStackChunkForThaw(Word.objectToUntrackedWord(storedContinuation));
+        ShenandoahLibrary.dirtyAllReferencesOf(Word.objectToUntrackedWord(storedContinuation));
     }
 
     @Override

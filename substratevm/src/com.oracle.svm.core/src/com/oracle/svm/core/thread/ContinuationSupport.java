@@ -129,9 +129,9 @@ public class ContinuationSupport {
     @Uninterruptible(reason = "Copies stack frames containing references.")
     private static void enter0(StoredContinuation storedCont, Pointer topSP, Object preparedData) {
         /*
-         * References on the stack must be up-to-date for the GC, so give the GC a chance to apply
-         * load barriers to the stored frames before they are copied with raw memory accesses. This
-         * must happen in the same uninterruptible region as the copy below.
+         * Give the GC a chance to apply barriers to the stored frames before they are copied with
+         * raw memory accesses (see Heap.prepareStoredContinuationForThaw). This must happen in the
+         * same uninterruptible region as the copy below.
          */
         Heap.getHeap().prepareStoredContinuationForThaw(storedCont);
         // copyFrames() may do something interruptible before uninterruptibly copying frames.

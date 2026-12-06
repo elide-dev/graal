@@ -266,9 +266,11 @@ public abstract class Heap {
 
     /**
      * Called right before the frames of the given {@link StoredContinuation} are copied back to a
-     * thread stack. GCs that need it (e.g., concurrently evacuating GCs) can apply load barriers to
-     * all references in the frames, because references on thread stacks must be up-to-date. The
-     * caller must remain uninterruptible until the frames are copied.
+     * thread stack. GCs that need it can apply barriers to all references in the frames: load
+     * barriers (e.g., concurrently evacuating GCs), because references on thread stacks must be
+     * up-to-date, and store barriers (e.g., concurrently marking GCs), because the referents may
+     * only be reachable from the stack afterwards. The caller must remain uninterruptible until
+     * the frames are copied.
      */
     @Uninterruptible(reason = "No GC may occur between this call and copying the frames.", callerMustBe = true)
     public void prepareStoredContinuationForThaw(@SuppressWarnings("unused") Object storedContinuation) {
