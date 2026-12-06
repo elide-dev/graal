@@ -26,6 +26,7 @@ package com.oracle.svm.core.code;
 
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
+import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.word.LocationIdentity;
@@ -98,6 +99,17 @@ public final class CodeInfoAccess {
         return AssertionsSupport.singleton().desiredAssertionStatus(CodeInfoAccess.class);
     }
 
+    /**
+     * The tether counts are only maintained for assertions, without synchronization. They are not
+     * touched during GCs, where the tether reference might be forwarded, and not by threads that
+     * are not attached to the isolate: the threads of a native concurrent GC (Shenandoah) walk
+     * stored continuations while mutator threads acquire and release the same tethers.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private static boolean skipTetherChecks() {
+        return VMOperation.isGCInProgress() || CurrentIsolate.getCurrentThread().isNull();
+    }
+
     @Uninterruptible(reason = "The handle should only be accessed from uninterruptible code to prevent that the GC frees the CodeInfo.", callerMustBe = true)
     public static Object acquireTether(UntetheredCodeInfo info) {
         Object tether = UntetheredCodeInfoAccess.getTetherUnsafe(info);
@@ -105,15 +117,15 @@ public final class CodeInfoAccess {
          * Do not interact with the tether object during GCs, as the reference might be forwarded
          * and therefore not safe to access. Tethering is not needed then, either.
          */
-        assert UntetheredCodeInfoAccess.isAOTImageCode(info) || VMOperation.isGCInProgress() || ((CodeInfoTether) tether).incrementCount() > 0;
+        assert UntetheredCodeInfoAccess.isAOTImageCode(info) || skipTetherChecks() || ((CodeInfoTether) tether).incrementCount() > 0;
         return tether;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.")
     @NeverInline("Prevent elimination of object reference in caller.")
     public static void releaseTether(UntetheredCodeInfo info, Object tether) {
-        assert VMOperation.isGCInProgress() || UntetheredCodeInfoAccess.getTetherUnsafe(info) == null || UntetheredCodeInfoAccess.getTetherUnsafe(info) == tether;
-        assert UntetheredCodeInfoAccess.isAOTImageCode(info) || VMOperation.isGCInProgress() || ((CodeInfoTether) tether).decrementCount() >= 0;
+        assert skipTetherChecks() || UntetheredCodeInfoAccess.getTetherUnsafe(info) == null || UntetheredCodeInfoAccess.getTetherUnsafe(info) == tether;
+        assert UntetheredCodeInfoAccess.isAOTImageCode(info) || skipTetherChecks() || ((CodeInfoTether) tether).decrementCount() >= 0;
     }
 
     /**
@@ -123,7 +135,7 @@ public final class CodeInfoAccess {
     @Uninterruptible(reason = "Called during teardown.", callerMustBe = true)
     @NeverInline("Prevent elimination of object reference in caller.")
     public static void releaseTetherUnsafe(@SuppressWarnings("unused") UntetheredCodeInfo info, Object tether) {
-        assert VMOperation.isGCInProgress() || ((CodeInfoTether) tether).decrementCount() >= 0;
+        assert skipTetherChecks() || ((CodeInfoTether) tether).decrementCount() >= 0;
     }
 
     @Uninterruptible(reason = "Should be called from the same method as acquireTether.", callerMustBe = true)
@@ -144,7 +156,7 @@ public final class CodeInfoAccess {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static boolean isValid(UntetheredCodeInfo info) {
-        return SubstrateUtil.HOSTED || !haveAssertions() || VMOperation.isGCInProgress() || UntetheredCodeInfoAccess.getTetherUnsafe(info) == null ||
+        return SubstrateUtil.HOSTED || !haveAssertions() || skipTetherChecks() || UntetheredCodeInfoAccess.getTetherUnsafe(info) == null ||
                         ((CodeInfoTether) UntetheredCodeInfoAccess.getTetherUnsafe(info)).getCount() > 0;
     }
 
