@@ -50,5 +50,6 @@ These LLVM backend options also apply to the bitcode backend:
 ## Limitations
 
 * `-H:+UseLLVMDataSection` is not supported.
+* The Shenandoah garbage collector (`--gc=shenandoah`) is not supported, as with the LLVM backend: its barriers are LIR operations.
 * The Foreign Function and Memory API is not supported in the built image, as with the LLVM backend.
 * In-process, an LLVM fatal error (for example, a pass that fails verification) ends the image build with LLVM's error message, instead of failing one tool run. Use `-H:-BitcodeInProcessLLVM` to reproduce such a failure with the command-line tools.
