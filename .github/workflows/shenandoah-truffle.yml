@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: ac34f95ba7ca7a102443f2a58d005aa08c5471f9 # svm/shenandoah-sync-step3: upstream metaspace (cf8a013b253) with our Full GC code-root handling on interface 250601; move to its merge commit once merged
+          ref: e97bed94edc1264d1007b7667ef5f203b1787dc1 # svm/shenandoah-perfdata: upstream PerfData (e29fe4d22f6), interface 250602; move to its merge commit once merged
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
@@ -118,6 +118,7 @@ jobs:
               com.oracle.svm.test.junit.nativeimage.continuations.ContinuationsWithRuntimeCompilationTest \
               com.oracle.svm.test.junit.nativeimage.gc.VirtualThreadStoredContinuationNullTest \
               com.oracle.svm.test.junit.nativeimage.gc.HeapDumpWhileAllocatingTest \
+              com.oracle.svm.test.junit.nativeimage.gc.PerfDataTest \
               --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
               -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:-UnlockExperimentalVMOptions \
               --run-args -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
