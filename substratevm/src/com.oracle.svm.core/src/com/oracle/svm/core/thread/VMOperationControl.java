@@ -887,7 +887,11 @@ public final class VMOperationControl {
         public void add(VMOpStatus status, VMOperation operation, IsolateThread queueingThread, IsolateThread executingThread, int nestingLevel) {
             assert Heap.getHeap().isInImageHeap(status);
             VMOpStatusChange entry = history.next();
-            entry.uptimeMillis = Isolates.getUptimeMillis();
+            /*
+             * A native GC thread can queue a VM operation as soon as the VM operation thread runs,
+             * which is before the isolate start time is assigned (see CEntryPointSnippets).
+             */
+            entry.uptimeMillis = Isolates.isStartTimeAssigned() ? Isolates.getUptimeMillis() : 0;
             entry.status = status;
             entry.name = operation.getName();
             entry.causesSafepoint = operation.getCausesSafepoint();
