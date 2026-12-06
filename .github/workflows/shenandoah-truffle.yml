@@ -119,13 +119,16 @@ jobs:
               com.oracle.svm.test.junit.nativeimage.gc.VirtualThreadStoredContinuationNullTest \
               com.oracle.svm.test.junit.nativeimage.gc.HeapDumpWhileAllocatingTest \
               com.oracle.svm.test.junit.nativeimage.gc.PerfDataTest \
+              com.oracle.svm.test.junit.nativeimage.jmx.GCMXBeanTest \
               --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
               -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:-UnlockExperimentalVMOptions \
               --run-args -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
             # Runtime class loading (Crema) allocates DynamicHubs and metadata arrays in the metaspace.
+            # GCMXBeanTest runs here again to cover the metaspace memory pool.
             ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
               com.oracle.svm.test.junit.nativeimage.crema.CremaMetaspaceTest \
               com.oracle.svm.test.junit.nativeimage.crema.CremaMetaspaceExhaustionTest \
+              com.oracle.svm.test.junit.nativeimage.jmx.GCMXBeanTest \
               --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
               -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:+RuntimeClassLoading -H:-UnlockExperimentalVMOptions \
               --run-args -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
