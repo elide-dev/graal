@@ -83,14 +83,20 @@ public class TestNativeGCAllocationSampleEvent {
             if (type.equals(Payload.class.getName()) || type.equals(byte[].class.getName())) {
                 assertTrue("sample weight must be positive", event.getLong("weight") > 0);
                 assertNotNull("allocation stack must be recorded", event.getStackTrace());
+                /*
+                 * Other code on this thread also allocates byte[] while the recording runs (e.g.,
+                 * stopping the recording), and whether such an allocation is sampled depends on the
+                 * TLAB state. So require a sample from each allocating method, not that every
+                 * sample of the type comes from it.
+                 */
                 String allocator = type.equals(Payload.class.getName()) ? "allocatePayloads" : "allocateArrays";
-                assertTrue("allocation stack must identify the allocating method", event.getStackTrace().getFrames().stream().anyMatch(frame -> frame.getMethod().getName().equals(allocator)));
-                foundPayload |= type.equals(Payload.class.getName());
-                foundArray |= type.equals(byte[].class.getName());
+                boolean fromAllocator = event.getStackTrace().getFrames().stream().anyMatch(frame -> frame.getMethod().getName().equals(allocator));
+                foundPayload |= fromAllocator && type.equals(Payload.class.getName());
+                foundArray |= fromAllocator && type.equals(byte[].class.getName());
             }
         }
-        assertTrue("missing instance allocation samples", foundPayload);
-        assertTrue("missing array allocation samples", foundArray);
+        assertTrue("missing instance allocation samples from allocatePayloads", foundPayload);
+        assertTrue("missing array allocation samples from allocateArrays", foundArray);
     }
 
     @NeverInline("Keep the allocating method in the recorded stack.")
