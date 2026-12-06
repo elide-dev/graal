@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 313e34d481274c8d31c4f96f9c6da2a884b80c0a # svm/shenandoah-sync-step2: interface 250601 (upstream ee9e43f95b5); move to its merge commit once merged
+          ref: ac34f95ba7ca7a102443f2a58d005aa08c5471f9 # svm/shenandoah-sync-step3: upstream metaspace (cf8a013b253) with our Full GC code-root handling on interface 250601; move to its merge commit once merged
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
@@ -120,6 +120,13 @@ jobs:
               com.oracle.svm.test.junit.nativeimage.gc.HeapDumpWhileAllocatingTest \
               --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
               -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:-UnlockExperimentalVMOptions \
+              --run-args -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
+            # Runtime class loading (Crema) allocates DynamicHubs and metadata arrays in the metaspace.
+            ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
+              com.oracle.svm.test.junit.nativeimage.crema.CremaMetaspaceTest \
+              com.oracle.svm.test.junit.nativeimage.crema.CremaMetaspaceExhaustionTest \
+              --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
+              -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:+RuntimeClassLoading -H:-UnlockExperimentalVMOptions \
               --run-args -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
             # The stress tests run many GC cycles, which ShenandoahVerify makes too slow with the
             # fastdebug library (VirtualThreadGCStressTest did not finish in 900 seconds), so they
