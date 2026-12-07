@@ -40,6 +40,7 @@ import com.oracle.svm.core.image.ImageHeapLayouter;
 import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.core.image.ImageHeapObjectSorter;
 import com.oracle.svm.core.image.ImageHeapPartition;
+import com.oracle.svm.hosted.image.ImageHeapReasonSupport;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -167,8 +168,9 @@ public class ShenandoahImageHeapLayouter implements ImageHeapLayouter {
         byte[] regionType = new byte[regionCount + 1];
         int[] regionFreeSpace = new int[regionCount + 1];
 
-        addLateToImageHeap(imageHeap, regionType, "heap metadata", openImageHeap, regions);
-        addLateToImageHeap(imageHeap, regionFreeSpace, "heap metadata", openImageHeap, regions);
+        Object heapMetadataReason = ImageHeapReasonSupport.singleton().description("heap metadata");
+        addLateToImageHeap(imageHeap, regionType, heapMetadataReason, openImageHeap, regions);
+        addLateToImageHeap(imageHeap, regionFreeSpace, heapMetadataReason, openImageHeap, regions);
         assert regions.getCount() <= regionCount + 1;
 
         // After adding all the objects, we can obtain the final region count.
@@ -180,7 +182,7 @@ public class ShenandoahImageHeapLayouter implements ImageHeapLayouter {
         return info;
     }
 
-    private static void addLateToImageHeap(ImageHeap imageHeap, Object object, String reason, ShenandoahImageHeapPartition partition, ShenandoahImageHeapRegions regions) {
+    private static void addLateToImageHeap(ImageHeap imageHeap, Object object, Object reason, ShenandoahImageHeapPartition partition, ShenandoahImageHeapRegions regions) {
         ImageHeapObject objectInfo = imageHeap.addLateToImageHeap(object, reason);
         partition.add(objectInfo);
         regions.allocate(objectInfo);
