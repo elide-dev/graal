@@ -119,6 +119,7 @@ jobs:
               com.oracle.svm.test.junit.nativeimage.gc.VirtualThreadStoredContinuationNullTest \
               com.oracle.svm.test.junit.nativeimage.gc.HeapDumpWhileAllocatingTest \
               com.oracle.svm.test.junit.nativeimage.gc.PerfDataTest \
+              com.oracle.svm.test.junit.nativeimage.gc.ShenandoahLazyWorkersTest \
               com.oracle.svm.test.junit.nativeimage.jmx.GCMXBeanTest \
               --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
               -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:-UnlockExperimentalVMOptions \
