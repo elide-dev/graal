@@ -72,6 +72,42 @@ public class NativeGCStructs {
         UnsignedWord objectSize();
     }
 
+    /** A {@link java.lang.management.MemoryUsage} of a memory pool (-1 for undefined values). */
+    @CStruct(addStructKeyword = true)
+    public interface MemoryPoolUsage extends PointerBase {
+        MemoryPoolUsage addressOf(long index);
+
+        @CField
+        long init();
+
+        @CField
+        long used();
+
+        @CField
+        long committed();
+
+        @CField
+        long max();
+    }
+
+    /** The statistics of the last GC of a memory manager (index 0 if there was no GC yet). */
+    @CStruct(addStructKeyword = true)
+    public interface LastGCStatistics extends PointerBase {
+        @CField
+        long index();
+
+        /** Start of the GC, as returned by {@link System#nanoTime()}. */
+        @CField("start_time")
+        long startTime();
+
+        /** End of the GC, as returned by {@link System#nanoTime()}. */
+        @CField("end_time")
+        long endTime();
+
+        @CField("gc_threads")
+        int gcThreads();
+    }
+
     /* Data structures for frames that are currently on the stack. */
 
     @CStruct(addStructKeyword = true)

@@ -29,19 +29,24 @@ import java.lang.management.MemoryUsage;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.gc.shared.NativeGCStructs.MemoryPoolUsage;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
 import com.oracle.svm.core.heap.AbstractMemoryMXBean;
+import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 
 public final class ShenandoahMemoryMXBean extends AbstractMemoryMXBean {
     @Platforms(Platform.HOSTED_ONLY.class)
     public ShenandoahMemoryMXBean() {
     }
 
+    /**
+     * Like in HotSpot, the heap usage is {@code CollectedHeap::memory_usage()}, which is consistent
+     * with the heap pools. It does not include the image heap and the metaspace.
+     */
     @Override
     public MemoryUsage getHeapMemoryUsage() {
-        long used = ShenandoahLibrary.getUsedMemory();
-        long committed = ShenandoahLibrary.getTotalMemory();
-        long max = ShenandoahLibrary.getMaxMemory();
-        return new MemoryUsage(UNDEFINED_MEMORY_USAGE, used, committed, max);
+        MemoryPoolUsage usage = UnsafeStackValue.get(MemoryPoolUsage.class);
+        ShenandoahLibrary.getHeapMemoryUsage(usage);
+        return new MemoryUsage(usage.init(), usage.used(), usage.committed(), usage.max());
     }
 }

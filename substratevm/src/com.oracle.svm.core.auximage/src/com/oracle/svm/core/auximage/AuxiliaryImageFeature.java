@@ -25,7 +25,6 @@
 package com.oracle.svm.core.auximage;
 
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.Platform;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
@@ -40,13 +39,7 @@ import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 @AutomaticallyRegisteredFeature
 class AuxiliaryImageFeature implements InternalFeature {
     private static boolean isSupported() {
-        if (ImageLayerBuildingSupport.buildingImageLayer()) {
-            return false;
-        }
-        if (!SubstrateOptions.useSerialGC() && !SubstrateOptions.useEpsilonGC()) {
-            return false;
-        }
-        return Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class);
+        return AuxiliaryImageHeap.isSupported();
     }
 
     @Override

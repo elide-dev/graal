@@ -59,6 +59,16 @@ public final class ImageHeapWalker {
         visitor.visitNativeImageHeapRegion(heapInfo, UNALIGNED_READ_ONLY_WALKER);
     }
 
+    /** Returns the bytes of the read-only partitions of the image heap. */
+    public static UnsignedWord getReadOnlySize(ImageHeapInfo heapInfo) {
+        return ALIGNED_READ_ONLY_WALKER.getSize(heapInfo).add(UNALIGNED_READ_ONLY_WALKER.getSize(heapInfo));
+    }
+
+    /** Returns the bytes of the writable partitions of the image heap. */
+    public static UnsignedWord getWritableSize(ImageHeapInfo heapInfo) {
+        return ALIGNED_WRITABLE_WALKER.getSize(heapInfo).add(UNALIGNED_WRITABLE_WALKER.getSize(heapInfo));
+    }
+
     public static void walkImageHeapObjects(ImageHeapInfo heapInfo, ObjectVisitor visitor) {
         walkPartition(heapInfo.firstAlignedReadOnlyObject, heapInfo.lastAlignedReadOnlyObject, visitor, true);
         walkPartition(heapInfo.firstAlignedWritableObject, heapInfo.lastAlignedWritableObject, visitor, true);

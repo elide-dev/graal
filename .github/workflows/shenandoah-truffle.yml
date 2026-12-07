@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 9505ef690e6cc135912d3a547a13c0377f622584 # svm/shenandoah-sync-step5: control thread / VM thread redesign (interface 250604)
+          ref: 9b8ccdcc6f6cf9f6100b903278e0be06092be02e # svm/shenandoah-mxbeans: memory MXBeans on top of sync step 5 (interface 250605)
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
@@ -119,13 +119,16 @@ jobs:
               com.oracle.svm.test.junit.nativeimage.gc.VirtualThreadStoredContinuationNullTest \
               com.oracle.svm.test.junit.nativeimage.gc.HeapDumpWhileAllocatingTest \
               com.oracle.svm.test.junit.nativeimage.gc.PerfDataTest \
+              com.oracle.svm.test.junit.nativeimage.jmx.GCMXBeanTest \
               --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
               -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:-UnlockExperimentalVMOptions \
               --run-args -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
             # Runtime class loading (Crema) allocates DynamicHubs and metadata arrays in the metaspace.
+            # GCMXBeanTest runs here again to cover the metaspace memory pool.
             ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
               com.oracle.svm.test.junit.nativeimage.crema.CremaMetaspaceTest \
               com.oracle.svm.test.junit.nativeimage.crema.CremaMetaspaceExhaustionTest \
+              com.oracle.svm.test.junit.nativeimage.jmx.GCMXBeanTest \
               --build-args --gc=shenandoah -H:CLibraryPath="${libs}" \
               -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:+RuntimeClassLoading -H:-UnlockExperimentalVMOptions \
               --run-args -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose

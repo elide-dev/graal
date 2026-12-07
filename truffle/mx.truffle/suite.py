@@ -1285,6 +1285,7 @@ suite = {
       ],
       "requires" : [
         "java.logging",
+        "java.management",
       ],
       "checkstyle" : "com.oracle.truffle.api",
       "javaCompliance" : "17+",

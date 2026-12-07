@@ -29,6 +29,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryPoolMXBean;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -169,7 +170,13 @@ public class RuntimeCodeMemoryUsageTest {
         assertTrue("installed code and data memory must be counted: " + liveCodeAndData, liveCodeAndData >= liveCode);
         assertTrue("installed code metadata must be counted: " + liveMetadata, liveMetadata > 0);
         assertEquals(live.codeAndDataMemorySize().rawValue() + live.nativeMetadataSize().rawValue(), live.totalSize().rawValue());
-        assertEquals(live.totalSize().rawValue(), nonHeapUsed());
+        assertEquals(live.totalSize().rawValue(), codeCachePoolsUsed());
+        /*
+         * The non-heap usage is the sum of all non-heap pools, which also include the image heap
+         * (and metaspace) pools, like in HotSpot.
+         */
+        long nonHeapUsed = nonHeapUsed();
+        assertTrue("non-heap usage " + nonHeapUsed + " must contain the code cache " + live.totalSize().rawValue(), nonHeapUsed >= live.totalSize().rawValue());
     }
 
     private static void freeUnreachableCode(int expectedCount) {
@@ -185,6 +192,21 @@ public class RuntimeCodeMemoryUsageTest {
         assertTrue("native metadata size must not be negative: " + counters.nativeMetadataSize().rawValue(), counters.nativeMetadataSize().rawValue() >= 0);
         assertTrue("total size must not be negative: " + counters.totalSize().rawValue(), counters.totalSize().rawValue() >= 0);
         return counters;
+    }
+
+    /** The used bytes of the runtime code cache pools, which only contain runtime-compiled code. */
+    private static long codeCachePoolsUsed() {
+        long used = 0;
+        int pools = 0;
+        for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
+            if (pool.getName().startsWith("runtime code cache")) {
+                /* Throws an IllegalArgumentException if the counters are negative. */
+                used += pool.getUsage().getUsed();
+                pools++;
+            }
+        }
+        assertEquals("code cache pools", 2, pools);
+        return used;
     }
 
     private static long nonHeapUsed() {

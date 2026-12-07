@@ -119,12 +119,34 @@ public class RuntimeCodeInfoMemory {
         lock = new ReentrantLock();
     }
 
+    /** Resets the peak to the current value (see {@link java.lang.management.MemoryPoolMXBean#resetPeakUsage}). */
     public void clearPeakCodeAndDataCounters() {
-        peakCodeAndDataMemorySize = Word.zero();
+        lock.lock();
+        try {
+            resetPeakCodeAndDataCounters();
+        } finally {
+            lock.unlock();
+        }
     }
 
+    @Uninterruptible(reason = "Manipulate the counters atomically with regard to GC.")
+    private void resetPeakCodeAndDataCounters() {
+        peakCodeAndDataMemorySize = codeAndDataMemorySize;
+    }
+
+    /** Resets the peak to the current value (see {@link java.lang.management.MemoryPoolMXBean#resetPeakUsage}). */
     public void clearPeakNativeMetadataCounters() {
-        peakNativeMetadataSize = Word.zero();
+        lock.lock();
+        try {
+            resetPeakNativeMetadataCounters();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Uninterruptible(reason = "Manipulate the counters atomically with regard to GC.")
+    private void resetPeakNativeMetadataCounters() {
+        peakNativeMetadataSize = nativeMetadataSize;
     }
 
     /**

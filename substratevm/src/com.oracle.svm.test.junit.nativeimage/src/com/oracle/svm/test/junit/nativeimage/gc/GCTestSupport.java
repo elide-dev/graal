@@ -45,7 +45,7 @@ import com.oracle.svm.guest.staging.core.heap.Heap;
  * Helpers for the GC tests. Most of them need a small heap (to force frequent GCs and allocation
  * failures) and can hang or crash if a GC bug is present, so they run in a child process.
  */
-final class GCTestSupport {
+public final class GCTestSupport {
     private static final String CHILD_PROPERTY = "svm.test.gc.child";
     /**
      * Generous, because -XX:+ShenandoahVerify and aggressive heuristics slow the tests down. Can be
@@ -64,7 +64,7 @@ final class GCTestSupport {
      * @return {@code true} if the current process is the child for this test, which must then
      *         execute the test body, {@code false} otherwise.
      */
-    static boolean runInChild(Class<?> testClass, String testName, String... vmOptions) throws Exception {
+    public static boolean runInChild(Class<?> testClass, String testName, String... vmOptions) throws Exception {
         String id = testClass.getName() + "#" + testName;
         String child = System.getProperty(CHILD_PROPERTY);
         if (child != null) {
