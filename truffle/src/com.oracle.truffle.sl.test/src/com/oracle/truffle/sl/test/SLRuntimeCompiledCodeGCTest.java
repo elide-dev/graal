@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2026, Oracle and/or its affiliates. All rights reserved.
  * Copyright Amazon.com Inc. or its affiliates. All Rights Reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
  *
@@ -479,18 +480,18 @@ public class SLRuntimeCompiledCodeGCTest {
      * targets of the polyglot {@link Value#execute} wrappers are not compiled: they would inline the
      * SL function they call, which then may never get a last-tier compilation of its own.
      */
-    private static Engine newEngine(CompilationLog log) {
+    static Engine newEngine(CompilationLog log) {
         return Engine.newBuilder("sl").allowExperimentalOptions(true).logHandler(log).option("engine.TraceCompilation", "true").option("engine.CompilationFailureAction", "Print").option(
                         "engine.CompileOnly", "~org.graalvm.polyglot.Value<").option("engine.FirstTierCompilationThreshold", "50").option("engine.LastTierCompilationThreshold",
                                         "500").option("engine.WarnInterpreterOnly", "false").build();
     }
 
-    private static Context newContext(Engine engine) {
+    static Context newContext(Engine engine) {
         return Context.newBuilder("sl").engine(engine).build();
     }
 
     /** Evaluates an SL script and returns the SL function {@code name} that it defines. */
-    private static Value function(Context context, String name, String script) {
+    static Value function(Context context, String name, String script) {
         context.eval(Source.create("sl", script));
         Value f = context.getBindings("sl").getMember(name);
         Assert.assertTrue(name + " is not executable", f != null && f.canExecute());
@@ -498,7 +499,7 @@ public class SLRuntimeCompiledCodeGCTest {
     }
 
     /** Calls {@code call} until the SL function {@code name} has been compiled (again) with the last tier. */
-    private static void runUntilCompiled(CompilationLog log, String name, Runnable call) {
+    static void runUntilCompiled(CompilationLog log, String name, Runnable call) {
         int before = log.compilations(name);
         long deadline = System.currentTimeMillis() + COMPILATION_TIMEOUT_MILLIS;
         long calls = 0;
