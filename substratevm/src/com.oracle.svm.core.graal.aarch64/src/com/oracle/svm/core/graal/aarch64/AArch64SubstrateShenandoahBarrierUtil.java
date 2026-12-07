@@ -25,18 +25,12 @@
 package com.oracle.svm.core.graal.aarch64;
 
 import static jdk.vm.ci.aarch64.AArch64.lr;
-import static jdk.vm.ci.code.ValueUtil.asRegister;
-import static jdk.vm.ci.code.ValueUtil.isIllegal;
 
 import com.oracle.svm.core.ReservedRegisters;
-import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
 
 import jdk.graal.compiler.asm.aarch64.AArch64Address;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler;
 import jdk.graal.compiler.core.common.LIRKind;
-import jdk.graal.compiler.core.common.spi.ForeignCallLinkage;
-import jdk.graal.compiler.lir.aarch64.AArch64Call;
-import jdk.graal.compiler.lir.asm.CompilationResultBuilder;
 import jdk.vm.ci.aarch64.AArch64Kind;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.meta.AllocatableValue;
@@ -76,18 +70,5 @@ final class AArch64SubstrateShenandoahBarrierUtil {
     static void storeThreadLocal(AArch64MacroAssembler masm, int bits, Register src, int offset, Register scratch) {
         AArch64Address addr = masm.makeAddress(bits, threadRegister(), offset, scratch);
         masm.str(bits, src, addr);
-    }
-
-    /**
-     * Calls the uninterruptible, register-preserving runtime stub using the backend's call policy.
-     * Runtime compilations must use indirect calls; image builds can also require them for layers
-     * or PLT/GOT routing.
-     */
-    static void callStub(CompilationResultBuilder crb, AArch64MacroAssembler masm, ForeignCallLinkage callTarget, AllocatableValue callAddress) {
-        if (isIllegal(callAddress)) {
-            AArch64Call.directCall(crb, masm, ((SubstrateForeignCallLinkage) callTarget).getMethod(), null, null);
-        } else {
-            AArch64Call.indirectCall(crb, masm, asRegister(callAddress), ((SubstrateForeignCallLinkage) callTarget).getMethod(), null);
-        }
     }
 }

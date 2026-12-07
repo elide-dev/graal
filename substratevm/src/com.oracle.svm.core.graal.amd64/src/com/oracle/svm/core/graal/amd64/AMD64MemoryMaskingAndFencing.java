@@ -122,7 +122,7 @@ public class AMD64MemoryMaskingAndFencing {
         private static void validateMemoryMaskingAndFencing(RuntimeOptionKey<Boolean> optionKey) {
             RuntimeOptionValidators.onlyEnabledOnAMD64(optionKey);
             RuntimeOptionValidators.notEnabledWithG1(optionKey);
-            validateShenandoahMemoryMaskingAndFencing(optionKey, optionKey.getValue());
+            RuntimeOptionValidators.notEnabledWithShenandoah(optionKey);
         }
     }
 }
@@ -141,9 +141,8 @@ class AMD64MemoryMaskingAndFencingFeature implements InternalFeature {
             return;
         } else if (SubstrateOptions.useG1GC() || SubstrateOptions.useShenandoahGC()) {
             /*
-             * The mitigation requires AddressRangeCommittedMemoryProvider. G1 and Shenandoah use
-             * different memory providers and only support one isolate. Option validation rejects
-             * enabling the mitigation with these collectors.
+             * The mitigation is not compatible with G1 and Shenandoah. Also, when only 1 isolate is
+             * used (G1 and Shenandoah case) the mitigation is not needed.
              */
             return;
         }

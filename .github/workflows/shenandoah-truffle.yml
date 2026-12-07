@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 76a4aa7c07ef0cdfc37164f46de9e09e13458274 # elide-25.6.x: Shenandoah sync steps 2-3 and PerfData (interface 250602)
+          ref: 970f5fe708c7b10520e006dc157ee65670181fc9 # svm/shenandoah-sync-step4: per-region code roots (interface 250603)
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
