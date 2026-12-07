@@ -100,6 +100,9 @@ case "${PLATFORM}" in
     # Regression #178: compressed-reference layout must exist before metaspace validation.
     build_and_run smoke-shenandoah-rcl --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:+RuntimeClassLoading
     "${SCRIPTS}/check-shenandoah-metaspace.sh" "${HOME_DIR}" metaspace
+    # Regression #313: profiling image-heap accesses reads every image-heap object's reason, which
+    # the EE builder casts to its own type, so Shenandoah's heap metadata reason must be wrapped.
+    build_and_run smoke-shenandoah-object-profile --gc=shenandoah --pgo-instrument -H:+ProfileObjectAccesses
     ;;
 esac
 "${SCRIPTS}/check-blocked-certs.sh" "${HOME_DIR}" blocked-certs
