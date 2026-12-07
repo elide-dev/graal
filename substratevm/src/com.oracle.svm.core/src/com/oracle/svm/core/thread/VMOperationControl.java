@@ -302,32 +302,31 @@ public final class VMOperationControl {
         mainQueues.enqueueUninterruptibly(operation, data);
     }
 
+    /**
+     * Like {@link #enqueueFromNonJavaThread(NativeVMOperation, NativeVMOperationData)}, but never
+     * blocks on the VM operation mutex. The dedicated VM operation thread holds that mutex for the
+     * whole execution of an operation, so another thread that must not wait for the current operation
+     * to finish (e.g. because the operation waits for that thread) can use this method instead.
+     * Currently only used by Shenandoah GC to execute nested GC operations.
+     *
+     * @return {@code true} if the operation was queued, {@code false} if the mutex was not
+     *         available.
+     */
+    @Uninterruptible(reason = "Called from a non-Java thread.")
+    public static boolean tryEnqueueFromNonJavaThread(NativeVMOperationData data) {
+        VMOperationControl control = get();
+        assert useDedicatedVMOperationThread();
+        assert CurrentIsolate.getCurrentThread().isNull() || StatusSupport.isStatusNativeOrSafepoint() : StatusSupport.getStatusString(CurrentIsolate.getCurrentThread());
+        assert control.dedicatedVMOperationThread.isRunning() : "must not queue VM operations before the VM operation thread is started or after it is shut down";
+
+        return control.mainQueues.tryEnqueueUninterruptibly(data.getNativeVMOperation(), data);
+    }
+
     private static void markAsFinished(VMOperation operation, NativeVMOperationData data, VMCondition operationFinished) {
         operation.markAsFinished(data);
         if (operationFinished != null) {
             operationFinished.broadcast();
         }
-    }
-
-    /**
-     * Executes VM operations that other threads have queued for the dedicated VM operation thread
-     * while that thread is itself executing a VM operation. The dedicated VM operation thread
-     * holds the main queue mutex for the whole execution of an operation, so no other thread can
-     * even enqueue while an operation runs. If the current operation must wait for something that
-     * itself needs a VM operation to make progress, that is a deadlock. The prime example is a GC
-     * implemented in a native library: an allocation inside a VM operation may require a
-     * stop-the-world collection, which is a VM operation that only this very thread can execute.
-     * This method opens a bounded window in which other threads can enqueue (the mutex is released
-     * while waiting on the queue condition) and then executes everything that was enqueued.
-     *
-     * @return true if at least one queued operation was executed.
-     */
-    public static boolean yieldToQueuedVMOperations(long waitNanos) {
-        VMOperationControl control = get();
-        if (!isDedicatedVMOperationThread() || !control.mainQueues.mutex.isOwner()) {
-            return false;
-        }
-        return control.mainQueues.yieldExecuteAndReacquire(waitNanos);
     }
 
     public static boolean isOkayToBlock() {
@@ -475,20 +474,6 @@ public final class VMOperationControl {
             executeAllQueuedVMOperations();
         }
 
-        /** See {@link VMOperationControl#yieldToQueuedVMOperations}. Caller must own the mutex. */
-        boolean yieldExecuteAndReacquire(long waitNanos) {
-            assert mutex.isOwner();
-            if (isEmpty()) {
-                /* Releases the mutex while blocked, which lets other threads enqueue. */
-                operationQueued.block(waitNanos);
-            }
-            if (isEmpty()) {
-                return false;
-            }
-            executeAllQueuedVMOperations();
-            return true;
-        }
-
         @NeverInline("Must not have escape analysis move an allocation into this method")
         @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Must not allocate while acquiring / holding lock")
         void enqueueAndWait(VMOperation operation, NativeVMOperationData data) {
@@ -515,6 +500,21 @@ public final class VMOperationControl {
             } finally {
                 mutex.unlockNoTransitionUnspecifiedOwner();
             }
+        }
+
+        @Uninterruptible(reason = "Called from a non-Java thread.")
+        boolean tryEnqueueUninterruptibly(NativeVMOperation operation, NativeVMOperationData data) {
+            if (!mutex.tryLockNoTransitionUnspecifiedOwner()) {
+                return false;
+            }
+            try {
+                enqueue(operation, data);
+                operationQueued.broadcast();
+                // do not wait for the VM operation
+            } finally {
+                mutex.unlockNoTransitionUnspecifiedOwner();
+            }
+            return true;
         }
 
         @NeverInline("Must not have escape analysis move an allocation into this method")
@@ -887,7 +887,11 @@ public final class VMOperationControl {
         public void add(VMOpStatus status, VMOperation operation, IsolateThread queueingThread, IsolateThread executingThread, int nestingLevel) {
             assert Heap.getHeap().isInImageHeap(status);
             VMOpStatusChange entry = history.next();
-            entry.uptimeMillis = Isolates.getUptimeMillis();
+            /*
+             * A native GC thread can queue a VM operation as soon as the VM operation thread runs,
+             * which is before the isolate start time is assigned (see CEntryPointSnippets).
+             */
+            entry.uptimeMillis = Isolates.isStartTimeAssigned() ? Isolates.getUptimeMillis() : 0;
             entry.status = status;
             entry.name = operation.getName();
             entry.causesSafepoint = operation.getCausesSafepoint();

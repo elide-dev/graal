@@ -93,6 +93,13 @@ final class WindowsLockingSupport implements PlatformLockingSupport {
     }
 
     @Override
+    @Uninterruptible(reason = "Whole critical section needs to be uninterruptible.", callerMustBe = true)
+    public boolean tryLockMutexNoTransition(PlatformMutex mutex) {
+        /* Note that critical sections are recursive, so this also succeeds for the owner. */
+        return Process.NoTransitions.TryEnterCriticalSection(asMutex(mutex)) != 0;
+    }
+
+    @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public void unlockMutex(PlatformMutex mutex) {
         Process.NoTransitions.LeaveCriticalSection(asMutex(mutex));
