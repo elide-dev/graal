@@ -29,8 +29,11 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.Assert;
+import org.junit.Assume;
+import org.junit.Before;
 import org.junit.Test;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.heap.VMOperationInfo;
 import com.oracle.svm.core.heap.VMOperationInfos;
 import com.oracle.svm.core.thread.JavaVMOperation;
@@ -85,6 +88,16 @@ public class VMThreadAllocationFailureTest {
             }
             verifiedChunks = verified;
         }
+    }
+
+    /*
+     * Only Shenandoah hands GC operations over to the VM operation thread. With other collectors,
+     * allocating gigabytes here only grows the heap, which changes the behavior of later tests in
+     * the same image (e.g. TestAllocationRequiringGCEvent with Serial GC).
+     */
+    @Before
+    public void requireShenandoah() {
+        Assume.assumeTrue("Tests Shenandoah's VM operation thread allocation failure handling", SubstrateOptions.useShenandoahGC());
     }
 
     @Test
