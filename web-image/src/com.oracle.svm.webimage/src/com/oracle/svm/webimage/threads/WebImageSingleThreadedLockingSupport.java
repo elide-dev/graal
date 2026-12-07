@@ -70,6 +70,13 @@ final class WebImageSingleThreadedLockingSupport implements PlatformLockingSuppo
     }
 
     @Override
+    @Uninterruptible(reason = "Whole critical section needs to be uninterruptible.", callerMustBe = true)
+    public boolean tryLockMutexNoTransition(PlatformMutex mutex) {
+        /* Locking is a no-op with a single thread, so the lock is always available. */
+        return true;
+    }
+
+    @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public void unlockMutex(PlatformMutex mutex) {
     }
