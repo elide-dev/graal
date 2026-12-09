@@ -64,6 +64,14 @@ public final class ImageHeapMemoryPoolMXBean extends AbstractNonHeapMemoryPoolMX
 
     private UnsignedWord getSize() {
         if (auxiliary) {
+            /*
+             * All instances share this code, so the branch is compiled even when there is no
+             * auxiliary pool. Without the folded check, the singleton lookup fails the build
+             * wherever auxiliary image heaps are unsupported (Windows, layered images).
+             */
+            if (!AuxiliaryImageHeap.isPresent()) {
+                return Word.zero();
+            }
             ImageHeapInfo info = AuxiliaryImageHeap.singleton().getImageHeapInfo();
             if (info == null) {
                 return Word.zero();
