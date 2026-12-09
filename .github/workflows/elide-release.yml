@@ -347,7 +347,8 @@ jobs:
           "${home}/bin/java" -XX:+PrintFlagsFinal -version | grep -E 'UseJVMCINativeLibrary +=.* true'
           "${home}/bin/native-image" --version
           mkdir -p smoke && cd smoke
-          printf 'public class Hello { public static void main(String[] a) { System.out.println("hello from " + System.getProperty("java.vendor.version")); } }\n' > Hello.java
+          # Reading memory pool usage pulls the GC MXBeans into the image (elide-dev/graal#320).
+          printf 'public class Hello { public static void main(String[] a) { for (java.lang.management.MemoryPoolMXBean p : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) { p.getUsage(); } System.out.println("hello from " + System.getProperty("java.vendor.version")); } }\n' > Hello.java
           "${home}/bin/javac" Hello.java
           "${home}/bin/native-image" -cp . Hello hello
           ./hello
@@ -415,7 +416,8 @@ jobs:
           if (-not $flags) { throw "the JVM does not use libgraal" }
           New-Item -ItemType Directory -Force smoke | Out-Null
           Set-Location smoke
-          'public class Hello { public static void main(String[] a) { System.out.println("hello from " + System.getProperty("java.vendor.version")); } }' | Out-File -Encoding ascii Hello.java
+          # Reading memory pool usage pulls the GC MXBeans into the image (elide-dev/graal#320).
+          'public class Hello { public static void main(String[] a) { for (java.lang.management.MemoryPoolMXBean p : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) { p.getUsage(); } System.out.println("hello from " + System.getProperty("java.vendor.version")); } }' | Out-File -Encoding ascii Hello.java
           & "$gvmHome\bin\javac.exe" Hello.java
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvarsall.bat"
@@ -445,7 +447,8 @@ jobs:
           & "$eeHome\bin\java.exe" --version
           New-Item -ItemType Directory -Force smoke-ee | Out-Null
           Set-Location smoke-ee
-          'public class Hello { public static void main(String[] a) { System.out.println("hello from " + System.getProperty("java.vendor.version")); } }' | Out-File -Encoding ascii Hello.java
+          # Reading memory pool usage pulls the GC MXBeans into the image (elide-dev/graal#320).
+          'public class Hello { public static void main(String[] a) { for (java.lang.management.MemoryPoolMXBean p : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) { p.getUsage(); } System.out.println("hello from " + System.getProperty("java.vendor.version")); } }' | Out-File -Encoding ascii Hello.java
           & "$eeHome\bin\javac.exe" Hello.java
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvarsall.bat"
