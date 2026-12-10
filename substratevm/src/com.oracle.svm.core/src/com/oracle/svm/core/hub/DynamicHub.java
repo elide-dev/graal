@@ -905,12 +905,25 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     }
 
     /**
-     * The metadata object of a runtime-loaded class, or null for image classes. Folds to null when
-     * runtime class loading is unsupported, so that the Crema-only code paths are not reachable.
+     * The metadata of this class: the metadata object of a runtime-loaded class, or the shared
+     * {@link ImageDynamicHubMetadata#INSTANCE} that decodes {@link #getEncodedHubMetadata()} for
+     * image classes. Folds to the shared instance when runtime class loading is unsupported, so
+     * that the Crema-only code paths are not reachable.
      */
     @AlwaysInline("Ensure branches are eliminated when it's not supported")
-    private RuntimeDynamicHubMetadata runtimeHubMetadata() {
-        return RuntimeClassLoading.isSupported() ? companion.getRuntimeHubMetadata() : null;
+    private DynamicHubMetadata hubMetadata() {
+        if (RuntimeClassLoading.isSupported()) {
+            DynamicHubMetadata runtimeMetadata = companion.getRuntimeHubMetadata();
+            if (runtimeMetadata != null) {
+                return runtimeMetadata;
+            }
+        }
+        return ImageDynamicHubMetadata.INSTANCE;
+    }
+
+    /** The packed indices of the image class metadata, see {@link ImageDynamicHubMetadata}. */
+    int getEncodedHubMetadata() {
+        return companion.encodedHubMetadata;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -2206,11 +2219,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
             return null;
         }
         checkClassFlag(ALL_SIGNERS_FLAG, "getSigners");
-        RuntimeDynamicHubMetadata runtimeMetadata = runtimeHubMetadata();
-        if (runtimeMetadata != null) {
-            return runtimeMetadata.getSigners(this);
-        }
-        return ImageDynamicHubMetadata.getSigners(companion.encodedHubMetadata, this);
+        return hubMetadata().getSigners(this);
     }
 
     @Substitute
@@ -2312,8 +2321,8 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
              * hosted Dynamic hubs, the nest host is determined during creation. Hence, we know that
              * in this branch, we're dealing with a Crema dynamic hub.
              */
-            assert runtimeHubMetadata() != null;
-            return companion.nestHost = runtimeHubMetadata().getNestHost();
+            assert hubMetadata() instanceof RuntimeDynamicHubMetadata;
+            return companion.nestHost = ((RuntimeDynamicHubMetadata) hubMetadata()).getNestHost();
         } else {
             throw VMError.shouldNotReachHere("Nest host should only be uninitialized for runtime loaded classes.");
         }
@@ -2393,11 +2402,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     @Substitute
     private Object[] getEnclosingMethod0() {
-        RuntimeDynamicHubMetadata runtimeMetadata = runtimeHubMetadata();
-        if (runtimeMetadata != null) {
-            return runtimeMetadata.getEnclosingMethod(this);
-        }
-        return ImageDynamicHubMetadata.getEnclosingMethod(companion.encodedHubMetadata, this);
+        return hubMetadata().getEnclosingMethod(this);
     }
 
     @Substitute
@@ -2414,8 +2419,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     @Substitute
     private void setSigners(Object[] signers) {
-        RuntimeDynamicHubMetadata runtimeDynamicHubMetadata = runtimeHubMetadata();
-        if (runtimeDynamicHubMetadata != null) {
+        if (hubMetadata() instanceof RuntimeDynamicHubMetadata runtimeDynamicHubMetadata) {
             assert !isPrimitive();
             if (!hubIsArray()) {
                 runtimeDynamicHubMetadata.setSigners(signers);
@@ -2435,20 +2439,12 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     @Substitute
     byte[] getRawAnnotations() {
-        RuntimeDynamicHubMetadata runtimeMetadata = runtimeHubMetadata();
-        if (runtimeMetadata != null) {
-            return runtimeMetadata.getRawAnnotations(this);
-        }
-        return ImageDynamicHubMetadata.getRawAnnotations(companion.encodedHubMetadata, this);
+        return hubMetadata().getRawAnnotations(this);
     }
 
     @Substitute
     byte[] getRawTypeAnnotations() {
-        RuntimeDynamicHubMetadata runtimeMetadata = runtimeHubMetadata();
-        if (runtimeMetadata != null) {
-            return runtimeMetadata.getRawTypeAnnotations(this);
-        }
-        return ImageDynamicHubMetadata.getRawTypeAnnotations(companion.encodedHubMetadata, this);
+        return hubMetadata().getRawTypeAnnotations(this);
     }
 
     @Substitute
@@ -2514,11 +2510,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
 
     @Substitute
     private Class<?>[] getDeclaredClasses0() {
-        RuntimeDynamicHubMetadata runtimeMetadata = runtimeHubMetadata();
-        if (runtimeMetadata != null) {
-            return runtimeMetadata.getDeclaredClasses(this);
-        }
-        return ImageDynamicHubMetadata.getDeclaredClasses(companion.encodedHubMetadata, this);
+        return hubMetadata().getDeclaredClasses(this);
     }
 
     // Retrieves the desired assertion status of the class from the VM
@@ -2534,11 +2526,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     @Substitute
     private Class<?>[] getNestMembers0() {
         checkClassFlag(ALL_NEST_MEMBERS_FLAG, "getNestMembers");
-        RuntimeDynamicHubMetadata runtimeMetadata = runtimeHubMetadata();
-        if (runtimeMetadata != null) {
-            return runtimeMetadata.getNestMembers(this);
-        }
-        return ImageDynamicHubMetadata.getNestMembers(companion.encodedHubMetadata, this);
+        return hubMetadata().getNestMembers(this);
     }
 
     @Delete
@@ -2589,11 +2577,7 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
             return null;
         }
         checkClassFlag(ALL_PERMITTED_SUBCLASSES_FLAG, "getPermittedSubclasses");
-        RuntimeDynamicHubMetadata runtimeMetadata = runtimeHubMetadata();
-        if (runtimeMetadata != null) {
-            return runtimeMetadata.getPermittedSubClasses(this);
-        }
-        return ImageDynamicHubMetadata.getPermittedSubClasses(companion.encodedHubMetadata, this);
+        return hubMetadata().getPermittedSubClasses(this);
     }
 
     @KeepOriginal

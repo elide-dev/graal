@@ -36,9 +36,12 @@ import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
  * Class metadata of image classes (enclosing method, annotations, nest members, ...). The seven
  * indices into the runtime metadata encoding are packed into
  * {@link DynamicHubCompanion#encodedHubMetadata} with {@link PackedMetadataEncoding}, so no object
- * per class is needed. Runtime-loaded classes use {@link RuntimeDynamicHubMetadata} instead.
+ * per class is needed: all image classes share {@link #INSTANCE}, which decodes the indices of the
+ * class it is asked about. Runtime-loaded classes use {@link RuntimeDynamicHubMetadata} instead.
  */
-final class ImageDynamicHubMetadata {
+final class ImageDynamicHubMetadata implements DynamicHubMetadata {
+    static final ImageDynamicHubMetadata INSTANCE = new ImageDynamicHubMetadata();
+
     private static final int ENCLOSING_METHOD_INFO = 1;
     private static final int ANNOTATIONS = 1 << 1;
     private static final int TYPE_ANNOTATIONS = 1 << 2;
@@ -66,19 +69,17 @@ final class ImageDynamicHubMetadata {
         return PackedMetadataEncoding.encode(mask, values);
     }
 
-    private static int getIndex(int encoded, int bit, DynamicHub declaringClass) {
-        return PackedMetadataEncoding.getValue(encoded, bit, NO_DATA, declaringClass.getLayerId());
+    private static int getIndex(DynamicHub declaringClass, int bit) {
+        return PackedMetadataEncoding.getValue(declaringClass.getEncodedHubMetadata(), bit, NO_DATA, declaringClass.getLayerId());
     }
 
     private static RuntimeMetadataDecoder decoder() {
         return ImageSingletons.lookup(RuntimeMetadataDecoder.class);
     }
 
-    /**
-     * @return null or a value compatible with {@code java.lang.Class.EnclosingMethodInfo(Object[])}
-     */
-    static Object[] getEnclosingMethod(int encoded, DynamicHub declaringClass) {
-        int index = getIndex(encoded, ENCLOSING_METHOD_INFO, declaringClass);
+    @Override
+    public Object[] getEnclosingMethod(DynamicHub declaringClass) {
+        int index = getIndex(declaringClass, ENCLOSING_METHOD_INFO);
         if (index == NO_DATA) {
             return null;
         }
@@ -89,52 +90,54 @@ final class ImageDynamicHubMetadata {
         return enclosingMethod;
     }
 
-    static Object[] getSigners(int encoded, DynamicHub declaringClass) {
-        int index = getIndex(encoded, SIGNERS, declaringClass);
+    @Override
+    public Object[] getSigners(DynamicHub declaringClass) {
+        int index = getIndex(declaringClass, SIGNERS);
         if (index == NO_DATA) {
             return null;
         }
         return decoder().parseObjects(index, DynamicHub.toClass(declaringClass));
     }
 
-    static byte[] getRawAnnotations(int encoded, DynamicHub declaringClass) {
-        int index = getIndex(encoded, ANNOTATIONS, declaringClass);
+    @Override
+    public byte[] getRawAnnotations(DynamicHub declaringClass) {
+        int index = getIndex(declaringClass, ANNOTATIONS);
         if (index == NO_DATA) {
             return null;
         }
         return decoder().parseByteArray(index, DynamicHub.toClass(declaringClass));
     }
 
-    static byte[] getRawTypeAnnotations(int encoded, DynamicHub declaringClass) {
-        int index = getIndex(encoded, TYPE_ANNOTATIONS, declaringClass);
+    @Override
+    public byte[] getRawTypeAnnotations(DynamicHub declaringClass) {
+        int index = getIndex(declaringClass, TYPE_ANNOTATIONS);
         if (index == NO_DATA) {
             return null;
         }
         return decoder().parseByteArray(index, DynamicHub.toClass(declaringClass));
     }
 
-    static Class<?>[] getDeclaredClasses(int encoded, DynamicHub declaringClass) {
-        int index = getIndex(encoded, CLASSES, declaringClass);
+    @Override
+    public Class<?>[] getDeclaredClasses(DynamicHub declaringClass) {
+        int index = getIndex(declaringClass, CLASSES);
         if (index == NO_DATA) {
             return EMPTY_CLASSES;
         }
         return parseClasses(index, declaringClass);
     }
 
-    static Class<?>[] getNestMembers(int encoded, DynamicHub declaringClass) {
-        int index = getIndex(encoded, NEST_MEMBERS, declaringClass);
+    @Override
+    public Class<?>[] getNestMembers(DynamicHub declaringClass) {
+        int index = getIndex(declaringClass, NEST_MEMBERS);
         if (index == NO_DATA) {
             return new Class<?>[]{DynamicHub.toClass(declaringClass)};
         }
         return parseClasses(index, declaringClass);
     }
 
-    /**
-     * Returns the permitted subclasses for {@code declaringClass}. Must only be called when
-     * {@code declaringClass} represents a sealed type.
-     */
-    static Class<?>[] getPermittedSubClasses(int encoded, DynamicHub declaringClass) {
-        int index = getIndex(encoded, PERMITTED_SUBCLASSES, declaringClass);
+    @Override
+    public Class<?>[] getPermittedSubClasses(DynamicHub declaringClass) {
+        int index = getIndex(declaringClass, PERMITTED_SUBCLASSES);
         if (index == NO_DATA) {
             return EMPTY_CLASSES;
         }

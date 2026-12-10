@@ -57,7 +57,7 @@ public final class DynamicHubExtension {
     Object classData;
 
     /** Class metadata of runtime-loaded classes; null for image classes. */
-    @Stable RuntimeDynamicHubMetadata hubMetadata;
+    @Stable DynamicHubMetadata hubMetadata;
 
     /** Reflection metadata of runtime-loaded classes; null for image classes. */
     @Stable ReflectionMetadata reflectionMetadata;

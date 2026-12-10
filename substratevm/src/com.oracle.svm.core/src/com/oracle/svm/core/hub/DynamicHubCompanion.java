@@ -225,7 +225,7 @@ public final class DynamicHubCompanion {
     }
 
     /** Class metadata of a runtime-loaded class, or null for image classes. */
-    RuntimeDynamicHubMetadata getRuntimeHubMetadata() {
+    DynamicHubMetadata getRuntimeHubMetadata() {
         DynamicHubExtension result = extension;
         return result == null ? null : result.hubMetadata;
     }
