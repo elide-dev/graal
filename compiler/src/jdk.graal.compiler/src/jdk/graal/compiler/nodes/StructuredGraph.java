@@ -1253,6 +1253,15 @@ public final class StructuredGraph extends Graph implements JavaMethodContext {
     }
 
     /**
+     * Transitional name of {@link #getInlinedMethods()}, kept because the enterprise code of the
+     * Oracle GraalVM early-access build the EE distribution is assembled on still calls it.
+     */
+    @Deprecated
+    public List<ResolvedJavaMethod> getMethods() {
+        return getInlinedMethods();
+    }
+
+    /**
      * Records one inline occurrence when building directly into this graph, for example during
      * bytecode parsing. Do not record the root method when constructing its graph. For inlining a
      * separately constructed graph, use {@link #recordInlinedGraph(StructuredGraph)} instead.

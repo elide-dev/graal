@@ -410,6 +410,15 @@ public class CompilationResult {
     }
 
     /**
+     * Transitional name of {@link #getMethodDependencies()}, kept because the enterprise code of
+     * the Oracle GraalVM early-access build the EE distribution is assembled on still calls it.
+     */
+    @Deprecated
+    public ResolvedJavaMethod[] getMethods() {
+        return getMethodDependencies();
+    }
+
+    /**
      * Sets the {@link SpeculationLog} log used during compilation.
      */
     public void setSpeculationLog(SpeculationLog speculationLog) {
