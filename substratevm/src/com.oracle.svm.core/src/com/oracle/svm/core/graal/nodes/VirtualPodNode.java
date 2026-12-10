@@ -34,7 +34,7 @@ import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
- * A scalar-replaced pod (see {@link com.oracle.svm.core.heap.Pod}), created by
+ * A scalar-replaced pod (see {@link com.oracle.svm.guest.staging.core.heap.Pod}), created by
  * {@link NewPodInstanceNode#virtualize} in runtime compilation.
  *
  * Its entries are the Java instance fields of the pod class, followed by one {@link PodSlotField}

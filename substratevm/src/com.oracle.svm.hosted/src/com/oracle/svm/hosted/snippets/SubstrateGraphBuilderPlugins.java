@@ -80,9 +80,8 @@ import com.oracle.svm.core.graal.snippets.SubstrateSharedGraphBuilderPlugins;
 import com.oracle.svm.core.graal.stackvalue.LateStackValueNode;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
 import com.oracle.svm.core.heap.ReferenceAccessImpl;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.DynamicHubIntrinsics;
-import com.oracle.svm.core.hub.DynamicHubProvider;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -98,6 +97,7 @@ import com.oracle.svm.guest.staging.core.graal.MemoryBarriers.BarrierKind;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeLateStackValue;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
+import com.oracle.svm.guest.staging.util.UnsignedMath;
 import com.oracle.svm.hosted.AbstractAnalysisMetadataTrackingNode;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.ReachabilityCallbackNode;
@@ -127,6 +127,7 @@ import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.NativeImageSupport;
+import jdk.graal.compiler.core.common.calc.Condition;
 import jdk.graal.compiler.core.common.type.AbstractObjectStamp;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -161,8 +162,10 @@ import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInvoca
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.TypeSymbol;
+import jdk.graal.compiler.nodes.java.ArrayLengthNode;
 import jdk.graal.compiler.nodes.java.DynamicNewInstanceNode;
 import jdk.graal.compiler.nodes.java.DynamicNewInstanceWithExceptionNode;
+import jdk.graal.compiler.nodes.java.FinalFieldBarrierNode;
 import jdk.graal.compiler.nodes.java.InstanceOfDynamicNode;
 import jdk.graal.compiler.nodes.java.NewArrayNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
@@ -239,6 +242,7 @@ public class SubstrateGraphBuilderPlugins {
         registerSizeOfPlugins(plugins);
         registerReferencePlugins(plugins, parsingReason);
         registerReferenceAccessPlugins(plugins);
+        registerGuestUnsignedMathPlugins(plugins);
         registerDualPivotQuicksortPlugins(plugins, parsingReason);
         if (supportsStubBasedPlugins) {
             registerAESPlugins(plugins);
@@ -290,6 +294,11 @@ public class SubstrateGraphBuilderPlugins {
                 return true;
             }
         });
+    }
+
+    private static void registerGuestUnsignedMathPlugins(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, UnsignedMath.class);
+        r.register(new StandardGraphBuilderPlugins.UnsignedMathPlugin(Condition.AE, "aboveOrEqual", int.class, int.class));
     }
 
     private static void registerArenaPlugins(InvocationPlugins plugins) {
@@ -979,8 +988,19 @@ public class SubstrateGraphBuilderPlugins {
                 return true;
             }
         });
-        Registration hubRegistration = new Registration(plugins, DynamicHubIntrinsics.class);
-        hubRegistration.register(new RequiredInvocationPlugin("readHub", Object.class) {
+        r.register(new RequiredInlineOnlyInvocationPlugin("readArrayLikeLength", Object.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode object) {
+                return ArrayLengthNode.intrinsify(b, object);
+            }
+        });
+        r.register(new RequiredInlineOnlyInvocationPlugin("ensureClassInitialized", Class.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode clazz) {
+                return EnsureClassInitializedNode.intrinsify(b, clazz);
+            }
+        });
+        r.register(new RequiredInvocationPlugin("readHub", Object.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode object) {
                 ValueNode nonNullObject = b.nullCheckedValue(object);
@@ -1135,6 +1155,13 @@ public class SubstrateGraphBuilderPlugins {
                                     b.getMethod().asStackTraceElement(b.bci()) + ": " + ex.getMessage());
                 }
                 b.add(new MembarNode(fenceKind));
+                return true;
+            }
+        });
+        r.register(new RequiredInlineOnlyInvocationPlugin("finalFieldBarrier", Object.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode object) {
+                b.add(new FinalFieldBarrierNode(object));
                 return true;
             }
         });

@@ -52,11 +52,11 @@ import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
 import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.graal.nodes.NewStoredContinuationNode;
-import com.oracle.svm.core.hub.LayoutEncoding;
-import com.oracle.svm.core.hub.DynamicHubIntrinsics;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
@@ -66,6 +66,7 @@ import com.oracle.svm.core.thread.ContinuationInternals;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.thread.Safepoint;
 import com.oracle.svm.core.thread.Target_jdk_internal_vm_Continuation;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.util.UnsignedUtils;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.Uninterruptible;
@@ -110,7 +111,7 @@ public final class StoredContinuationAccess {
 
     @Uninterruptible(reason = "Prevent GC during accesses via object address.", callerMustBe = true)
     public static Pointer getFramesStart(StoredContinuation s) {
-        int layout = DynamicHubIntrinsics.readHub(s).getLayoutEncoding();
+        int layout = KnownIntrinsics.readHub(s).getLayoutEncoding();
         UnsignedWord baseOffset = LayoutEncoding.getArrayBaseOffset(layout);
         return Word.objectToUntrackedPointer(s).add(baseOffset);
     }

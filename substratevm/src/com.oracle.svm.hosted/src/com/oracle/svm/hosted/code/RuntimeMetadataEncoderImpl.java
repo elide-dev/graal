@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted.code;
 
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.hosted.DeleteGuestValue;
@@ -96,7 +97,7 @@ import com.oracle.svm.core.code.RuntimeMetadataEncoding;
 import com.oracle.svm.core.configure.ConditionalRuntimeValue;
 import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.core.encoder.SymbolEncoder;
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.hosted.compress.BlobCompressor;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
@@ -302,7 +303,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
     public void addClassMetadata(HostedType type, ResolvedJavaType[] innerClasses) {
         AnalysisType analysisType = type.getWrapped();
         Class<?> javaClass = type.getHub().getHostedJavaClass();
-        Object enclosingMethodInfo = getEnclosingMethodInfo(javaClass);
+        Object enclosingMethodInfo = getEnclosingMethodInfo(javaClass, type);
         RecordComponentMetadata[] recordComponents = getRecordComponents(type, javaClass);
         int enabledQueries = dataBuilder.getEnabledReflectionQueries(analysisType);
         ResolvedJavaType[] permittedSubclasses = getPermittedSubclasses(type, enabledQueries);
@@ -360,13 +361,13 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
 
     private static final Method getEnclosingMethod0 = ReflectionUtil.lookupMethod(Class.class, "getEnclosingMethod0");
 
-    private Object getEnclosingMethodInfo(Class<?> clazz) {
+    private Object getEnclosingMethodInfo(Class<?> clazz, ResolvedJavaType type) {
         try {
             Object[] enclosingMethod = (Object[]) getEnclosingMethod0.invoke(clazz);
             if (enclosingMethod == null || enclosingMethod[1] == null) {
                 return enclosingMethod;
             }
-            enclosingMethod[1] = symbolEncoder.encodeMethod((String) enclosingMethod[1], clazz);
+            enclosingMethod[1] = symbolEncoder.encodeMethod((String) enclosingMethod[1], type);
             return enclosingMethod;
         } catch (InvocationTargetException e) {
             if (e.getCause() instanceof LinkageError) {
@@ -862,13 +863,13 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
                 int nestMembersEncodingIndex = encodeAndAddCollection(buf, classMetadata.nestMembers, this::encodeType, true);
                 int signersEncodingIndex = encodeAndAddCollection(buf, classMetadata.signers, this::encodeObject, true);
                 if (anySet(enclosingMethodInfoIndex, annotationsIndex, typeAnnotationsIndex, classesEncodingIndex, permittedSubclassesIndex, nestMembersEncodingIndex, signersEncodingIndex)) {
-                    hub.setHubMetadata(enclosingMethodInfoIndex, annotationsIndex, typeAnnotationsIndex, classesEncodingIndex, permittedSubclassesIndex, nestMembersEncodingIndex,
+                    DynamicHubUtils.setHubMetadata(hub, enclosingMethodInfoIndex, annotationsIndex, typeAnnotationsIndex, classesEncodingIndex, permittedSubclassesIndex, nestMembersEncodingIndex,
                                     signersEncodingIndex);
                 }
                 if (assignEmptyAnnotationData && classMetadata.annotations.length == 0) {
                     HostedClass superclass = declaringType.getSuperclass();
                     if (superclass == null || hasNoInheritableAnnotations(superclass, inheritedAnnotationType, cachedNoInheritableAnnotations)) {
-                        hub.setEmptyAnnotationData();
+                        DynamicHubUtils.setEmptyAnnotationData(hub);
                     }
                 }
             }
@@ -882,7 +883,7 @@ public class RuntimeMetadataEncoderImpl implements RuntimeMetadataEncoder {
             int unsafeAllocationIndex = encodeAndAddElement(buf, b -> encodeDynamicAccess(b, classMetadata != null ? classMetadata.unsafeAllocation : null));
             int classFlags = classMetadata != null ? classMetadata.flags : hub.getModifiers();
             if (anySet(fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex) || classFlags != hub.getModifiers()) {
-                hub.setReflectionMetadata(fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex, classFlags);
+                DynamicHubUtils.setReflectionMetadata(hub, fieldsIndex, methodsIndex, constructorsIndex, recordComponentsIndex, dynamicAccessIndex, unsafeAllocationIndex, classFlags);
             }
         }
 

@@ -33,7 +33,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.annotation.AnnotationsInfo;
 
 /**
- * A field in the array part of a pod (see {@link com.oracle.svm.core.heap.Pod}), or the entry of a
+ * A field in the array part of a pod (see {@link com.oracle.svm.guest.staging.core.heap.Pod}), or the entry of a
  * {@link VirtualPodNode} that holds its pod. These are not Java fields: they exist only so that a
  * {@link VirtualPodNode} can describe all its entries as fields, which escape analysis code expects
  * of {@link jdk.graal.compiler.nodes.virtual.VirtualInstanceNode virtual instances}. Their

@@ -58,11 +58,11 @@ import com.oracle.svm.core.graal.nodes.NewPodInstanceNode;
 import com.oracle.svm.core.graal.nodes.NewStoredContinuationNode;
 import com.oracle.svm.core.graal.nodes.SubstrateFieldLocationIdentity;
 import com.oracle.svm.guest.staging.core.heap.Heap;
-import com.oracle.svm.core.heap.Pod;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.DynamicHubCompanion;
+import com.oracle.svm.core.heap.PodBuildTimeSupport;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.core.hub.DynamicHubUtils;
-import com.oracle.svm.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
@@ -742,7 +742,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
             allocateStoredContinuation = allocateStoredContinuationSnippet;
 
             SnippetInfo allocatePodSnippet = null;
-            if (Pod.RuntimeSupport.isPresent()) {
+            if (PodBuildTimeSupport.hasRuntimeSupport()) {
                 Object[] podLocations = SubstrateAllocationSnippets.ALLOCATION_LOCATIONS;
                 podLocations = Arrays.copyOf(podLocations, podLocations.length + 1);
                 podLocations[podLocations.length - 1] = byteArrayIdentity();
@@ -796,7 +796,7 @@ public class SubstrateAllocationSnippets extends AllocationSnippets {
             if (ContinuationSupport.isSupported()) {
                 lowerings.put(NewStoredContinuationNode.class, new NewStoredContinuationLowering());
             }
-            if (Pod.RuntimeSupport.isPresent()) {
+            if (PodBuildTimeSupport.hasRuntimeSupport()) {
                 lowerings.put(NewPodInstanceNode.class, new NewPodInstanceLowering());
             }
         }

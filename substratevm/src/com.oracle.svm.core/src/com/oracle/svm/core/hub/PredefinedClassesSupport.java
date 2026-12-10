@@ -53,6 +53,7 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.svm.core.reflect.serialize.SerializationSupport;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.util.ImageHeapMap;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
@@ -63,12 +64,14 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.ClassUtil;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.util.Digest;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
@@ -339,9 +342,13 @@ public final class PredefinedClassesSupport {
         }
     }
 
+    /**
+     * Looks up the nest host to store for a predefined lambda.
+     */
     @Platforms(Platform.HOSTED_ONLY.class)
-    public static Class<?> maybeAdjustLambdaNestHost(String className, Class<?> javaClass, ClassLoader classLoader, Class<?> originalNestHost) {
-        Class<?> lambdaNestHost = originalNestHost;
+    public static ResolvedJavaType adjustLambdaNestHost(String className, ResolvedJavaType originalType, JavaConstant imageClassLoader) {
+        VMError.guarantee(LambdaUtils.isLambdaClassName(className) && PredefinedClassesSupport.isPredefined(originalType),
+                        "Nest-host adjustment requires a predefined lambda: hub name %s, original type %s.", className, originalType);
         /*
          * Predefined lambda classes do not contain the address hash of the name at this point.
          * Their names look like capturingClass$$Lambda$stableUniqueHash. Because we cut off the
@@ -355,19 +362,16 @@ public final class PredefinedClassesSupport {
          * class. For predefined classes, that won't be the case, so we need to re-calculate the
          * nest host for them.
          */
-        if (LambdaUtils.isLambdaClassName(className) && PredefinedClassesSupport.isPredefined(javaClass)) {
-            Class<?> capturingClass;
-
-            try {
-                capturingClass = Class.forName(LambdaUtils.capturingClass(className), false, classLoader);
-            } catch (Throwable e) {
-                throw new RuntimeException(e);
-            }
-
-            lambdaNestHost = capturingClass.getNestHost();
+        GuestAccess access = GuestAccess.get();
+        JavaConstant capturingClass;
+        try {
+            capturingClass = access.invokeStatic(access.elements.java_lang_Class_forName,
+                            access.asGuestString(LambdaUtils.capturingClass(className)), JavaConstant.FALSE, imageClassLoader);
+        } catch (Throwable e) {
+            throw new RuntimeException(e);
         }
-
-        return lambdaNestHost;
+        ResolvedJavaType capturingType = access.getProviders().getConstantReflection().asJavaType(capturingClass);
+        return access.getNestHost(capturingType);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

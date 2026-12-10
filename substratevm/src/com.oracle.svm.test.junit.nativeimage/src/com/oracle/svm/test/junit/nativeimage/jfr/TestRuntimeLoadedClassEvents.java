@@ -50,7 +50,7 @@ import org.graalvm.nativeimage.ImageInfo;
 import org.junit.Test;
 
 import com.oracle.svm.core.genscavenge.HeapParameters;
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.hub.registry.TypeIDs;
 import com.oracle.svm.core.jfr.JfrEvent;

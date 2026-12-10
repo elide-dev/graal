@@ -36,11 +36,12 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 
 /**
  * Compact encoding for non-layered image reflection metadata.
  * <p>
- * The value stored in {@link DynamicHubCompanion#encodedReflectionMetadata} is a
+ * The value stored in {@code DynamicHubCompanion#encodedReflectionMetadata} is a
  * {@link PackedMetadataEncoding} of the following values in ascending bit order: fields, methods,
  * constructors, record components, dynamic access, unsafe allocation, and class flags.
  */

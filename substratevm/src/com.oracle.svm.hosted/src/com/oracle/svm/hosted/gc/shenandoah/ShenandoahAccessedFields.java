@@ -39,9 +39,9 @@ import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahGCCausesPe
 import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahGenerationPerfData;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahSpacePerfData;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahPerfData.ShenandoahTLABPerfData;
-import com.oracle.svm.core.heap.StoredContinuation;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.Target_java_lang_ref_Reference;
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.jvmstat.PerfLong;
 import com.oracle.svm.core.jvmstat.PerfStringVariable;
 import com.oracle.svm.core.thread.PlatformThreads;

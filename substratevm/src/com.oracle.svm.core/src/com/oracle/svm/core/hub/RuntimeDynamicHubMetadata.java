@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -30,12 +30,16 @@ import java.util.List;
 import com.oracle.svm.core.hub.crema.CremaResolvedJavaType;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubMetadata;
 
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.UnresolvedJavaType;
 
-public final class RuntimeDynamicHubMetadata {
+public final class RuntimeDynamicHubMetadata implements DynamicHubMetadata {
+
+    private static final Class<?>[] EMPTY_CLASS_ARRAY = new Class<?>[0];
 
     private final CremaResolvedJavaType type;
 
@@ -45,10 +49,12 @@ public final class RuntimeDynamicHubMetadata {
         this.type = type;
     }
 
+    @Override
     public Object[] getEnclosingMethod(DynamicHub declaringClass) {
         return CremaSupport.singleton().computeEnclosingMethod(declaringClass);
     }
 
+    @Override
     public Object[] getSigners(DynamicHub declaringClass) {
         if (signers == null) {
             return null;
@@ -57,19 +63,26 @@ public final class RuntimeDynamicHubMetadata {
         return signers.clone();
     }
 
-    public void setSigners(Object[] signers) {
-        assert this.signers == null : "setSigners should only be called once";
-        this.signers = signers;
+    @Override
+    public void setSigners(DynamicHub declaringClass, Object[] signers) {
+        assert !declaringClass.isPrimitive();
+        if (!declaringClass.hubIsArray()) {
+            assert this.signers == null : "setSigners should only be called once";
+            this.signers = signers;
+        }
     }
 
+    @Override
     public byte[] getRawAnnotations(DynamicHub declaringClass) {
         return type.getRawAnnotations();
     }
 
+    @Override
     public byte[] getRawTypeAnnotations(DynamicHub dynamicHub) {
         return type.getRawTypeAnnotations();
     }
 
+    @Override
     public Class<?>[] getDeclaredClasses(DynamicHub declaringClass) {
         List<Class<?>> declaredClasses = new ArrayList<>();
         for (JavaType declaredMember : type.getDeclaredClasses()) {
@@ -78,9 +91,10 @@ public final class RuntimeDynamicHubMetadata {
                 declaredClasses.add(declaredClass);
             }
         }
-        return declaredClasses.toArray(DynamicHub.EMPTY_CLASS_ARRAY);
+        return declaredClasses.toArray(EMPTY_CLASS_ARRAY);
     }
 
+    @Override
     public Class<?>[] getNestMembers(DynamicHub declaringClass) {
         List<Class<?>> nestMembers = new ArrayList<>();
         for (ResolvedJavaType nestMember : type.getNestMembers()) {
@@ -89,9 +103,10 @@ public final class RuntimeDynamicHubMetadata {
                 nestMembers.add(nestMemberClass);
             }
         }
-        return nestMembers.toArray(DynamicHub.EMPTY_CLASS_ARRAY);
+        return nestMembers.toArray(EMPTY_CLASS_ARRAY);
     }
 
+    @Override
     public Class<?>[] getPermittedSubClasses(DynamicHub declaringClass) {
         List<Class<?>> permittedSubClasses = new ArrayList<>();
         List<? extends JavaType> permittedSubTypes = type.getPermittedSubclasses();
@@ -101,7 +116,7 @@ public final class RuntimeDynamicHubMetadata {
                 permittedSubClasses.add(permittedSubClass);
             }
         }
-        return permittedSubClasses.toArray(DynamicHub.EMPTY_CLASS_ARRAY);
+        return permittedSubClasses.toArray(EMPTY_CLASS_ARRAY);
     }
 
     private static Class<?> toClassOrNull(JavaType javaType, ResolvedJavaType accessingType) {
@@ -112,7 +127,8 @@ public final class RuntimeDynamicHubMetadata {
         }
     }
 
-    public Class<?> getNestHost() {
+    @Override
+    public Class<?> getNestHost(DynamicHub declaringClass) {
         return InterpreterSupport.singleton().toClass(type.getNestHost());
     }
 }
