@@ -39,6 +39,7 @@ import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldDispatchTableSnippets;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubMetadata;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.shared.Uninterruptible;

@@ -28,7 +28,7 @@ import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOption
 
 import java.util.Collections;
 
-import com.oracle.svm.core.heap.Pod;
+import com.oracle.svm.guest.staging.core.heap.Pod;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
@@ -46,7 +46,6 @@ import jdk.graal.compiler.nodes.spi.VirtualizerTool;
 import jdk.graal.compiler.options.Option;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
-import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -145,7 +144,7 @@ public final class NewPodInstanceNode extends AbstractNewObjectNode implements V
         System.arraycopy(javaFields, 0, fields, 0, javaFields.length);
         for (int i = 0; i < slotCount; i++) {
             int element = constantReflection.readArrayElement(layoutConstant, i).asInt();
-            JavaKind kind = Pod.fieldLayoutKind(element);
+            var kind = Pod.fieldLayoutKind(element);
             /* JavaKind.toJavaClass is null for Object. */
             ResolvedJavaType slotType = metaAccess.lookupJavaType(kind.isObject() ? Object.class : kind.toJavaClass());
             fields[javaFields.length + i] = new PodSlotField(knownInstanceType, slotType, Pod.fieldLayoutOffset(element));

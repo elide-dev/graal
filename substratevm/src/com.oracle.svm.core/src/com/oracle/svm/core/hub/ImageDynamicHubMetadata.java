@@ -31,7 +31,6 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubMetadata;
 import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
@@ -74,7 +73,7 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
     }
 
     private static int getIndex(DynamicHub declaringClass, int bit) {
-        return PackedMetadataEncoding.getValue(declaringClass.getEncodedHubMetadata(), bit, NO_DATA, declaringClass.getLayerId());
+        return PackedMetadataEncoding.getValue(declaringClass.getCompanion().getEncodedHubMetadata(), bit, NO_DATA, declaringClass.getLayerId());
     }
 
     private static RuntimeMetadataDecoder decoder() {

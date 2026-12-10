@@ -35,7 +35,7 @@ import java.lang.annotation.RetentionPolicy;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.junit.Test;
 
-import com.oracle.svm.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.meta.HostedConstantFieldProvider;
 import com.oracle.svm.hosted.meta.HostedField;

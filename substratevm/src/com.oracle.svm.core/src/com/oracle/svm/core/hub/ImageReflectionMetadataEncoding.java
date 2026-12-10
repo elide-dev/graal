@@ -36,10 +36,7 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
-import com.oracle.svm.core.util.ByteArrayReader;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
-import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
-import com.oracle.svm.shared.util.VMError;
 
 /**
  * Compact encoding for non-layered image reflection metadata.
