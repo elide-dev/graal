@@ -77,7 +77,8 @@ public class JfrAllocationEvents {
     /** Emits a weighted sample after a native collector's allocation slow path. */
     @Uninterruptible(reason = "Emits a JFR event from the uninterruptible allocation slowpath.")
     public static void emitSample(DynamicHub hub) {
-        if (HasJfrSupport.get() && SubstrateJVM.get().isEnabled(JfrEvent.ObjectAllocationSample)) {
+        /* Like the Serial path, honor the recording state, the throttle and thread exclusion. */
+        if (HasJfrSupport.get() && JfrEvent.ObjectAllocationSample.shouldEmit()) {
             /* Native collectors do not expose the TLAB size or the allocation kind here. */
             emitObjectAllocationSample(JfrTicks.elapsedTicks(), hub);
         }

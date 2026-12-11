@@ -71,6 +71,39 @@ public class TestNativeGCAllocationSampleEvent {
         }
     }
 
+    /** The throttle caps samples near the configured rate (elide-dev/graal#323). */
+    @Test
+    public void samplesHonorTheThrottle() throws Exception {
+        Path path = Files.createTempFile("allocation-samples-throttled", ".jfr");
+        try {
+            long start;
+            long elapsedNanos;
+            try (Recording recording = new Recording()) {
+                recording.enable("jdk.ObjectAllocationSample").with("throttle", THROTTLE_PER_SECOND + "/s");
+                recording.start();
+                start = System.nanoTime();
+                do {
+                    allocatePayloads();
+                    allocateArrays();
+                    elapsedNanos = System.nanoTime() - start;
+                } while (elapsedNanos < 1_000_000_000L);
+                recording.stop();
+                recording.dump(path);
+            }
+            long samples = RecordingFile.readAllEvents(path).stream().filter(event -> event.getEventType().getName().equals("jdk.ObjectAllocationSample")).count();
+            /* The throttler can carry unused budget between windows, so allow headroom. */
+            double seconds = elapsedNanos / 1e9 + 1;
+            long limit = (long) (THROTTLE_PER_SECOND * seconds * 2);
+            assertTrue("expected some allocation samples", samples > 0);
+            assertTrue("expected at most " + limit + " throttled samples in " + elapsedNanos / 1_000_000 + " ms, got " + samples, samples <= limit);
+        } finally {
+            allocated = null;
+            Files.deleteIfExists(path);
+        }
+    }
+
+    private static final int THROTTLE_PER_SECOND = 100;
+
     private static void validateEvents(List<RecordedEvent> events) {
         boolean foundPayload = false;
         boolean foundArray = false;
