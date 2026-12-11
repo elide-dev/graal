@@ -46,6 +46,7 @@ import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugi
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
+import jdk.graal.compiler.nodes.spi.PlatformConfigurationProvider;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -59,12 +60,19 @@ class MemoryCopyPluginsFeature implements InternalFeature {
             if (!SubstrateOptions.useLLVMCodegen()) {
                 Registration unmanagedMemUtil = new Registration(plugins.getInvocationPlugins(), UnmanagedMemoryUtil.class);
                 Registration javaMemUtil = new Registration(plugins.getInvocationPlugins(), JavaMemoryUtil.class);
-                registerRawCopyPlugins(unmanagedMemUtil, javaMemUtil);
+                /*
+                 * RawObjectMemCopyNode relies on range barriers that are added before it lowers.
+                 * Shenandoah adds its barriers after low-tier lowering and supports no range
+                 * barriers, so reference copies keep the barriered per-element loop there.
+                 */
+                PlatformConfigurationProvider platformConfig = providers.getPlatformConfigurationProvider();
+                boolean rawReferenceCopies = platformConfig != null && platformConfig.getBarrierSet().supportsObjectArrayRangeBarriers();
+                registerRawCopyPlugins(unmanagedMemUtil, javaMemUtil, rawReferenceCopies);
             }
         }
     }
 
-    private static void registerRawCopyPlugins(Registration unmanagedMemUtil, Registration javaMemUtil) {
+    private static void registerRawCopyPlugins(Registration unmanagedMemUtil, Registration javaMemUtil, boolean rawReferenceCopies) {
         registerPointerCopy(unmanagedMemUtil, "copy0", JavaKind.Byte, false);
         registerPointerCopy(unmanagedMemUtil, "copyForward", JavaKind.Byte, true);
         registerPointerCopy(unmanagedMemUtil, "copyBackward", JavaKind.Byte, false);
@@ -74,8 +82,10 @@ class MemoryCopyPluginsFeature implements InternalFeature {
 
         registerArrayCopy(javaMemUtil, "copyPrimitiveArrayForward", true, false);
         registerArrayCopy(javaMemUtil, "copyPrimitiveArrayBackward", false, false);
-        registerArrayCopy(javaMemUtil, "copyReferencesForward", true, true);
-        registerArrayCopy(javaMemUtil, "copyReferencesBackward", false, true);
+        if (rawReferenceCopies) {
+            registerArrayCopy(javaMemUtil, "copyReferencesForward", true, true);
+            registerArrayCopy(javaMemUtil, "copyReferencesBackward", false, true);
+        }
     }
 
     private static void registerPointerCopy(Registration registration, String name, JavaKind elementKind, boolean disjoint) {
