@@ -77,6 +77,13 @@ env:
   # the distribution and a smoke-test image against it. The build image is set per platform in the
   # build job's matrix (container).
   GLIBC_FLOOR: "2.35"
+  # The oldest macOS the macOS distribution and its natives must run on, as the labsjdk in it and
+  # Elide do. Without MACOSX_DEPLOYMENT_TARGET, clang targets the runner's macOS (26), and the
+  # binaries may bind symbols older macOS lacks (elide-dev/graal#322). The native-image driver
+  # passes only a few environment variables to the image builder, whose linker reads this one, so
+  # NATIVE_IMAGE_OPTIONS adds -EMACOSX_DEPLOYMENT_TARGET to every image build.
+  # ci/elide/check-macos-minos.py checks the archives, natives and smoke-test images against it.
+  MACOS_FLOOR: "11.0"
   # The LLVM major that SVM's static C libraries carry ThinLTO bitcode for on Linux (fat LTO objects,
   # see SVM_LTO_CC in mx_substratevm.py). Embedders link them with this LLVM's lld, and LLVM cannot
   # read bitcode from a newer major, so this must not be newer than theirs. The Linux legs use
@@ -293,6 +300,10 @@ jobs:
           else
             echo "LANG=en_US.UTF-8" >> "${GITHUB_ENV}"
           fi
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            echo "MACOSX_DEPLOYMENT_TARGET=${MACOS_FLOOR}" >> "${GITHUB_ENV}"
+            echo "NATIVE_IMAGE_OPTIONS=-EMACOSX_DEPLOYMENT_TARGET" >> "${GITHUB_ENV}"
+          fi
       - name: Fetch LabsJDK
         working-directory: graal
         run: |
@@ -373,6 +384,12 @@ jobs:
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
           ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${home}" smoke/hello smoke/hello-shenandoah
+      - name: Check macOS floor (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          # ld64.lld comes prebuilt from LLVM_LLD_STANDALONE (Oracle's lld build).
+          archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
+          python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" --allow lib/svm/bin/ld64.lld=14.0 "${archive}" smoke/hello smoke/hello-shenandoah
       - name: Check ThinLTO bitcode of the static C libraries (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -405,6 +422,21 @@ jobs:
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${home}" smoke-ee/smoke-plain smoke-ee/smoke-g1 smoke-ee/smoke-shenandoah
+      - name: Check macOS floor EE (macOS)
+        if: runner.os == 'macOS' && env.BUILD_EE == 'true'
+        run: |
+          # Oracle's prebuilt binaries, which build-ee.py keeps, need macOS 14.0 (jdk-25i6 ea.03);
+          # the native-image launcher and lib/svm/clibraries are the fork's, built here.
+          archive=$(grep '^archive=' build-ee.out | cut -d= -f2-)
+          python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" \
+            --allow lib/svm/bin/ld64.lld=14.0 \
+            --allow bin/native-image-inspect=14.0 \
+            --allow lib/libjvmcicompiler.dylib=14.0 \
+            --allow lib/libnative-image-agent.dylib=14.0 \
+            --allow lib/libnative-image-diagnostics-agent.dylib=14.0 \
+            --allow lib/svm/builder/=14.0 \
+            --allow lib/svm/macros/truffle-svm/builder/=14.0 \
+            "${archive}"
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -506,6 +538,9 @@ jobs:
             jars+=("${spec%%=*}=$("${MX}" "${mx_args[@]}" paths "${spec#*=}" | tail -1)")
           done
           python3 ../ci/elide/natives.py collect "${PLATFORM}" "${WS}/out/natives" "${jars[@]}"
+      - name: Check macOS floor of the natives (macOS)
+        if: runner.os == 'macOS'
+        run: python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" "${WS}/out/natives"
       - name: Collect natives (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
