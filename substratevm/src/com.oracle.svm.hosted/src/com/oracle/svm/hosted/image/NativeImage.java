@@ -34,7 +34,6 @@ import java.lang.reflect.AnnotatedType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -78,6 +77,7 @@ import com.oracle.svm.guest.staging.c.function.FunctionPointerHolder;
 import com.oracle.svm.core.InvalidMethodPointerHandler;
 import com.oracle.svm.core.Isolates;
 import com.oracle.svm.core.OS;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.c.function.GraalIsolateHeader;
@@ -232,38 +232,26 @@ public abstract class NativeImage extends AbstractImage {
         if (!OS.LINUX.isCurrent() || !(targetDescription.arch instanceof AMD64) || !(objectFile instanceof ELFObjectFile elfObjectFile)) {
             return;
         }
+        /*
+         * Only -H:CFI=HW images claim shadow stack compatibility. Software CFI returns with pop and
+         * jmp, which never pops the shadow stack, so a marked SW image would fault on its first
+         * return to C code.
+         */
+        int x86Feature1And = SubstrateControlFlowIntegrity.useShadowStack() ? ELFGNUPropertyNote.GNU_PROPERTY_X86_FEATURE_1_SHSTK : 0;
         int x86ISAValue = CPUTypeAMD64.getSelectedFeaturesGNUPropertyValue();
-        if (x86ISAValue == 0) {
+        if (x86Feature1And == 0 && x86ISAValue == 0) {
             return;
         }
         String sectionName = ".note.gnu.property";
         if (elfObjectFile.elementForName(sectionName) != null) {
             return;
         }
-        elfObjectFile.newNoteSection(sectionName, 4, new BasicProgbitsSectionImpl(createELFGNUPropertyNote(x86ISAValue)) {
+        elfObjectFile.newNoteSection(sectionName, 4, new BasicProgbitsSectionImpl(ELFGNUPropertyNote.create(objectFile.getByteOrder(), x86Feature1And, x86ISAValue)) {
             @Override
             public boolean isLoadable() {
                 return false;
             }
         });
-    }
-
-    private byte[] createELFGNUPropertyNote(int x86ISAValue) {
-        final int ntGNUPropertyType0 = 5;
-        final int gnuPropertyX86ISA1Needed = 0xc0008002;
-
-        byte[] name = "GNU\0".getBytes(StandardCharsets.US_ASCII);
-        ByteBuffer buffer = ByteBuffer.allocate(32).order(objectFile.getByteOrder());
-        buffer.putInt(name.length);
-        buffer.putInt(16);
-        buffer.putInt(ntGNUPropertyType0);
-        buffer.put(name);
-        buffer.putInt(gnuPropertyX86ISA1Needed);
-        buffer.putInt(Integer.BYTES);
-        buffer.putInt(x86ISAValue);
-        buffer.putInt(0);
-        assert !buffer.hasRemaining();
-        return buffer.array();
     }
 
     void writeHeaderFiles(Path outputDir, String imageName, boolean dynamic) {

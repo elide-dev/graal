@@ -69,6 +69,7 @@ import com.oracle.graal.pointsto.util.TimerCollection;
 import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.BuildArtifacts;
 import com.oracle.svm.core.BuildArtifacts.ArtifactType;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.VM;
 import com.oracle.svm.core.configure.ConditionalRuntimeValue;
@@ -296,6 +297,10 @@ public class ProgressReporter {
                         .a(" (class-specific config may apply), system assertions: ") //
                         .a(AssertionsSupport.singleton().getDefaultSystemAssertionStatus() ? "enabled" : "disabled") //
                         .println();
+        if (SubstrateControlFlowIntegrity.enabled()) {
+            l().a(" - Control flow integrity: ").a(SubstrateControlFlowIntegrity.singleton().getCFIMode().name()) //
+                            .a(SubstrateControlFlowIntegrity.useShadowStack() ? " (CET shadow stacks)" : "").println();
+        }
         if (SubstrateOptions.StrictRuntimeJavaOptions.getValue()) {
             l().a("               runtime-initialized classes: set by -ea/-da/-esa/-dsa at runtime; build-time-initialized classes retain the image settings").println();
         }
