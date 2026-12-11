@@ -1034,7 +1034,7 @@ public class FrameInfoEncoder {
      * instance from the pod and takes the offsets of pod fields from its layout, so that this code,
      * which may run in a compilation isolate, does not need to read the pod.
      */
-    private void makePodVirtualObject(FrameData data, VirtualObject virtualObject, SharedType type, ArrayList<ValueInfo> valueList, boolean isDeoptEntry) {
+    private void makePodVirtualObject(FullFrameData data, VirtualObject virtualObject, SharedType type, ArrayList<ValueInfo> valueList, boolean isDeoptEntry) {
         JavaValue[] values = virtualObject.getValues();
         SharedField[] javaFields = (SharedField[]) type.getInstanceFields(true);
         int podIndex = values.length - 1;
