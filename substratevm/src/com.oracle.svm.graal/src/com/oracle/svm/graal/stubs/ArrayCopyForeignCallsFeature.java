@@ -38,7 +38,7 @@ import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 class ArrayCopyForeignCallsFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return !SubstrateOptions.useLLVMBackend();
+        return !SubstrateOptions.useLLVMCodegen();
     }
 
     @Override

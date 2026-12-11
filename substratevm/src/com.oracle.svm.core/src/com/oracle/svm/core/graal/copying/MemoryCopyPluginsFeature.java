@@ -56,7 +56,7 @@ class MemoryCopyPluginsFeature implements InternalFeature {
     @Override
     public void registerInvocationPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
         if (!(reason.isForHosted() && (SubstrateOptions.useEconomyCompilerConfig() || SubstrateOptions.useCodeSizeCompilerConfig()))) {
-            if (!SubstrateOptions.useLLVMBackend()) {
+            if (!SubstrateOptions.useLLVMCodegen()) {
                 Registration unmanagedMemUtil = new Registration(plugins.getInvocationPlugins(), UnmanagedMemoryUtil.class);
                 Registration javaMemUtil = new Registration(plugins.getInvocationPlugins(), JavaMemoryUtil.class);
                 registerRawCopyPlugins(unmanagedMemUtil, javaMemUtil);
