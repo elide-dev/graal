@@ -31,19 +31,26 @@ import com.oracle.svm.hosted.webimage.wasm.snippets.SingleThreadedAtomics;
 
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
+import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.calc.ReinterpretNode;
 import jdk.graal.compiler.nodes.extended.ForeignCallNode;
 import jdk.graal.compiler.nodes.java.AbstractCompareAndSwapNode;
 import jdk.graal.compiler.nodes.java.LogicCompareAndSwapNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
+import jdk.vm.ci.meta.JavaKind;
 
 /**
  * {@link SingleThreadedAtomicsPhase} implementation for WasmLM backend.
  * <p>
  * Here, CAS nodes are replaced with an equivalent foreign call to a method in
  * {@link SingleThreadedAtomics}.
+ * <p>
+ * A CAS on a {@code float} or {@code double} location uses the {@code int} or {@code long} variant
+ * on the raw bits of the values, the same comparison as {@code Unsafe.compareAndSetDouble}.
  */
 public class WasmLMSingleThreadedAtomicsPhase extends SingleThreadedAtomicsPhase {
     @Override
@@ -51,8 +58,23 @@ public class WasmLMSingleThreadedAtomicsPhase extends SingleThreadedAtomicsPhase
         StructuredGraph graph = cas.graph();
         boolean isLogic = cas instanceof LogicCompareAndSwapNode;
 
-        ForeignCallDescriptor target = switch (cas.getExpectedValue().getStackKind()) {
+        ValueNode expectedValue = cas.getExpectedValue();
+        ValueNode newValue = cas.getNewValue();
+        JavaKind kind = expectedValue.getStackKind();
+        JavaKind floatKind = null;
+        if (kind.isNumericFloat()) {
+            // Compare and store the raw bits.
+            floatKind = kind;
+            kind = kind == JavaKind.Float ? JavaKind.Int : JavaKind.Long;
+            expectedValue = graph.addOrUniqueWithInputs(ReinterpretNode.create(kind, expectedValue, NodeView.DEFAULT));
+            newValue = graph.addOrUniqueWithInputs(ReinterpretNode.create(kind, newValue, NodeView.DEFAULT));
+        }
+
+        ForeignCallDescriptor target = switch (kind) {
             case Int -> {
+                if (floatKind != null) {
+                    yield isLogic ? SingleThreadedAtomics.LOGIC_COMPARE_AND_SWAP_INT : SingleThreadedAtomics.VALUE_COMPARE_AND_SWAP_INT;
+                }
                 var stamp = (IntegerStamp) cas.getAccessStamp(NodeView.DEFAULT);
                 if (stamp.getBits() == 8) {
                     yield isLogic ? SingleThreadedAtomics.LOGIC_COMPARE_AND_SWAP_BYTE : SingleThreadedAtomics.VALUE_COMPARE_AND_SWAP_BYTE;
@@ -67,6 +89,14 @@ public class WasmLMSingleThreadedAtomicsPhase extends SingleThreadedAtomicsPhase
             default -> throw GraalError.unimplemented("CAS with kind " + cas.getExpectedValue().getStackKind()); // ExcludeFromJacocoGeneratedReport
         };
 
-        graph.replaceFixedWithFixed(cas, graph.add(new ForeignCallNode(target, cas.stamp(NodeView.DEFAULT), List.of(cas.getAddress(), cas.getExpectedValue(), cas.getNewValue()))));
+        if (floatKind == null || isLogic) {
+            graph.replaceFixedWithFixed(cas, graph.add(new ForeignCallNode(target, cas.stamp(NodeView.DEFAULT), List.of(cas.getAddress(), expectedValue, newValue))));
+        } else {
+            // The call returns the raw bits of the old value.
+            ForeignCallNode call = graph.add(new ForeignCallNode(target, StampFactory.forKind(kind), List.of(cas.getAddress(), expectedValue, newValue)));
+            ValueNode oldValue = graph.addOrUniqueWithInputs(ReinterpretNode.create(floatKind, call, NodeView.DEFAULT));
+            cas.replaceAtUsages(oldValue);
+            graph.replaceFixedWithFixed(cas, call);
+        }
     }
 }

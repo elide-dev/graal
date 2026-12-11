@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -44,6 +44,7 @@ import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.ValuePhiNode;
 import jdk.graal.compiler.nodes.calc.CompareNode;
+import jdk.graal.compiler.nodes.calc.ReinterpretNode;
 import jdk.graal.compiler.nodes.extended.BranchProbabilityNode;
 import jdk.graal.compiler.nodes.java.AbstractCompareAndSwapNode;
 import jdk.graal.compiler.nodes.java.LogicCompareAndSwapNode;
@@ -51,6 +52,7 @@ import jdk.graal.compiler.nodes.java.ValueCompareAndSwapNode;
 import jdk.graal.compiler.nodes.memory.ReadNode;
 import jdk.graal.compiler.nodes.memory.WriteNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
+import jdk.vm.ci.meta.JavaKind;
 
 public class WasmGCSingleThreadedAtomicsPhase extends SingleThreadedAtomicsPhase {
     /**
@@ -77,6 +79,9 @@ public class WasmGCSingleThreadedAtomicsPhase extends SingleThreadedAtomicsPhase
      * }
      * cas = oldValue
      * }</pre>
+     *
+     * For {@code float} and {@code double} values, {@code oldValue == expectedValue} compares the
+     * raw bits of the values, the same comparison as {@code Unsafe.compareAndSetDouble}.
      */
     @Override
     protected void processCAS(CoreProviders providers, AbstractCompareAndSwapNode cas) {
@@ -95,7 +100,15 @@ public class WasmGCSingleThreadedAtomicsPhase extends SingleThreadedAtomicsPhase
         EndNode failEnd = graph.add(new EndNode());
         AbstractBeginNode failBegin = BeginNode.begin(failEnd);
 
-        LogicNode condition = CompareNode.createCompareNode(graph, CanonicalCondition.EQ, oldValue, cas.getExpectedValue(), providers.getConstantReflection(), NodeView.DEFAULT);
+        ValueNode actual = oldValue;
+        ValueNode expected = cas.getExpectedValue();
+        JavaKind kind = expected.getStackKind();
+        if (kind.isNumericFloat()) {
+            JavaKind bitsKind = kind == JavaKind.Float ? JavaKind.Int : JavaKind.Long;
+            actual = graph.addOrUniqueWithInputs(ReinterpretNode.create(bitsKind, actual, NodeView.DEFAULT));
+            expected = graph.addOrUniqueWithInputs(ReinterpretNode.create(bitsKind, expected, NodeView.DEFAULT));
+        }
+        LogicNode condition = CompareNode.createCompareNode(graph, CanonicalCondition.EQ, actual, expected, providers.getConstantReflection(), NodeView.DEFAULT);
 
         IfNode ifNode = graph.add(new IfNode(condition, successBegin, failBegin, ProfileData.BranchProbabilityData.injected(BranchProbabilityNode.FREQUENT_PROBABILITY)));
 
