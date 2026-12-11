@@ -62,7 +62,7 @@ import org.graalvm.word.impl.Word;
 @CContext(value = ShenandoahLibraryDependencies.class)
 public class ShenandoahLibrary {
     // GraalVM major, GraalVM minor, interface revision
-    public static final int VERSION = 250605;
+    public static final int VERSION = 250700;
 
     @CFunction(value = "svm_gc_parse_options", transition = Transition.NO_TRANSITION)
     public static native void parseOptions(int nativeImageVersion, int argc, CCharPointerPointer argv, CCharPointer imageBuildHostedArguments, CCharPointer imageBuildRuntimeArguments,
