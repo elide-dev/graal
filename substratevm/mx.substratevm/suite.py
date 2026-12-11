@@ -1040,6 +1040,10 @@ suite = {
         # functions that can cause a stack overflow like snprintf. If set to 1 or 2, it causes glibc to use internal
         # functions with extra checking that are not available in all libc implementations. Different distros use
         # different defaults for this constant (e.g., gcc on Ubuntu 18.04 sets it to 2), so we set it to 0 here.
+        # On linux-amd64, the native libraries that images link are compiled with -fcf-protection=return. It marks the
+        # objects as compatible with CET shadow stacks (GNU property "x86 feature: SHSTK"), which -H:CFI=HW images
+        # require from every linked object (elide-dev/graal#337). The code contains nothing that conflicts with a shadow
+        # stack, so the flag only changes the marking.
         "com.oracle.svm.native.libchelper": {
             "subDir": "src",
             "native": "static_lib",
@@ -1048,18 +1052,30 @@ suite = {
                 # "svm-lto" exists only when SVM_LTO_CC is set, see mx_substratevm.py.
                 "compiler": ["svm-lto", "host", "*"],
             },
-            "os": {
+            "os_arch": {
                 "solaris": {
-                    "ignore": "solaris is not supported",
+                    "<others>": {
+                        "ignore": "solaris is not supported",
+                    },
                 },
                 "windows": {
-                    "cflags": ["-Zi", "-O2", "-D_LITTLE_ENDIAN"],
+                    "<others>": {
+                        "cflags": ["-Zi", "-O2", "-D_LITTLE_ENDIAN"],
+                    },
                 },
                 "linux": {
-                    "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O2", "-D_LITTLE_ENDIAN", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0"],
+                    "amd64": {
+                        "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O2", "-D_LITTLE_ENDIAN", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0",
+                                   "-fcf-protection=return"],
+                    },
+                    "<others>": {
+                        "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O2", "-D_LITTLE_ENDIAN", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0"],
+                    },
                 },
                 "<others>": {
-                    "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O2", "-D_LITTLE_ENDIAN", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0"],
+                    "<others>": {
+                        "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O2", "-D_LITTLE_ENDIAN", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0"],
+                    },
                 },
             },
             "jacoco" : "exclude",
@@ -1091,16 +1107,33 @@ suite = {
                 "libc": ["glibc", "musl", "default"],
                 "compiler": ["svm-lto", "host", "*"],
             },
-            "os": {
+            "os_arch": {
                 "solaris": {
-                    "ignore": "solaris is not supported",
+                    "<others>": {
+                        "ignore": "solaris is not supported",
+                    },
                 },
                 "windows": {
-                    "cflags": ["-O2", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE", "-DXXH_NAMESPACE=ZSTD_", "-DZSTD_STATIC_LINKING_ONLY"],
+                    "<others>": {
+                        "cflags": ["-O2", "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE", "-DXXH_NAMESPACE=ZSTD_", "-DZSTD_STATIC_LINKING_ONLY"],
+                    },
+                },
+                "linux": {
+                    "amd64": {
+                        "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O3", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0",
+                                   "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE", "-DXXH_NAMESPACE=ZSTD_", "-DZSTD_STATIC_LINKING_ONLY", "-DZSTDLIB_VISIBILITY=", "-DZSTDERRORLIB_VISIBILITY=",
+                                   "-fcf-protection=return"],
+                    },
+                    "<others>": {
+                        "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O3", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0",
+                                   "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE", "-DXXH_NAMESPACE=ZSTD_", "-DZSTD_STATIC_LINKING_ONLY", "-DZSTDLIB_VISIBILITY=", "-DZSTDERRORLIB_VISIBILITY="],
+                    },
                 },
                 "<others>": {
-                    "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O3", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0",
-                               "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE", "-DXXH_NAMESPACE=ZSTD_", "-DZSTD_STATIC_LINKING_ONLY", "-DZSTDLIB_VISIBILITY=", "-DZSTDERRORLIB_VISIBILITY="],
+                    "<others>": {
+                        "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O3", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0",
+                                   "-DZSTD_DISABLE_ASM", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE", "-DXXH_NAMESPACE=ZSTD_", "-DZSTD_STATIC_LINKING_ONLY", "-DZSTDLIB_VISIBILITY=", "-DZSTDERRORLIB_VISIBILITY="],
+                    },
                 },
             },
             "jacoco" : "exclude",
@@ -1155,15 +1188,25 @@ suite = {
                 # "svm-lto" exists only when SVM_LTO_CC is set, see mx_substratevm.py.
                 "compiler": ["svm-lto", "host", "*"],
             },
-            "os" : {
+            "os_arch" : {
                 "darwin": {
-                    "cflags": ["-g", "-fPIC", "-O2", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden"],
+                    "<others>": {
+                        "cflags": ["-g", "-fPIC", "-O2", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden"],
+                    },
                 },
                 "linux": {
-                    "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O2", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0", "-D_GNU_SOURCE"],
+                    "amd64": {
+                        "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O2", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0", "-D_GNU_SOURCE",
+                                   "-fcf-protection=return"],
+                    },
+                    "<others>": {
+                        "cflags": ["-g", "-gdwarf-5", "-fPIC", "-O2", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden", "-D_FORTIFY_SOURCE=0", "-D_GNU_SOURCE"],
+                    },
                 },
                 "<others>": {
-                    "ignore": "only darwin and linux are supported",
+                    "<others>": {
+                        "ignore": "only darwin and linux are supported",
+                    },
                 },
             },
             "dependencies": [
@@ -1206,6 +1249,34 @@ suite = {
             "deliverable" : "svm_container",
             "os_arch": {
                 "linux": {
+                    "amd64": {
+                        "cflags": ["-O2", "-fno-rtti", "-fno-exceptions", "-fvisibility=hidden", "-fPIC",
+                                   # defines
+                                   "-DNATIVE_IMAGE", "-DLINUX", "-DINCLUDE_SUFFIX_COMPILER=_gcc",
+                                   # uncomment to enable debugging
+                                   # Note: -O0 might run into linker error because it does not purge unused symbols,
+                                   # e.g., '__cxa_pure_virtual'. -O1 or higher avoids the problem.
+                                   # "-DASSERT", "-DPRINT_WARNINGS", "-g", "-O1", "-DLOG_LEVEL=6",
+                                   # include dirs
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/java.base/share/native/include",
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/java.base/unix/native/include",
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/hotspot",
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/hotspot/share",
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/hotspot/os/linux",
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/hotspot/os/posix",
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/hotspot/os/posix/include",
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/svm",
+                                   "-I<path:com.oracle.svm.native.libcontainer>/src/svm/share",
+                                   # HotSpot standard flags
+                                   # See https://github.com/openjdk/jdk/blob/master/make/autoconf/flags-cflags.m4
+                                   # C++ standard
+                                   "-std=c++14",
+                                   # Always enable optional macros
+                                   "-D__STDC_FORMAT_MACROS", "-D__STDC_LIMIT_MACROS", "-D__STDC_CONSTANT_MACROS",
+                                   "-fcf-protection=return",
+                        ],
+                        "ldflags": ["-Wl,-z,noexecstack"],
+                    },
                     "<others>": {
                         "cflags": ["-O2", "-fno-rtti", "-fno-exceptions", "-fvisibility=hidden", "-fPIC",
                                    # defines

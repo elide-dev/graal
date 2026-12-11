@@ -2407,7 +2407,13 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
 
                 configure_args += [f"--host={configure_arch}-pc-linux-{configure_libc}"]
 
-            cflags = " ".join(["-g", "-O3", "-fvisibility=hidden"] + (["-m64"] if mx.get_os() == "solaris" else []))
+            cflags_list = ["-g", "-O3", "-fvisibility=hidden"] + (["-m64"] if mx.get_os() == "solaris" else [])
+            if toolchain.spec.target.os == "linux" and toolchain.spec.target.arch == "amd64":
+                # Mark the objects as compatible with CET shadow stacks (GNU property SHSTK), which Native Image
+                # -H:CFI=HW images require from every linked object. libffi's assembly adds the note when __CET__ is
+                # defined, which this flag does.
+                cflags_list += ["-fcf-protection=return"]
+            cflags = " ".join(cflags_list)
             configure_args += [f' CFLAGS="{cflags}"', 'CPPFLAGS="-DNO_JAVA_RAW_API"']
 
             delegate.buildEnv = {
