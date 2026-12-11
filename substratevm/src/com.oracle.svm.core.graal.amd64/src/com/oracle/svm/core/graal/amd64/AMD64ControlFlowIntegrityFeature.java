@@ -28,6 +28,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.ShadowStackLimitations;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateControlFlowIntegrityFeature;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
@@ -44,13 +45,24 @@ public class AMD64ControlFlowIntegrityFeature extends SubstrateControlFlowIntegr
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         SubstrateControlFlowIntegrity.CFIOptions cfi = SubstrateControlFlowIntegrity.Options.CFI.getValue();
-        /*
-         * Branch-target validation temporarily spills a scratch register below the stack pointer.
-         * The System V ABI used by Linux and macOS provides a safe red zone for this spill, but the
-         * Windows x64 ABI does not.
-         */
-        boolean supportedOperatingSystem = Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class);
-        SubstrateControlFlowIntegrity.validateConfiguration(cfi, supportedOperatingSystem, SubstrateControlFlowIntegrity.CFIOptions.SW, SubstrateControlFlowIntegrity.CFIOptions.SW_NONATIVE);
+        boolean supportedOperatingSystem;
+        if (cfi == SubstrateControlFlowIntegrity.CFIOptions.HW) {
+            /*
+             * Shadow stacks (CET SHSTK) are enabled by the Linux kernel and glibc based on the
+             * GNU property note of the image. The remaining restrictions are checked by
+             * ShadowStackFeature once all features are registered.
+             */
+            supportedOperatingSystem = Platform.includedIn(Platform.LINUX.class);
+        } else {
+            /*
+             * Branch-target validation temporarily spills a scratch register below the stack
+             * pointer. The System V ABI used by Linux and macOS provides a safe red zone for this
+             * spill, but the Windows x64 ABI does not.
+             */
+            supportedOperatingSystem = Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class);
+        }
+        SubstrateControlFlowIntegrity.validateConfiguration(cfi, supportedOperatingSystem, SubstrateControlFlowIntegrity.CFIOptions.SW, SubstrateControlFlowIntegrity.CFIOptions.SW_NONATIVE,
+                        SubstrateControlFlowIntegrity.CFIOptions.HW);
         ImageSingletons.add(SubstrateControlFlowIntegrity.class, new AMD64ControlFlowIntegrity());
     }
 }
@@ -68,5 +80,16 @@ class AMD64ControlFlowIntegrity extends SubstrateControlFlowIntegrity {
             return AMD64.r11;
         }
         return super.getCFITargetRegister();
+    }
+
+    @Override
+    protected boolean usesShadowStack() {
+        return getCFIMode() == CFIOptions.HW;
+    }
+
+    @Override
+    public boolean continuationsSupported() {
+        /* Temporary, see ShadowStackLimitations.CONTINUATIONS_SUPPORTED. */
+        return !usesShadowStack() || ShadowStackLimitations.CONTINUATIONS_SUPPORTED;
     }
 }
