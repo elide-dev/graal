@@ -139,7 +139,7 @@ final class CXXDemangler {
             if (namespace.startsWith(SULONG_NAMESPACE_PREFIX)) {
                 int libIdx = i + 1;
                 if (libIdx >= numNamespaces) {
-                    throw new LLVMLinkerException(String.format("No library name to decode: ", String.join("::", namespaces)));
+                    throw new LLVMLinkerException("No library name to decode: " + String.join("::", namespaces));
                 }
                 String rawLibname = namespaces.get(libIdx);
                 // remove marker namespaces
@@ -160,7 +160,7 @@ final class CXXDemangler {
         byte[] result = new byte[charSequence.length()];
         for (int i = 0; i < result.length; i++) {
             char ch = charSequence.charAt(i);
-            assert ch >= 0 && ch <= Byte.MAX_VALUE;
+            assert ch <= Byte.MAX_VALUE;
             result[i] = (byte) ch;
         }
         return Base64.getDecoder().decode(result);

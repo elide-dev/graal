@@ -114,7 +114,7 @@ public class GR54505Test {
             final Value main = mainExports.getMember("_main");
 
             // Expected argument types
-            assertEquals(42, mainExports.execute(0.0, 0, 0).asInt());
+            assertEquals(42, main.execute(0.0, 0, 0).asInt());
 
             // Invalid argument type(s)
             try {
