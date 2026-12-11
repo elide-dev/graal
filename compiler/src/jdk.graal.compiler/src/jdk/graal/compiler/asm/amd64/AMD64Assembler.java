@@ -4731,6 +4731,40 @@ public class AMD64Assembler extends AMD64BaseAssembler implements MemoryReadInte
         emitByte(0xfa);
     }
 
+    /**
+     * Reads the CET shadow stack pointer into {@code dst} ({@code RDSSPQ r64}, encoding
+     * {@code F3 REX.W 0F 1E /1}).
+     *
+     * The instruction is in the hint-NOP space: when shadow stacks are not enabled for the current
+     * thread, or the processor does not support CET, it executes as a NOP and leaves {@code dst}
+     * unchanged. Callers that need to detect whether a shadow stack is active must therefore clear
+     * {@code dst} first and test it for zero afterwards.
+     */
+    public final void rdsspq(Register dst) {
+        assert inRC(CPU, dst) && dst.encoding < 16 : dst;
+        emitByte(0xF3);
+        prefixq(dst);
+        emitByte(0x0F);
+        emitByte(0x1E);
+        emitModRM(1, dst);
+    }
+
+    /**
+     * Pops {@code 8 * (src & 0xFF)} bytes off the CET shadow stack ({@code INCSSPQ r64}, encoding
+     * {@code F3 REX.W 0F AE /5}). Only the low eight bits of {@code src} are used.
+     *
+     * Unlike {@link #rdsspq}, this instruction raises {@code #UD} when shadow stacks are not
+     * enabled. It must only be executed after {@link #rdsspq} returned a non-zero value.
+     */
+    public final void incsspq(Register src) {
+        assert inRC(CPU, src) && src.encoding < 16 : src;
+        emitByte(0xF3);
+        prefixq(src);
+        emitByte(0x0F);
+        emitByte(0xAE);
+        emitModRM(5, src);
+    }
+
     public final void fcos() {
         emitByte(0xD9);
         emitByte(0xFF);
