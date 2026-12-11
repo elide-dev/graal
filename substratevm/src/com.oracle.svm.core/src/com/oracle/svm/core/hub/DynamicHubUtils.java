@@ -317,11 +317,13 @@ public final class DynamicHubUtils {
      * @param hashParam the parameter to be used for hashing
      */
     @AlwaysInline("Fold the image-wide interface hash format into each lookup")
+    @Uninterruptible(reason = "Only performs integer arithmetic on the image-wide hash format.", mayBeInlined = true)
     public static int hash(int val, int hashParam) {
         return hash(val, hashParam, SubstrateOptions.usePextInterfaceHashing());
     }
 
     @AlwaysInline("Fold the interface hash format into each lookup")
+    @Uninterruptible(reason = "Only performs integer arithmetic on the image-wide hash format.", mayBeInlined = true)
     static int hash(int val, int hashParam, boolean usePext) {
         if (usePext) {
             return Integer.compress(val, hashParam);
