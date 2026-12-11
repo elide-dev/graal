@@ -89,7 +89,7 @@ public final class ResourceStorageEntry extends ResourceStorageEntryBase {
         }
         byte[][] result = data;
         // Unknown fields alone cannot make the native zstd decoder unreachable on WebImage.
-        if (CompressedBlobOptions.CompressHeapBlobs.getValue() && result == null) {
+        if (CompressedBlobOptions.isEnabled() && result == null) {
             /* Threads may race here; they produce identical arrays and either one is fine. */
             result = new byte[compressedData.length][];
             for (int i = 0; i < result.length; i++) {

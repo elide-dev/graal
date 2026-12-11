@@ -92,7 +92,7 @@ public final class BlobCompressor implements HeapBlobCompression {
     }
 
     public static boolean isEnabled() {
-        if (!CompressedBlobOptions.CompressHeapBlobs.getValue()) {
+        if (!CompressedBlobOptions.isEnabled()) {
             return false;
         }
         if (!ZstdJni.isAvailable()) {
