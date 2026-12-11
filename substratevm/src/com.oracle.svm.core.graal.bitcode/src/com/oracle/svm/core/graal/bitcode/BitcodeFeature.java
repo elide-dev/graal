@@ -44,7 +44,6 @@ import com.oracle.svm.core.graal.bitcode.ir.LLVMInProcessCompiler;
 import com.oracle.svm.core.graal.llvm.LLVMBatchCompiler;
 import com.oracle.svm.core.graal.llvm.LLVMNativeImageCodeCache;
 import com.oracle.svm.core.graal.llvm.lowering.LLVMLoadExceptionObjectLowering;
-import com.oracle.svm.core.graal.llvm.lowering.ScalarVectorArchitecture;
 import com.oracle.svm.core.graal.llvm.lowering.SubstrateLLVMLoweringProvider;
 import com.oracle.svm.core.graal.llvm.replacements.LLVMGraphBuilderPlugins;
 import com.oracle.svm.core.graal.llvm.runtime.LLVMExceptionUnwind;
@@ -61,7 +60,6 @@ import com.oracle.svm.hosted.image.NativeImageCodeCache;
 import com.oracle.svm.hosted.image.NativeImageCodeCacheFactory;
 import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.image.ObjectFileFactory;
-import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
@@ -177,9 +175,7 @@ public class BitcodeFeature implements InternalFeature {
         @Override
         public DefaultJavaLoweringProvider newLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
                         MetaAccessExtensionProvider metaAccessExtensionProvider, TargetDescription target) {
-            VectorArchitecture vectorArchitecture = getSingletonVectorArchitecture(
-                            (arch, enabled, referenceSize, compressedReferences, alignment, objectVectorization) -> new ScalarVectorArchitecture(referenceSize, compressedReferences, alignment),
-                            target.arch, false, ObjectLayout.singleton().getReferenceSize(), ObjectLayout.singleton().getAlignment(), platformConfig.getBarrierSet());
+            VectorArchitecture vectorArchitecture = getSingletonVectorArchitecture(target.arch, platformConfig.getBarrierSet());
             return new SubstrateLLVMLoweringProvider(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, vectorArchitecture);
         }
     }

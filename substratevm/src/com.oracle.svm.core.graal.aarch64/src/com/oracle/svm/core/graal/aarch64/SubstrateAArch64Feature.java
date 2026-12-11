@@ -30,8 +30,6 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateTarget;
-import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateBackendFactory;
@@ -53,8 +51,6 @@ import jdk.graal.compiler.replacements.DefaultJavaLoweringProvider;
 import jdk.graal.compiler.replacements.TargetGraphBuilderPlugins;
 import jdk.graal.compiler.replacements.aarch64.AArch64GraphBuilderPlugins;
 import jdk.graal.compiler.vector.architecture.VectorArchitecture;
-import jdk.graal.compiler.vector.architecture.aarch64.VectorAArch64;
-import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.code.RegisterConfig;
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.MetaAccessProvider;
@@ -70,7 +66,7 @@ class SubstrateAArch64Feature implements InternalFeature {
 
         ImageSingletons.add(ReservedRegisters.class, new AArch64ReservedRegisters());
 
-        if (SubstrateOptions.useLIRBackend()) {
+        if (!SubstrateOptions.useLLVMBackend()) {
 
             ImageSingletons.add(SubstrateBackendFactory.class, new SubstrateAArch64BackendFactory());
 
@@ -83,7 +79,7 @@ class SubstrateAArch64Feature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
-        if (SubstrateOptions.useLIRBackend()) {
+        if (!SubstrateOptions.useLLVMBackend()) {
             AArch64CalleeSavedRegisters.createAndRegister();
         }
     }
@@ -111,8 +107,7 @@ class SubstrateAArch64LoweringProviderFactory extends SubstrateVectorArchitectur
     @Override
     public DefaultJavaLoweringProvider newLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
                     MetaAccessExtensionProvider metaAccessExtensionProvider, TargetDescription target) {
-        VectorArchitecture vectorArchitecture = getSingletonVectorArchitecture(VectorAArch64::new, (AArch64) SubstrateTarget.getArchitecture(), !SubstrateOptions.useLLVMCodegen(),
-                        ObjectLayout.singleton().getReferenceSize(), ObjectLayout.singleton().getAlignment(), platformConfig.getBarrierSet());
+        VectorArchitecture vectorArchitecture = getSingletonVectorArchitecture(target.arch, platformConfig.getBarrierSet());
         return new SubstrateAArch64LoweringProvider(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, vectorArchitecture);
     }
 }

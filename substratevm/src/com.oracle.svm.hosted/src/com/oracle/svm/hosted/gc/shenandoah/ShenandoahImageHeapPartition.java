@@ -28,10 +28,11 @@ import java.util.ArrayList;
 
 import com.oracle.svm.core.image.ImageHeapObject;
 import com.oracle.svm.core.image.ImageHeapPartition;
+import com.oracle.svm.shared.util.VMError;
 
 public class ShenandoahImageHeapPartition implements ImageHeapPartition {
     private final String name;
-    private final ArrayList<ImageHeapObject> objects = new ArrayList<>();
+    private ArrayList<ImageHeapObject> objects = new ArrayList<>();
     private final boolean writable;
 
     private long size = -1L;
@@ -58,12 +59,18 @@ public class ShenandoahImageHeapPartition implements ImageHeapPartition {
     }
 
     public void add(ImageHeapObject info) {
-        objects.add(info);
+        getObjects().add(info);
         info.setHeapPartition(this);
     }
 
     public ArrayList<ImageHeapObject> getObjects() {
+        VMError.guarantee(objects != null, "Image heap partition objects were released.");
         return objects;
+    }
+
+    void releaseObjectReferences() {
+        VMError.guarantee(objects != null, "Image heap partition objects were already released.");
+        objects = null;
     }
 
     @Override
