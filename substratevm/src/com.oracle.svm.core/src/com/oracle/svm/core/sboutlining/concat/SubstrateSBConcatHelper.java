@@ -349,7 +349,7 @@ public final class SubstrateSBConcatHelper {
          *
          * @return the existing or grown capacity in characters
          */
-        @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jvmci-25.6-b29/src/java.base/share/classes/java/lang/AbstractStringBuilder.java#L267-L294")
+        @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jvmci-25.7-b28/src/java.base/share/classes/java/lang/AbstractStringBuilder.java#L267-L294")
         private static long ensureCapacityInternal(int curCapacity, int curLength, int addend, int oldCoder, int newCoder) {
             int minimumCapacity = curLength + addend;
             if (minimumCapacity < 0) {
@@ -372,7 +372,7 @@ public final class SubstrateSBConcatHelper {
          *
          * @return the grown capacity in characters
          */
-        @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jvmci-25.6-b29/src/java.base/share/classes/java/lang/AbstractStringBuilder.java#L345-L355")
+        @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jvmci-25.7-b28/src/java.base/share/classes/java/lang/AbstractStringBuilder.java#L345-L355")
         private static int newCapacity(int curCapacity, int minimumCapacity, int oldCoder, int newCoder) {
             int oldLength = curCapacity << oldCoder;
             long minimumLength = (long) minimumCapacity << newCoder;

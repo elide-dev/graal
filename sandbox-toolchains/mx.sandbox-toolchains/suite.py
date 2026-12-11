@@ -20,7 +20,7 @@ suite = {
             },
             {
                 "name" : "musl",
-                "version" : "413cbbc929384c8d48372b8156a65a744db1e341",
+                "version" : "19628d552b4ba7ba505595083a57b46d73e6d964",
                 "urls" : [
                     {"url" : "https://github.com/graalvm/musl.git", "kind" : "git"},
                 ],
