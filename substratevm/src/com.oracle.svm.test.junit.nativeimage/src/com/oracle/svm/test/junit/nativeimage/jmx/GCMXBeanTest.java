@@ -38,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
 import org.graalvm.nativeimage.Platform;
@@ -80,6 +81,7 @@ public class GCMXBeanTest {
     private static final int METASPACE_ARRAY_SIZE = 64 * 1024;
 
     static volatile Object sink;
+    static volatile long spinCount;
 
     private static boolean useNativeGC() {
         return SubstrateOptions.useG1GC() || SubstrateOptions.useShenandoahGC();
@@ -407,6 +409,65 @@ public class GCMXBeanTest {
         }
         long resetPeak = sumUsed(heapPools(), MemoryPoolMXBean::getPeakUsage);
         Assert.assertTrue("peak usage was not reset: " + peak + " -> " + resetPeak, resetPeak < peak - LIVE_BYTES);
+    }
+
+    /**
+     * {@link System#gc()} returns after a collection of the whole heap that started after the
+     * call. A second thread keeps requesting GCs, so that a cycle is usually running when the main
+     * thread calls {@link System#gc()}. That cycle can not reclaim the garbage, because the garbage
+     * was still reachable when it started. Generational Shenandoah used to return as soon as the
+     * next cycle had started (elide-dev/graal#315). That happened when the main thread woke up
+     * late, so busy threads compete with it for the CPUs.
+     */
+    @Test
+    public void explicitGCReclaimsGarbage() throws Exception {
+        assumeNotG1();
+        Assume.assumeTrue("Checks the native GC beans", useNativeGC());
+        if (!GCTestSupport.runInChild(getClass(), "explicitGCReclaimsGarbage", VM_OPTIONS)) {
+            return;
+        }
+        System.gc();
+        long baseline = sumUsed(heapPools(), MemoryPoolMXBean::getUsage);
+        AtomicBoolean stop = new AtomicBoolean();
+        Thread requester = new Thread(() -> {
+            while (!stop.get()) {
+                System.gc();
+                try {
+                    /* Leave the CPU to the other threads between the requests. */
+                    Thread.sleep(1);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        });
+        requester.start();
+        List<Thread> spinners = new ArrayList<>();
+        for (int i = 0; i < Runtime.getRuntime().availableProcessors(); i++) {
+            Thread spinner = new Thread(() -> {
+                long count = 0;
+                while (!stop.get()) {
+                    count++;
+                }
+                spinCount += count;
+            });
+            spinner.start();
+            spinners.add(spinner);
+        }
+        try {
+            for (int i = 0; i < 25; i++) {
+                sink = allocateLive();
+                sink = null;
+                System.gc();
+                long used = sumUsed(heapPools(), MemoryPoolMXBean::getUsage);
+                Assert.assertTrue("iteration " + i + ": the garbage was not reclaimed: " + baseline + " -> " + used, used < baseline + LIVE_BYTES / 2);
+            }
+        } finally {
+            stop.set(true);
+            requester.join();
+            for (Thread spinner : spinners) {
+                spinner.join();
+            }
+        }
     }
 
     /** The last GC info describes the most recent GC and the heap usage before and after it. */

@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 905382f3b1c9bfeaceaabe0a9f049ad007490e24 # svm/shenandoah-fast-startup: lazy workers and regions on top of the memory MXBeans (interface 250605)
+          ref: 667f63b1fde7791e4dc345063d5de574b4d8a77c # labs-openjdk#21: System.gc() waits for a completed global cycle (#315), interface 250605
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
