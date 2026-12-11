@@ -100,7 +100,7 @@ public class RuntimeMetadataEncoding {
         }
         byte[] result = encoding;
         // Unknown fields alone cannot make the native zstd decoder unreachable on WebImage.
-        if (CompressedBlobOptions.CompressHeapBlobs.getValue() && result == null && compressedEncoding != null) {
+        if (CompressedBlobOptions.isEnabled() && result == null && compressedEncoding != null) {
             /* Threads may race here; they produce identical arrays and either one is fine. */
             result = compressedEncoding.inflateAll();
             encoding = result;
