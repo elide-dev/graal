@@ -2,6 +2,11 @@
 
 This changelog summarizes major changes between TRegex versions relevant to language implementors integrating TRegex into their language. This document will focus on API changes relevant to integrators of TRegex.
 
+## Version 25.6.0-elide.4
+* `RE2` flavor: counted repetitions up to RE2's limit of 1000, such as `.{0,1000}x` or `[a-z]{1,1000}`, no longer exceed TRegex's automaton size limits, and compile to a matcher in both normal and `BooleanMatch` mode instead of returning null. RE2 regexes get larger automaton size limits. A large repetition of an expression that can match the empty string, such as `(a?){1000}`, can still exceed them.
+* `RE2` flavor: equal successive counted repetitions are no longer merged beyond RE2's limit of 1000, so `x{1000}x{1000}` compiles like in RE2 instead of returning null.
+* Added the `Analyze` option, which returns an analysis object (`programSize`, `programSizeVersion`, `groupCount`) instead of a matcher, and the `MaxProgramSize` option, which rejects regexes whose program size exceeds the limit with a `RUNTIME_ERROR` interop exception before generating a matcher. Compiled regex objects have new `programSize` and `programSizeVersion` members. The program size is an RE2-style instruction count, the same in boolean and capture-group mode, see `RegexProgramSize` and [docs/README.md](docs/README.md#program-size).
+
 ## Version 25.5.5-elide.28
 * `RE2` flavor: loop iterations that match the empty string now follow RE2. An empty first iteration of an unbounded loop ends the loop, and iterations of bounded loops are not subject to empty checks. For example, `(|a)*` now matches the empty string at the start of `aaa`, as in RE2, instead of `aaa`.
 * `RE2` flavor: with `Encoding=UTF-16`, a `fromIndex` that points to the low surrogate of a valid surrogate pair now starts the search after the pair, so a match never starts before `fromIndex`. Previously, the search started at the pair's high surrogate.

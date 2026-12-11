@@ -57,6 +57,7 @@ import com.oracle.truffle.regex.charset.ClassSetContents;
 import com.oracle.truffle.regex.charset.CodePointSet;
 import com.oracle.truffle.regex.charset.CodePointSetAccumulator;
 import com.oracle.truffle.regex.charset.Constants;
+import com.oracle.truffle.regex.flavor.re2.RE2RegexParser;
 import com.oracle.truffle.regex.tregex.buffer.CompilationBuffer;
 import com.oracle.truffle.regex.tregex.buffer.IntRangesBuffer;
 import com.oracle.truffle.regex.tregex.parser.ast.AtomicGroup;
@@ -806,9 +807,18 @@ public final class RegexASTBuilder {
             if (prevTerm.isQuantifiableTerm()) {
                 QuantifiableTerm prev = prevTerm.asQuantifiableTerm();
                 if (prev.hasQuantifier() && prev.getQuantifier().isGreedy() == quantifier.isGreedy() && curTerm.asQuantifiableTerm().equalsSemantic(prev, true)) {
-                    removeCurTerm();
                     long min = (long) prev.getQuantifier().getMin() + quantifier.getMin();
                     long max = prev.getQuantifier().isInfiniteLoop() || quantifier.isInfiniteLoop() ? -1 : (long) prev.getQuantifier().getMax() + quantifier.getMax();
+                    if (options.getFlavor().unrollsLargeCountedRepetitions() && Math.max(min, max) > RE2RegexParser.MAX_REPEAT) {
+                        /*
+                         * Merging would create a counted repetition beyond the unroll limit, e.g.
+                         * x{1000}x{1000} -> x{2000}, which cannot be unrolled and therefore has no
+                         * matcher outside boolean match mode. RE2 accepts each term separately, so
+                         * keep them separate.
+                         */
+                        return;
+                    }
+                    removeCurTerm();
                     if (min > Integer.MAX_VALUE) {
                         replaceCurTermWithDeadNode();
                         return;

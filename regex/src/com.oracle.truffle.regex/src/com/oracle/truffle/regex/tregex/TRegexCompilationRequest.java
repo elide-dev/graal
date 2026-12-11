@@ -54,6 +54,7 @@ import com.oracle.truffle.regex.RegexLanguage;
 import com.oracle.truffle.regex.RegexLanguage.RegexContext;
 import com.oracle.truffle.regex.RegexProfile;
 import com.oracle.truffle.regex.RegexRootNode;
+import com.oracle.truffle.regex.RegexProgramSizeException;
 import com.oracle.truffle.regex.RegexSource;
 import com.oracle.truffle.regex.UnsupportedRegexException;
 import com.oracle.truffle.regex.analysis.RegexUnifier;
@@ -79,6 +80,7 @@ import com.oracle.truffle.regex.tregex.nodes.nfa.TRegexLiteralLookAroundExecutor
 import com.oracle.truffle.regex.tregex.parser.RegexASTPostProcessor;
 import com.oracle.truffle.regex.tregex.parser.RegexFlavor;
 import com.oracle.truffle.regex.tregex.parser.RegexParser;
+import com.oracle.truffle.regex.tregex.parser.RegexProgramSize;
 import com.oracle.truffle.regex.tregex.parser.RegexProperties;
 import com.oracle.truffle.regex.tregex.parser.ast.RegexAST;
 import com.oracle.truffle.regex.tregex.parser.ast.RegexASTSubtreeRootNode;
@@ -104,6 +106,7 @@ public final class TRegexCompilationRequest {
     private final RegexLanguage language;
     private final RegexSource source;
     private RegexAST ast = null;
+    private long programSize = -1;
     private AbstractRegexObject namedCaptureGroups = null;
     private PureNFA pureNFA = null;
     private NFA nfa = null;
@@ -131,6 +134,14 @@ public final class TRegexCompilationRequest {
 
     public RegexAST getAst() {
         return ast;
+    }
+
+    /**
+     * The {@linkplain RegexProgramSize program size} of the parsed regex, or {@code -1} if this
+     * request did not parse it.
+     */
+    public long getProgramSize() {
+        return programSize;
     }
 
     public AbstractRegexObject getNamedCaptureGroups() {
@@ -347,6 +358,8 @@ public final class TRegexCompilationRequest {
         RegexFlavor flavor = source.getOptions().getFlavor();
         RegexParser parser = flavor.createParser(language, source, compilationBuffer);
         ast = parser.parse();
+        programSize = RegexProgramSize.compute(ast);
+        RegexProgramSizeException.check(programSize, source.getOptions());
         ast.setFlavorSpecificFlags(parser.getFlags());
         namedCaptureGroups = parser.getNamedCaptureGroups();
     }
