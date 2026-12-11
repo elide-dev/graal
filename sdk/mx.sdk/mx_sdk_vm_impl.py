@@ -1172,18 +1172,23 @@ class GraalVmProject(mx.Project):
 
 
 class GraalVmNativeProperties(GraalVmProject):
-    def __init__(self, component, image_config, stage1=False, **kw_args):
+    def __init__(self, component, image_config, stage1=False, extra_image_deps=None, extra_image_deps_excludes=None, **kw_args):
         """
         :type component: mx_sdk.GraalVmComponent | None
         :type image_config: mx_sdk.AbstractNativeImageConfig
         :type stage1: bool
+        :param list[str] extra_image_deps: additional distributions for the macro's image path
+        :param list[str] extra_image_deps_excludes: distributions (and their dependencies) to exclude
+            from the extra image path
         """
         self.image_config = image_config
         self.stage1 = stage1
+        self.extra_image_deps = list(extra_image_deps or ())
+        self.extra_image_deps_excludes = list(extra_image_deps_excludes or ())
         # With Java > 8 there are cases where image_config.get_add_exports is getting called in
         # mx_sdk_vm_impl.NativePropertiesBuildTask.contents. This only works after the jar_distributions
         # are made into proper modules. Therefore they have to be specified as dependencies here.
-        deps = list(image_config.jar_distributions)
+        deps = list(image_config.jar_distributions) + self.extra_image_deps
         super().__init__(component, GraalVmNativeProperties.project_name(image_config, stage1), deps=deps, **kw_args)
 
     @staticmethod
@@ -1285,7 +1290,11 @@ class NativePropertiesBuildTask(mx.ProjectBuildTask):
                 build_args += _get_svm_support().get_debug_flags(image_config)
             link_at_build_time_index = len(build_args)
 
-            location_classpath = self._get_location_classpath()
+            location_classpath = self._get_location_classpath()[:]
+            if self.subject.extra_image_deps:
+                extra_classpath = graalvm_home_relative_classpath(self.subject.extra_image_deps, dirname(self._graalvm_location), graal_vm=self._graalvm_dist,
+                                                                exclude_names=self.implicit_excludes + self.subject.extra_image_deps_excludes)
+                location_classpath.extend(path for path in extra_classpath.split(os.pathsep) if path and path not in location_classpath)
             graalvm_home = _get_graalvm_archive_path("", self._graalvm_dist)
 
             if isinstance(image_config, mx_sdk.LibraryConfig):
@@ -2446,9 +2455,6 @@ class NativeLibraryLauncherProject(mx_native.DefaultNativeProject):
         self.jvm_launcher = _skip_libraries(self.language_library_config) or not _get_svm_support().is_supported()
         _dependencies = [] if (self.jvm_launcher) else [GraalVmNativeImage.project_name(self.language_library_config)]
         self.jre_base = get_final_graalvm_distribution().path_substitutions.substitute('<jre_base>')
-        # We use our LLVM toolchain on Linux because we want to statically link the C++ standard library,
-        # and the system toolchain rarely has libstdc++.a installed (it would be an extra CI & dev dependency).
-        toolchain = 'sdk:LLVM_NINJA_TOOLCHAIN' if mx.is_linux() else 'mx:DEFAULT_NINJA_TOOLCHAIN'
         super().__init__(
             _suite,
             NativeLibraryLauncherProject.library_launcher_project_name(self.language_library_config),
@@ -2460,7 +2466,6 @@ class NativeLibraryLauncherProject(mx_native.DefaultNativeProject):
             'executable',
             deliverable=self.language_library_config.language,
             use_jdk_headers=True,
-            toolchain=toolchain,
             **kwargs
         )
 
@@ -2478,19 +2483,20 @@ class NativeLibraryLauncherProject(mx_native.DefaultNativeProject):
         _exe_paths = _dist.find_source_location('dependency:' + NativeLibraryLauncherProject.library_launcher_project_name(self.language_library_config))
         _exe_dirs = {dirname(p) for p in _exe_paths}
         _dynamic_cflags = [
-            ('/std:c++17' if mx.is_windows() else '-std=c++17'),
             '-O3', # Note: no -g to save 0.2MB on Linux
             '-DCP_SEP=' + os.pathsep,
             '-DDIR_SEP=' + ('\\\\' if mx.is_windows() else '/'),
             '-DGRAALVM_VERSION=' + _suite.release_version(),
         ]
         if not mx.is_windows():
+            # No /std:c11 on Windows: it enables the conforming preprocessor of MSVC, which crashes
+            # (internal compiler error) when stringizing the macros containing paths with backslashes.
+            # The default C mode of MSVC supports the C99 features the launcher uses.
+            _dynamic_cflags += ['-std=gnu11']
             _dynamic_cflags += ['-pthread']
             _dynamic_cflags += ['-Werror=undef'] # fail on undefined macro used in preprocessor
         if mx.is_linux():
-            _dynamic_cflags += ['-stdlib=libc++'] # to link libc++ statically, see ldlibs
-        if mx.is_darwin():
-            _dynamic_cflags += ['-ObjC++']
+            _dynamic_cflags += ['-fPIE'] # not all toolchains default to position-independent executables
 
         def escaped_path(path):
             if mx.is_windows():
@@ -2591,22 +2597,17 @@ class NativeLibraryLauncherProject(mx_native.DefaultNativeProject):
         _dynamic_ldflags = []
         if not mx.is_windows():
             _dynamic_ldflags += ['-pthread']
+        if mx.is_linux():
+            _dynamic_ldflags += ['-fPIE', '-pie']
         return super().ldflags + _dynamic_ldflags
 
     @property
     def ldlibs(self):
         _dynamic_ldlibs = []
-        if mx.is_linux():
-            # Link libc++ statically
-            _dynamic_ldlibs += [
-                '-stdlib=libc++',
-                '-static-libstdc++', # it looks weird but this does link libc++ statically
-                '-l:libc++abi.a',
-            ]
         if not mx.is_windows():
             _dynamic_ldlibs += ['-ldl']
             if mx.is_darwin():
-                _dynamic_ldlibs += ['-framework', 'Foundation']
+                _dynamic_ldlibs += ['-framework', 'CoreFoundation']
 
                 default_min_version = {'amd64': '10.13', 'aarch64': '11.0'}[mx.get_arch()]
                 min_version = os.getenv('MACOSX_DEPLOYMENT_TARGET', default_min_version)
@@ -2720,7 +2721,14 @@ def mx_register_dynamic_suite_constituents(register_project, register_distributi
                     library_project = GraalVmLibrary(component, GraalVmNativeImage.project_name(library_config), [], library_config)
                     register_project(library_project)
                     if _rebuildable_image(library_config):
-                        register_project(GraalVmNativeProperties(component, library_config))
+                        extra_image_deps = ['truffle:TRUFFLE_ISOLATE'] if isinstance(library_config, mx_sdk.LanguageLibraryConfig) and component.name != 'Java on Truffle' else []
+                        # TRUFFLE_API is already on the legacy driver's builder module path.
+                        # Adding it to the image path via TRUFFLE_ISOLATE would process its
+                        # native-image.properties and request the Unchained truffle-svm macro,
+                        # which is not necessarily available in legacy configurations.
+                        extra_image_deps_excludes = ['truffle:TRUFFLE_API'] if extra_image_deps else []
+                        register_project(GraalVmNativeProperties(component, library_config, extra_image_deps=extra_image_deps,
+                                                                extra_image_deps_excludes=extra_image_deps_excludes))
                     else:
                         with_non_rebuildable_configs = True
                     if library_config.add_to_module:
@@ -2795,7 +2803,11 @@ def mx_register_dynamic_suite_constituents(register_project, register_distributi
                     for launcher_config in _get_launcher_configs(component):
                         register_project(GraalVmNativeProperties(component, launcher_config, stage1=True, defaultBuild=False))
                     for library_config in _get_library_configs(component):
-                        register_project(GraalVmNativeProperties(component, library_config, stage1=True, defaultBuild=False))
+                        extra_image_deps = ['truffle:TRUFFLE_ISOLATE'] if isinstance(library_config, mx_sdk.LanguageLibraryConfig) and component.name != 'Java on Truffle' else []
+                        # Keep the final macro's builder-provided TRUFFLE_API exclusion in stage1 as well.
+                        extra_image_deps_excludes = ['truffle:TRUFFLE_API'] if extra_image_deps else []
+                        register_project(GraalVmNativeProperties(component, library_config, stage1=True, extra_image_deps=extra_image_deps,
+                                                                extra_image_deps_excludes=extra_image_deps_excludes, defaultBuild=False))
         register_distribution(get_stage1_graalvm_distribution())
 
     if register_project:

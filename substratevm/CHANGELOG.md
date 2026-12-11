@@ -4,9 +4,10 @@ This changelog summarizes major changes to GraalVM Native Image.
 
 ## GraalVM 25.7
 
-* (GR-81985) On macOS AArch64, Native Image now uses a new `apple-m1` target by default. This enables the `AES`, `PMULL`, `SHA1`, and `SHA2` instructions, which are available on Apple M1 and later. Linux AArch64 retains its existing default.
-* (GR-82232) On macOS AArch64, `-march=compatibility` now selects the same CPU features as `-march=apple-m1`.
-* (GR-82232) Added the AMD64 targets `icelake-server`, `diamondrapids`, `znver3`, and `znver4`.
+* (GR-81515) LayerCreate no longer supports `@file` value redirection. Use ordinary argument files containing complete options and migrate saved bundles that contain the old syntax.
+* (GR-82232) (GR-81985) (GR-82495) The default Native Image CPU targets are now `haswell` on AMD64, `armv8.1-a+aes` on Linux AArch64, and a new `apple-m1` on macOS AArch64, enabling hardware acceleration for AES-GCM.
+  On macOS AArch64, `-march=compatibility` selects the same CPU features as `-march=apple-m1`, including `AES`, `PMULL`, `SHA1`, `SHA2`, `SHA3`, and `SHA512`.
+  Added the AMD64 targets `icelake-server`, `diamondrapids`, `znver3`, and `znver4`.
 * (GR-50683) Introduced `--future-defaults=run-time-initialize-xml` that initializes most of the `java.xml` and `java.xml.crypto` modules at run time.
   When the JDK built-in XML catalog is reachable, Native Image parses it at build time with the builder’s catalog settings and XML parser limits.
   The `XMLDSig` security provider also stays initialized at build time unless `run-time-initialize-security-providers` is enabled.
@@ -17,6 +18,8 @@ This changelog summarizes major changes to GraalVM Native Image.
 
 ## GraalVM 25.6
 
+* (GR-76026) Added `POPCNT` to the default runtime-checked CPU features on AMD64 for faster Crema profile lookups.
+  Executables built for older CPUs retain a fallback when `POPCNT` is unavailable; this does not raise the minimum CPU requirements.
 * (GR-80932) Fixed image build failures caused by unused service providers with missing optional dependencies.
   Requesting an unlinkable provider still fails at run time.
 * (GR-80734) Added initial runtime support for `PrintFlagsFinal`.

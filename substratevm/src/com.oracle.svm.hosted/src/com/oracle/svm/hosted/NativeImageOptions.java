@@ -81,7 +81,7 @@ public class NativeImageOptions {
                     "larger executables. To completely turn off runtime checked CPU features, set this " +
                     "option to the empty string. The specific options available are target platform " +
                     "dependent. See --list-cpu-features for feature list. The default values are: " +
-                    "AMD64: 'AVX,AVX2'; AArch64: ''", type = User)//
+                    "AMD64: 'AVX,AVX2,POPCNT'; AArch64: ''", type = User)//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> RuntimeCheckedCPUFeatures = new HostedOptionKey<>(
                     AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
 
@@ -90,7 +90,7 @@ public class NativeImageOptions {
     public static final String MICRO_ARCHITECTURE_LIST = "list";
 
     @APIOption(name = "-march")//
-    @Option(help = "Generate instructions for a specific machine type. Defaults to 'x86-64-v3' on AMD64, 'armv8.1-a' on Linux AArch64, " +
+    @Option(help = "Generate instructions for a specific machine type. Defaults to 'haswell' on AMD64, 'armv8.1-a+aes' on Linux AArch64, " +
                     "and 'apple-m1' on macOS AArch64. " +
                     "Use -march=" + MICRO_ARCHITECTURE_COMPATIBILITY + " for best compatibility, or -march=" + MICRO_ARCHITECTURE_NATIVE +
                     " for best performance if the native executable is deployed on the same machine or on a machine with the same CPU features. " +

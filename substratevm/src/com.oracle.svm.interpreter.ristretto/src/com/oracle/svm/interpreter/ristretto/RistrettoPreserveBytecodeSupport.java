@@ -121,16 +121,17 @@ public final class RistrettoPreserveBytecodeSupport {
 
     /**
      * Returns the application selection as a method filter, or null if there is none: the value of
-     * {@link RistrettoOptions#JITPreserveBytecodesForRuntime}, plus the reachable methods of the
-     * classes named by {@link InterpreterOptions#RistrettoInlinableAOTClasses} (hot JDK collections,
-     * atomics and var handle access methods by default) unless
+     * {@link RistrettoOptions#JITPreserveBytecodesForRuntime} (with the
+     * {@link RistrettoOptions#JITPreserveJavaBaseBytecodesForRuntime} preset), plus the reachable
+     * methods of the classes named by {@link InterpreterOptions#RistrettoInlinableAOTClasses} (hot
+     * JDK collections, atomics and var handle access methods by default) unless
      * {@link InterpreterOptions#RistrettoInlineAOTMethods} is off. A class name prefix selects the
      * classes it matches like the wildcard pattern {@code <prefix>*.*}, so those selections are
      * never analysis roots and skip unsupported bodies.
      */
     private static String applicationSelection() {
         List<String> patterns = new ArrayList<>();
-        String preserveMethodFilter = RistrettoOptions.JITPreserveBytecodesForRuntime.getValue();
+        String preserveMethodFilter = RistrettoOptions.preservedBytecodeFilter();
         if (preserveMethodFilter != null && !preserveMethodFilter.isBlank()) {
             patterns.add(preserveMethodFilter);
         }
@@ -239,7 +240,7 @@ public final class RistrettoPreserveBytecodeSupport {
             skipped.sort((left, right) -> left.getKey().format("%H.%n(%p)").compareTo(right.getKey().format("%H.%n(%p)")));
 
             StringBuilder message = new StringBuilder("Skipped ").append(skipped.size()).append(" unsupported method(s) matched by ")
-                            .append(RistrettoOptions.JITPreserveBytecodesForRuntime.getName()).append(':');
+                            .append(wildcardSelectionSource()).append(':');
             int reported = Math.min(skipped.size(), 20);
             for (int i = 0; i < reported; i++) {
                 Map.Entry<AnalysisMethod, String> entry = skipped.get(i);
@@ -267,7 +268,7 @@ public final class RistrettoPreserveBytecodeSupport {
                             defaultPreservedBytecodeMethods.contains(method));
             if (rejectionReason != null) {
                 throw UserError.abort("Cannot keep bytecodes previously preserved for method '%s' selected by %s: final analysis resolved %s.", method,
-                                selectionSource(method), rejectionReason);
+                                exactPreservedBytecodeMethods.contains(method) ? selectionSource(method) : wildcardSelectionSource(), rejectionReason);
             }
         }
     }
@@ -311,7 +312,7 @@ public final class RistrettoPreserveBytecodeSupport {
             if (failOnLateRejection || debug.isLogEnabled()) {
                 String message = String.format("Cannot keep bytecodes previously preserved for wildcard method(s) selected by %s: %s.%n%s%n" +
                                 "Dependencies registered during preservation analysis are not removed and may remain in the image.",
-                                RistrettoOptions.JITPreserveBytecodesForRuntime.getName(), reason, formatMethods(methods));
+                                wildcardSelectionSource(), reason, formatMethods(methods));
                 if (failOnLateRejection) {
                     throw UserError.abort("%s%n%s is enabled.", message, RistrettoOptions.JITPreserveBytecodesFailOnLateRejection.getName());
                 }
@@ -319,6 +320,16 @@ public final class RistrettoPreserveBytecodeSupport {
                                 RistrettoOptions.JITPreserveBytecodesFailOnLateRejection.getName());
             }
         }
+    }
+
+    private static String wildcardSelectionSource() {
+        String explicitSource = RistrettoOptions.JITPreserveBytecodesForRuntime.getName();
+        if (!RistrettoOptions.JITPreserveJavaBaseBytecodesForRuntime.getValue()) {
+            return explicitSource;
+        }
+        String presetSource = RistrettoOptions.JITPreserveJavaBaseBytecodesForRuntime.getName();
+        String configured = RistrettoOptions.JITPreserveBytecodesForRuntime.getValue();
+        return configured == null || configured.isBlank() ? presetSource : "the combined filter from " + presetSource + " and " + explicitSource;
     }
 
     private String selectionSource(AnalysisMethod method) {

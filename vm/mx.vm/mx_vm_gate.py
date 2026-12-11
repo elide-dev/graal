@@ -1,5 +1,5 @@
 #
-# Copyright (c) 2018, 2023, Oracle and/or its affiliates. All rights reserved.
+# Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
 # DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
 #
 # This code is free software; you can redistribute it and/or modify it
@@ -475,9 +475,9 @@ def _test_libgraal_ctw(extra_vm_arguments):
 def _test_libgraal_truffle(extra_vm_arguments):
     excluded_tests = environ.get("TEST_LIBGRAAL_EXCLUDE")
     if excluded_tests:
-        with NamedTemporaryFile(prefix='blacklist.', mode='w', delete=False) as fp:
+        with NamedTemporaryFile(prefix='exclude-list.', mode='w', delete=False) as fp:
             fp.file.writelines([l + '\n' for l in excluded_tests.split()])
-            unittest_args = ["--blacklist", fp.name]
+            unittest_args = ["--exclude-list", fp.name]
     else:
         unittest_args = []
     unittest_args += ["--enable-timing", "--verbose"]
@@ -1016,7 +1016,7 @@ def _build_polyglot_isolate_library(target_folder, dist_names, native_image_opti
                 image_build_options,
                 add_tests,
                 additional_deps=[
-                    'sdk:NATIVEBRIDGE',
+                    'truffle:TRUFFLE_ISOLATE',
                     *mx_truffle.resolve_truffle_dist_names(True),
                     *dist_names,
                 ],

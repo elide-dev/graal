@@ -1039,6 +1039,11 @@ public abstract class InterpreterStubSection {
             }
         }
 
+        return invokePrepared(compiledEntryPoint, compiledSignature, accessHelper, leaveData);
+    }
+
+    @Uninterruptible(reason = "References are put on the stack which the GC is unaware of.")
+    private static Object invokePrepared(CFunctionPointer compiledEntryPoint, PreparedSignature compiledSignature, InterpreterAccessStubData accessHelper, Pointer leaveData) {
         int stackSize = writeStackSizeToLeaveData(accessHelper, leaveData, compiledSignature, true);
         assert stackSize > 0 : "Stack size should include deopt slot.";
         VMError.guarantee(compiledEntryPoint.isNonNull());
@@ -1434,6 +1439,16 @@ public abstract class InterpreterStubSection {
 
     @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE)
     public static Object call(InterpreterResolvedJavaMethod interpreterMethod, Object[] args, boolean callerIsCompiled) {
+        CFunctionPointer entryPoint = getOrCompileEntryPoint(interpreterMethod, callerIsCompiled);
+        if (entryPoint.isNonNull()) {
+            return leaveInterpreter(entryPoint, interpreterMethod, args);
+        }
+        return callInterpreterInterruptibly(interpreterMethod, args);
+    }
+
+    @Uninterruptible(reason = REASON_DEOPT_INSTALLED_CODE, callerMustBe = true)
+    @AlwaysInline("Keep installed-code lookup and the branch in the same uninterruptible caller")
+    private static CFunctionPointer getOrCompileEntryPoint(InterpreterResolvedJavaMethod interpreterMethod, boolean callerIsCompiled) {
         /*
          * Determine if a JIT compiled version is available and if so execute this one instead.
          */
@@ -1442,7 +1457,7 @@ public abstract class InterpreterStubSection {
             if (callerIsCompiled) {
                 TestingBackdoor.handleFastPathWasNotTaken();
             }
-            return leaveInterpreter(entryPoint, interpreterMethod, args);
+            return entryPoint;
         }
 
         if (SubstrateOptions.useRistretto() && RistrettoInterpreterSupport.singleton().isJITXCompEnabled()) {
@@ -1455,12 +1470,12 @@ public abstract class InterpreterStubSection {
             if (installedCode != null) {
                 CFunctionPointer xcompEntryPoint = getInstalledCodeEntryPoint(interpreterMethod);
                 if (xcompEntryPoint.isNonNull()) {
-                    return leaveInterpreter(xcompEntryPoint, interpreterMethod, args);
+                    return xcompEntryPoint;
                 }
             }
         }
 
-        return callInterpreterInterruptibly(interpreterMethod, args);
+        return Word.nullPointer();
     }
 
     @Uninterruptible(reason = "Ristretto compilation is interruptible.", calleeMustBe = false)

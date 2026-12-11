@@ -61,6 +61,8 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.ServiceConfigurationError;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
@@ -812,7 +814,7 @@ public abstract class Accessor {
 
         public abstract SandboxPolicy getContextSandboxPolicy(Object polyglotLanguageContext);
 
-        public abstract SandboxPolicy getEngineSandboxPolicy(Object polyglotInstrument);
+        public abstract SandboxPolicy getEngineSandboxPolicy(Object polyglotObject);
 
         public abstract void ensureInstrumentCreated(Object polyglotContextImpl, String instrumentId);
 
@@ -888,6 +890,8 @@ public abstract class Accessor {
 
         public abstract boolean isIsolateMemoryProtection(OptionValues optionValues);
 
+        public abstract boolean isPanamaIsolateNativeAccess(OptionValues optionValues);
+
         public abstract boolean isUntrustedCodeMitigationPolicySoftware(Enum<?> policy);
 
         public abstract void collectNativeImagePresetOptions();
@@ -899,6 +903,8 @@ public abstract class Accessor {
         public abstract TruffleLogger getEngineLogger(Object polyglotEngine);
 
         public abstract long getPlatformStackEnd();
+
+        public abstract Throwable migrateTruffleException(Object receivingContext, RuntimeException exception, Object valueContext);
     }
 
     public abstract static class LanguageSupport extends Support {
@@ -1569,7 +1575,11 @@ public abstract class Accessor {
         static final String IMPL_CLASS_NAME = "com.oracle.truffle.polyglot.isolate.PolyglotIsolateAccessor$PolyglotIsolateSupportImpl";
 
         protected PolyglotIsolateSupport() {
-            super(IMPL_CLASS_NAME);
+            this(false);
+        }
+
+        PolyglotIsolateSupport(boolean defaultSupport) {
+            super(defaultSupport ? DefaultPolyglotIsolateSupport.class.getName() : IMPL_CLASS_NAME);
         }
 
         public abstract boolean isSupported();
@@ -1663,7 +1673,37 @@ public abstract class Accessor {
             STRINGS = loadSupport(StringsSupport.IMPL_CLASS_NAME);
             BYTECODE = loadSupport(BytecodeSupport.IMPL_CLASS_NAME);
             SANDBOX = loadSupport(SandboxSupport.IMPL_CLASS_NAME);
-            POLYGLOT_ISOLATE = loadSupport(PolyglotIsolateSupport.IMPL_CLASS_NAME);
+            POLYGLOT_ISOLATE = loadPolyglotIsolateSupport();
+        }
+
+        private static PolyglotIsolateSupport loadPolyglotIsolateSupport() {
+            if (Runtime.version().feature() < 22) {
+                return new DefaultPolyglotIsolateSupport();
+            }
+            ClassLoader classLoader = Accessor.class.getClassLoader();
+            ModuleLayer layer = Accessor.class.getModule().getLayer();
+            ServiceLoader<PolyglotIsolateAccessProvider> providers = layer != null
+                            ? ServiceLoader.load(layer, PolyglotIsolateAccessProvider.class)
+                            : ServiceLoader.load(PolyglotIsolateAccessProvider.class, classLoader);
+            PolyglotIsolateAccessProvider selected = null;
+            for (PolyglotIsolateAccessProvider provider : providers) {
+                if (provider.getClass().getClassLoader() != classLoader) {
+                    throw new ServiceConfigurationError("Truffle API and polyglot isolate support must use the same class loader: " + provider.getClass().getName());
+                }
+                if (selected != null) {
+                    throw new ServiceConfigurationError("Multiple polyglot isolate providers: " + selected.getClass().getName() + " and " + provider.getClass().getName());
+                }
+                selected = provider;
+            }
+            if (selected != null) {
+                PolyglotIsolateSupport support = selected.createSupport();
+                if (support == null) {
+                    throw new ServiceConfigurationError("Polyglot isolate provider returned null: " + selected.getClass().getName());
+                }
+                return support;
+            } else {
+                return new DefaultPolyglotIsolateSupport();
+            }
         }
 
         @SuppressWarnings("unchecked")

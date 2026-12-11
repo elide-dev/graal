@@ -52,22 +52,18 @@ import java.nio.file.FileSystemLoopException;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.NotLinkException;
-import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 
 import org.graalvm.wasm.memory.WasmMemory;
 import org.graalvm.wasm.memory.WasmMemoryLibrary;
-import org.graalvm.wasm.predefined.wasi.WasiClockTimeGetNode;
 import org.graalvm.wasm.predefined.wasi.types.Dirent;
 import org.graalvm.wasm.predefined.wasi.types.Errno;
 import org.graalvm.wasm.predefined.wasi.types.Fdflags;
 import org.graalvm.wasm.predefined.wasi.types.Filetype;
-import org.graalvm.wasm.predefined.wasi.types.Fstflags;
 import org.graalvm.wasm.predefined.wasi.types.Lookupflags;
 import org.graalvm.wasm.predefined.wasi.types.Oflags;
 import org.graalvm.wasm.predefined.wasi.types.Rights;
@@ -326,18 +322,7 @@ class DirectoryFd extends Fd {
             if (hostChildFile == null) {
                 return Errno.Noent;
             }
-            if (isSet(fstFlags, Fstflags.Atim)) {
-                hostChildFile.setLastAccessTime(FileTime.from(atim, TimeUnit.NANOSECONDS), linkOptions);
-            }
-            if (isSet(fstFlags, Fstflags.AtimNow)) {
-                hostChildFile.setLastAccessTime(FileTime.from(WasiClockTimeGetNode.realtimeNow(), TimeUnit.NANOSECONDS), linkOptions);
-            }
-            if (isSet(fstFlags, Fstflags.Mtim)) {
-                hostChildFile.setLastModifiedTime(FileTime.from(mtim, TimeUnit.NANOSECONDS), linkOptions);
-            }
-            if (isSet(fstFlags, Fstflags.MtimNow)) {
-                hostChildFile.setLastModifiedTime(FileTime.from(WasiClockTimeGetNode.realtimeNow(), TimeUnit.NANOSECONDS), linkOptions);
-            }
+            return FdUtils.setTimes(hostChildFile, atim, mtim, fstFlags, linkOptions);
         } catch (IndexOutOfBoundsException e) {
             return Errno.Fault;
         } catch (IOException e) {
@@ -345,7 +330,6 @@ class DirectoryFd extends Fd {
         } catch (SecurityException e) {
             return Errno.Acces;
         }
-        return Errno.Success;
     }
 
     @Override
@@ -396,6 +380,20 @@ class DirectoryFd extends Fd {
             }
             final boolean createRequested = isSet(childOflags, Oflags.Creat);
             final boolean exclusiveRequested = isSet(childOflags, Oflags.Excl);
+            if (exclusiveRequested && (followSymlinks || createRequested)) {
+                // Check the final directory entry itself before resolving a followed final
+                // symlink, which may be dangling or point outside the preopened directory.
+                final TruffleFile lexicalHostChildFile = resolveHostFile(virtualChildFile, FinalSymlinkPolicy.NoFollow);
+                if (lexicalHostChildFile == null) {
+                    return Errno.Noent;
+                }
+                if (isSymbolicLink(lexicalHostChildFile)) {
+                    return Errno.Exist;
+                }
+                if (createRequested && lexicalHostChildFile.exists()) {
+                    return Errno.Exist;
+                }
+            }
             final FinalSymlinkPolicy finalSymlinkPolicy;
             if (followSymlinks && createRequested) {
                 finalSymlinkPolicy = FinalSymlinkPolicy.FollowAllowMissingTarget;
@@ -408,15 +406,6 @@ class DirectoryFd extends Fd {
             if (resolvedHostChildFile == null) {
                 return Errno.Noent;
             }
-            if (followSymlinks && exclusiveRequested) {
-                final TruffleFile lexicalHostChildFile = resolveHostFile(virtualChildFile, FinalSymlinkPolicy.NoFollow);
-                if (lexicalHostChildFile == null) {
-                    return Errno.Noent;
-                }
-                if (isSymbolicLink(lexicalHostChildFile)) {
-                    return Errno.Exist;
-                }
-            }
             // As they are non-null, virtualChildFile and resolvedHostChildFile are guaranteed to be
             // contained in preopenedRoot.
 
@@ -426,11 +415,15 @@ class DirectoryFd extends Fd {
             }
 
             if (!followSymlinks && isSymbolicLink(resolvedHostChildFile)) {
-                return Errno.Loop;
+                return createRequested && exclusiveRequested ? Errno.Exist : Errno.Loop;
             }
 
             if (isSet(childOflags, Oflags.Directory)) {
-                final boolean isDirectory = resolvedHostChildFile.exists() &&
+                final boolean exists = resolvedHostChildFile.exists();
+                if (createRequested && exclusiveRequested && exists) {
+                    return Errno.Exist;
+                }
+                final boolean isDirectory = exists &&
                                 resolvedHostChildFile.getAttribute(TruffleFile.IS_DIRECTORY, FdUtils.linkOptions(followSymlinks));
                 if (isDirectory) {
                     final TruffleFile directoryVirtualFile = followSymlinks ? preopenedRoot.hostFileToVirtualFile(resolvedHostChildFile) : virtualChildFile;
@@ -444,6 +437,15 @@ class DirectoryFd extends Fd {
                     return Errno.Notdir;
                 }
             } else {
+                if (resolvedHostChildFile.isDirectory(FdUtils.linkOptions(followSymlinks))) {
+                    // A directory cannot be backed by a file channel. Report EISDIR (as other
+                    // runtimes do) rather than EIO, so guests such as Go's os.Open can retry with
+                    // O_DIRECTORY.
+                    return createRequested && exclusiveRequested ? Errno.Exist : Errno.Isdir;
+                }
+                // FileFd uses CREATE_NEW to preserve atomic exclusive creation. The lexical
+                // existence check above handles directories and symlinks that do not reach
+                // FileFd; keep this option as the race-safe backstop for regular files.
                 final int fd = fdManager.put(new FileFd(resolvedHostChildFile, childOflags, childFsRightsBase, childFsRightsInheriting, childFdFlags, followSymlinks));
                 WasmMemoryLibrary.getUncached().store_i32(memory, node, fdAddress, fd);
                 return Errno.Success;
@@ -482,11 +484,19 @@ class DirectoryFd extends Fd {
         }
         try {
             FdUtils.validateU32MemoryRange(memory, bufAddress, bufLength);
-            Collection<TruffleFile> children = virtualFile.list();
-            List<TruffleFile> entries = new ArrayList<>(children.size() + 2);
+            // The directory must be listed on the host: the virtual path is only meaningful
+            // inside the guest and may not exist (or be a different directory) on the host.
+            final TruffleFile hostDirectory = preopenedRoot.virtualFileToHostFile(virtualFile);
+            if (hostDirectory == null) {
+                return Errno.Noent;
+            }
+            Collection<TruffleFile> hostChildren = hostDirectory.list();
+            List<TruffleFile> entries = new ArrayList<>(hostChildren.size() + 2);
             entries.add(virtualFile.resolve("."));
             entries.add(virtualFile.resolve(".."));
-            entries.addAll(children);
+            for (TruffleFile hostChild : hostChildren) {
+                entries.add(virtualFile.resolve(hostChild.getName()));
+            }
             final LinkOption[] linkOptions = FdUtils.NOFOLLOW_LINKS;
 
             int bufPointer = bufAddress;
@@ -537,7 +547,11 @@ class DirectoryFd extends Fd {
             memories.store_i32(memory, node, sizeAddress, bufPointer - bufAddress);
         } catch (IndexOutOfBoundsException e) {
             return Errno.Fault;
+        } catch (SecurityException e) {
+            return Errno.Acces;
         } catch (IOException e) {
+            return errnoForIoException(e);
+        } catch (UnsupportedOperationException e) {
             return Errno.Io;
         }
         return Errno.Success;

@@ -149,22 +149,24 @@ public class ShenandoahCommittedMemoryProvider extends AbstractCommittedMemoryPr
             return CEntryPointErrors.INSUFFICIENT_ADDRESS_SPACE;
         }
 
-        Pointer reservedMemory = reserveHeapMemory(heapAddressSpaceSize, heapBaseAlignment);
+        /* The image heap provider advances the heap base past this aligned pre-heap region. */
+        UnsignedWord reservedAddressSpaceSize = heapAddressSpaceSize.add(AbstractImageHeapProvider.getPreHeapAlignedSizeForDynamicMethodAddressResolver());
+        Pointer reservedMemory = reserveHeapMemory(reservedAddressSpaceSize, heapBaseAlignment);
         if (reservedMemory.isNull()) {
             return CEntryPointErrors.RESERVE_ADDRESS_SPACE_FAILED;
         }
 
         WordPointer imageHeapEndOut = StackValue.get(WordPointer.class);
-        int result = ImageHeapProvider.get().initialize(reservedMemory, heapAddressSpaceSize, heapBaseOut, imageHeapEndOut);
+        int result = ImageHeapProvider.get().initialize(reservedMemory, reservedAddressSpaceSize, heapBaseOut, imageHeapEndOut);
         if (result != CEntryPointErrors.NO_ERROR) {
-            VirtualMemoryProvider.get().free(reservedMemory, heapAddressSpaceSize);
+            VirtualMemoryProvider.get().free(reservedMemory, reservedAddressSpaceSize);
             return result;
         }
 
         CEntryPointSnippets.initBaseRegisters(heapBaseOut.read());
 
         Pointer collectedHeapBegin = PointerUtils.roundUp(imageHeapEndOut.read(), Word.unsigned(getRegionSize()));
-        return initialize0(reservedMemory, heapAddressSpaceSize, collectedHeapBegin, newMaxHeapSize, heapOptions);
+        return initialize0(reservedMemory, reservedAddressSpaceSize, collectedHeapBegin, newMaxHeapSize, heapOptions);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE)
@@ -269,7 +271,7 @@ public class ShenandoahCommittedMemoryProvider extends AbstractCommittedMemoryPr
 
     @Uninterruptible(reason = "Tear-down in progress.")
     private int unmapAddressSpace(Pointer heapBase) {
-        assert heapBase.aboveOrEqual(reservedBegin) && heapBase.belowOrEqual(reservedBegin.add(getRegionSize()));
+        assert heapBase.equal(reservedBegin.add(AbstractImageHeapProvider.getPreHeapAlignedSizeForDynamicMethodAddressResolver()));
         if (VirtualMemoryProvider.get().free(reservedBegin, reservedSize) != 0) {
             return CEntryPointErrors.FREE_ADDRESS_SPACE_FAILED;
         }

@@ -89,10 +89,7 @@ import com.oracle.svm.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.Target_java_lang_ref_Reference;
 import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubCompanion;
-import com.oracle.svm.guest.staging.hub.Hybrid;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
-import com.oracle.svm.guest.staging.hub.ReferenceType;
-import com.oracle.svm.guest.staging.hub.HubType;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
@@ -105,6 +102,9 @@ import com.oracle.svm.core.util.Counter;
 import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.core.heap.UnknownClass;
+import com.oracle.svm.guest.staging.hub.HubType;
+import com.oracle.svm.guest.staging.hub.Hybrid;
+import com.oracle.svm.guest.staging.hub.ReferenceType;
 import com.oracle.svm.hosted.analysis.SVMParsingSupport;
 import com.oracle.svm.hosted.c.libc.HostedLibCBase;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationFeature;
@@ -618,7 +618,7 @@ public class SVMHost extends HostVM {
         }
         int modifiers = javaClass.getModifiers();
 
-        ClassLoader hubClassLoader = DynamicProxySupport.singleton().getProxyClassClassloader(javaClass, loader::getDynamicHubClassLoader);
+        ClassLoader hubClassLoader = DynamicProxySupport.singleton().getHubClassLoader(javaClass);
 
         /* Class names must be interned strings according to the Java specification. */
         String name = encoder.encodeClass(type.toClassName());
@@ -1138,6 +1138,7 @@ public class SVMHost extends HostVM {
         addForbiddenModule(forbiddenModules, "com.oracle.svm.shadowed.org.bytedeco.llvm.global.LLVM");
         addForbiddenModule(forbiddenModules, "com.oracle.svm.shadowed.org.bytedeco.javacpp.presets.javacpp");
         addForbiddenModule(forbiddenModules, "com.oracle.truffle.polyglot.JDKSupport");
+        addForbiddenModule(forbiddenModules, "com.oracle.truffle.polyglot.isolate.PolyglotIsolateAccessor");
         addForbiddenModule(forbiddenModules, "com.oracle.truffle.runtime.hotspot.libgraal.LibGraal");
         return forbiddenModules;
     }

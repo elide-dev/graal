@@ -50,7 +50,6 @@ import com.oracle.svm.hosted.thread.VMThreadLocalCollector;
 import com.oracle.svm.interpreter.BuildTimeInterpreterUniverse;
 import com.oracle.svm.interpreter.CremaFeature;
 import com.oracle.svm.interpreter.InterpreterFeature;
-import com.oracle.svm.interpreter.InterpreterFrame;
 import com.oracle.svm.interpreter.InterpreterOptions;
 import com.oracle.svm.interpreter.MethodHandleLinkage;
 import com.oracle.svm.interpreter.RistrettoInterpreterSupport;
@@ -245,9 +244,12 @@ public final class RistrettoFeature implements InternalFeature {
         }
     }
 
-    /** Where OSR code finds the locals and locks of the interpreter frame that enters it. */
+    /**
+     * Where OSR code finds the locals and locks of the interpreter frame that enters it. Since
+     * GR-81542 the storage lives in {@code HeapInterpreterFrame}, the only frame representation.
+     */
     private static void initializeOSRFrameLayout(FeatureImpl.BeforeCompilationAccessImpl access) {
-        var frameType = access.getMetaAccess().lookupJavaType(InterpreterFrame.class);
+        var frameType = access.getMetaAccess().lookupJavaType(access.findClassByName("com.oracle.svm.interpreter.HeapInterpreterFrame"));
         RistrettoOSRFrameLayout.singleton().setFieldOffsets(
                         JVMCIReflectionUtil.getUniqueDeclaredField(frameType, "references").getOffset(),
                         JVMCIReflectionUtil.getUniqueDeclaredField(frameType, "primitives").getOffset(),

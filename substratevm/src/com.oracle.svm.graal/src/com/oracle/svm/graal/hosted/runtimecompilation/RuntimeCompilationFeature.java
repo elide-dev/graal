@@ -85,7 +85,6 @@ import com.oracle.svm.core.graal.nodes.SubstrateUnsafeCompareAndSwapNode;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.heap.BarrierSetProvider;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
-import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.graal.GraalSupport;
@@ -498,7 +497,7 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
                         config.getImageClassLoader(), ParsingReason.JITCompilation, ((Inflation) config.getBigBang()).getAnnotationSubstitutionProcessor(),
                         new SubstrateClassInitializationPlugin(config.getHostVM()), target, supportsStubBasedPlugins);
 
-        NativeImageGenerator.registerReplacements(DebugContext.forCurrentThread(), featureHandler, runtimeConfig, runtimeConfig.getProviders(), false, true,
+        NativeImageGenerator.prepareRuntimeReplacements(DebugContext.forCurrentThread(), featureHandler, runtimeConfig,
                         RuntimeCompiledMethodSupport.singleton().createGraphEncoder(target.arch, config.getUniverse().getHeapScanner()));
 
         featureHandler.forEachGraalFeature(feature -> feature.registerCodeObserver(runtimeConfig));
@@ -1331,12 +1330,21 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
 }
 
 /**
- * Similar to {@link SubstrateMetaAccessExtensionProvider}, but operating on {@link AnalysisType}
- * instead of {@link SharedType} since parsing of graphs for runtime compilation happens in the
- * Analysis universe. Constant instance offsets are not resolved here because they may use the
- * image layout while {@link AnalysisType} resolves offsets using the builder VM layout.
+ * Provides meta-access extensions for {@link AnalysisType} while preparing runtime compilation
+ * graphs during image building. In an open-world image, this provider folds a class or hub load
+ * only if the receiver's exact type is already reachable in the image. During runtime compilation,
+ * {@link SubstrateMetaAccessExtensionProvider} operates on runtime types and does not need that
+ * build-time reachability check.
+ * <p>
+ * Constant instance offsets are not resolved here because they may use the image layout while
+ * {@link AnalysisType} resolves offsets using the builder VM layout.
  */
 class GraphPrepareMetaAccessExtensionProvider implements MetaAccessExtensionProvider {
+
+    @Override
+    public boolean canConstantFoldClass(ResolvedJavaType type) {
+        return AnalysisMetaAccessExtensionProvider.canConstantFoldClassAfterAnalysis((AnalysisType) type);
+    }
 
     @Override
     public JavaKind getStorageKind(JavaType type) {

@@ -85,7 +85,7 @@ public class SubstrateBitcodeBackend extends SubstrateBackend {
         VMError.guarantee(threadCodeBaseOffset == -1);
 
         CompilationResult result = new CompilationResult(identifier);
-        result.setMethods(method, Collections.emptySet());
+        result.setMethodDependencies(method, Collections.emptySet());
 
         BitcodeGenerator generator = new BitcodeGenerator(getProviders(), result, null, method, 0);
         generator.createJNITrampoline(threadArg, threadIsolateOffset, methodIdArg, methodObjEntryPointOffset);

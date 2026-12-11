@@ -156,6 +156,7 @@ import jdk.graal.compiler.nodes.extended.SwitchCaseProbabilityNode;
 import jdk.graal.compiler.nodes.extended.UnboxNode;
 import jdk.graal.compiler.nodes.extended.UnsafeMemoryLoadNode;
 import jdk.graal.compiler.nodes.extended.UnsafeMemoryStoreNode;
+import jdk.graal.compiler.nodes.extended.ValueAnchorNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
@@ -1282,18 +1283,28 @@ public class StandardGraphBuilderPlugins {
         registerRound(r, "ceil", RoundingMode.UP);
         registerRound(r, "floor", RoundingMode.DOWN);
 
-        r.register(new InvocationPlugin("signum", float.class) {
+        r.register(new ConditionalInvocationPlugin("signum", float.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode f) {
                 b.addPush(JavaKind.Float, new SignumNode(f));
                 return true;
             }
+
+            @Override
+            public boolean isApplicable(Architecture arch) {
+                return SignumNode.isSupported(arch);
+            }
         });
-        r.register(new InvocationPlugin("signum", double.class) {
+        r.register(new ConditionalInvocationPlugin("signum", double.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode d) {
                 b.addPush(JavaKind.Double, new SignumNode(d));
                 return true;
+            }
+
+            @Override
+            public boolean isApplicable(Architecture arch) {
+                return SignumNode.isSupported(arch);
             }
         });
         r.register(new InvocationPlugin("abs", int.class) {
@@ -1411,7 +1422,7 @@ public class StandardGraphBuilderPlugins {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
                 ValueNode object = receiver.get(true);
-                ValueNode folded = GetClassNode.tryFold(b.getAssumptions(), b.getMetaAccess(), b.getConstantReflection(), NodeView.DEFAULT, GraphUtil.originalValue(object, true));
+                ValueNode folded = GetClassNode.tryFold(b.getAssumptions(), b, NodeView.DEFAULT, GraphUtil.originalValue(object, true));
                 if (folded != null) {
                     b.addPush(JavaKind.Object, folded);
                 } else {
@@ -2104,7 +2115,9 @@ public class StandardGraphBuilderPlugins {
                 GraalError.guarantee(type.isConstant(), "Class argument of GraalDirectives.uncheckedCast must be constant");
                 ResolvedJavaType targetType = b.getConstantReflection().asJavaType(type.asJavaConstant());
                 GraalError.guarantee(targetType != null, "Class argument of GraalDirectives.uncheckedCast must resolve to a Java type");
-                b.addPush(JavaKind.Object, PiNode.create(value, StampFactory.object(TypeReference.createTrustedWithoutAssumptions(targetType), true)));
+                /* The unchecked type and non-null guarantees only hold on paths reaching the cast. */
+                ValueAnchorNode anchor = b.add(new ValueAnchorNode());
+                b.addPush(JavaKind.Object, PiNode.create(value, StampFactory.object(TypeReference.createTrustedWithoutAssumptions(targetType), true), anchor));
                 return true;
             }
         });

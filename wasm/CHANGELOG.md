@@ -2,7 +2,13 @@
 
 This changelog summarizes major changes to the WebAssembly engine implemented in GraalVM (GraalWasm).
 
+## Version 25.7
+
+* Added support for [WebAssembly JS String Builtins](https://github.com/WebAssembly/js-string-builtins) (`wasm:js-string`) and imported string constants.
+* The GraalWasm native standalones now target `x86-64-v3` on AMD64, `apple-m1` on macOS AArch64, and `armv8-a` on other AArch64 platforms.
+
 ## Version 25.6
+
 * GraalWasm contexts now enforce single-threaded access. Concurrent WebAssembly execution must use separate polyglot contexts.
 
 ## Version 25.4.4

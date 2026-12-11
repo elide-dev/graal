@@ -50,6 +50,11 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 /**
  * Contains utilities for interacting with DynamicHubs, such as converting vtable indexes to
  * dispatch table offsets and calculating metadata needed for typecheck computations.
+ * <p>
+ * Provides the integration between the hub representation and builder and compiler metadata.
+ * JVMCI-specific metadata access and build-time metadata installation belong here rather than on
+ * {@link DynamicHub}. Hub state and operations that do not require builder or compiler metadata
+ * belong in the guest implementation.
  */
 public final class DynamicHubUtils {
 
@@ -68,7 +73,16 @@ public final class DynamicHubUtils {
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static ResolvedJavaType getInterpreterType(DynamicHub hub) {
-        return (ResolvedJavaType) hub.getCompanion().interpreterType;
+        return asInterpreterType(hub.getCompanion().interpreterType);
+    }
+
+    /**
+     * Intrinsified to omit the type check: {@link #setInterpreterType} only stores
+     * {@link ResolvedJavaType} values or null. The Java body also supports hosted callers.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static ResolvedJavaType asInterpreterType(DynamicHubProvider type) {
+        return (ResolvedJavaType) type;
     }
 
     public static void setInterpreterType(DynamicHub hub, ResolvedJavaType interpreterType) {
