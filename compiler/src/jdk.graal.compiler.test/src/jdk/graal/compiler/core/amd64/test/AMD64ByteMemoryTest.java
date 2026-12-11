@@ -102,6 +102,40 @@ public class AMD64ByteMemoryTest extends MatchRuleTest {
         return (flags & mask) != 0 ? 42 : 24;
     }
 
+    /*
+     * In these methods, the value selected by the conditional is also a node of the matched test:
+     * the mask constant or the read (elide-dev/graal#254).
+     */
+    public static int conditionalInterveningWriteMaskValue(Holder holder, int mask) {
+        int flags = holder.flags;
+        holder.flags = 0;
+        return (flags & mask) != 0 ? mask : 24;
+    }
+
+    /*
+     * The literal mask is first used by the test, so it is scheduled after the write, while the
+     * other value is already used before the read. The write to clear also does the null check, so
+     * no frame state before the flags read uses the mask.
+     */
+    public static int conditionalLiteralMaskValue(Holder holder, @SuppressWarnings("unused") int mask) {
+        holder.clear = 24;
+        int flags = holder.flags;
+        holder.flags = 0;
+        return (flags & 3) != 0 ? 3 : 24;
+    }
+
+    public static int conditionalInterveningWriteFlagsValue(Holder holder, int mask) {
+        int flags = holder.flags;
+        holder.flags = 0;
+        return (flags & mask) != 0 ? flags : 24;
+    }
+
+    public static long conditionalInterveningWriteLongFlagsValue(Holder holder, int mask) {
+        long flags = holder.flags;
+        holder.flags = 0;
+        return (flags & mask) != 0 ? flags : 24;
+    }
+
     public static int interveningWrite(Holder holder, int mask) {
         int flags = holder.flags;
         holder.flags = 0;
@@ -172,6 +206,25 @@ public class AMD64ByteMemoryTest extends MatchRuleTest {
     @Test
     public void testConditionalInterveningWrite() throws Exception {
         checkValues("conditionalInterveningWrite", false, true);
+    }
+
+    @Test
+    public void testConditionalSelectsMatchedValue() throws Exception {
+        for (String method : new String[]{"conditionalLiteralMaskValue", "conditionalInterveningWriteMaskValue", "conditionalInterveningWriteFlagsValue", "conditionalInterveningWriteLongFlagsValue"}) {
+            InstalledCode code = getCode(getResolvedJavaMethod(method));
+            Holder holder = new Holder();
+            for (int value = Byte.MIN_VALUE; value <= Byte.MAX_VALUE; value++) {
+                holder.flags = (byte) value;
+                boolean literal = method.equals("conditionalLiteralMaskValue");
+                int testMask = literal ? 3 : mask;
+                long selected = method.contains("MaskValue") ? testMask : value;
+                long expected = (value & testMask) != 0 ? selected : 24;
+                Object result = code.executeVarargs(holder, mask);
+                Assert.assertEquals(method, expected, ((Number) result).longValue());
+                Assert.assertEquals(0, holder.flags);
+            }
+            test(method, null, mask);
+        }
     }
 
     @Test

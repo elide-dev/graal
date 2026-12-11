@@ -86,6 +86,7 @@ import jdk.graal.compiler.nodes.calc.CompareNode;
 import jdk.graal.compiler.nodes.calc.ConditionalNode;
 import jdk.graal.compiler.nodes.calc.FloatConvertNode;
 import jdk.graal.compiler.nodes.calc.IntegerConvertNode;
+import jdk.graal.compiler.nodes.calc.IntegerTestNode;
 import jdk.graal.compiler.nodes.calc.LeftShiftNode;
 import jdk.graal.compiler.nodes.calc.NarrowNode;
 import jdk.graal.compiler.nodes.calc.ReinterpretNode;
@@ -491,8 +492,23 @@ public class AMD64NodeMatchRules extends NodeMatchRules {
             return emitIntegerTestBranchMemory(ifNode, immediate, access, size);
         }
         ConditionalNode conditional = (ConditionalNode) root;
+        if (isMatchedOperand(conditional, access, conditional.trueValue()) || isMatchedOperand(conditional, access, conditional.falseValue())) {
+            return null;
+        }
         return builder -> getLIRGeneratorTool().emitIntegerTestMoveMemory(size, (AMD64AddressValue) operand(access.getAddress()), immediate, getState(access),
                         operand(conditional.trueValue()), operand(conditional.falseValue()));
+    }
+
+    /**
+     * Whether a value selected by {@code conditional} is also a node of the match. The match is
+     * emitted at the read, but such a node keeps its own place in the schedule: a constant shared
+     * with the test mask can be scheduled after a side effect that follows the read, and then it has
+     * no operand yet when the match is emitted. {@code MatchContext} only checks that inputs outside
+     * the match are available.
+     */
+    private static boolean isMatchedOperand(ConditionalNode conditional, LIRLowerableAccess access, ValueNode value) {
+        IntegerTestNode test = (IntegerTestNode) conditional.condition();
+        return value == test.getX() || value == test.getY() || value == access;
     }
 
     @MatchRule("(Conditional (IntegerTest Read=access Constant=mask) trueValue falseValue)")
