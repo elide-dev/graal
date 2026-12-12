@@ -65,6 +65,7 @@ import com.oracle.svm.core.c.CGlobalDataLoadPolicy;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.deopt.DeoptimizationRuntime;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
+import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.jvmci.shared.meta.DeoptStub;
 import com.oracle.svm.jvmci.shared.code.AssignedLocation;
 import com.oracle.svm.core.graal.code.PatchConsumerFactory;
@@ -314,6 +315,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         public void emitCode(CompilationResultBuilder crb, AMD64MacroAssembler masm) {
             maybeTransitionToNative(crb, masm, javaFrameAnchor, javaFrameAnchorTemp, state, newThreadStatus);
             AMD64Call.directCall(crb, masm, callTarget, null, false, state);
+            emitDeoptSlotCheck(crb, masm, state, javaFrameAnchor, parameters);
         }
 
         @Override
@@ -386,6 +388,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             if (offsetRecorder != null) {
                 offsetRecorder.accept(crb, offset);
             }
+            emitDeoptSlotCheck(crb, masm, state, javaFrameAnchor, parameters);
         }
 
         @Override
@@ -499,6 +502,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
             VMError.guarantee(!nextMemoryAccessNeedsDecompress, "Final computed call target address is not a primitive value");
             AMD64Call.indirectCall(crb, masm, computeRegister, callTarget, state);
+            emitDeoptSlotCheck(crb, masm, state, Value.ILLEGAL, parameters);
         }
     }
 
@@ -526,6 +530,58 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
              */
             return ((SharedConstantReflectionProvider) constantReflection).getImageHeapOffset(constant);
         }
+    }
+
+    /**
+     * Returns true if a call passes a stack argument in the deoptimization slot ({@code sp[0]}).
+     * Only native calls do that: the Java calling convention starts stack arguments above the slot.
+     */
+    static boolean overlapsDeoptSlot(Value[] parameters) {
+        for (Value parameter : parameters) {
+            if (isStackSlot(parameter)) {
+                StackSlot slot = ValueUtil.asStackSlot(parameter);
+                if (!slot.getRawAddFrameSize() && slot.getRawOffset() == 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Emits the check of the deoptimization slot after a call in code that does not have its return
+     * addresses patched by deoptimization (see {@link Deoptimizer#patchesReturnAddresses()}). The
+     * return address of the call, and with it the frame state of the call, stays at the check. If
+     * the slot is set, the shared out-of-line dispatch of the method enters the matching
+     * deoptimization stub (see {@link SubstrateAMD64FrameContext#emitDeoptSlotDispatch}).
+     * <ul>
+     * <li>Calls without a frame state cannot reach a safepoint, so the frame cannot be deoptimized
+     * during them.</li>
+     * <li>Calls that transition to native code are not checked: when they return, the thread is
+     * still in native state and must not enter a deoptimization stub. A marker written while the
+     * thread is in native code is seen by the check after the next call, at the latest the one of
+     * the transition back to Java if that takes the slow path.</li>
+     * <li>Native calls with a stack argument in the deoptimization slot overwrite it. Without a
+     * transition, they cannot reach a safepoint, so the slot was zero before the call and is cleared
+     * again. With a transition, the compilation does not use the slot at all (see
+     * {@link SubstrateAMD64NodeLIRBuilder#disableDeoptSlotIfOverwrittenInNative}).</li>
+     * </ul>
+     */
+    static void emitDeoptSlotCheck(CompilationResultBuilder crb, AMD64MacroAssembler masm, LIRFrameState state, Value javaFrameAnchor, Value[] parameters) {
+        if (!(crb.frameContext instanceof SubstrateAMD64FrameContext frameContext) || !frameContext.hasDeoptSlot()) {
+            return;
+        }
+        AMD64Address slot = new AMD64Address(AMD64.rsp, 0);
+        if (overlapsDeoptSlot(parameters)) {
+            VMError.guarantee(ValueUtil.isIllegal(javaFrameAnchor), "Deoptimization slot is overwritten by a native call that transitions to native code");
+            masm.movslq(slot, 0);
+            return;
+        }
+        if (state == null || !ValueUtil.isIllegal(javaFrameAnchor)) {
+            return;
+        }
+        masm.cmpq(slot, 0);
+        masm.jcc(AMD64Assembler.ConditionFlag.NotEqual, frameContext.getDeoptSlotDispatch());
     }
 
     public static void maybeTransitionToNative(CompilationResultBuilder crb, AMD64MacroAssembler masm, Value javaFrameAnchor, Value temp, LIRFrameState state,
@@ -594,11 +650,13 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
     protected static final class SubstrateLIRGenerationResult extends LIRGenerationResult {
 
         private final SharedMethod method;
+        private boolean hasDeoptSlot;
 
         public SubstrateLIRGenerationResult(CompilationIdentifier compilationId, LIR lir, FrameMapBuilder frameMapBuilder, CallingConvention callingConvention,
                         RegisterAllocationConfig registerAllocationConfig, SharedMethod method) {
             super(compilationId, lir, frameMapBuilder, registerAllocationConfig, callingConvention);
             this.method = method;
+            this.hasDeoptSlot = Deoptimizer.usesDeoptSlotMarker(method);
 
             if (method.hasCalleeSavedRegisters()) {
                 AMD64CalleeSavedRegisters calleeSavedRegisters = AMD64CalleeSavedRegisters.singleton();
@@ -622,6 +680,15 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
         public SharedMethod getMethod() {
             return method;
+        }
+
+        /** See {@link Deoptimizer#usesDeoptSlotMarker}. */
+        public boolean hasDeoptSlot() {
+            return hasDeoptSlot;
+        }
+
+        void disableDeoptSlot() {
+            hasDeoptSlot = false;
         }
 
         @Override
@@ -1205,7 +1272,21 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
                 additionalReturns = getCallerReturns(cc, result, parameters);
             }
 
+            disableDeoptSlotIfOverwrittenInNative(callTarget, parameters);
             append(createDirectCallOp(callTarget, targetMethod, result, parameters, actualTemps, additionalReturns, callState));
+        }
+
+        /**
+         * A native call with a stack argument in the deoptimization slot that transitions to native
+         * code could be deoptimized while the slot holds the argument. Such compilations do not use
+         * the slot as a marker, and their frames cannot be deoptimized when return addresses are
+         * not patched (see {@link Deoptimizer#patchesReturnAddresses()}). Calls from
+         * runtime-compiled code that transition to native code go through AOT stubs instead.
+         */
+        protected void disableDeoptSlotIfOverwrittenInNative(CallTargetNode callTarget, Value[] parameters) {
+            if (hasJavaFrameAnchor(callTarget) && overlapsDeoptSlot(parameters)) {
+                ((SubstrateLIRGenerationResult) gen.getResult()).disableDeoptSlot();
+            }
         }
 
         protected AMD64Call.DirectCallOp createDirectCallOp(DirectCallTargetNode callTarget, ResolvedJavaMethod targetMethod, Value result, Value[] parameters, Value[] temps,
@@ -1254,6 +1335,8 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
                 // See SubstrateAMD64NodeLIRBuilder#visitInvokeArguments
                 hiddenArgument = HIDDEN_ARGUMENT_REGISTER.asValue(LIRKind.value(AMD64Kind.QWORD));
             }
+
+            disableDeoptSlotIfOverwrittenInNative(callTarget, parameters);
 
             append(new SubstrateAMD64IndirectCallOp(targetMethod, result, parameters, actualTemps, targetAddress, callState,
                             setupJavaFrameAnchor(callTarget), setupJavaFrameAnchorTemp(callTarget), getNewThreadStatus(callTarget),
@@ -1445,9 +1528,100 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         protected final SharedMethod method;
         protected final CallingConvention callingConvention;
 
+        /** See {@link Deoptimizer#patchesReturnAddresses()}. */
+        private boolean hasDeoptSlot;
+        private Label deoptSlotDispatch;
+
         protected SubstrateAMD64FrameContext(SharedMethod method, CallingConvention callingConvention) {
             this.method = method;
             this.callingConvention = callingConvention;
+        }
+
+        void setHasDeoptSlot(boolean value) {
+            hasDeoptSlot = value;
+        }
+
+        boolean hasDeoptSlot() {
+            return hasDeoptSlot;
+        }
+
+        Label getDeoptSlotDispatch() {
+            assert hasDeoptSlot;
+            if (deoptSlotDispatch == null) {
+                deoptSlotDispatch = new Label();
+            }
+            return deoptSlotDispatch;
+        }
+
+        void resetDeoptSlotDispatch() {
+            deoptSlotDispatch = null;
+        }
+
+        /**
+         * Emits the out-of-line code that the checks after calls jump to when the deoptimization
+         * slot is set (see {@link SubstrateAMD64Backend#emitDeoptSlotCheck}). It enters the
+         * deoptimization stub that the return address would have been patched to, with the stack
+         * pointer of the deoptimized frame, which is the state after a return to a patched return
+         * address. No register is changed: the return value registers are live.
+         */
+        void emitDeoptSlotDispatch(CompilationResultBuilder crb) {
+            if (deoptSlotDispatch == null) {
+                return;
+            }
+            AMD64MacroAssembler asm = (AMD64MacroAssembler) crb.asm;
+            asm.bind(deoptSlotDispatch);
+            AMD64Address slot = new AMD64Address(rsp, 0);
+            if (Deoptimizer.Options.LazyDeoptimization.getValue()) {
+                asm.cmpq(slot, NumUtil.safeToInt(Deoptimizer.DEOPT_SLOT_LAZY_OBJECT_RETURN));
+                emitJumpToDeoptStub(crb, asm, AMD64Assembler.ConditionFlag.Equal, DeoptStubTarget.LAZY_OBJECT_RETURN);
+                asm.cmpq(slot, NumUtil.safeToInt(Deoptimizer.DEOPT_SLOT_LAZY_PRIMITIVE_RETURN));
+                emitJumpToDeoptStub(crb, asm, AMD64Assembler.ConditionFlag.Equal, DeoptStubTarget.LAZY_PRIMITIVE_RETURN);
+            }
+            /* Anything else is a DeoptimizedFrame reference. */
+            emitJumpToDeoptStub(crb, asm, null, DeoptStubTarget.EAGER);
+        }
+
+        private enum DeoptStubTarget {
+            EAGER,
+            LAZY_OBJECT_RETURN,
+            LAZY_PRIMITIVE_RETURN
+        }
+
+        /**
+         * AOT code jumps directly (the jump is patched like a direct call). Runtime-compiled code
+         * can be out of range of a direct jump to AOT code and must not contain direct calls, so it
+         * jumps through the stub address in its data section, which needs no register.
+         */
+        private static void emitJumpToDeoptStub(CompilationResultBuilder crb, AMD64MacroAssembler asm, AMD64Assembler.ConditionFlag condition, DeoptStubTarget target) {
+            if (SubstrateUtil.HOSTED) {
+                ResolvedJavaMethod stub = switch (target) {
+                    case EAGER -> DeoptimizationSupport.getEagerDeoptStubMethod();
+                    case LAZY_OBJECT_RETURN -> DeoptimizationSupport.getLazyDeoptStubObjectReturnMethod();
+                    case LAZY_PRIMITIVE_RETURN -> DeoptimizationSupport.getLazyDeoptStubPrimitiveReturnMethod();
+                };
+                int before = asm.position();
+                if (condition != null) {
+                    asm.jcc(condition);
+                } else {
+                    asm.rawJmpNoJCCErratumMitigation();
+                }
+                crb.recordDirectCall(before, asm.position(), stub, null);
+            } else {
+                long address = switch (target) {
+                    case EAGER -> DeoptimizationSupport.getEagerDeoptStubPointer().rawValue();
+                    case LAZY_OBJECT_RETURN -> DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer().rawValue();
+                    case LAZY_PRIMITIVE_RETURN -> DeoptimizationSupport.getLazyDeoptStubPrimitiveReturnPointer().rawValue();
+                };
+                Label skip = null;
+                if (condition != null) {
+                    skip = new Label();
+                    asm.jcc(condition.negate(), skip);
+                }
+                asm.jmp((AMD64Address) crb.recordDataReferenceInCode(JavaConstant.forLong(address), 8));
+                if (skip != null) {
+                    asm.bind(skip);
+                }
+            }
         }
 
         @Override
@@ -1460,6 +1634,11 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             }
 
             maybeSetFramePointer(crb, asm);
+
+            if (hasDeoptSlot) {
+                /* The checks after calls must not see a stale value, see emitDeoptSlotCheck. */
+                asm.movslq(new AMD64Address(rsp, 0), 0);
+            }
 
             if (method.hasCalleeSavedRegisters()) {
                 VMError.guarantee(!method.isDeoptTarget(), "Deoptimization runtime cannot fill the callee saved registers");
@@ -2488,6 +2667,12 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         int totalFrameSize = reserveStackFrame ? frameMap.totalFrameSize() : frameMap.totalFrameSize() - frameMap.frameSize();
         crb.setTotalFrameSize(totalFrameSize);
         var sharedCompilationResult = (SharedCompilationResult) compilationResult;
+        boolean hasDeoptSlot = ((SubstrateLIRGenerationResult) lirGenResult).hasDeoptSlot();
+        if (hasDeoptSlot) {
+            VMError.guarantee(reserveStackFrame && frameContext instanceof SubstrateAMD64FrameContext, "Deoptimization slot without a frame");
+            ((SubstrateAMD64FrameContext) frameContext).setHasDeoptSlot(true);
+            sharedCompilationResult.setHasDeoptSlot(true);
+        }
         var substrateAMD64FrameMap = (SubstrateAMD64FrameMap) frameMap;
         sharedCompilationResult.setFrameSize(reserveStackFrame ? substrateAMD64FrameMap.frameSize() : 0);
         if (SubstrateUtil.HOSTED) {
@@ -2572,10 +2757,20 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
     public void emitCode(CompilationResultBuilder crb, ResolvedJavaMethod installedCodeOwner, EntryPointDecorator entryPointDecorator) {
         crb.emitLIR();
         if (GraalOptions.OptimizeLongJumps.getValue(crb.getOptions())) {
+            if (crb.frameContext instanceof SubstrateAMD64FrameContext frameContext) {
+                /*
+                 * Bind the dispatch label before the jumps are measured: a jump to an unbound
+                 * label would be shortened.
+                 */
+                frameContext.emitDeoptSlotDispatch(crb);
+            }
             optimizeLongJumps(crb);
         }
         if (crb.frameContext instanceof FrameContextWithTailCallTrampolines frameContext) {
             frameContext.emitTailCallTrampolines(crb);
+        }
+        if (crb.frameContext instanceof SubstrateAMD64FrameContext frameContext) {
+            frameContext.emitDeoptSlotDispatch(crb);
         }
     }
 
@@ -2583,6 +2778,9 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         crb.resetForEmittingCode();
         if (crb.frameContext instanceof TailCallSubstrateAMD64FrameContext frameContext) {
             frameContext.trampolines.clear();
+        }
+        if (crb.frameContext instanceof SubstrateAMD64FrameContext frameContext) {
+            frameContext.resetDeoptSlotDispatch();
         }
     }
 
@@ -2659,6 +2857,9 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             AMD64MacroAssembler masm = (AMD64MacroAssembler) crb.asm;
             masm.disableOptimizeLongJumpsAfterException();
             crb.resetForEmittingCode();
+            if (crb.frameContext instanceof SubstrateAMD64FrameContext frameContext) {
+                frameContext.resetDeoptSlotDispatch();
+            }
             crb.emitLIR();
         }
     }

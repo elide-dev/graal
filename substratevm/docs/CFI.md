@@ -65,7 +65,9 @@ Before that jump, `ExceptionUnwind` pops the shadow stack entries of the skipped
 It finds the shadow stack entry of the throwing frame by searching up from the current shadow stack pointer, and checks every further entry against the return address in the corresponding frame.
 
 The following features change return addresses or switch stacks and are not supported with `-H:CFI=HW` yet; the build fails if they are enabled (see `ShadowStackLimitations`):
-* Deoptimization, and with it runtime compilation: deoptimization rewrites return addresses and replaces frames.
+* Deoptimization, and with it runtime compilation: deoptimization replaces frames.
+  `-H:CFI=HW` implies `-H:-DeoptPatchReturnAddresses` (AMD64 only): deoptimizable code clears a slot at `sp[0]` in its prologue and checks it after every call with a frame state, and deoptimization marks that slot instead of writing a return address.
+  The deoptimization stubs still return with `ret` to an address they wrote, so deoptimization stays rejected for now.
 * Continuations and virtual threads backed by continuations: yielding and resuming move frames between the stack and the heap. Virtual threads fall back to platform threads.
 * Runtime class loading (Crema): the interpreter stubs are not audited yet.
 * Layered images: every layer would need the same marking and check.
@@ -78,7 +80,7 @@ Other control transfers were audited and keep calls and returns paired:
 | Foreign function upcalls and downcalls | `AbiUtils` (upcall trampoline), downcall stubs compiled by Graal | The trampoline jumps to the upcall stub; stubs use `call` and `ret`. |
 | Tail calls | `AMD64ReturnOp` with a tail call target | Leave the frame, then jump: the caller's return address stays in place. |
 | JNI trampolines | `SubstrateAMD64Backend.createJNITrampolineMethod` | Jump through a register. |
-| Return address writes | `FrameAccess.writeReturnAddress` | Only called by `Deoptimizer` (not supported). `WriteReturnAddressNode` has no callers. |
+| Return address writes | `FrameAccess.writeReturnAddress` | Only called by `Deoptimizer` (not supported). Without return address patching, only the deoptimization stubs write their own return address. `WriteReturnAddressNode` has no callers. |
 | Stack pointer writes and far returns | `WriteStackPointerNode`, `KnownIntrinsics.farReturn` | Only used by continuations (not supported) and exception dispatch (handled as described above). |
 | Isolate and thread entry and exit | `CEntryPointSnippets`, `PosixPlatformThreads` | Ordinary calls and returns; threads end by returning from their start routine, never with `pthread_exit` or `longjmp`. |
 | Signal handlers | `PosixSubstrateSegfaultHandler`, `PosixSubstrateSigprofHandler` | Read the signal context and never change the instruction pointer. The kernel saves and checks the shadow stack around handlers. |

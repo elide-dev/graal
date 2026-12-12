@@ -58,6 +58,7 @@ import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
+import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.core.heap.CodeReferenceMapDecoder;
 import com.oracle.svm.core.heap.CodeReferenceMapEncoder;
@@ -595,13 +596,14 @@ public class CodeInfoEncoder {
         boolean isEntryPoint = method.isEntryPoint();
         boolean hasCalleeSavedRegisters = method.hasCalleeSavedRegisters();
         int framePointerSaveAreaOffset = getFramePointerSaveAreaOffset(compilation);
+        boolean hasDeoptSlot = compilation instanceof SharedCompilationResult res && res.hasDeoptSlot();
 
         /* Mark the method start and register the frame size. */
         IPData startEntry = makeEntry(compilationOffset);
         FrameInfoEncoder.FrameData defaultFrameData = frameInfoEncoder.addDefaultDebugInfo(method, totalFrameSize);
         startEntry.defaultFrameData = defaultFrameData;
         startEntry.frameData = defaultFrameData;
-        startEntry.frameSizeEncoding = encodeFrameSize(totalFrameSize, true, isEntryPoint, hasCalleeSavedRegisters);
+        startEntry.frameSizeEncoding = encodeFrameSize(totalFrameSize, true, isEntryPoint, hasCalleeSavedRegisters, hasDeoptSlot);
         startEntry.framePointerSaveAreaOffset = framePointerSaveAreaOffset;
 
         /* Register the frame size for all entries that are starting points for the index. */
@@ -610,7 +612,7 @@ public class CodeInfoEncoder {
             IPData entry = makeEntry(entryIP);
             entry.defaultFrameData = defaultFrameData;
             entry.frameData = defaultFrameData;
-            entry.frameSizeEncoding = encodeFrameSize(totalFrameSize, false, isEntryPoint, hasCalleeSavedRegisters);
+            entry.frameSizeEncoding = encodeFrameSize(totalFrameSize, false, isEntryPoint, hasCalleeSavedRegisters, hasDeoptSlot);
             entry.framePointerSaveAreaOffset = framePointerSaveAreaOffset;
             entryIP += CodeInfoDecoder.indexGranularity();
         }
@@ -735,13 +737,15 @@ public class CodeInfoEncoder {
      * Inverse of {@link CodeInfoDecoder#decodeTotalFrameSize} and
      * {@link CodeInfoDecoder#decodeMethodStart}.
      */
-    protected int encodeFrameSize(int totalFrameSize, boolean methodStart, boolean isEntryPoint, boolean hasCalleeSavedRegisters) {
+    protected int encodeFrameSize(int totalFrameSize, boolean methodStart, boolean isEntryPoint, boolean hasCalleeSavedRegisters, boolean hasDeoptSlot) {
         VMError.guarantee((totalFrameSize & CodeInfoDecoder.FRAME_SIZE_STATUS_MASK) == 0, "Frame size must be aligned");
+        VMError.guarantee(!hasDeoptSlot || !Deoptimizer.patchesReturnAddresses(), "Deoptimization slot markers are only used when return addresses are not patched");
 
         return totalFrameSize |
                         (methodStart ? CodeInfoDecoder.FRAME_SIZE_METHOD_START : 0) |
                         (isEntryPoint ? CodeInfoDecoder.FRAME_SIZE_ENTRY_POINT : 0) |
-                        (hasCalleeSavedRegisters ? CodeInfoDecoder.FRAME_SIZE_HAS_CALLEE_SAVED_REGISTERS : 0);
+                        (hasCalleeSavedRegisters ? CodeInfoDecoder.FRAME_SIZE_HAS_CALLEE_SAVED_REGISTERS : 0) |
+                        (hasDeoptSlot ? CodeInfoDecoder.FRAME_SIZE_HAS_DEOPT_SLOT : 0);
     }
 
     private void encodeIPData() {

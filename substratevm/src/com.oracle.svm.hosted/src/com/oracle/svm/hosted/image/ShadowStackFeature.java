@@ -44,6 +44,7 @@ import com.oracle.svm.core.LinkerInvocation;
 import com.oracle.svm.core.ShadowStackLimitations;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
+import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -82,6 +83,13 @@ public class ShadowStackFeature implements InternalFeature {
         String option = optionName();
         UserError.guarantee(Platform.includedIn(Platform.LINUX.class) && LibCBase.targetLibCIs(GLibC.class),
                         "%s (shadow stacks) requires Linux with glibc: glibc enables the shadow stack at startup.", option);
+        /*
+         * Deoptimization must not write return addresses: a patched return address does not match
+         * its shadow stack entry (see Deoptimizer.patchesReturnAddresses, which the option implies).
+         */
+        UserError.guarantee(!Deoptimizer.Options.DeoptPatchReturnAddresses.hasBeenSet() || !Deoptimizer.Options.DeoptPatchReturnAddresses.getValue(),
+                        "%s (shadow stacks) requires deoptimization without return address patching and cannot be combined with %s.", option,
+                        SubstrateOptionsParser.commandArgument(Deoptimizer.Options.DeoptPatchReturnAddresses, "+"));
         checkNotYetSupported(option);
     }
 

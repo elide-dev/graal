@@ -33,6 +33,8 @@ import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
@@ -44,6 +46,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public class DeoptimizationSupport {
@@ -93,6 +96,25 @@ public class DeoptimizationSupport {
         assert get().lazyDeoptStubObjectReturnPointer == null : "multiple lazyDeoptStubObjectReturn methods registered";
         assert Deoptimizer.Options.LazyDeoptimization.getValue() : "lazy deoptimization not enabled";
         get().lazyDeoptStubObjectReturnPointer = ptr;
+    }
+
+    /**
+     * The methods of the deoptimization stubs, for AOT code that jumps to them directly (see
+     * {@link Deoptimizer#patchesReturnAddresses()}).
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static ResolvedJavaMethod getEagerDeoptStubMethod() {
+        return MethodRefSupport.getMethod((MethodRef) get().eagerDeoptStubPointer);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static ResolvedJavaMethod getLazyDeoptStubPrimitiveReturnMethod() {
+        return MethodRefSupport.getMethod((MethodRef) get().lazyDeoptStubPrimitiveReturnPointer);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static ResolvedJavaMethod getLazyDeoptStubObjectReturnMethod() {
+        return MethodRefSupport.getMethod((MethodRef) get().lazyDeoptStubObjectReturnPointer);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)

@@ -47,6 +47,19 @@ import jdk.vm.ci.meta.JavaConstant;
  */
 public abstract class DeoptimizedFrame {
     /**
+     * Without return address patching (see {@link Deoptimizer#patchesReturnAddresses()}), an
+     * eagerly deoptimized frame still returns into the code of its source method, which checks
+     * the deoptimization slot and enters the deoptimization stub. That code must not be freed
+     * before, even though stack walks no longer report the frame as an activation of it. This
+     * field keeps the tether of the source code reachable while the frame is pending.
+     */
+    private Object sourceCodeTether;
+
+    void setSourceCodeTether(Object tether) {
+        this.sourceCodeTether = tether;
+    }
+
+    /**
      * The frame size of the deoptimized method. This is the size of the physical stack frame that
      * is still present on the stack until the actual stack frame rewriting happens.
      */
