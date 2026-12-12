@@ -68,6 +68,7 @@ import com.oracle.svm.shared.util.VMError;
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.Option;
 import jdk.internal.ref.CleanerFactory;
+import jdk.internal.ref.PhantomCleanable;
 
 /**
  * Shadow stacks of continuations (virtual threads) with CET shadow stacks ({@code -H:CFI=HW},
@@ -349,18 +350,29 @@ public final class ContinuationShadowStack {
 
     /**
      * The segments that a continuation owns: its slot, and the large and huge segments that it
-     * chained to. Also the cleanup action that frees them when the continuation becomes
-     * unreachable (it does not reference the continuation).
+     * chained to. Also the registration with the {@linkplain CleanerFactory#cleaner() common
+     * cleaner} that frees them when the continuation becomes unreachable: a
+     * {@link PhantomCleanable} of the continuation itself rather than a separate cleanable with
+     * this as its action, which saves an object per continuation (millions of virtual threads).
+     * It only references the continuation phantomly.
      */
-    static final class Segments implements Runnable {
+    static final class Segments extends PhantomCleanable<Object> implements Runnable {
         final Slot slot;
         Slot large;
         Slot huge;
 
-        Segments(Slot slot) {
+        /** Creates the segments of {@code c} and registers them with the cleaner. */
+        Segments(Target_jdk_internal_vm_Continuation c, Slot slot) {
+            super(c, CleanerFactory.cleaner());
             this.slot = slot;
         }
 
+        @Override
+        protected void performCleanup() {
+            run();
+        }
+
+        /** Frees the segments. Idempotent: releasing a segment a second time does nothing. */
         @Override
         public void run() {
             Slot l = large;
@@ -451,17 +463,17 @@ public final class ContinuationShadowStack {
             }
             return false;
         }
-        Segments segments = new Segments(slot);
+        /*
+         * Registered with the cleaner here and not at the first yield: afterUnmount must not
+         * block, because after a yield the state of the virtual thread is a transition state (for
+         * example YIELDING) that blocking on a monitor would overwrite, so that the scheduler
+         * would lose the thread.
+         */
+        Segments segments = new Segments(c, slot);
         c.shstkSlot = slot;
         c.shstkSegments = segments;
         c.shstkMode = MODE_SLOT;
         c.shstkPrepared = true;
-        /*
-         * Registered here and not at the first yield: afterUnmount must not block, because after
-         * a yield the state of the virtual thread is a transition state (for example YIELDING)
-         * that blocking on a monitor would overwrite, so that the scheduler would lose the thread.
-         */
-        CleanerFactory.cleaner().register(c, segments);
         return true;
     }
 

@@ -151,7 +151,11 @@ public final class ContinuationShadowStackAllocator {
          * holds the token at {@code top - 8}.
          */
         long frozenToken;
-        private final AtomicBoolean released = new AtomicBoolean();
+        /**
+         * Set (under the lock of the allocator) when the slot is released. A plain field rather
+         * than an {@link AtomicBoolean}: one object less per continuation.
+         */
+        private volatile boolean released;
 
         Slot(ContinuationShadowStackAllocator allocator, Chunk chunk, int index, long top) {
             this.allocator = allocator;
@@ -193,7 +197,7 @@ public final class ContinuationShadowStackAllocator {
         }
 
         public boolean isReleased() {
-            return released.get();
+            return released;
         }
 
         /** Cleanup action: releases the slot of an unreachable continuation. */
@@ -319,17 +323,16 @@ public final class ContinuationShadowStackAllocator {
      * than once has no effect.
      */
     public void release(Slot slot) {
-        if (!slot.released.compareAndSet(false, true)) {
-            return;
-        }
-        boolean wasFrozen = slot.frozenToken != 0;
-        if (wasFrozen) {
-            backend.rearm(slot.frozenToken, slot.top);
-            slot.frozenToken = 0;
-        }
         lock();
         try {
-            if (wasFrozen) {
+            if (slot.released) {
+                return;
+            }
+            slot.released = true;
+            if (slot.frozenToken != 0) {
+                /* Rare (an abandoned frozen continuation): rearming under the lock is fine. */
+                backend.rearm(slot.frozenToken, slot.top);
+                slot.frozenToken = 0;
                 rearmed++;
             }
             Chunk chunk = slot.chunk;

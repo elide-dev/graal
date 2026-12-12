@@ -97,7 +97,7 @@ public final class Target_jdk_internal_vm_Continuation {
     @Inject //
     ContinuationShadowStackAllocator.Slot shstkSlot;
 
-    /** All shadow stack segments of this continuation (also its Cleaner action). */
+    /** All shadow stack segments of this continuation (also its registration with the cleaner). */
     @Inject //
     ContinuationShadowStack.Segments shstkSegments;
 
