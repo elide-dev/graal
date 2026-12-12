@@ -63,10 +63,11 @@ import com.oracle.svm.shared.Uninterruptible;
  * {@code GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK} on a CPU and kernel with user shadow stacks), the
  * hijacked return must reach its target, which shows that the attack itself works.</li>
  * </ul>
- * Ignored in images built without {@code -H:CFI=HW}.
+ * Also checks {@code -XX:+RequireShadowStack}. Ignored in images built without {@code -H:CFI=HW}.
  */
 public class ShadowStackEnforcementTest {
     private static final String CHILD_PROPERTY = "svm.test.shadowStackEnforcementChild";
+    private static final String STATUS_CHILD_PROPERTY = "svm.test.shadowStackStatusChild";
     private static final int HIJACKED_EXIT_CODE = 42;
     /** si_code SEGV_CPERR: a control protection fault raised by the shadow stack. */
     private static final int SEGV_CPERR = 10;
@@ -103,10 +104,54 @@ public class ShadowStackEnforcementTest {
         if (shadowStackActive()) {
             Assert.assertNotEquals("Hijacked return was taken despite an active shadow stack:\n" + output, HIJACKED_EXIT_CODE, exitCode);
             Assert.assertTrue("Child did not fail with a control protection fault (exit code " + exitCode + "):\n" + output,
-                            output.contains("si_signo: 11, si_code: " + SEGV_CPERR + ","));
+                            output.contains("si_signo: 11, si_code: " + SEGV_CPERR + ",") && output.contains("Control protection fault"));
+            Assert.assertTrue("Diagnostics do not report the active shadow stack:\n" + output, output.contains("Shadow stack (-H:CFI=HW): active"));
         } else {
             Assert.assertEquals("Hijacked return did not reach its target without a shadow stack:\n" + output, HIJACKED_EXIT_CODE, exitCode);
         }
+    }
+
+    /**
+     * {@code -XX:+RequireShadowStack} must enable the shadow stack (by re-executing the image with
+     * {@code GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK}) where the CPU and kernel support it, and must
+     * refuse to run otherwise.
+     */
+    @Test
+    public void testRequireShadowStack() throws Exception {
+        if (Boolean.getBoolean(STATUS_CHILD_PROPERTY)) {
+            System.out.println("shadow stack active: " + shadowStackActive());
+            return;
+        }
+
+        List<String> command = new ArrayList<>();
+        command.add(ProcessProperties.getExecutableName());
+        command.add("-XX:+RequireShadowStack");
+        command.add("-D" + STATUS_CHILD_PROPERTY + "=true");
+        command.add("--run-explicit");
+        command.add(ShadowStackEnforcementTest.class.getName());
+        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
+        builder.environment().remove("GLIBC_TUNABLES");
+        Process process = builder.start();
+        String output = new String(process.getInputStream().readAllBytes());
+        int exitCode = process.waitFor();
+
+        if (cpuSupportsShadowStack()) {
+            Assert.assertEquals("Child failed:\n" + output, 0, exitCode);
+            Assert.assertTrue("Shadow stack not enabled:\n" + output, output.contains("shadow stack active: true"));
+        } else {
+            Assert.assertEquals("Child did not refuse to run:\n" + output, 1, exitCode);
+            Assert.assertTrue(output, output.contains("Error: -XX:+RequireShadowStack"));
+        }
+    }
+
+    /** Whether the CPU and the kernel support user shadow stacks. */
+    private static boolean cpuSupportsShadowStack() throws IOException {
+        for (String line : Files.readAllLines(Path.of("/proc/cpuinfo"))) {
+            if (line.startsWith("flags")) {
+                return List.of(line.substring(line.indexOf(':') + 1).trim().split("\\s+")).contains("user_shstk");
+            }
+        }
+        return false;
     }
 
     /** Whether the kernel reports an enabled shadow stack for this process. */

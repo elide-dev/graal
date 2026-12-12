@@ -50,6 +50,16 @@ The image does not enable the shadow stack itself; the C library does at startup
 glibc 2.39 and later only does so when asked with `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`.
 Without an active shadow stack, the image behaves exactly like a `NONE` image, so the same image runs on any machine.
 
+Runtime options control activation:
+* `-XX:+ShadowStack`: if no shadow stack is active and the CPU and kernel support one (the `user_shstk` CPU flag), the executable re-executes itself once with `SHSTK` added to the `glibc.cpu.hwcaps` tunable, keeping other tunables. If that is not possible, it prints a warning and continues without a shadow stack.
+* `-XX:+RequireShadowStack`: the same, but the process exits with an error if the shadow stack is still not active.
+
+Both can be set at build time with `-R:+ShadowStack` or `-R:+RequireShadowStack`.
+Re-executing is needed because glibc locks the shadow stack features at startup, so a running process cannot enable them.
+A shared library cannot re-execute its host process; start the host with `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK` instead.
+Crash reports show the state (`Shadow stack (-H:CFI=HW): active`, `inactive`, or `unsupported by the kernel`), and a control protection fault is reported as such.
+`grep x86_Thread_features /proc/<pid>/status` shows `shstk` when the shadow stack is active.
+
 All code that Native Image generates returns with `ret` to the address its caller pushed, with one exception: exception dispatch jumps to the handler without returning through the frames in between.
 Before that jump, `ExceptionUnwind` pops the shadow stack entries of the skipped frames (`incsspq`), and `AMD64FarReturnOp` jumps instead of returning.
 It finds the shadow stack entry of the throwing frame by searching up from the current shadow stack pointer, and checks every further entry against the return address in the corresponding frame.

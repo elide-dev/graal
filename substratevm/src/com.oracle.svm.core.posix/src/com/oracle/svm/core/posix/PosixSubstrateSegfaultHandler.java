@@ -31,6 +31,7 @@ import org.graalvm.nativeimage.c.function.CEntryPointLiteral;
 import org.graalvm.nativeimage.c.type.VoidPointer;
 import org.graalvm.word.PointerBase;
 
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateSegfaultHandler;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeLateStackValue;
@@ -95,7 +96,17 @@ class PosixSubstrateSegfaultHandler extends SubstrateSegfaultHandler {
             printSegfaultAddressInfo(log, addr.rawValue());
             log.newline();
         }
+        if (SubstrateControlFlowIntegrity.useShadowStack()) {
+            siginfo_t sigInfo = (siginfo_t) signalInfo;
+            if (sigInfo.si_signo() == Signal.SignalEnum.SIGSEGV.getCValue() && sigInfo.si_code() == SEGV_CPERR) {
+                log.string("Control protection fault: a return address did not match the shadow stack (-H:CFI=HW).").newline();
+                log.string("The stack was corrupted or control flow was hijacked.").newline();
+            }
+        }
     }
+
+    /** si_code of a control protection fault raised by a CET shadow stack (Linux). */
+    private static final int SEGV_CPERR = 10;
 
     @Override
     @Uninterruptible(reason = "Signal handlers can be installed during early isolate startup before thread state is set up.")
