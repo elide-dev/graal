@@ -2487,6 +2487,12 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
     }
 
     @Override
+    public void emitRawCopy(boolean disjoint, int elementByteSize, Value source, Value target, Value length, Enum<?> runtimeCheckedCPUFeature) {
+        /* The raw copy plugins are not registered for LLVM-based backends (useLLVMCodegen). */
+        throw unimplemented("the bitcode backend uses the Java memory copy implementation"); // ExcludeFromJacocoGeneratedReport
+    }
+
+    @Override
     public void emitCacheWriteback(Value address) {
         LLVMValueRef start = builder.buildIntToPtr(getVal(address), builder.rawPointerType());
         LLVMValueRef end = builder.buildGEP(start, builder.constantInt(Byte.BYTES));

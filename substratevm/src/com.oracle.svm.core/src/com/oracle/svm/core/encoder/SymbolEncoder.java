@@ -28,6 +28,8 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.util.OriginalClassProvider;
+
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -46,11 +48,31 @@ public interface SymbolEncoder {
 
     String encodeClass(String className);
 
-    String encodeSourceFile(String sourceFileName, ResolvedJavaType type);
+    /*
+     * Upstream GR-82203 (3bc10c97631) changed the type parameter of the following three methods
+     * from Class<?> to ResolvedJavaType. Oracle GraalVM 25i7 EA.03 predates it: its Obfuscator
+     * implements the Class<?> methods. Until the EE base has GR-82203, implementations override the
+     * Class<?> methods, and callers use the ResolvedJavaType methods, which map the type to its
+     * host class. Drop this bridge (take upstream's interface) once the EE base includes GR-82203.
+     */
 
-    String encodeMethod(String methodName, ResolvedJavaType type);
+    String encodeSourceFile(String sourceFileName, Class<?> clazz);
 
-    String encodeField(String fieldName, ResolvedJavaType type);
+    String encodeMethod(String methodName, Class<?> clazz);
+
+    String encodeField(String fieldName, Class<?> clazz);
+
+    default String encodeSourceFile(String sourceFileName, ResolvedJavaType type) {
+        return encodeSourceFile(sourceFileName, OriginalClassProvider.getJavaClass(type));
+    }
+
+    default String encodeMethod(String methodName, ResolvedJavaType type) {
+        return encodeMethod(methodName, OriginalClassProvider.getJavaClass(type));
+    }
+
+    default String encodeField(String fieldName, ResolvedJavaType type) {
+        return encodeField(fieldName, OriginalClassProvider.getJavaClass(type));
+    }
 
     @Fold
     static SymbolEncoder singleton() {
