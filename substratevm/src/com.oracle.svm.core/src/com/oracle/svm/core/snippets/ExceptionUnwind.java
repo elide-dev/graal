@@ -39,10 +39,14 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.core.FrameAccess;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
+import com.oracle.svm.core.graal.nodes.ReadShadowStackPointerNode;
+import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
@@ -209,9 +213,21 @@ public abstract class ExceptionUnwind {
         JavaStackWalk walk = StackValue.get(JavaStackWalker.sizeOfJavaStackWalk());
         JavaStackWalker.initialize(walk, thread, startSP);
 
+        /*
+         * With a hardware shadow stack, shadowEntry tracks the shadow stack entry that belongs to
+         * the return address just below the SP of the current frame (the return into that frame).
+         * Jumping to a handler in that frame must pop the shadow stack up to and including it.
+         */
+        Pointer shadowEntry = Word.nullPointer();
+        boolean firstFrame = true;
+
         while (JavaStackWalker.advance(walk, thread)) {
             JavaFrame frame = JavaStackWalker.getCurrentFrame(walk);
             VMError.guarantee(!JavaFrames.isUnknownFrame(frame), "Exception unwinding must not encounter unknown frame");
+            if (SubstrateControlFlowIntegrity.useShadowStack()) {
+                shadowEntry = nextShadowStackEntry(shadowEntry, frame.getSP(), firstFrame);
+                firstFrame = false;
+            }
 
             if (!skipFrame) {
                 Pointer sp = frame.getSP();
@@ -220,7 +236,7 @@ public abstract class ExceptionUnwind {
                     if (deoptFrame != null) {
                         /* Deoptimization entry points always have an exception handler. */
                         deoptFrame.takeException();
-                        jumpToHandler(sp, DeoptimizationSupport.getEagerDeoptStubPointer(), hasCalleeSavedRegisters);
+                        jumpToHandler(sp, DeoptimizationSupport.getEagerDeoptStubPointer(), hasCalleeSavedRegisters, shadowEntry);
                         UnreachableNode.unreachable();
                         return; /* Unreachable */
                     } else if (Deoptimizer.checkLazyDeoptimized(frame)) {
@@ -232,7 +248,7 @@ public abstract class ExceptionUnwind {
                              * deopt stub, because the Exception object is always passed as the
                              * return value.
                              */
-                            jumpToHandler(sp, DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer(), hasCalleeSavedRegisters);
+                            jumpToHandler(sp, DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer(), hasCalleeSavedRegisters, shadowEntry);
                             UnreachableNode.unreachable();
                             return; /* Unreachable */
                         }
@@ -242,7 +258,7 @@ public abstract class ExceptionUnwind {
                 long exceptionOffset = frame.getExceptionOffset();
                 if (exceptionOffset != CodeInfoQueryResult.NO_EXCEPTION_OFFSET) {
                     CodePointer handlerIP = (CodePointer) ((UnsignedWord) frame.getIP()).add(Word.signed(exceptionOffset));
-                    jumpToHandler(sp, handlerIP, hasCalleeSavedRegisters);
+                    jumpToHandler(sp, handlerIP, hasCalleeSavedRegisters, shadowEntry);
                     UnreachableNode.unreachable();
                     return; /* Unreachable */
                 }
@@ -256,12 +272,66 @@ public abstract class ExceptionUnwind {
         }
     }
 
+    /**
+     * Maximum number of shadow stack entries between the current shadow stack pointer and the entry
+     * of the throwing frame. They belong to the unwinding code itself (foreign call stub,
+     * {@link #unwindException}, {@link #defaultUnwindException}), so a small bound suffices.
+     */
+    private static final int MAX_UNWIND_MACHINERY_SHADOW_ENTRIES = 32;
+
+    /**
+     * Returns the shadow stack entry that holds the return address into the frame with stack
+     * pointer {@code frameSP}, or null if no shadow stack is active.
+     *
+     * For the first frame (the frame that called the unwind stub), the entry is found by searching
+     * upwards from the current shadow stack pointer for that return address. Every following frame
+     * is the caller of the previous one, so its entry is the next older one. Each entry is checked
+     * against the return address on the stack: they always match unless the stack or the shadow
+     * stack was corrupted, in which case unwinding must not continue.
+     */
     @Uninterruptible(reason = "Code that is fully uninterruptible may throw and catch exceptions. Therefore, the exception handling must be fully uninterruptible as well.")
-    private static void jumpToHandler(Pointer sp, CodePointer handlerIP, boolean hasCalleeSavedRegisters) {
+    private static Pointer nextShadowStackEntry(Pointer previousEntry, Pointer frameSP, boolean firstFrame) {
+        UnsignedWord returnAddress = frameSP.readWord(-FrameAccess.returnAddressSize());
+        if (firstFrame) {
+            Pointer ssp = ReadShadowStackPointerNode.readShadowStackPointer();
+            if (ssp.isNull()) {
+                return Word.nullPointer(); /* No shadow stack active. */
+            }
+            for (int i = 0; i < MAX_UNWIND_MACHINERY_SHADOW_ENTRIES; i++) {
+                Pointer entry = ssp.add(i * FrameAccess.returnAddressSize());
+                UnsignedWord value = entry.readWord(0);
+                if (value.equal(returnAddress)) {
+                    return entry;
+                }
+            }
+            throw VMError.shouldNotReachHere("Exception unwinding: return address of the throwing frame not found on the shadow stack");
+        }
+        if (previousEntry.isNull()) {
+            return Word.nullPointer();
+        }
+        Pointer entry = previousEntry.add(FrameAccess.returnAddressSize());
+        UnsignedWord value = entry.readWord(0);
+        VMError.guarantee(value.equal(returnAddress), "Exception unwinding: shadow stack does not match the stack");
+        return entry;
+    }
+
+    @Uninterruptible(reason = "Code that is fully uninterruptible may throw and catch exceptions. Therefore, the exception handling must be fully uninterruptible as well.")
+    private static void jumpToHandler(Pointer sp, CodePointer handlerIP, boolean hasCalleeSavedRegisters, Pointer shadowEntry) {
         verifyTopFrameAnchor(sp);
 
         Throwable exception = currentException.get();
         currentException.set(null);
+
+        if (SubstrateControlFlowIntegrity.useShadowStack() && shadowEntry.isNonNull()) {
+            /*
+             * The handler runs in the frame with stack pointer sp. Pop all shadow stack entries of
+             * the frames that are skipped, including the return into the handler frame itself, so
+             * that the handler frame's own return address is on top. The far return below then
+             * transfers control with a jump, never with a ret. Nothing in this frame returns after
+             * this point.
+             */
+            ShadowStackUnwindNode.unwindTo(shadowEntry.add(FrameAccess.returnAddressSize()));
+        }
 
         if (hasCalleeSavedRegisters) {
             /*

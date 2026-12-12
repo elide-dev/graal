@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.graal.code;
 
+import com.oracle.svm.shared.util.VMError;
+
 import jdk.graal.compiler.lir.gen.LIRGeneratorTool;
 import jdk.vm.ci.code.CallingConvention;
 import jdk.vm.ci.meta.AllocatableValue;
@@ -47,4 +49,20 @@ public interface SubstrateLIRGenerator extends LIRGeneratorTool {
     void emitInstructionSynchronizationBarrier();
 
     void emitExitMethodAddressResolution(Value ip);
+
+    /**
+     * Reads the hardware shadow stack pointer, or 0 if no shadow stack is active. Only supported
+     * when {@link com.oracle.svm.core.SubstrateControlFlowIntegrity#useShadowStack()} is true.
+     */
+    default Value emitReadShadowStackPointer() {
+        throw VMError.shouldNotReachHere("Shadow stacks are not supported on this architecture");
+    }
+
+    /**
+     * Pops hardware shadow stack entries until the shadow stack pointer equals {@code target}; a
+     * no-op if no shadow stack is active. See {@link #emitReadShadowStackPointer()}.
+     */
+    default void emitShadowStackUnwind(Value target) {
+        throw VMError.shouldNotReachHere("Shadow stacks are not supported on this architecture");
+    }
 }
