@@ -11,7 +11,7 @@
 # commit's tree, and builds them with Labs JDK 25.
 #
 # Triggers:
-#   - Push a tag `gvm-elide-<version>`, e.g. `gvm-elide-25.6.0-elide.1`, to build and publish.
+#   - Push a tag `gvm-elide-<version>`, e.g. `gvm-elide-25.7.0-elide.1`, to build and publish.
 #     A tag ending in `-dryrun` builds only.
 #   - Manual dispatch (once this file is on the default branch). It builds only, unless
 #     `publish` is set.
@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version, e.g. 25.6.0-elide.1"
+        description: "Release version, e.g. 25.7.0-elide.1"
         required: true
         type: string
       publish:
@@ -91,7 +91,7 @@ jobs:
             latest=${INPUT_LATEST}
           else
             # Any other event, such as a push to a test branch, is a dry run.
-            version=25.6.0-elide.0
+            version=25.7.0-elide.0
             publish=false
           fi
           if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-elide\.[0-9]+$ ]]; then
