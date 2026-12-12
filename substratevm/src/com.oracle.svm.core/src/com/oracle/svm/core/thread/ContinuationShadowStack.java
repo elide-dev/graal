@@ -59,6 +59,7 @@ import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
 import com.oracle.svm.guest.staging.core.thread.ThreadListener;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.VMError;
@@ -615,6 +616,69 @@ public final class ContinuationShadowStack {
         int count = (int) (chainCountTL.get().rawValue() - chainBaseTL.get().rawValue());
         Pointer record = chainRecordTL.get();
         return count * 16 + (count == 0 || record.isNull() ? 0 : (int) record.readLong(REC_KIND));
+    }
+
+    /**
+     * The bottom of the continuation shadow stack segment the current thread runs on, or 0 if it
+     * runs on the shadow stack of the thread. For tests.
+     */
+    @Uninterruptible(reason = "Reads the chain records of the current thread.")
+    public static long getCurrentSegmentBottomForTesting() {
+        if (slotTopTL.get().isNull()) {
+            return 0;
+        }
+        if (chainCount() > chainBase()) {
+            return chainRecordTL.get().readLong(REC_BOTTOM);
+        }
+        return slotTopTL.get().rawValue() - slotSize;
+    }
+
+    /** The shadow stack pointer of the caller (above the entry of this call). For tests. */
+    @NeverInline("Reads the shadow stack pointer of the caller.")
+    @Uninterruptible(reason = "Reads the shadow stack pointer.")
+    public static long readShadowStackPointerForTesting() {
+        Pointer ssp = ReadShadowStackPointerNode.readShadowStackPointer();
+        return ssp.isNull() ? 0 : ssp.rawValue() + FrameAccess.returnAddressSize();
+    }
+
+    /**
+     * The lowest address in [{@code from}, {@code to}) of shadow stack memory that holds a non-zero
+     * word, or {@code to}. Shadow stack memory is zero when it is mapped, so this is the deepest
+     * entry ever written to a fresh segment. For tests.
+     */
+    public static long lowestWrittenForTesting(long from, long to) {
+        for (long a = from; a < to; a += 8) {
+            if (((Pointer) Word.pointer(a)).readLong(0) != 0) {
+                return a;
+            }
+        }
+        return to;
+    }
+
+    /**
+     * Called by the segfault handler, which never returns, before it prints the crash report: if
+     * the thread runs on a continuation shadow stack segment, switches to the shadow stack of the
+     * thread, so that the report does not overflow the reserve of the segment into the neighboring
+     * slot. Does nothing if the thread token is not intact (for example, the fault happened while
+     * switching shadow stacks). Must be inlined: a return after the switch would not match the
+     * shadow stack.
+     */
+    @AlwaysInline("Switches the shadow stack of the caller, which never returns.")
+    @Uninterruptible(reason = "Called from the segfault handler.", mayBeInlined = true)
+    public static void leaveSegmentForFatalError() {
+        if (!enabled() || !SubstrateControlFlowIntegrity.useShadowStack() || slotTopTL.get().isNull() || offSlotTokenTL.get().isNonNull()) {
+            return;
+        }
+        Pointer token = threadTokenTL.get();
+        if (token.isNull() || token.readLong(0) != ((token.rawValue() + FrameAccess.returnAddressSize()) | 1L)) {
+            return;
+        }
+        UnsignedWord real = getRealBoundary();
+        ShadowStackSwitchNode.switchTo(token);
+        threadTokenTL.set(Word.nullPointer());
+        slotTopTL.set(Word.nullPointer());
+        slotBoundTL.set(Word.zero());
+        StackOverflowCheckImpl.stackBoundaryTL.set(real);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
