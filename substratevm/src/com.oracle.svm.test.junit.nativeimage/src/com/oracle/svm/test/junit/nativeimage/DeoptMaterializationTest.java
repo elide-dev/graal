@@ -509,9 +509,19 @@ public class DeoptMaterializationTest {
      * the stack overflow boundary and must fit into the reserve.
      */
     private static int measureDeoptDepth(Mode mode) {
+        return measureDeoptDepth(mode, 0)[0];
+    }
+
+    /**
+     * Like {@link #measureDeoptDepth(Mode)}, but deoptimizes at every recursion depth up to
+     * {@code maxDepth}: with a depth beyond the bound of the slot, some deoptimization happens with
+     * the slot full, where the stubs run in the reserve. Returns the entries from the base and the
+     * distance in bytes of the deepest entry from the bottom of the slot.
+     */
+    private static int[] measureDeoptDepth(Mode mode, int maxDepth) {
         List<Thread> keep = new ArrayList<>();
         java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
-        int[] entries = {-1};
+        int[] entries = {-1, -1};
         try {
             for (int attempt = 0; attempt < 50 && entries[0] < 0; attempt++) {
                 boolean[] stale = new boolean[1];
@@ -527,9 +537,13 @@ public class DeoptMaterializationTest {
                         }
                         Hooks.mode = mode;
                         long base = ContinuationShadowStack.readShadowStackPointerForTesting();
-                        assertEquals(expected(7), descend(0, 7));
+                        for (int d = 0; d <= maxDepth; d++) {
+                            assertEquals(expected(7), descend(d, 7));
+                        }
                         Hooks.mode = Mode.NONE;
-                        entries[0] = (int) ((base - ContinuationShadowStack.lowestWrittenForTesting(bottom, top)) / 8);
+                        long lowest = ContinuationShadowStack.lowestWrittenForTesting(bottom, top);
+                        entries[1] = (int) (lowest - bottom);
+                        entries[0] = (int) ((base - lowest) / 8);
                     } finally {
                         measured.countDown();
                         try {
@@ -552,7 +566,7 @@ public class DeoptMaterializationTest {
         } catch (InterruptedException e) {
             throw new AssertionError(e);
         }
-        return entries[0];
+        return entries;
     }
 
     @Test
@@ -565,6 +579,18 @@ public class DeoptMaterializationTest {
             System.out.println("DMT RESERVE deopt mode=" + mode + " entries=" + entries + " reserveEntries=" + reserveEntries);
             assertTrue("no measurement for " + mode, entries > 0);
             assertTrue("deoptimization deeper than the reserve: " + entries, entries < reserveEntries);
+        }
+        int slotEntries = ContinuationShadowStack.Options.ContinuationShadowStackSize.getValue() / 8;
+        for (Mode mode : new Mode[]{Mode.EAGER, Mode.LAZY}) {
+            /* At the bound: the reserve used is the reserve minus the margin left below. */
+            int[] r = measureDeoptDepth(mode, slotEntries + 16);
+            System.out.println("DMT RESERVE deoptAtBound mode=" + mode + " marginBytes=" + r[1] + " reserveUsedEntries=" + (reserveEntries - r[1] / 8) + " reserveEntries=" + reserveEntries);
+            /*
+             * The stubs run on the shadow stack of the thread (see Deoptimizer.prepareLazyDeopt);
+             * before, lazy deoptimization at the bound used 158 entries and overflowed the 1 KiB
+             * default reserve into the neighboring slot.
+             */
+            assertTrue("deoptimization at the bound left the slot: margin " + r[1] + " bytes", r[1] > 0);
         }
     }
 
