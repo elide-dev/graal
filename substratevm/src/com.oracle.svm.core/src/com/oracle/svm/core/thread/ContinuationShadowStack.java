@@ -57,6 +57,7 @@ import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
 import com.oracle.svm.guest.staging.core.thread.ThreadListener;
+import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.shared.AlwaysInline;
@@ -159,6 +160,11 @@ public final class ContinuationShadowStack {
         @Option(help = "Maximum number of huge shadow stack segments of continuations (see ContinuationShadowStackHugeSize), one mapping each. " +
                         "Beyond it, a continuation whose large segment is full continues on the shadow stack of its carrier thread, pinned.")//
         public static final RuntimeOptionKey<Integer> ContinuationShadowStackMaxHugeMappings = new RuntimeOptionKey<>(8192);
+
+        @Option(help = "Diagnostic: if positive, the slow paths of stack overflow checks and safepoint checks verify that code on a continuation shadow stack segment " +
+                        "stays at least this many bytes above the bottom of the segment (set it to ContinuationShadowStackReserve to verify the reserve), " +
+                        "and fail with a fatal error if not. 0 (the default) disables the check.")//
+        public static final RuntimeOptionKey<Integer> ContinuationShadowStackCheckReserve = new RuntimeOptionKey<>(0);
     }
 
     /** Without an active shadow stack: no switching. */
@@ -253,6 +259,8 @@ public final class ContinuationShadowStack {
     private static final AtomicReference<Allocators> ALLOCATORS = new AtomicReference<>();
     /** Copies of the options, read by uninterruptible code. */
     private static int slotSize;
+    /** See {@link Options#ContinuationShadowStackCheckReserve}; set before the first slot exists. */
+    private static int checkReserveBytes;
     private static int reserve;
     private static volatile boolean allocatorFailed;
     /** The address of the barrier {@code B}, once a method was chained. */
@@ -307,6 +315,7 @@ public final class ContinuationShadowStack {
             }
             slotSize = size;
             reserve = reserveBytes;
+            checkReserveBytes = Math.max(0, Options.ContinuationShadowStackCheckReserve.getValue());
             ContinuationShadowStackAllocator.Backend backend = ImageSingletons.lookup(ContinuationShadowStackAllocator.Backend.class);
             /* Slots and large segments share the limit of mappings. */
             Budget budget = new Budget(Options.ContinuationShadowStackMaxMappings.getValue());
@@ -624,6 +633,11 @@ public final class ContinuationShadowStack {
      */
     @Uninterruptible(reason = "Reads the chain records of the current thread.")
     public static long getCurrentSegmentBottomForTesting() {
+        return currentSegmentBottom();
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static long currentSegmentBottom() {
         if (slotTopTL.get().isNull()) {
             return 0;
         }
@@ -631,6 +645,47 @@ public final class ContinuationShadowStack {
             return chainRecordTL.get().readLong(REC_BOTTOM);
         }
         return slotTopTL.get().rawValue() - slotSize;
+    }
+
+    /**
+     * The debug canary (see {@link Options#ContinuationShadowStackCheckReserve}), called at the
+     * start of the slow paths of stack overflow checks and safepoint checks. Costs a load and a
+     * branch in these slow paths when disabled, nothing in the fast paths.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static void checkReserveCanary() {
+        if (checkReserveBytes > 0) {
+            checkReserveCanarySlow();
+        }
+    }
+
+    @NeverInline("The shadow stack pointer of the caller of the slow path is 2 entries above that of this method.")
+    @Uninterruptible(reason = "Called from slow paths that must not have safepoint checks.")
+    private static void checkReserveCanarySlow() {
+        if (!SubstrateControlFlowIntegrity.useShadowStack() || offSlotTokenTL.get().isNonNull()) {
+            return;
+        }
+        long bottom = currentSegmentBottom();
+        Pointer ssp = ReadShadowStackPointerNode.readShadowStackPointer();
+        if (bottom == 0 || ssp.isNull()) {
+            return;
+        }
+        /* The entry of the code that called the slow path, above our entry and that of the slow path. */
+        long callerEntry = ssp.rawValue() + 2L * FrameAccess.returnAddressSize();
+        if (callerEntry < bottom + checkReserveBytes) {
+            reserveViolated(callerEntry, bottom);
+        }
+    }
+
+    @NeverInline("Switches to the shadow stack of the thread and never returns.")
+    @Uninterruptible(reason = "Fatal error.", calleeMustBe = false)
+    private static void reserveViolated(long callerEntry, long bottom) {
+        /* The report must not go deeper on the segment. */
+        leaveSegmentForFatalError();
+        Log.log().string("Continuation shadow stack reserve violated: shadow stack pointer ").zhex(callerEntry).string(" is ").signed(callerEntry - bottom)
+                        .string(" bytes above the bottom of its segment ").zhex(bottom).string(", expected at least ").signed(checkReserveBytes)
+                        .string(" (-XX:ContinuationShadowStackCheckReserve)").newline();
+        throw VMError.shouldNotReachHere("Continuation shadow stack reserve violated");
     }
 
     /** Whether {@code address} is the barrier {@code B} of chained methods. For tests. */
@@ -992,6 +1047,7 @@ public final class ContinuationShadowStack {
         if (!SubstrateControlFlowIntegrity.useShadowStack()) {
             return 0;
         }
+        checkReserveCanary();
         Pointer top = slotTopTL.get();
         if (top.isNull()) {
             return 0;
