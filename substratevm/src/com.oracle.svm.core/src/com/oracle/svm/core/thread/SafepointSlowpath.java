@@ -148,6 +148,7 @@ public class SafepointSlowpath {
     @AlwaysInline("Always inline into foreign call stub")
     @Uninterruptible(reason = "Must not contain safepoint checks", mayBeInlined = true)
     private static void slowPathSafepointCheck(Pointer callerSP, CodePointer callerIP) throws Throwable {
+        ContinuationShadowStack.checkReserveCanary();
         if (VMThreads.SafepointBehavior.ignoresSafepoints()) {
             /* Safepoints are explicitly disabled for this thread. */
             SafepointCheckCounter.setVolatile(SafepointCheckCounter.MAX_VALUE);

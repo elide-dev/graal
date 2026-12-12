@@ -390,6 +390,15 @@ public final class CodeInfoAccess {
         CodeInfoDecoder.lookupCodeInfo(info, relativeIP, codeInfoQueryResult);
     }
 
+    /**
+     * Returns true if {@code ip} is exactly a deoptimization entry point of a deoptimization target
+     * method in {@code info}.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static boolean isDeoptEntryPoint(CodeInfo info, CodePointer ip) {
+        return contains(info, ip) && CodeInfoDecoder.isDeoptEntryPointIP(info, relativeIP(info, ip));
+    }
+
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static long lookupEncodedFrameSize(CodeInfo info, CodePointer ip) {
         long relativeIP = CodeInfoAccess.relativeIP(info, ip);

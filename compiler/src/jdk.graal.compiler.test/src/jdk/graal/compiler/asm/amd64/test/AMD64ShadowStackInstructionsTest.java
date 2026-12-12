@@ -30,7 +30,10 @@ import java.util.function.Consumer;
 
 import org.junit.Test;
 
+import jdk.graal.compiler.asm.amd64.AMD64Address;
+import jdk.graal.compiler.asm.amd64.AMD64Assembler;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
+import jdk.graal.compiler.core.common.Stride;
 import jdk.graal.compiler.test.GraalTest;
 import jdk.vm.ci.amd64.AMD64;
 import jdk.vm.ci.amd64.AMD64.CPUFeature;
@@ -41,7 +44,7 @@ import jdk.vm.ci.code.TargetDescription;
  */
 public class AMD64ShadowStackInstructionsTest extends GraalTest {
 
-    // Only encoding is exercised; the target need not match the host.
+    // Expected bytes are from GNU as 2.46. Only encoding is exercised; the target need not match the host.
     private static final TargetDescription TARGET = new TargetDescription(new AMD64(EnumSet.of(CPUFeature.SSE, CPUFeature.SSE2)), true, 16, 4096, true);
 
     @Test
@@ -61,6 +64,20 @@ public class AMD64ShadowStackInstructionsTest extends GraalTest {
         assertEncoding("f3 48 0f ae ef", asm -> asm.incsspq(AMD64.rdi));
         assertEncoding("f3 49 0f ae e8", asm -> asm.incsspq(AMD64.r8));
         assertEncoding("f3 49 0f ae ef", asm -> asm.incsspq(AMD64.r15));
+    }
+
+    @Test
+    public void rstorssp() {
+        assertEncoding("f3 0f 01 28", asm -> asm.rstorssp(new AMD64Address(AMD64.rax)));
+        assertEncoding("f3 0f 01 2c 24", asm -> asm.rstorssp(new AMD64Address(AMD64.rsp)));
+        assertEncoding("f3 0f 01 6d 08", asm -> asm.rstorssp(new AMD64Address(AMD64.rbp, 8)));
+        assertEncoding("f3 41 0f 01 6c 24 f8", asm -> asm.rstorssp(new AMD64Address(AMD64.r12, -8)));
+        assertEncoding("f3 41 0f 01 ac cd 00 01 00 00", asm -> asm.rstorssp(new AMD64Address(AMD64.r13, AMD64.rcx, Stride.S8, 0x100)));
+    }
+
+    @Test
+    public void saveprevssp() {
+        assertEncoding("f3 0f 01 ea", AMD64Assembler::saveprevssp);
     }
 
     private void assertEncoding(String expected, Consumer<AMD64MacroAssembler> emitter) {

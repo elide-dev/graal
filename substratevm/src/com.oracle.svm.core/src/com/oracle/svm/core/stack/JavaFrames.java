@@ -109,11 +109,7 @@ public class JavaFrames {
 
         DeoptimizedFrame deoptimizedFrame = Deoptimizer.checkEagerDeoptimized(frame);
         if (deoptimizedFrame != null) {
-            frame.setIPCodeInfo(Word.nullPointer());
-            frame.setEncodedFrameSize(deoptimizedFrame.getSourceEncodedFrameSize());
-            frame.setExceptionOffset(CodeInfoQueryResult.NO_EXCEPTION_OFFSET);
-            frame.setReferenceMapIndex(ReferenceMapIndex.NO_REFERENCE_MAP);
-            frame.setFramePointerSaveAreaOffset(CodeInfoQueryResult.NO_FRAME_POINTER_SAVE_AREA_OFFSET);
+            setEagerlyDeoptimizedData(frame, deoptimizedFrame);
         } else {
             CodePointer returnAddress = ip;
             if (Deoptimizer.checkLazyDeoptimized(ip)) {
@@ -145,7 +141,43 @@ public class JavaFrames {
                 } finally {
                     CodeInfoAccess.releaseTether(untetheredCodeInfo, tether);
                 }
+                if (!Deoptimizer.patchesReturnAddresses() && !frame.getIsPendingLazyDeopt()) {
+                    setDeoptSlotMarkerData(frame, sp, ip);
+                }
             }
         }
+    }
+
+    /**
+     * Without return address patching, the deoptimization slot is the only marker of a deoptimized
+     * frame (see {@link Deoptimizer#patchesReturnAddresses()}). Make the frame look exactly like a
+     * frame whose return address was patched, so that stack walks need no other changes: an eagerly
+     * deoptimized frame gets the eager deoptimization stub as its IP, and a frame that is pending
+     * lazy deoptimization keeps its IP.
+     */
+    @Uninterruptible(reason = "Prevent deoptimization and GC.", callerMustBe = true)
+    private static void setDeoptSlotMarkerData(JavaFrame frame, Pointer sp, CodePointer ip) {
+        CodePointer virtualIP = Deoptimizer.virtualReturnAddress(sp, ip, frame.getEncodedFrameSize());
+        if (virtualIP == ip) {
+            return;
+        }
+        frame.setIP(virtualIP);
+        DeoptimizedFrame deoptimizedFrame = Deoptimizer.checkEagerDeoptimized(frame);
+        if (deoptimizedFrame != null) {
+            setEagerlyDeoptimizedData(frame, deoptimizedFrame);
+        } else {
+            assert Deoptimizer.checkLazyDeoptimized(virtualIP);
+            frame.setIP(ip);
+            frame.setIsPendingLazyDeopt(true);
+        }
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static void setEagerlyDeoptimizedData(JavaFrame frame, DeoptimizedFrame deoptimizedFrame) {
+        frame.setIPCodeInfo(Word.nullPointer());
+        frame.setEncodedFrameSize(deoptimizedFrame.getSourceEncodedFrameSize());
+        frame.setExceptionOffset(CodeInfoQueryResult.NO_EXCEPTION_OFFSET);
+        frame.setReferenceMapIndex(ReferenceMapIndex.NO_REFERENCE_MAP);
+        frame.setFramePointerSaveAreaOffset(CodeInfoQueryResult.NO_FRAME_POINTER_SAVE_AREA_OFFSET);
     }
 }

@@ -44,8 +44,8 @@ import com.oracle.svm.core.LinkerInvocation;
 import com.oracle.svm.core.ShadowStackLimitations;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
+import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl.AfterImageWriteAccessImpl;
@@ -82,6 +82,13 @@ public class ShadowStackFeature implements InternalFeature {
         String option = optionName();
         UserError.guarantee(Platform.includedIn(Platform.LINUX.class) && LibCBase.targetLibCIs(GLibC.class),
                         "%s (shadow stacks) requires Linux with glibc: glibc enables the shadow stack at startup.", option);
+        /*
+         * Deoptimization must not write return addresses: a patched return address does not match
+         * its shadow stack entry (see Deoptimizer.patchesReturnAddresses, which the option implies).
+         */
+        UserError.guarantee(!Deoptimizer.Options.DeoptPatchReturnAddresses.hasBeenSet() || !Deoptimizer.Options.DeoptPatchReturnAddresses.getValue(),
+                        "%s (shadow stacks) requires deoptimization without return address patching and cannot be combined with %s.", option,
+                        SubstrateOptionsParser.commandArgument(Deoptimizer.Options.DeoptPatchReturnAddresses, "+"));
         checkNotYetSupported(option);
     }
 
@@ -92,9 +99,7 @@ public class ShadowStackFeature implements InternalFeature {
      */
     private static void checkNotYetSupported(String option) {
         UserError.guarantee(ShadowStackLimitations.DEOPTIMIZATION_SUPPORTED || !DeoptimizationSupport.enabled(),
-                        "Deoptimization (runtime compilation, for example Truffle or Ristretto) is not supported with %s (shadow stacks) yet.", option);
-        UserError.guarantee(ShadowStackLimitations.RUNTIME_CLASS_LOADING_SUPPORTED || !RuntimeClassLoading.isSupported(),
-                        "Runtime class loading (%s) is not supported with %s (shadow stacks) yet.", SubstrateOptionsParser.commandArgument(RuntimeClassLoading.Options.RuntimeClassLoading, "+"), option);
+                        "Deoptimization (runtime compilation, for example Truffle) is not supported with %s (shadow stacks) yet.", option);
         UserError.guarantee(ShadowStackLimitations.LAYERED_IMAGES_SUPPORTED || !ImageLayerBuildingSupport.buildingImageLayer(),
                         "Layered images are not supported with %s (shadow stacks) yet.", option);
         UserError.guarantee(ShadowStackLimitations.PLT_GOT_SUPPORTED || !PLTGOTOptions.EnablePLTGOT.getValue(),

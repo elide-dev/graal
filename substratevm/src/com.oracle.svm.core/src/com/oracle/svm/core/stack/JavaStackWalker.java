@@ -45,6 +45,7 @@ import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationSlotPacking;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
@@ -378,6 +379,20 @@ public final class JavaStackWalker {
             /* Caller is a Java frame. */
             if (endSP.isNull() || endSP.aboveThan(sp)) {
                 CodePointer ip = readReturnAddress(thread, continuation, sp);
+                if (DeoptReturnStack.isTrampolineCallReturn(ip)) {
+                    /*
+                     * The walk started in the deoptimization return trampoline, which has no frame
+                     * information. Continue with the frame that it returns into if the trampoline
+                     * would accept its return address, and end the walk otherwise.
+                     */
+                    assert continuation == null;
+                    sp = sp.add(DeoptReturnStack.TRAMPOLINE_FRAME_SIZE);
+                    ip = DeoptReturnStack.lookupValidTarget(thread, sp);
+                    if (ip.isNull()) {
+                        JavaFrames.clearData(frame);
+                        return false;
+                    }
+                }
                 JavaFrames.setData(frame, sp, ip);
                 return true;
             }

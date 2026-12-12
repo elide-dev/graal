@@ -44,6 +44,7 @@ import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.code.RuntimeCodeCache;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.core.code.UntetheredCodeInfoAccess;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
@@ -56,6 +57,7 @@ import com.oracle.svm.core.stack.JavaFrameAnchors;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
 import com.oracle.svm.core.stack.JavaStackWalker;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.util.PointerUtils;
 import com.oracle.svm.shared.NeverInline;
@@ -258,6 +260,20 @@ public final class JfrStackWalker {
                     }
 
                     ip = FrameAccess.singleton().unsafeReadReturnAddress(sp);
+                    if (ContinuationShadowStack.enabled()) {
+                        CodePointer raw = ip;
+                        ip = ContinuationShadowStack.translateReturnAddress(CurrentIsolate.getCurrentThread(), ip, sp);
+                        if (ip.isNull() && raw.isNonNull()) {
+                            /* A barrier without a chain record. */
+                            return UNPARSEABLE_STACK;
+                        }
+                    }
+                    if (DeoptReturnStack.isTrampoline(ip)) {
+                        ip = DeoptReturnStack.lookup(CurrentIsolate.getCurrentThread(), sp);
+                        if (ip.isNull()) {
+                            return UNPARSEABLE_STACK;
+                        }
+                    }
                 }
             } else {
                 /*
@@ -425,6 +441,16 @@ public final class JfrStackWalker {
 
             /* Check if the return address points into compiled Java code. */
             CodePointer ip = FrameAccess.singleton().unsafeReadReturnAddress(callerSP);
+            if (ContinuationShadowStack.enabled()) {
+                ip = ContinuationShadowStack.translateReturnAddress(CurrentIsolate.getCurrentThread(), ip, callerSP);
+                if (ip.isNull()) {
+                    return false;
+                }
+            }
+            if (DeoptReturnStack.isTrampoline(ip)) {
+                /* The stack walk translates it, which requires an entry. */
+                return DeoptReturnStack.lookup(CurrentIsolate.getCurrentThread(), callerSP).isNonNull();
+            }
             return CodeInfoTable.lookupCodeInfo(ip).isNonNull();
         }
     }

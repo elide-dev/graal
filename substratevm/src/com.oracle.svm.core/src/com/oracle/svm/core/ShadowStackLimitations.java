@@ -38,25 +38,30 @@ package com.oracle.svm.core;
 public final class ShadowStackLimitations {
 
     /**
-     * Deoptimization (runtime compilation, Truffle, Ristretto, deoptimization tests). The
-     * deoptimizer writes return addresses into existing frames and materializes frames that were
-     * never entered with a {@code call}, so they have no shadow stack entries.
+     * Deoptimization (runtime compilation, Truffle, deoptimization tests). Supported: with
+     * {@code -H:CFI=HW}, deoptimization marks a slot in the frame instead of writing its return
+     * address ({@code Deoptimizer.patchesReturnAddresses()}), and materialized frames return through
+     * a trampoline that pushes one shadow stack entry per frame ({@code DeoptReturnStack}).
      */
-    public static final boolean DEOPTIMIZATION_SUPPORTED = false;
+    public static final boolean DEOPTIMIZATION_SUPPORTED = true;
 
     /**
-     * Continuations (virtual threads on their own stacks). Yielding skips frames without
-     * {@code ret}, and resuming copies frames back that have no shadow stack entries. While this is
-     * false, continuations are disabled (not rejected): virtual threads fall back to platform
-     * threads, as with pointer authentication on AArch64.
+     * Continuations (virtual threads on their own stacks). Supported: each continuation runs on its
+     * own small shadow stack (a slot of a shared shadow stack mapping), whose entries stay in place
+     * while it is frozen and are switched back in when it is thawed. Deep continuations are pinned
+     * to their carrier, native calls and VM operations run on the shadow stack of the thread (see
+     * {@code com.oracle.svm.core.thread.ContinuationShadowStack}).
      */
-    public static final boolean CONTINUATIONS_SUPPORTED = false;
+    public static final boolean CONTINUATIONS_SUPPORTED = true;
 
     /**
-     * Runtime class loading and the Crema interpreter. The interpreter leave stub builds a frame
-     * that has not been audited for shadow stack compatibility.
+     * Runtime class loading, the Crema interpreter and Ristretto. Supported: the interpreter stubs
+     * (enter, leave, upcall and downcall stubs, bytecode handler dispatch) keep calls and returns
+     * paired. Deoptimization of Ristretto code to the interpreter ends in a stub that jumps to the
+     * interpreter entry point with the stack pointer of the caller of the deoptimized frame; it pops
+     * the shadow stack entries of the deoptimization stubs first, like the deoptimization exit stub.
      */
-    public static final boolean RUNTIME_CLASS_LOADING_SUPPORTED = false;
+    public static final boolean RUNTIME_CLASS_LOADING_SUPPORTED = true;
 
     /** Layered images. Every layer object must be checked; not done or tested yet. */
     public static final boolean LAYERED_IMAGES_SUPPORTED = false;

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.InternalPlatform;
@@ -36,10 +37,14 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationCanaryFeature;
 import com.oracle.svm.core.deopt.DeoptimizationCounters;
 import com.oracle.svm.core.deopt.DeoptimizationRuntime;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
+import com.oracle.svm.core.deopt.DeoptimizedBaselineCompiledFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
@@ -50,9 +55,11 @@ import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.util.CounterFeature;
+import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.CompilationAccessImpl;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
@@ -73,6 +80,9 @@ public final class DeoptimizationFeature implements InternalFeature {
     private static final Method lazyDeoptStubPrimitiveReturnMethod = ReflectionUtil.lookupMethod(Deoptimizer.class, "lazyDeoptStubPrimitiveReturn", Pointer.class, UnsignedWord.class,
                     UnsignedWord.class);
     private static final Method lazyDeoptStubObjectReturnMethod = ReflectionUtil.lookupMethod(Deoptimizer.class, "lazyDeoptStubObjectReturn", Pointer.class, UnsignedWord.class, UnsignedWord.class);
+    private static final Method rewriteStackStubMethod = ReflectionUtil.lookupMethod(Deoptimizer.class, "rewriteStackStub", Pointer.class, UnsignedWord.class, UnsignedWord.class,
+                    DeoptimizedBaselineCompiledFrame.class, Pointer.class);
+    private static final Method deoptReturnTrampolineTargetMethod = ReflectionUtil.lookupMethod(DeoptReturnStack.class, "trampolineTarget", Pointer.class);
 
     @Override
     public List<Class<? extends Feature>> getRequiredFeatures() {
@@ -97,6 +107,20 @@ public final class DeoptimizationFeature implements InternalFeature {
     }
 
     @Override
+    public void duringSetup(DuringSetupAccess access) {
+        if (!Deoptimizer.patchesReturnAddresses()) {
+            /* The deoptimization slot checks after calls are only emitted by the AMD64 backend. */
+            UserError.guarantee(Platform.includedIn(Platform.AMD64.class) && !SubstrateOptions.useLLVMBackend() && !SubstrateOptions.useBitcodeBackend(),
+                            "Deoptimization without return address patching (%s) is only supported on AMD64 with the default compiler backend.",
+                            SubstrateOptionsParser.commandArgument(Deoptimizer.Options.DeoptPatchReturnAddresses, "-"));
+            /* Returns into the deoptimization return trampoline have no software CFI marker. */
+            UserError.guarantee(!SubstrateControlFlowIntegrity.useSoftwareCFI(),
+                            "Deoptimization without return address patching (%s) is not supported with software control-flow integrity.",
+                            SubstrateOptionsParser.commandArgument(Deoptimizer.Options.DeoptPatchReturnAddresses, "-"));
+        }
+    }
+
+    @Override
     public void beforeAnalysis(BeforeAnalysisAccess a) {
         BeforeAnalysisAccessImpl access = (BeforeAnalysisAccessImpl) a;
 
@@ -111,6 +135,11 @@ public final class DeoptimizationFeature implements InternalFeature {
         }
 
         registerDeoptimizeRuntimeAsRoot(access, DeoptimizationFeature.class);
+
+        if (DeoptReturnStack.enabled()) {
+            /* Called from the trampoline code in the epilogue of the exit stub. */
+            access.registerAsRoot(deoptReturnTrampolineTargetMethod, true, "Deoptimization return trampoline, registered in " + DeoptimizationFeature.class);
+        }
 
         if (DeoptTester.enabled()) {
             access.getBigBang().addRootMethod((AnalysisMethod) DeoptTester.DEOPTTEST.findMethod(access.getMetaAccess()), true, "Deoptimization test, registered in " + DeoptimizationFeature.class);
@@ -144,6 +173,10 @@ public final class DeoptimizationFeature implements InternalFeature {
             if (Deoptimizer.Options.LazyDeoptimization.getValue()) {
                 DeoptimizationSupport.setLazyDeoptStubPrimitiveReturnPointer(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(lazyDeoptStubPrimitiveReturnMethod)));
                 DeoptimizationSupport.setLazyDeoptStubObjectReturnPointer(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(lazyDeoptStubObjectReturnMethod)));
+            }
+            if (DeoptReturnStack.enabled()) {
+                DeoptimizationSupport.setDeoptReturnTrampolinePointers(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(rewriteStackStubMethod)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(deoptReturnTrampolineTargetMethod)));
             }
         }
     }

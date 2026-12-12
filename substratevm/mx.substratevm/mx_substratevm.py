@@ -695,6 +695,11 @@ def svm_gate_body(args, tasks):
                 # group above, which runs the other continuation tests.
                 native_unittest(['com.oracle.svm.test.junit.nativeimage.continuations.ContinuationsWithRuntimeCompilationTest', '--build-args'] + args.extra_image_builder_arguments)
                 native_unittest(['com.oracle.svm.test.junit.nativeimage.continuations.VirtualThreadMountListenerTest', '--build-args'] + args.extra_image_builder_arguments)
+                # Deoptimization that materializes several target frames, in default mode and
+                # without return address patching (deoptimization return trampoline, elide-dev/graal#337).
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.DeoptMaterializationTest', '--build-args'] + args.extra_image_builder_arguments)
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.DeoptMaterializationTest', '--build-args'] + svm_experimental_options([
+                    '-H:-DeoptPatchReturnAddresses']) + args.extra_image_builder_arguments)
                 # Intrinsic stubs with AVX-512 fast paths behind run-time CPU feature checks. The default
                 # image group runs this test without such checks; this image enables them, with CLMUL
                 # and AES in the baseline so that the CRC32 and AES-GCM stubs exist in AOT code.

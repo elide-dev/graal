@@ -499,10 +499,110 @@ public class RistrettoDeoptimizationTest {
         }
     }
 
+    /** Loaded only once the compiled code has assumed that {@link One} is the only shape. */
+    public static final class Bad extends Shape {
+        @Override
+        public int value() {
+            throw new IllegalStateException();
+        }
+    }
+
+    /** Resolved only on the rare path, which compiled code therefore leaves to the interpreter. */
+    public static final class RareThrow {
+        public static int fail(int x) {
+            throw new IllegalStateException(Integer.toString(x));
+        }
+    }
+
+    /**
+     * Compiled code that resumes in the interpreter, which then throws out of the deoptimized frame
+     * into its caller. With a shadow stack, the interpreter entry point is entered by a jump from
+     * the deoptimization stubs, which must leave the shadow stack as the return into the caller of
+     * the deoptimized frame expects it.
+     */
+    public static final class Thrower {
+        /**
+         * Returns {@code x + 1}, plus 1_000_000 when compiled. The rare path throws an
+         * {@link IllegalStateException} from {@link RareThrow#fail}.
+         */
+        public static int eager(int x, boolean rare) {
+            if (rare) {
+                return RareThrow.fail(x) - 1_000_000 * Probe.compiled();
+            }
+            return x + 1 + 1_000_000 * Probe.compiled();
+        }
+
+        /** Like {@link Hot#lazy}: throws once {@code hook} has installed {@link Bad}. */
+        public static long lazy(Holder holder, int n, Runnable hook, int[] compiled) {
+            long sum = 0;
+            for (int i = 0; i < n; i++) {
+                if (i == n / 2) {
+                    hook.run();
+                }
+                sum += holder.shape.value();
+                compiled[i < n / 2 ? 0 : 1] += Probe.compiled();
+            }
+            return sum;
+        }
+    }
+
+    /** Runtime-compiled callers of the deoptimized methods, which catch their exceptions. */
+    public static final class DeoptCaller {
+        /**
+         * Returns the result of {@link Hot#eager}, and in {@code compiled[0]} whether this method ran
+         * compiled after the call.
+         */
+        public static int callHotEager(int x, boolean rare, int[] compiled) {
+            int result = Hot.eager(x, rare);
+            compiled[0] = Probe.compiled();
+            return result;
+        }
+
+        /**
+         * Returns the result of {@link Thrower#eager}, or {@code -1000 - x} if it throws, and in
+         * {@code compiled[0]} whether this method ran compiled after the call.
+         */
+        public static int callThrowerEager(int x, boolean rare, int[] compiled) {
+            int result;
+            try {
+                result = Thrower.eager(x, rare);
+            } catch (IllegalStateException e) {
+                result = -1000 - x;
+            }
+            compiled[0] = Probe.compiled();
+            return result;
+        }
+
+        /**
+         * Returns the result of {@link Hot#lazy}, and in {@code compiled[2]} whether this method ran
+         * compiled after the call.
+         */
+        public static long callHotLazy(Holder holder, int n, Runnable hook, int[] compiled) {
+            long result = Hot.lazy(holder, n, hook, compiled);
+            compiled[2] = Probe.compiled();
+            return result;
+        }
+
+        /**
+         * Returns the result of {@link Thrower#lazy}, or -1 if it throws, and in {@code compiled[2]}
+         * whether this method ran compiled after the call.
+         */
+        public static long callThrowerLazy(Holder holder, int n, Runnable hook, int[] compiled) {
+            long result;
+            try {
+                result = Thrower.lazy(holder, n, hook, compiled);
+            } catch (IllegalStateException e) {
+                result = -1;
+            }
+            compiled[2] = Probe.compiled();
+            return result;
+        }
+    }
+
     static final List<Class<?>> RUNTIME_CLASSES = List.of(Shape.class, One.class, Two.class, Holder.class, Rare.class, Hot.class, Key.class, MapUser.class, AtomicUser.class, ConstantUser.class,
                     CollectionUser.class,
                     Updater.class, Counter.class,
-                    Handles.class, Lambdas.class);
+                    Handles.class, Lambdas.class, Bad.class, RareThrow.class, Thrower.class, DeoptCaller.class);
 
     @Before
     public void requireRistretto() {
@@ -636,6 +736,139 @@ public class RistrettoDeoptimizationTest {
         assertEquals("Integer keys before the hook must run compiled", n / 2, compiled[0]);
         assertEquals("Key iterations must run in the interpreter", 0, compiled[1]);
         assertEquals("lookups after deoptimization", (long) n * (n - 1), (long) invoke(lookup, map, intKeys, holder, new int[2]));
+    }
+
+    /**
+     * Eager deoptimization to the interpreter, whose code then throws out of the deoptimized frame:
+     * into image code (the reflective call) and into a runtime-compiled caller. The caller may have
+     * inlined the deoptimized method, then the exception is caught in the interpreter.
+     */
+    @Test
+    public void eagerDeoptimizationThrowsFromInterpreter() throws Exception {
+        RuntimeClassLoader loader = new RuntimeClassLoader();
+        Method eager = loader.loadClass(Thrower.class.getName()).getMethod("eager", int.class, boolean.class);
+        awaitCompiled("Thrower.eager", () -> (int) invoke(eager, 3, false) == 1_000_004);
+        assertThrows(IllegalStateException.class, () -> invokeThrowing(eager, 7, true));
+        int after = invoke(eager, 5, false);
+        assertTrue("unexpected result after deoptimization: " + after, after == 6 || after == 1_000_006);
+
+        loader = new RuntimeClassLoader();
+        Method call = loader.loadClass(DeoptCaller.class.getName()).getMethod("callThrowerEager", int.class, boolean.class, int[].class);
+        awaitCompiled("DeoptCaller.callThrowerEager", () -> {
+            int[] compiled = new int[1];
+            return (int) invoke(call, 3, false, compiled) == 1_000_004 && compiled[0] == 1;
+        });
+        assertEquals("the caller must catch the exception of the interpreter", -1007, (int) invoke(call, 7, true, new int[1]));
+        int[] compiled = new int[1];
+        after = invoke(call, 5, false, compiled);
+        assertTrue("unexpected result after deoptimization: " + after, after == 6 || after == 1_000_006);
+    }
+
+    /**
+     * Eager deoptimization to the interpreter, whose code then returns normally into a
+     * runtime-compiled caller (or, if that inlined it, completes in the interpreter).
+     */
+    @Test
+    public void eagerDeoptimizationReturnsFromInterpreterToCompiledCaller() throws Exception {
+        RuntimeClassLoader loader = new RuntimeClassLoader();
+        Method call = loader.loadClass(DeoptCaller.class.getName()).getMethod("callHotEager", int.class, boolean.class, int[].class);
+        awaitCompiled("DeoptCaller.callHotEager", () -> {
+            int[] compiled = new int[1];
+            return (int) invoke(call, 3, false, compiled) == 1_000_004 && compiled[0] == 1;
+        });
+        assertEquals("rare path must complete in the interpreter", -7, (int) invoke(call, 7, true, new int[1]));
+        int after = invoke(call, 5, false, new int[1]);
+        assertTrue("unexpected result after deoptimization: " + after, after == 6 || after == 1_000_006);
+    }
+
+    /**
+     * Lazy deoptimization to the interpreter of a frame below a hook, which installs a
+     * {@link Shape} that throws. The interpreter throws out of the deoptimized frame into image
+     * code (the reflective call) and into a runtime-compiled caller. In the third run, the hook
+     * itself throws into the frame that is lazily deoptimized.
+     */
+    @Test
+    public void lazyDeoptimizationThrowsFromInterpreter() throws Exception {
+        for (int variant = 0; variant < 3; variant++) {
+            RuntimeClassLoader loader = new RuntimeClassLoader();
+            Class<?> holderClass = loader.loadClass(Holder.class.getName());
+            Object holder = holderClass.getConstructor().newInstance();
+            holderClass.getField("shape").set(holder, loader.loadClass(One.class.getName()).getConstructor().newInstance());
+            Method lazy = loader.loadClass(Thrower.class.getName()).getMethod("lazy", holderClass, int.class, Runnable.class, int[].class);
+            Method call = loader.loadClass(DeoptCaller.class.getName()).getMethod("callThrowerLazy", holderClass, int.class, Runnable.class, int[].class);
+            boolean viaCaller = variant == 1;
+            boolean hookThrows = variant == 2;
+
+            Runnable noHook = () -> {
+            };
+            if (viaCaller) {
+                awaitCompiled("DeoptCaller.callThrowerLazy", () -> {
+                    int[] compiled = new int[3];
+                    assertEquals(10, (long) invoke(call, holder, 10, noHook, compiled));
+                    return compiled[0] == 5 && compiled[1] == 5 && compiled[2] == 1;
+                });
+            } else {
+                awaitCompiled("Thrower.lazy", () -> {
+                    int[] compiled = new int[2];
+                    assertEquals(10, (long) invoke(lazy, holder, 10, noHook, compiled));
+                    return compiled[0] == 5 && compiled[1] == 5;
+                });
+            }
+
+            Runnable installBad = () -> {
+                try {
+                    holderClass.getField("shape").set(holder, loader.loadClass(Bad.class.getName()).getConstructor().newInstance());
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError(e);
+                }
+                if (hookThrows) {
+                    throw new IllegalStateException();
+                }
+            };
+            int n = 1000;
+            int[] compiled = new int[3];
+            if (viaCaller) {
+                assertEquals("the caller must catch the exception of the interpreter", -1, (long) invoke(call, holder, n, installBad, compiled));
+            } else {
+                assertThrows(IllegalStateException.class, () -> invokeThrowing(lazy, holder, n, installBad, compiled));
+            }
+            assertEquals("all iterations before the hook must run compiled", n / 2, compiled[0]);
+            assertEquals("no iteration after the hook completes", 0, compiled[1]);
+        }
+    }
+
+    /**
+     * Lazy deoptimization to the interpreter of a frame below a hook. The interpreter returns
+     * normally into a runtime-compiled caller (or, if that inlined it, completes there too).
+     */
+    @Test
+    public void lazyDeoptimizationReturnsFromInterpreterToCompiledCaller() throws Exception {
+        RuntimeClassLoader loader = new RuntimeClassLoader();
+        Class<?> holderClass = loader.loadClass(Holder.class.getName());
+        Object holder = holderClass.getConstructor().newInstance();
+        holderClass.getField("shape").set(holder, loader.loadClass(One.class.getName()).getConstructor().newInstance());
+        Method call = loader.loadClass(DeoptCaller.class.getName()).getMethod("callHotLazy", holderClass, int.class, Runnable.class, int[].class);
+
+        Runnable noHook = () -> {
+        };
+        awaitCompiled("DeoptCaller.callHotLazy", () -> {
+            int[] compiled = new int[3];
+            assertEquals(10, (long) invoke(call, holder, 10, noHook, compiled));
+            return compiled[0] == 5 && compiled[1] == 5 && compiled[2] == 1;
+        });
+
+        Runnable loadSecondShape = () -> {
+            try {
+                holderClass.getField("shape").set(holder, loader.loadClass(Two.class.getName()).getConstructor().newInstance());
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+        };
+        int n = 1000;
+        int[] compiled = new int[3];
+        assertEquals("iterations after the hook must call Two.value()", n / 2 * 1 + n / 2 * 2, (long) invoke(call, holder, n, loadSecondShape, compiled));
+        assertEquals("all iterations before the hook must run compiled", n / 2, compiled[0]);
+        assertEquals("iterations after the hook must run in the interpreter", 0, compiled[1]);
     }
 
     /**

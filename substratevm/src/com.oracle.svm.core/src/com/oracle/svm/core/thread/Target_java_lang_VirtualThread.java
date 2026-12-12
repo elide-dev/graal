@@ -29,6 +29,8 @@ import static com.oracle.svm.core.thread.VirtualThreadHelper.asThread;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
+import java.util.concurrent.RejectedExecutionException;
 
 import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 
@@ -48,6 +50,7 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
+import jdk.internal.misc.CarrierThread;
 import jdk.internal.vm.Continuation;
 import jdk.internal.vm.ContinuationScope;
 
@@ -295,6 +298,38 @@ public final class Target_java_lang_VirtualThread {
             return Continuation.yield(SubstrateUtil.cast(VTHREAD_SCOPE, ContinuationScope.class));
         } finally {
             VirtualThreadMountListener.notifyAfterYield(asThread(this));
+        }
+    }
+
+    @Alias //
+    private Continuation cont;
+
+    @Alias //
+    private Runnable runContinuation;
+
+    @Alias
+    private native void submitRunContinuation(Executor executor, boolean retryOnOOME);
+
+    @Alias
+    private native void submitFailed(RejectedExecutionException ree);
+
+    /**
+     * As in the JDK, but first gets the continuation shadow stack of the thread (CET shadow stacks,
+     * see {@link ContinuationShadowStack#beforeStart}): if none is available, start() fails with an
+     * {@link OutOfMemoryError} and the thread terminates, instead of being scheduled without one.
+     */
+    @Substitute
+    private void externalSubmitRunContinuationOrThrow() {
+        ContinuationShadowStack.beforeStart(SubstrateUtil.cast(cont, Target_jdk_internal_vm_Continuation.class));
+        if (scheduler == DEFAULT_SCHEDULER && Target_java_lang_Thread.currentCarrierThread() instanceof CarrierThread ct) {
+            try {
+                ct.getPool().externalSubmit(ForkJoinTask.adapt(runContinuation));
+            } catch (RejectedExecutionException ree) {
+                submitFailed(ree);
+                throw ree;
+            }
+        } else {
+            submitRunContinuation(scheduler, false);
         }
     }
 

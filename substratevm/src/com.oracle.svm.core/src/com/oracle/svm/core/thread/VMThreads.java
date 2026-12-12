@@ -40,6 +40,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileClient;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileContext;
@@ -262,6 +263,10 @@ public abstract class VMThreads {
     /** Free the native memory allocated by {@link #allocateIsolateThread}. */
     @Uninterruptible(reason = "Thread state no longer set up.")
     protected void freeIsolateThread(IsolateThread thread) {
+        if (DeoptReturnStack.enabled()) {
+            /* Also for the last thread of an isolate that is torn down. */
+            DeoptReturnStack.freeForThread(thread);
+        }
         ThreadLocalHandshake.destroyThreadLocalData(thread);
         Pointer memory = unalignedIsolateThreadMemoryTL.get(thread);
         UntrackedNullableNativeMemory.free(memory);
