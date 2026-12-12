@@ -313,7 +313,7 @@ public final class DeoptReturnStack {
         return false;
     }
 
-    /** Frees the DRS of a thread that is detached. */
+    /** Frees the DRS of a thread whose {@link IsolateThread} is freed. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static void freeForThread(IsolateThread thread) {
         Pointer entries = entriesTL.get(thread);
