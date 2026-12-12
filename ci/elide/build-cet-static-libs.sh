@@ -148,6 +148,8 @@ make -C "${build}" static-libs-image JOBS="${JOBS}" LOG=warn > "${build}/make.lo
 built=${build}/images/static-libs/lib
 rm -rf "${OUT}"
 mkdir -p "${OUT}"
+# Absolute: the audit below reads the libraries from another directory.
+OUT=$(cd "${OUT}" && pwd)
 cp "${built}"/*.a "${OUT}/"
 for lib in "${NOT_SHIPPED[@]}"; do rm -f "${OUT}/${lib}"; done
 
