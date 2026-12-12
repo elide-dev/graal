@@ -27,7 +27,6 @@ package com.oracle.svm.core.thread;
 import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.Pointer;
-import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.annotate.Alias;
@@ -124,36 +123,14 @@ public final class Target_jdk_internal_vm_Continuation {
     @Inject //
     Pointer shstkCarrierToken;
 
-    /** While mounted on a slot: thread locals of the carrier, restored when unmounting. */
+    /**
+     * While mounted on a slot from a carrier that was itself on a slot, off its slot or chained
+     * (nested continuations, upcalls): the thread locals of the carrier, restored when unmounting.
+     * Allocated by ContinuationShadowStack.beforeMount only for such mounts, so that the common
+     * case (a carrier without shadow stack state) costs no memory per continuation.
+     */
     @Inject //
-    Pointer shstkSavedSlotTop;
-
-    @Inject //
-    UnsignedWord shstkSavedSlotBound;
-
-    @Inject //
-    Pointer shstkSavedThreadToken;
-
-    @Inject //
-    Pointer shstkSavedOffSlotToken;
-
-    @Inject //
-    Pointer shstkSavedOffSlotSsp;
-
-    @Inject //
-    Pointer shstkSavedOffSlotTop;
-
-    @Inject //
-    UnsignedWord shstkSavedOffSlotBound;
-
-    @Inject //
-    int shstkSavedChainBase;
-
-    @Inject //
-    ContinuationShadowStackAllocator.Slot shstkSavedActiveLarge;
-
-    @Inject //
-    ContinuationShadowStackAllocator.Slot shstkSavedActiveHuge;
+    ContinuationShadowStack.SavedCarrierState shstkSaved;
 
     @Substitute
     boolean isEmpty() {

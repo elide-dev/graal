@@ -495,7 +495,14 @@ public final class ContinuationShadowStack {
      * {@link #stackLimitSlowPath} takes, which cannot allocate.
      */
     static void beforeMount(Target_jdk_internal_vm_Continuation c) {
-        if (!enabled() || c.shstkMode != MODE_SLOT || (spareLargeTL.get() != null && spareHugeTL.get() != null)) {
+        if (!enabled() || c.shstkMode != MODE_SLOT) {
+            return;
+        }
+        if (c.shstkSaved == null && !isCarrierStateEmpty()) {
+            /* Nested mount: enterSlot must save the state of the carrier. */
+            c.shstkSaved = new SavedCarrierState();
+        }
+        if (spareLargeTL.get() != null && spareHugeTL.get() != null) {
             return;
         }
         Allocators allocators = getAllocators();
@@ -935,16 +942,21 @@ public final class ContinuationShadowStack {
         Slot slot = c.shstkSlot;
         UnsignedWord real = getRealBoundary();
         Pointer previousTop = slotTopTL.get();
-        c.shstkSavedSlotTop = previousTop;
-        c.shstkSavedSlotBound = slotBoundTL.get();
-        c.shstkSavedThreadToken = threadTokenTL.get();
-        c.shstkSavedOffSlotToken = offSlotTokenTL.get();
-        c.shstkSavedOffSlotSsp = offSlotSspTL.get();
-        c.shstkSavedOffSlotTop = offSlotTopTL.get();
-        c.shstkSavedOffSlotBound = offSlotBoundTL.get();
-        c.shstkSavedChainBase = chainBase();
-        c.shstkSavedActiveLarge = activeLargeTL.get();
-        c.shstkSavedActiveHuge = activeHugeTL.get();
+        SavedCarrierState saved = c.shstkSaved;
+        if (saved != null) {
+            saved.slotTop = previousTop;
+            saved.slotBound = slotBoundTL.get();
+            saved.threadToken = threadTokenTL.get();
+            saved.offSlotToken = offSlotTokenTL.get();
+            saved.offSlotSsp = offSlotSspTL.get();
+            saved.offSlotTop = offSlotTopTL.get();
+            saved.offSlotBound = offSlotBoundTL.get();
+            saved.chainBase = chainBase();
+            saved.activeLarge = activeLargeTL.get();
+            saved.activeHuge = activeHugeTL.get();
+        } else {
+            VMError.guarantee(isCarrierStateEmpty(), "Continuation shadow stack: carrier state not saved");
+        }
         offSlotTokenTL.set(Word.nullPointer());
         offSlotSspTL.set(Word.nullPointer());
         offSlotTopTL.set(Word.nullPointer());
@@ -1002,32 +1014,89 @@ public final class ContinuationShadowStack {
         segments.large = activeLargeTL.get();
         segments.huge = activeHugeTL.get();
         UnsignedWord real = getRealBoundary();
-        slotTopTL.set(c.shstkSavedSlotTop);
-        threadTokenTL.set(c.shstkSavedThreadToken);
-        offSlotTokenTL.set(c.shstkSavedOffSlotToken);
-        offSlotSspTL.set(c.shstkSavedOffSlotSsp);
-        offSlotTopTL.set(c.shstkSavedOffSlotTop);
-        offSlotBoundTL.set(c.shstkSavedOffSlotBound);
-        chainBaseTL.set(Word.unsigned(c.shstkSavedChainBase));
-        activeLargeTL.set(c.shstkSavedActiveLarge);
-        activeHugeTL.set(c.shstkSavedActiveHuge);
-        UnsignedWord savedBound = c.shstkSavedSlotBound;
+        SavedCarrierState saved = c.shstkSaved;
+        if (saved == null) {
+            /* The carrier had no shadow stack state (see beforeMount). */
+            slotTopTL.set(Word.nullPointer());
+            threadTokenTL.set(Word.nullPointer());
+            offSlotTokenTL.set(Word.nullPointer());
+            offSlotSspTL.set(Word.nullPointer());
+            offSlotTopTL.set(Word.nullPointer());
+            offSlotBoundTL.set(Word.zero());
+            chainBaseTL.set(Word.zero());
+            activeLargeTL.set(null);
+            activeHugeTL.set(null);
+            slotBoundTL.set(Word.zero());
+            StackOverflowCheckImpl.stackBoundaryTL.set(real);
+            return;
+        }
+        slotTopTL.set(saved.slotTop);
+        threadTokenTL.set(saved.threadToken);
+        offSlotTokenTL.set(saved.offSlotToken);
+        offSlotSspTL.set(saved.offSlotSsp);
+        offSlotTopTL.set(saved.offSlotTop);
+        offSlotBoundTL.set(saved.offSlotBound);
+        chainBaseTL.set(Word.unsigned(saved.chainBase));
+        activeLargeTL.set(saved.activeLarge);
+        activeHugeTL.set(saved.activeHuge);
+        UnsignedWord savedBound = saved.slotBound;
         if (savedBound.notEqual(0)) {
             setSlotBound(savedBound, real);
         } else {
             slotBoundTL.set(Word.zero());
             StackOverflowCheckImpl.stackBoundaryTL.set(real);
         }
-        c.shstkSavedSlotTop = Word.nullPointer();
-        c.shstkSavedSlotBound = Word.zero();
-        c.shstkSavedThreadToken = Word.nullPointer();
-        c.shstkSavedOffSlotToken = Word.nullPointer();
-        c.shstkSavedOffSlotSsp = Word.nullPointer();
-        c.shstkSavedOffSlotTop = Word.nullPointer();
-        c.shstkSavedOffSlotBound = Word.zero();
-        c.shstkSavedChainBase = 0;
-        c.shstkSavedActiveLarge = null;
-        c.shstkSavedActiveHuge = null;
+        saved.clear();
+    }
+
+    /**
+     * Whether the current thread has no continuation shadow stack state: it does not run on a
+     * slot or segment, is not off one, and has no chained methods. Then a continuation mounted on
+     * it does not need to save the state (see {@link SavedCarrierState}).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static boolean isCarrierStateEmpty() {
+        return slotTopTL.get().isNull() && slotBoundTL.get().equal(0) && threadTokenTL.get().isNull() && offSlotTokenTL.get().isNull() && offSlotSspTL.get().isNull() &&
+                        offSlotTopTL.get().isNull() && offSlotBoundTL.get().equal(0) && chainBaseTL.get().equal(0) && chainCountTL.get().equal(0) && activeLargeTL.get() == null &&
+                        activeHugeTL.get() == null;
+    }
+
+    /**
+     * The shadow stack thread locals of a carrier that {@link #enterSlot} saves and
+     * {@link #exitSlot} restores, for a continuation that is mounted while the carrier has such
+     * state (nested continuations, or a continuation mounted from an upcall of a native call that
+     * left a slot). Allocated by {@link #beforeMount} only then, and kept by the continuation for
+     * later mounts.
+     */
+    static final class SavedCarrierState {
+        Pointer slotTop;
+        UnsignedWord slotBound;
+        Pointer threadToken;
+        Pointer offSlotToken;
+        Pointer offSlotSsp;
+        Pointer offSlotTop;
+        UnsignedWord offSlotBound;
+        int chainBase;
+        Slot activeLarge;
+        Slot activeHuge;
+
+        SavedCarrierState() {
+            clear();
+        }
+
+        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+        void clear() {
+            slotTop = Word.nullPointer();
+            slotBound = Word.zero();
+            threadToken = Word.nullPointer();
+            offSlotToken = Word.nullPointer();
+            offSlotSsp = Word.nullPointer();
+            offSlotTop = Word.nullPointer();
+            offSlotBound = Word.zero();
+            chainBase = 0;
+            activeLarge = null;
+            activeHuge = null;
+        }
     }
 
     /**
