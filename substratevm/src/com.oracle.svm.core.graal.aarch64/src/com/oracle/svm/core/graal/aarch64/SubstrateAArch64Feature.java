@@ -66,7 +66,7 @@ class SubstrateAArch64Feature implements InternalFeature {
 
         ImageSingletons.add(ReservedRegisters.class, new AArch64ReservedRegisters());
 
-        if (!SubstrateOptions.useLLVMBackend()) {
+        if (!SubstrateOptions.useLLVMCodegen()) {
 
             ImageSingletons.add(SubstrateBackendFactory.class, new SubstrateAArch64BackendFactory());
 
@@ -79,7 +79,7 @@ class SubstrateAArch64Feature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
-        if (!SubstrateOptions.useLLVMBackend()) {
+        if (!SubstrateOptions.useLLVMCodegen()) {
             AArch64CalleeSavedRegisters.createAndRegister();
         }
     }
