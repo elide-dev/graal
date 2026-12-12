@@ -5,7 +5,7 @@ This changelog summarizes major changes to GraalVM Native Image.
 ## GraalVM 25.7
 
 * (elide-dev/graal#337) `-H:CFI=HW` on Linux AMD64 builds images for Intel CET shadow stacks: the image is marked as shadow stack compatible, the build fails if a linked object is not, and exception dispatch keeps the shadow stack in sync.
-  `-XX:+ShadowStack` and `-XX:+RequireShadowStack` enable the shadow stack at startup. Deoptimization (and with it runtime compilation), continuations, runtime class loading, and layered images are not supported with `-H:CFI=HW` yet. See [CFI.md](docs/CFI.md).
+  `-XX:+ShadowStack` and `-XX:+RequireShadowStack` enable the shadow stack at startup. Deoptimization, and with it runtime compilation and Truffle, works without writing return addresses (`-H:-DeoptPatchReturnAddresses`, implied by `-H:CFI=HW`). Continuations, runtime class loading (and with it Ristretto), and layered images are not supported with `-H:CFI=HW` yet. See [CFI.md](docs/CFI.md).
 * (GR-81515) LayerCreate no longer supports `@file` value redirection. Use ordinary argument files containing complete options and migrate saved bundles that contain the old syntax.
 * (GR-82232) (GR-81985) (GR-82495) The default Native Image CPU targets are now `haswell` on AMD64, `armv8.1-a+aes` on Linux AArch64, and a new `apple-m1` on macOS AArch64, enabling hardware acceleration for AES-GCM.
   On macOS AArch64, `-march=compatibility` selects the same CPU features as `-march=apple-m1`, including `AES`, `PMULL`, `SHA1`, `SHA2`, `SHA3`, and `SHA512`.
