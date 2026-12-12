@@ -47,8 +47,10 @@ import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl.AfterImageWriteAccessImpl;
+import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.c.util.FileUtils;
 import com.oracle.svm.hosted.image.ELFGNUPropertyNote.Input;
 import com.oracle.svm.hosted.pltgot.PLTGOTOptions;
@@ -56,6 +58,7 @@ import com.oracle.svm.shared.c.libc.GLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.util.ReflectionUtil;
 
 /**
  * Build-time support for hardware shadow stacks ({@code -H:CFI=HW} on AMD64, see
@@ -90,6 +93,27 @@ public class ShadowStackFeature implements InternalFeature {
                         "%s (shadow stacks) requires deoptimization without return address patching and cannot be combined with %s.", option,
                         SubstrateOptionsParser.commandArgument(Deoptimizer.Options.DeoptPatchReturnAddresses, "+"));
         checkNotYetSupported(option);
+    }
+
+    /**
+     * The backend emits code that reads and writes the {@link ContinuationShadowStack} thread
+     * locals around every call that leaves Java (see {@code AMD64ShadowStackOps}), in every image
+     * with continuation shadow stacks, also in images whose Java code never reaches
+     * {@link ContinuationShadowStack}. Thread locals are only laid out if they are reachable, so
+     * register them here; otherwise compiling such a call fails because the thread local has no
+     * offset.
+     */
+    private static final String[] BACKEND_THREAD_LOCALS = {"slotTopTL", "slotBoundTL", "realBoundTL", "threadTokenTL", "offSlotTokenTL", "offSlotSspTL", "offSlotTopTL", "offSlotBoundTL"};
+
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess a) {
+        if (!ContinuationShadowStack.enabled()) {
+            return;
+        }
+        BeforeAnalysisAccessImpl access = (BeforeAnalysisAccessImpl) a;
+        for (String name : BACKEND_THREAD_LOCALS) {
+            access.registerAsAccessed(ReflectionUtil.lookupField(ContinuationShadowStack.class, name));
+        }
     }
 
     /**
