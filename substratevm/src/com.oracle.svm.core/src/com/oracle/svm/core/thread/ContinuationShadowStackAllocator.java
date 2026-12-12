@@ -239,6 +239,8 @@ public final class ContinuationShadowStackAllocator {
     private final ArrayList<Chunk> available = new ArrayList<>();
     private int emptyChunks;
     private long usedSlots;
+    private long peakUsedSlots;
+    private int peakChunks;
     private long mintedTokens;
     private long mintCalls;
     private long mapFailures;
@@ -306,6 +308,7 @@ public final class ContinuationShadowStackAllocator {
             }
             chunk.used++;
             usedSlots++;
+            peakUsedSlots = Math.max(peakUsedSlots, usedSlots);
             Slot slot = new Slot(this, chunk, index, slotTop(chunk, index));
             long token = backend.readWord(slot.getFreeToken());
             if (token != (slot.getTop() | 1)) {
@@ -371,6 +374,7 @@ public final class ContinuationShadowStackAllocator {
         /* The kernel created the token of the topmost slot. */
         chunk.freeSlots[chunk.freeCount++] = slotsPerChunk - 1;
         chunks.add(chunk);
+        peakChunks = Math.max(peakChunks, chunks.size());
         emptyChunks++;
         updateAvailable(chunk);
         return chunk;
@@ -465,6 +469,16 @@ public final class ContinuationShadowStackAllocator {
 
     public long getUsedSlots() {
         return usedSlots;
+    }
+
+    /** The highest number of slots in use at the same time. */
+    public long getPeakUsedSlots() {
+        return peakUsedSlots;
+    }
+
+    /** The highest number of chunks mapped at the same time. */
+    public int getPeakChunks() {
+        return peakChunks;
     }
 
     public long getMintedTokens() {

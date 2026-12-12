@@ -27,6 +27,7 @@ package com.oracle.svm.core.thread;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.graalvm.nativeimage.ImageSingletons;
@@ -166,6 +167,10 @@ public final class ContinuationShadowStack {
                         "stays at least this many bytes above the bottom of the segment (set it to ContinuationShadowStackReserve to verify the reserve), " +
                         "and fail with a fatal error if not. 0 (the default) disables the check.")//
         public static final RuntimeOptionKey<Integer> ContinuationShadowStackCheckReserve = new RuntimeOptionKey<>(0);
+
+        @Option(help = "Diagnostic: print statistics of continuation shadow stacks at exit (-H:CFI=HW): mappings and segments per class, chained methods, " +
+                        "and the distribution of the shadow stack depth of continuations when they yield.")//
+        public static final RuntimeOptionKey<Boolean> ContinuationShadowStackStatistics = new RuntimeOptionKey<>(false);
     }
 
     /** Without an active shadow stack: no switching. */
@@ -317,6 +322,9 @@ public final class ContinuationShadowStack {
             slotSize = size;
             reserve = reserveBytes;
             checkReserveBytes = Math.max(0, Options.ContinuationShadowStackCheckReserve.getValue());
+            if (Options.ContinuationShadowStackStatistics.getValue()) {
+                Statistics.enable(size);
+            }
             ContinuationShadowStackAllocator.Backend backend = ImageSingletons.lookup(ContinuationShadowStackAllocator.Backend.class);
             /* Slots and large segments share the limit of mappings. */
             Budget budget = new Budget(Options.ContinuationShadowStackMaxMappings.getValue());
@@ -599,6 +607,9 @@ public final class ContinuationShadowStack {
             return;
         }
         long[] chain = c.shstkChain;
+        if (Statistics.enabled) {
+            Statistics.recordYield(c, segments, chain);
+        }
         boolean usesLarge = false;
         boolean usesHuge = false;
         for (int i = 0; chain != null && i < chain.length; i += RECORD_WORDS) {
@@ -1220,6 +1231,10 @@ public final class ContinuationShadowStack {
             StackOverflowCheckImpl.stackBoundaryTL.set(real);
         }
         returnAddressSlot.writeWord(0, barrier);
+        if (Statistics.enabled) {
+            /* Not atomic (uninterruptible stub): concurrent chains may be lost from the count. */
+            Statistics.chains[(int) newKind]++;
+        }
 
         KnownIntrinsics.farReturn(CONTINUE, callerSp, callerIp, true);
         throw VMError.shouldNotReachHereAtRuntime();
@@ -1340,5 +1355,79 @@ public final class ContinuationShadowStack {
             return Word.nullPointer();
         }
         return slotTopTL.get();
+    }
+
+    /** See {@link Options#ContinuationShadowStackStatistics}. */
+    static final class Statistics {
+        static volatile boolean enabled;
+        /** Chain events by kind of the new segment (approximate: counted without atomics). */
+        static final long[] chains = new long[(int) KIND_THREAD + 1];
+        /** Yields by the number of entries on the slot (unchained continuations only). */
+        static AtomicLongArray parkDepth;
+        /** Yields by the deepest entry ever written to the slot (lowest non-zero word). */
+        static AtomicLongArray parkWatermark;
+        /** Yields of chained continuations, by the kind of the innermost segment. */
+        static final AtomicLongArray chainedYields = new AtomicLongArray((int) KIND_THREAD + 1);
+
+        static synchronized void enable(int slotBytes) {
+            if (enabled) {
+                return;
+            }
+            parkDepth = new AtomicLongArray(slotBytes / 8 + 1);
+            parkWatermark = new AtomicLongArray(slotBytes / 8 + 1);
+            enabled = true;
+            Runtime.getRuntime().addShutdownHook(new Thread(Statistics::print, "ContinuationShadowStackStatistics"));
+        }
+
+        static void recordYield(Target_jdk_internal_vm_Continuation c, Segments segments, long[] chain) {
+            Slot slot = segments.slot;
+            if (chain != null) {
+                chainedYields.incrementAndGet((int) chain[chain.length - RECORD_WORDS + REC_KIND / 8]);
+                return;
+            }
+            long token = slot.getFrozenToken();
+            if (token == 0) {
+                return;
+            }
+            parkDepth.incrementAndGet((int) ((slot.getTop() - token - 8) / 8));
+            long lowest = lowestWrittenForTesting(slot.getBottom(), slot.getTop());
+            parkWatermark.incrementAndGet((int) ((slot.getTop() - lowest) / 8));
+        }
+
+        static String percentiles(AtomicLongArray h) {
+            long total = 0;
+            for (int i = 0; i < h.length(); i++) {
+                total += h.get(i);
+            }
+            double[] ps = {0.5, 0.9, 0.99, 0.999, 1.0};
+            StringBuilder sb = new StringBuilder("n=").append(total);
+            long seen = 0;
+            int p = 0;
+            for (int i = 0; i < h.length() && p < ps.length; i++) {
+                seen += h.get(i);
+                while (p < ps.length && total > 0 && seen >= (long) Math.ceil(ps[p] * total)) {
+                    sb.append(p == ps.length - 1 ? " max=" : " p" + (ps[p] * 100) + "=").append(i);
+                    p++;
+                }
+            }
+            return sb.toString();
+        }
+
+        static void print() {
+            Allocators a = ALLOCATORS.get();
+            StringBuilder sb = new StringBuilder("ContinuationShadowStackStatistics:");
+            if (a != null) {
+                for (ContinuationShadowStackAllocator x : new ContinuationShadowStackAllocator[]{a.slots(), a.large(), a.huge()}) {
+                    sb.append(" [class ").append(x.getSlotSize()).append(" chunks=").append(x.getChunkCount()).append(" peakChunks=").append(x.getPeakChunks())
+                                    .append(" used=").append(x.getUsedSlots()).append(" peakUsed=").append(x.getPeakUsedSlots()).append(" minted=").append(x.getMintedTokens())
+                                    .append(" mintCalls=").append(x.getMintCalls()).append(" mapFailures=").append(x.getMapFailures()).append(']');
+                }
+            }
+            sb.append(" chains(L,XL,THREAD)=").append(chains[(int) KIND_LARGE]).append(',').append(chains[(int) KIND_HUGE]).append(',').append(chains[(int) KIND_THREAD]);
+            sb.append(" chainedYields(L,XL)=").append(chainedYields.get((int) KIND_LARGE)).append(',').append(chainedYields.get((int) KIND_HUGE));
+            sb.append("\n  parkDepthEntries ").append(percentiles(parkDepth));
+            sb.append("\n  parkWatermarkEntries ").append(percentiles(parkWatermark));
+            System.out.println(sb);
+        }
     }
 }

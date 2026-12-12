@@ -629,6 +629,14 @@ public class ContinuationShadowStackTest {
         return 0;
     }
 
+    @NeverInline("Recursion depth must be real.")
+    static int auditThrow(int depth) {
+        if (depth > 0) {
+            return 1 + auditThrow(depth - 1);
+        }
+        throw new IllegalStateException("audit");
+    }
+
     @NeverInline("A frame of its own, the base of the measurement.")
     static long auditCall(Runnable action) {
         long ssp = ContinuationShadowStack.readShadowStackPointerForTesting();
@@ -735,6 +743,16 @@ public class ContinuationShadowStackTest {
         hammering = false;
         hammer.join();
         lines.add(audit("stackLimitSlowPath", () -> auditRecurse(slotSize / 8 + 50), keep, release));
+        /* Exceptions thrown at every depth up to the bound: creation and dispatch at the bound. */
+        lines.add(audit("exceptionAtBound", () -> {
+            for (int d = 0; d < slotSize / 8 + 16; d++) {
+                try {
+                    sink += auditThrow(d);
+                } catch (IllegalStateException e) {
+                    sink += d;
+                }
+            }
+        }, keep, release));
         /* The SIGPROF handler of JFR sampling, also at the bound. */
         /* JFR recordings cannot be started on a virtual thread. */
         jdk.jfr.Recording recording = new jdk.jfr.Recording();
@@ -789,7 +807,7 @@ public class ContinuationShadowStackTest {
         ChildResult result = runChild("reserveAudit");
         List<String> lines = result.output.lines().filter(l -> l.contains("RESERVE action=")).map(l -> l.substring(l.indexOf("RESERVE action="))).toList();
         lines.forEach(l -> System.out.println("CSHSTK " + l));
-        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && lines.size() == 7);
+        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && lines.size() == 8);
         for (String line : lines) {
             Assert.assertFalse(line, line.contains("failed="));
             long margin = Long.parseLong(line.replaceAll(".* margin=(-?[0-9]+).*", "$1"));
@@ -828,7 +846,7 @@ public class ContinuationShadowStackTest {
         result = runChild("reserveAudit", "-XX:ContinuationShadowStackCheckReserve=1024");
         System.out.println("CSHSTK canary reserveAudit exit=" + result.exitCode + " lines=" + result.output.lines().filter(l -> l.contains("RESERVE action=")).count());
         Assert.assertTrue("canary fired (exit code " + result.exitCode + "):\n" + result.output,
-                        result.exitCode == 0 && !result.output.contains("reserve violated") && result.output.lines().filter(l -> l.contains("RESERVE action=")).count() == 7);
+                        result.exitCode == 0 && !result.output.contains("reserve violated") && result.output.lines().filter(l -> l.contains("RESERVE action=")).count() == 8);
     }
 
     static final class Victim {
