@@ -46,7 +46,7 @@ env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   GRAALJS_REF: 7033a710a702cd0511785f9bec2220f3e207433e  # elide-25.7.x: the 25.6 line plus upstream e3f47cc2f4f, graal dd75dcff902's import (elide-dev/graaljs#20)
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 1f0e361415f38e013ba7df672f2f523670d93e38  # elide-25.7.x: the 25.6 line plus upstream 31768513ed7, graal dd75dcff902's import (elide-dev/graalpython#44)
+  GRAALPYTHON_REF: 3f5740cbcf84c04af1b523a6acc5e5242d1aff46  # elide-25.7.x: the 25.6 line plus upstream 31768513ed7, graal dd75dcff902's import (elide-dev/graalpython#44), the empty TruffleString array fix (#45)
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -114,7 +114,7 @@ env:
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
-  LABS_OPENJDK_REF: f58177103ccf4c50dcb959f4fc5b97ca41bd6c2a  # elide-25.7.x (jvmci-25.7-b28): GR-81334 native side (#20), the 25.6 line (#23); G1 and Shenandoah interface 250700
+  LABS_OPENJDK_REF: ee5030ed39c32e8a418da9590cedc28867b4c90e  # elide-25.7.x (jvmci-25.7-b28): GR-81334 native side (#20), the 25.6 line (#23), CET shadow stack marking of the linux-amd64 GC libraries (#22); G1 and Shenandoah interface 250700
   SVMGC_IMPORTS: substratevm-gcs
   SVMGC_COMPONENTS: svmgc
   # The doclet that renders the -javadoc.jar files (the javadoc job): the released elide-dev/doclet
