@@ -33,6 +33,7 @@ import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
@@ -67,10 +68,19 @@ public abstract class FrameAccess {
         return singleton().getReturnAddressSize();
     }
 
+    /**
+     * Reads the return address into the frame with stack pointer {@code sourceSp}. A return address
+     * slot of a materialized deoptimization target frame holds the deoptimization return
+     * trampoline; the real return address is returned instead (see {@link DeoptReturnStack}).
+     */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public CodePointer readReturnAddress(IsolateThread thread, Pointer sourceSp) {
         verifyReturnAddressWithinJavaStack(thread, sourceSp);
-        return unsafeReadReturnAddress(sourceSp);
+        CodePointer returnAddress = unsafeReadReturnAddress(sourceSp);
+        if (DeoptReturnStack.isTrampoline(returnAddress)) {
+            return DeoptReturnStack.translate(thread, sourceSp);
+        }
+        return returnAddress;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -104,7 +114,10 @@ public abstract class FrameAccess {
     @Uninterruptible(reason = "StoredContinuation must not move.", callerMustBe = true)
     public CodePointer readReturnAddress(StoredContinuation continuation, Pointer sourceSp) {
         verifyReturnAddressWithinStoredContinuation(continuation, sourceSp);
-        return unsafeReadReturnAddress(sourceSp);
+        CodePointer returnAddress = unsafeReadReturnAddress(sourceSp);
+        /* Continuations with such frames are pinned, see DeoptReturnStack.hasEntriesIn. */
+        VMError.guarantee(!DeoptReturnStack.isTrampoline(returnAddress), "Deoptimization return trampoline in a stored continuation");
+        return returnAddress;
     }
 
     /**

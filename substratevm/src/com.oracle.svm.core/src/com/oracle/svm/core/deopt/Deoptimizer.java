@@ -1062,6 +1062,7 @@ public final class Deoptimizer {
     @DeoptStub(stubType = DeoptStub.StubType.EntryStub)
     @Uninterruptible(reason = "Rewriting stack; gpReturnValue holds object reference.")
     public static UnsignedWord lazyDeoptStubObjectReturn(Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue) {
+        Pointer entryShadowStackPointer = DeoptReturnStack.readEntryShadowStackPointer();
         enterLazyDeoptStub(originalStackPointer);
         /*
          * Establish the correct return address for this stub to make the stack walkable. The return
@@ -1085,7 +1086,7 @@ public final class Deoptimizer {
                 gpReturnValueObject = ((Pointer) gpReturnValue).toObject();
             }
 
-            lazyDeoptStubCore(originalStackPointer, gpReturnValue, fpReturnValue, hasException, gpReturnValueObject);
+            lazyDeoptStubCore(originalStackPointer, gpReturnValue, fpReturnValue, hasException, gpReturnValueObject, entryShadowStackPointer);
             throw UnreachableNode.unreachable();
 
         } catch (Throwable t) {
@@ -1098,6 +1099,7 @@ public final class Deoptimizer {
     @DeoptStub(stubType = DeoptStub.StubType.EntryStub)
     @Uninterruptible(reason = "Rewriting stack.")
     public static UnsignedWord lazyDeoptStubPrimitiveReturn(Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue) {
+        Pointer entryShadowStackPointer = DeoptReturnStack.readEntryShadowStackPointer();
         enterLazyDeoptStub(originalStackPointer);
         /* Establish the correct return address for this stub to make the stack walkable. */
         CodePointer returnAddress = DeoptimizationSupport.getLazyDeoptStubPrimitiveReturnPointer();
@@ -1113,7 +1115,7 @@ public final class Deoptimizer {
             assert VMThreads.StatusSupport.isStatusJava() : "Deopt stub execution must not be visible to other threads.";
             assert !ExceptionUnwind.getLazyDeoptStubShouldReturnToExceptionHandler();
 
-            lazyDeoptStubCore(originalStackPointer, gpReturnValue, fpReturnValue, false, null);
+            lazyDeoptStubCore(originalStackPointer, gpReturnValue, fpReturnValue, false, null, entryShadowStackPointer);
             throw UnreachableNode.unreachable();
 
         } catch (Throwable t) {
@@ -1126,9 +1128,12 @@ public final class Deoptimizer {
      *
      * Despite being marked Uninterruptible, this contains interruptible sections when we look up
      * the code info, and construct the {@link DeoptimizedFrame}.
+     *
+     * @param entryShadowStackPointer see {@link #rewriteStackStub}
      */
     @Uninterruptible(reason = "Rewriting stack.")
-    private static UnsignedWord lazyDeoptStubCore(Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue, boolean hasException, Object gpReturnValueObject) {
+    private static UnsignedWord lazyDeoptStubCore(Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue, boolean hasException, Object gpReturnValueObject,
+                    Pointer entryShadowStackPointer) {
         CodePointer deoptStubAddress = FrameAccess.singleton().readReturnAddress(CurrentIsolate.getCurrentThread(), originalStackPointer);
         assert isLazyDeoptStub(deoptStubAddress);
 
@@ -1177,7 +1182,7 @@ public final class Deoptimizer {
         }
 
         /* Do the stack rewriting. Return directly to the deopt target. */
-        return rewriteStackStub(newSp, updatedGpReturnValue, fpReturnValue, baselineFrame);
+        return rewriteStackStub(newSp, updatedGpReturnValue, fpReturnValue, baselineFrame, entryShadowStackPointer);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -1235,6 +1240,7 @@ public final class Deoptimizer {
     @DeoptStub(stubType = DeoptStub.StubType.EntryStub)
     @Uninterruptible(reason = "Frame holds Objects in unmanaged storage.")
     public static UnsignedWord eagerDeoptStub(Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue) {
+        Pointer entryShadowStackPointer = DeoptReturnStack.readEntryShadowStackPointer();
         /* Establish the correct return address for this stub to make the stack walkable. */
         CodePointer returnAddress = DeoptimizationSupport.getEagerDeoptStubPointer();
         FrameAccess.singleton().writeReturnAddress(CurrentIsolate.getCurrentThread(), originalStackPointer, returnAddress);
@@ -1273,7 +1279,7 @@ public final class Deoptimizer {
             baselineFrame.unpin();
 
             /* Do the stack rewriting. Return directly to the deopt target. */
-            rewriteStackStub(newSp, gpReturnValue, fpReturnValue, baselineFrame);
+            rewriteStackStub(newSp, gpReturnValue, fpReturnValue, baselineFrame, entryShadowStackPointer);
             throw UnreachableNode.unreachable();
 
         } catch (Throwable t) {
@@ -1299,17 +1305,28 @@ public final class Deoptimizer {
      * <p>
      * The custom epilogue of this method restores the return value registers from the returned
      * frame handle.
+     * <p>
+     * Without return address patching, the epilogue does not return but enters the innermost
+     * target frame through the deoptimization return trampoline code, see {@link DeoptReturnStack}.
+     *
+     * @param entryShadowStackPointer the shadow stack pointer in the deoptimization entry stub (0
+     *            without an active shadow stack), where the entry of the return into the caller of
+     *            the deoptimized frame is on top.
      */
     @DeoptStub(stubType = DeoptStub.StubType.ExitStub)
     @NeverInline("Custom prologue modifies stack pointer register")
     @Uninterruptible(reason = "Frame holds Objects in unmanaged storage.")
-    private static UnsignedWord rewriteStackStub(Pointer newSp, UnsignedWord gpReturnValue, @SuppressWarnings("unused") UnsignedWord fpReturnValue, DeoptimizedBaselineCompiledFrame frame) {
+    private static UnsignedWord rewriteStackStub(Pointer newSp, UnsignedWord gpReturnValue, @SuppressWarnings("unused") UnsignedWord fpReturnValue, DeoptimizedBaselineCompiledFrame frame,
+                    Pointer entryShadowStackPointer) {
         /*
-         * The first word of the new stack content is already the return address into the caller of
-         * deoptimizeInRange(). So when this method returns we are inside the caller of
-         * deoptimizeInRange().
+         * The first word of the new stack content is the return address into the innermost target
+         * frame, which the epilogue returns (or jumps) to.
          */
         Pointer bottomSp = newSp.subtract(FrameAccess.returnAddressSize() + savedBasePointerSize());
+        if (DeoptReturnStack.enabled()) {
+            Pointer callerSp = newSp.add(frame.getTargetContent().getSize());
+            DeoptReturnStack.pushFrames(frame, bottomSp, callerSp, entryShadowStackPointer);
+        }
         frame.getTargetContent().copyToPointer(bottomSp);
 
         if (DeoptimizationCounters.Options.ProfileDeoptimization.getValue()) {

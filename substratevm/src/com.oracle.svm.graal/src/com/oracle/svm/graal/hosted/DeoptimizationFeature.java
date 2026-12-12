@@ -37,11 +37,14 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationCanaryFeature;
 import com.oracle.svm.core.deopt.DeoptimizationCounters;
 import com.oracle.svm.core.deopt.DeoptimizationRuntime;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
+import com.oracle.svm.core.deopt.DeoptimizedBaselineCompiledFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
@@ -77,6 +80,9 @@ public final class DeoptimizationFeature implements InternalFeature {
     private static final Method lazyDeoptStubPrimitiveReturnMethod = ReflectionUtil.lookupMethod(Deoptimizer.class, "lazyDeoptStubPrimitiveReturn", Pointer.class, UnsignedWord.class,
                     UnsignedWord.class);
     private static final Method lazyDeoptStubObjectReturnMethod = ReflectionUtil.lookupMethod(Deoptimizer.class, "lazyDeoptStubObjectReturn", Pointer.class, UnsignedWord.class, UnsignedWord.class);
+    private static final Method rewriteStackStubMethod = ReflectionUtil.lookupMethod(Deoptimizer.class, "rewriteStackStub", Pointer.class, UnsignedWord.class, UnsignedWord.class,
+                    DeoptimizedBaselineCompiledFrame.class, Pointer.class);
+    private static final Method deoptReturnTrampolineTargetMethod = ReflectionUtil.lookupMethod(DeoptReturnStack.class, "trampolineTarget", Pointer.class);
 
     @Override
     public List<Class<? extends Feature>> getRequiredFeatures() {
@@ -107,6 +113,10 @@ public final class DeoptimizationFeature implements InternalFeature {
             UserError.guarantee(Platform.includedIn(Platform.AMD64.class) && !SubstrateOptions.useLLVMBackend() && !SubstrateOptions.useBitcodeBackend(),
                             "Deoptimization without return address patching (%s) is only supported on AMD64 with the default compiler backend.",
                             SubstrateOptionsParser.commandArgument(Deoptimizer.Options.DeoptPatchReturnAddresses, "-"));
+            /* Returns into the deoptimization return trampoline have no software CFI marker. */
+            UserError.guarantee(!SubstrateControlFlowIntegrity.useSoftwareCFI(),
+                            "Deoptimization without return address patching (%s) is not supported with software control-flow integrity.",
+                            SubstrateOptionsParser.commandArgument(Deoptimizer.Options.DeoptPatchReturnAddresses, "-"));
         }
     }
 
@@ -125,6 +135,11 @@ public final class DeoptimizationFeature implements InternalFeature {
         }
 
         registerDeoptimizeRuntimeAsRoot(access, DeoptimizationFeature.class);
+
+        if (DeoptReturnStack.enabled()) {
+            /* Called from the trampoline code in the epilogue of the exit stub. */
+            access.registerAsRoot(deoptReturnTrampolineTargetMethod, true, "Deoptimization return trampoline, registered in " + DeoptimizationFeature.class);
+        }
 
         if (DeoptTester.enabled()) {
             access.getBigBang().addRootMethod((AnalysisMethod) DeoptTester.DEOPTTEST.findMethod(access.getMetaAccess()), true, "Deoptimization test, registered in " + DeoptimizationFeature.class);
@@ -158,6 +173,10 @@ public final class DeoptimizationFeature implements InternalFeature {
             if (Deoptimizer.Options.LazyDeoptimization.getValue()) {
                 DeoptimizationSupport.setLazyDeoptStubPrimitiveReturnPointer(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(lazyDeoptStubPrimitiveReturnMethod)));
                 DeoptimizationSupport.setLazyDeoptStubObjectReturnPointer(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(lazyDeoptStubObjectReturnMethod)));
+            }
+            if (DeoptReturnStack.enabled()) {
+                DeoptimizationSupport.setDeoptReturnTrampolinePointers(MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(rewriteStackStubMethod)),
+                                MethodRefSupport.createMethodPointer(metaAccess.lookupJavaMethod(deoptReturnTrampolineTargetMethod)));
             }
         }
     }

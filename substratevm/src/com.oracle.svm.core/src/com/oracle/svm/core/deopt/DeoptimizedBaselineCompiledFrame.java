@@ -181,7 +181,12 @@ public final class DeoptimizedBaselineCompiledFrame extends DeoptimizedFrame {
 
         VirtualFrame cur = topFrame;
         do {
-            cur.getReturnAddress().write(targetContent, targetContentDestination);
+            if (cur != topFrame && DeoptReturnStack.enabled()) {
+                /* Returns through the trampoline, see DeoptReturnStack. */
+                cur.getReturnAddress().writeTrampoline(targetContent);
+            } else {
+                cur.getReturnAddress().write(targetContent, targetContentDestination);
+            }
             if (cur.getSavedBasePointer() != null) {
                 cur.getSavedBasePointer().write(targetContent, newSp);
             }
