@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version, e.g. 25.6.0-elide.5"
+        description: "Release version, e.g. 25.7.0-elide.1"
         required: true
         type: string
       deploy:
@@ -81,7 +81,7 @@ jobs:
             version=${INPUT_VERSION}
             deploy=${INPUT_DEPLOY}
           else
-            version=25.6.0-elide.0
+            version=25.7.0-elide.0
           fi
           if ! [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-elide\.[0-9]+$ ]]; then
             echo "::error::invalid release version '${version}'"
