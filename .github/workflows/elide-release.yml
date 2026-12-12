@@ -90,6 +90,16 @@ env:
   # the pinned Elide toolchain for reproducible compiler and linker versions.
   LTO_LLVM_MAJOR: "23"
   ELIDE_TOOLCHAIN_VERSION: "2026.12.0"
+  # Hardware CFI (-H:CFI=HW, CET shadow stacks, linux-amd64; elide-dev/graal#337, 25.7 line and
+  # later): an image is marked for shadow stacks only if every object it links is, and LabsJDK's
+  # static libraries (lib/static/linux-amd64/glibc) are built without -fcf-protection. When "true",
+  # the linux-amd64 leg rebuilds them from LabsJDK's own source and toolchain with
+  # -fcf-protection=return (ci/elide/build-cet-static-libs.sh, cached), puts them in the CE
+  # distribution in place of LabsJDK's (same members and global symbols, checked), and smoke-tests
+  # an -H:CFI=HW image. CE only: Oracle's EE JDK libraries come from different, unpublished
+  # sources, so the EE distribution keeps Oracle's and does not support -H:CFI=HW.
+  # "false" on the 25.6 line, which has no -H:CFI.
+  CET_STATIC_LIBS: "false"
   # The Oracle GraalVM build the EE distribution is made from (ci/elide/build-ee.py). It must be
   # built from the fork's upstream base: same GraalVM version and JVMCI, which build-ee.py checks.
   # Update it when the fork moves to a new upstream base.
@@ -231,7 +241,7 @@ jobs:
       # The runners are persistent, and a previous run's clean up may not have run: its archives and
       # natives would otherwise ship with this release.
       - name: Remove previous output
-        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}"/graalvm-ee-*
+        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt cet-work cet-static-libs "${RUNNER_TEMP}"/graalvm-ee-*
       - name: Check free disk space
         run: |
           # Checked after the checkouts, whose git clean removes a previous run's build output.
@@ -327,6 +337,60 @@ jobs:
           fi
           "${JAVA_HOME}/bin/java" -version
 
+      # -H:CFI=HW (see CET_STATIC_LIBS): LabsJDK's static libraries, rebuilt marked for CET shadow
+      # stacks. The rebuilt libraries are cached per LabsJDK and build script; the devkit (the
+      # compiler they are built with, about 30 minutes to build) per LabsJDK, and reused across
+      # LabsJDKs that name the same devkit.
+      - name: Key the CET static libraries (linux-amd64)
+        id: cet
+        if: matrix.platform == 'linux-amd64' && env.CET_STATIC_LIBS == 'true'
+        run: |
+          jdk=$(sed -n 's/^JAVA_RUNTIME_VERSION="\(.*\)"$/\1/p' "${JAVA_HOME}/release")
+          [ -n "${jdk}" ] || { echo "::error::${JAVA_HOME}/release has no JAVA_RUNTIME_VERSION"; exit 1; }
+          echo "jdk=${jdk}" >> "${GITHUB_OUTPUT}"
+      - name: Restore the CET static libraries (linux-amd64)
+        id: cet-libs
+        if: steps.cet.outcome == 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: cet-static-libs
+          key: cet-static-libs-linux-amd64-${{ steps.cet.outputs.jdk }}-${{ hashFiles('graal/ci/elide/build-cet-static-libs.sh', 'graal/ci/elide/cet-static-libs.py') }}
+      - name: Restore the CET devkit (linux-amd64)
+        id: cet-devkit
+        if: steps.cet.outcome == 'success' && steps.cet-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: cet-work/devkit
+          key: cet-devkit-linux-amd64-${{ steps.cet.outputs.jdk }}
+          restore-keys: cet-devkit-linux-amd64-
+      - name: Build the CET static libraries (linux-amd64)
+        if: steps.cet.outcome == 'success' && steps.cet-libs.outputs.cache-hit != 'true'
+        run: |
+          # The devkit build's tools (the container runs as root).
+          apt-get install -y -q --no-install-recommends gcc-multilib g++-multilib wget rpm2cpio cpio bison flex texinfo m4 bzip2 autoconf
+          ./graal/ci/elide/build-cet-static-libs.sh "${JAVA_HOME}" cet-work cet-static-libs
+      - name: Save the CET devkit (linux-amd64)
+        if: steps.cet.outcome == 'success' && steps.cet-libs.outputs.cache-hit != 'true' && steps.cet-devkit.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: cet-work/devkit
+          key: ${{ steps.cet-devkit.outputs.cache-primary-key }}
+      - name: Save the CET static libraries (linux-amd64)
+        if: steps.cet.outcome == 'success' && steps.cet-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: cet-static-libs
+          key: ${{ steps.cet-libs.outputs.cache-primary-key }}
+      - name: Use the CET static libraries (linux-amd64)
+        if: steps.cet.outcome == 'success'
+        run: |
+          # Checked again, as a cached copy is not rebuilt: same members and global symbols as
+          # LabsJDK's libraries (but libjvm.a, which GraalVM homes do not ship), every member
+          # marked. build-dist.sh puts them in the CE home.
+          python3 ./graal/ci/elide/cet-static-libs.py compare --ignore libjvm.a "${JAVA_HOME}/lib/static/linux-amd64/glibc" cet-static-libs
+          python3 ./graal/ci/elide/cet-static-libs.py check cet-static-libs
+          echo "CET_STATIC_LIBS_DIR=${WS}/cet-static-libs" >> "${GITHUB_ENV}"
+
       - name: Build GraalVM (Unix)
         if: runner.os != 'Windows'
         env:
@@ -374,6 +438,22 @@ jobs:
           "${MX_PYTHON}" "${WS}/graal/ci/elide/test-blocked-certs.py"
           "${WS}/graal/ci/elide/check-blocked-certs.sh" "${home}" blocked-certs
           ls -la "${WS}/out/dist"
+      - name: Smoke test -H:CFI=HW (linux-amd64)
+        if: matrix.platform == 'linux-amd64' && env.CET_STATIC_LIBS == 'true'
+        run: |
+          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
+          # Every member of every JDK static library in the distribution is marked for shadow stacks.
+          python3 ./graal/ci/elide/cet-static-libs.py check "${home}"
+          cd smoke
+          # The image builder fails the build if the linked image lacks the property; check it anyway.
+          "${home}/bin/native-image" -H:+UnlockExperimentalVMOptions -H:CFI=HW -H:-UnlockExperimentalVMOptions -cp . Hello hello-hw
+          readelf -nW hello-hw | tee hello-hw.notes
+          grep -qE 'x86 feature: .*SHSTK' hello-hw.notes
+          "${WS}/graal/ci/elide/check-glibc.sh" "${GLIBC_FLOOR}" hello-hw
+          # Shadow stacks are off here: glibc enables them only with GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK
+          # (2.39+, on a CPU and kernel with user_shstk), and this container's glibc 2.35 predates the
+          # kernel's interface. The mark must not change how the image runs without them.
+          ./hello-hw
       - name: Check Native Image JDWP (Unix)
         if: runner.os != 'Windows'
         run: |
@@ -621,7 +701,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:

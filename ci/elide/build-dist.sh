@@ -34,6 +34,17 @@ rm -rf "${HOME_DIR}/lib/llvm" "${HOME_DIR}/3rd_party_license_llvm-toolchain.txt"
 # CVE-2026-91403: LabsJDK 25.0.4 does not block the compromised eMudhra intermediate CAs. Patches the
 # home itself, not just the archive: the smoke tests use it (ci/elide/check-blocked-certs.sh).
 "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/install-blocked-certs.py" "${HOME_DIR}"
+# -H:CFI=HW (elide-dev/graal#337): CET_STATIC_LIBS_DIR, if set, holds LabsJDK's static libraries
+# rebuilt marked for CET shadow stacks (ci/elide/build-cet-static-libs.sh), which replace LabsJDK's
+# in the home. They must have the same members and global symbols: the symbol manifests next to them
+# (lib/static/linux-amd64/glibc/*.symbols) were generated from LabsJDK's.
+if [ -n "${CET_STATIC_LIBS_DIR:-}" ]; then
+  static_dir="${HOME_DIR}/lib/static/linux-amd64/glibc"
+  "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/cet-static-libs.py" compare "${static_dir}" "${CET_STATIC_LIBS_DIR}"
+  # --remove-destination: replaces a symbolic link rather than writing through it.
+  cp --remove-destination "${CET_STATIC_LIBS_DIR}"/*.a "${static_dir}/"
+  "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/cet-static-libs.py" check "${static_dir}"
+fi
 
 # On macOS, the home is <bundle>/Contents/Home; the archive holds the bundle, as Oracle's do.
 ROOT=${HOME_DIR%/Contents/Home}
