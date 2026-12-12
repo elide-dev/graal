@@ -29,6 +29,9 @@ import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.graal.nodes.ReadShadowStackPointerNode;
+import com.oracle.svm.core.graal.nodes.ShadowStackSwitchNode;
+import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
@@ -92,6 +95,10 @@ public final class ContinuationInternals {
         CodePointer callerIP = KnownIntrinsics.readReturnAddress();
 
         assert c.sp.isNull() && c.ip.isNull() && c.baseSP.isNull();
+        if (ContinuationShadowStack.enabled()) {
+            /* The entry of the return to enterSpecial0 is on top. */
+            c.shstkCarrierSsp = ReadShadowStackPointerNode.readShadowStackPointer();
+        }
         if (isContinue) {
             StoredContinuation stored = c.stored;
             assert stored != null;
@@ -107,7 +114,7 @@ public final class ContinuationInternals {
             }
 
             Object preparedData = ImageSingletons.lookup(ContinuationSupport.class).prepareCopy(stored);
-            ContinuationSupport.enter(stored, topSP, preparedData);
+            ContinuationSupport.enter(c, stored, topSP, preparedData);
             throw VMError.shouldNotReachHereAtRuntime();
         } else {
             assert c.stored == null;
@@ -115,6 +122,11 @@ public final class ContinuationInternals {
             c.sp = callerSP;
             c.baseSP = KnownIntrinsics.readStackPointer();
 
+            if (ContinuationShadowStack.enabled() && c.shstkMode == ContinuationShadowStack.MODE_SLOT) {
+                /* Mount on the free slot. The return from enterSpecial2 below is its first entry. */
+                c.shstkCarrierToken = ShadowStackSwitchNode.switchTo(Word.pointer(c.shstkSlot.getFreeToken()));
+                ContinuationShadowStack.enterSlot(c, c.baseSP, ReadShadowStackPointerNode.readShadowStackPointer());
+            }
             enterSpecial2(c);
             throw VMError.shouldNotReachHereAtRuntime();
         }
@@ -136,6 +148,26 @@ public final class ContinuationInternals {
         c.sp = Word.nullPointer();
         c.baseSP = Word.nullPointer();
         assert c.isEmpty();
+
+        if (ContinuationShadowStack.enabled()) {
+            if (c.shstkMode == ContinuationShadowStack.MODE_SLOT) {
+                /*
+                 * Pop the entry of our own return, which leaves the slot empty, and switch back,
+                 * which leaves the token of a free slot at its top.
+                 */
+                Pointer top = Word.pointer(c.shstkSlot.getTop());
+                VMError.guarantee(ReadShadowStackPointerNode.readShadowStackPointer().equal(top.subtract(8)), "Continuation shadow stack: unexpected entries at completion");
+                ShadowStackUnwindNode.unwindTo(top);
+                ShadowStackSwitchNode.switchTo(c.shstkCarrierToken);
+                ContinuationShadowStack.exitSlot(c);
+            }
+            Pointer carrierSsp = c.shstkCarrierSsp;
+            c.shstkCarrierSsp = Word.nullPointer();
+            if (carrierSsp.isNonNull()) {
+                /* Emulates the return from enterSpecial1. */
+                ShadowStackUnwindNode.unwindTo(carrierSsp.add(8));
+            }
+        }
 
         KnownIntrinsics.farReturn(throwable, returnSP, returnIP, false);
         throw VMError.shouldNotReachHereAtRuntime();
@@ -168,6 +200,24 @@ public final class ContinuationInternals {
         c.ip = Word.nullPointer();
         c.sp = Word.nullPointer();
         c.baseSP = Word.nullPointer();
+
+        if (ContinuationShadowStack.enabled()) {
+            if (c.shstkMode == ContinuationShadowStack.MODE_SLOT) {
+                /*
+                 * The entries of the frozen frames stay on the slot, with a token below them (the
+                 * entry of our own return, into doYield0, is the topmost one).
+                 */
+                Pointer token = ShadowStackSwitchNode.switchTo(c.shstkCarrierToken);
+                ContinuationShadowStack.setFrozenToken(c, token);
+                ContinuationShadowStack.exitSlot(c);
+            }
+            Pointer carrierSsp = c.shstkCarrierSsp;
+            c.shstkCarrierSsp = Word.nullPointer();
+            if (carrierSsp.isNonNull()) {
+                /* Emulates the return from enterSpecial1. */
+                ShadowStackUnwindNode.unwindTo(carrierSsp.add(8));
+            }
+        }
 
         KnownIntrinsics.farReturn(null, returnSP, returnIP, false);
         throw VMError.shouldNotReachHereAtRuntime();

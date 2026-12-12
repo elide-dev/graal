@@ -87,6 +87,51 @@ public final class Target_jdk_internal_vm_Continuation {
     @Inject //
     long frozenCodeInvalidationEpoch;
 
+    /*
+     * CET shadow stacks (-H:CFI=HW), see ContinuationShadowStack. Only used when
+     * ContinuationShadowStack.enabled().
+     */
+
+    /** Shadow stack slot, from the start until completion. */
+    @Inject //
+    ContinuationShadowStackAllocator.Slot shstkSlot;
+
+    /** All shadow stack segments of this continuation (also its registration with the cleaner). */
+    @Inject //
+    ContinuationShadowStack.Segments shstkSegments;
+
+    /** While frozen with chained methods: their chain records (see ContinuationShadowStack). */
+    @Inject //
+    long[] shstkChain;
+
+    /**
+     * One of the ContinuationShadowStack.MODE_* constants, chosen when a virtual thread is started
+     * or at the first mount.
+     */
+    @Inject //
+    byte shstkMode;
+
+    /** Whether shstkMode (and shstkSlot) have been chosen. */
+    @Inject //
+    boolean shstkPrepared;
+
+    /** While mounted: the shadow stack pointer of enterSpecial1 (the entry of its return). */
+    @Inject //
+    Pointer shstkCarrierSsp;
+
+    /** While mounted on a slot: the restore token left on the carrier shadow stack. */
+    @Inject //
+    Pointer shstkCarrierToken;
+
+    /**
+     * While mounted on a slot from a carrier that was itself on a slot, off its slot or chained
+     * (nested continuations, upcalls): the thread locals of the carrier, restored when unmounting.
+     * Allocated by ContinuationShadowStack.beforeMount only for such mounts, so that the common
+     * case (a carrier without shadow stack state) costs no memory per continuation.
+     */
+    @Inject //
+    ContinuationShadowStack.SavedCarrierState shstkSaved;
+
     @Substitute
     boolean isEmpty() {
         return stored == null;
@@ -145,6 +190,10 @@ public final class Target_jdk_internal_vm_Continuation {
         VMError.guarantee(!StackOverflowCheck.singleton().isYellowZoneAvailable());
 
         assert isContinue == (c.stored != null);
+        if (!isContinue) {
+            ContinuationShadowStack.prepareFirstMount(c);
+        }
+        ContinuationShadowStack.beforeMount(c);
         if (isContinue) {
             StackOverflowCheck.singleton().setState(c.overflowCheckState);
         }
@@ -157,6 +206,7 @@ public final class Target_jdk_internal_vm_Continuation {
             StackOverflowCheck.singleton().setState(stateBefore);
 
             assert c.sp.isNull() && c.ip.isNull() && c.baseSP.isNull();
+            ContinuationShadowStack.afterUnmount(c);
         }
     }
 

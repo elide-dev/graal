@@ -25,12 +25,17 @@
 package com.oracle.svm.core.posix.linux;
 
 import org.graalvm.nativeimage.ImageInfo;
+import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.PinnedObject;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunction;
 import org.graalvm.nativeimage.c.function.CFunction.Transition;
 import org.graalvm.nativeimage.c.function.CLibrary;
 import org.graalvm.nativeimage.c.type.CCharPointerPointer;
+import org.graalvm.nativeimage.c.type.CLongPointer;
+import org.graalvm.word.Pointer;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.JavaMainWrapper;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
@@ -38,6 +43,9 @@ import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateDiagnostics.DiagnosticThunkRegistry;
 import com.oracle.svm.core.SubstrateDiagnostics.ErrorContext;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
+import com.oracle.svm.core.thread.ContinuationShadowStackAllocator;
+import com.oracle.svm.core.thread.ThreadListenerSupport;
 
 import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
@@ -45,7 +53,12 @@ import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.options.Option;
 
@@ -146,6 +159,52 @@ public final class LinuxShadowStack {
 
         @CFunction("svm_shadow_stack_reexec")
         static native int reexec(CCharPointerPointer argv);
+
+        @CFunction("svm_shstk_map_chunk")
+        static native long mapChunk(long size, long gap, long align);
+
+        @CFunction("svm_shstk_unmap")
+        static native int unmap(long addr, long size);
+
+        @CFunction("svm_shstk_mint")
+        static native int mint(long chunkBase, CLongPointer tops, int count);
+
+        @CFunction("svm_shstk_rearm")
+        static native void rearm(long token, long top);
+    }
+
+    /** Shadow stack mappings for continuation shadow stacks, see ContinuationShadowStack. */
+    @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
+    static final class ContinuationBackend implements ContinuationShadowStackAllocator.Backend {
+        @Override
+        public long mapChunk(long size, long gap, long align) {
+            return LibCHelper.mapChunk(size, gap, align);
+        }
+
+        @Override
+        public void unmapChunk(long base, long size) {
+            int error = LibCHelper.unmap(base, size);
+            VMError.guarantee(error == 0, "Unmapping a continuation shadow stack chunk failed");
+        }
+
+        @Override
+        public int mint(long chunkBase, long[] tops, int count) {
+            /* Called on virtual threads, which must not use StackValue. */
+            VMError.guarantee(count <= tops.length);
+            try (PinnedObject pinned = PinnedObject.create(tops)) {
+                return LibCHelper.mint(chunkBase, pinned.addressOfArrayElement(0), count);
+            }
+        }
+
+        @Override
+        public void rearm(long token, long top) {
+            LibCHelper.rearm(token, top);
+        }
+
+        @Override
+        public long readWord(long address) {
+            return ((Pointer) Word.pointer(address)).readLong(0);
+        }
     }
 }
 
@@ -177,5 +236,13 @@ class LinuxShadowStackFeature implements InternalFeature {
         }
         DiagnosticThunkRegistry.singleton().addAfter(new DumpShadowStackInfo(), SubstrateDiagnostics.DumpRuntimeInfo.class);
         RuntimeSupport.getRuntimeSupport().addInitializationHook(new LinuxShadowStack.InitializationHook());
+    }
+
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (ContinuationShadowStack.enabled()) {
+            ImageSingletons.add(ContinuationShadowStackAllocator.Backend.class, new LinuxShadowStack.ContinuationBackend());
+            ThreadListenerSupport.get().register(new ContinuationShadowStack.SpareReleaser());
+        }
     }
 }

@@ -42,10 +42,12 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.graal.nodes.ReadShadowStackPointerNode;
+import com.oracle.svm.core.graal.nodes.ShadowStackSwitchNode;
 import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
@@ -54,6 +56,7 @@ import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
 import com.oracle.svm.core.stack.JavaStackWalker;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBoolean;
@@ -219,6 +222,11 @@ public abstract class ExceptionUnwind {
          * Jumping to a handler in that frame must pop the shadow stack up to and including it.
          */
         Pointer shadowEntry = Word.nullPointer();
+        /*
+         * The number of chained methods whose callers the walk crossed into (their return goes
+         * through the barrier of a continuation shadow stack segment, see ContinuationShadowStack).
+         */
+        int chainsCrossed = 0;
         boolean firstFrame = true;
 
         while (JavaStackWalker.advance(walk, thread)) {
@@ -227,6 +235,13 @@ public abstract class ExceptionUnwind {
             if (SubstrateControlFlowIntegrity.useShadowStack()) {
                 shadowEntry = nextShadowStackEntry(shadowEntry, frame.getSP(), firstFrame);
                 firstFrame = false;
+                if (ContinuationShadowStack.enabled() && shadowEntry.isNonNull()) {
+                    Pointer previousSegmentEntry = ContinuationShadowStack.translateUnwindEntry(shadowEntry, frame.getSP(), chainsCrossed);
+                    if (previousSegmentEntry.notEqual(shadowEntry)) {
+                        chainsCrossed++;
+                        shadowEntry = previousSegmentEntry;
+                    }
+                }
             }
 
             if (!skipFrame) {
@@ -236,19 +251,20 @@ public abstract class ExceptionUnwind {
                     if (deoptFrame != null) {
                         /* Deoptimization entry points always have an exception handler. */
                         deoptFrame.takeException();
-                        jumpToHandler(sp, DeoptimizationSupport.getEagerDeoptStubPointer(), hasCalleeSavedRegisters, shadowEntry);
+                        jumpToHandler(sp, DeoptimizationSupport.getEagerDeoptStubPointer(), hasCalleeSavedRegisters, shadowEntry, chainsCrossed);
                         UnreachableNode.unreachable();
                         return; /* Unreachable */
                     } else if (Deoptimizer.checkLazyDeoptimized(frame)) {
                         long exceptionOffset = frame.getExceptionOffset();
                         if (exceptionOffset != CodeInfoQueryResult.NO_EXCEPTION_OFFSET) {
                             setLazyDeoptStubShouldReturnToExceptionHandler(true);
+                            Deoptimizer.prepareLazyDeoptStubForException(sp, frame.getIP());
                             /*
                              * When handling exceptions, we always jump to the "object return" lazy
                              * deopt stub, because the Exception object is always passed as the
                              * return value.
                              */
-                            jumpToHandler(sp, DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer(), hasCalleeSavedRegisters, shadowEntry);
+                            jumpToHandler(sp, DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer(), hasCalleeSavedRegisters, shadowEntry, chainsCrossed);
                             UnreachableNode.unreachable();
                             return; /* Unreachable */
                         }
@@ -258,7 +274,7 @@ public abstract class ExceptionUnwind {
                 long exceptionOffset = frame.getExceptionOffset();
                 if (exceptionOffset != CodeInfoQueryResult.NO_EXCEPTION_OFFSET) {
                     CodePointer handlerIP = (CodePointer) ((UnsignedWord) frame.getIP()).add(Word.signed(exceptionOffset));
-                    jumpToHandler(sp, handlerIP, hasCalleeSavedRegisters, shadowEntry);
+                    jumpToHandler(sp, handlerIP, hasCalleeSavedRegisters, shadowEntry, chainsCrossed);
                     UnreachableNode.unreachable();
                     return; /* Unreachable */
                 }
@@ -297,8 +313,13 @@ public abstract class ExceptionUnwind {
             if (ssp.isNull()) {
                 return Word.nullPointer(); /* No shadow stack active. */
             }
+            /* Do not read beyond a continuation shadow stack slot. */
+            Pointer limit = ContinuationShadowStack.getCurrentSlotTop();
             for (int i = 0; i < MAX_UNWIND_MACHINERY_SHADOW_ENTRIES; i++) {
                 Pointer entry = ssp.add(i * FrameAccess.returnAddressSize());
+                if (limit.isNonNull() && entry.aboveOrEqual(limit)) {
+                    break;
+                }
                 UnsignedWord value = entry.readWord(0);
                 if (value.equal(returnAddress)) {
                     return entry;
@@ -316,11 +337,16 @@ public abstract class ExceptionUnwind {
     }
 
     @Uninterruptible(reason = "Code that is fully uninterruptible may throw and catch exceptions. Therefore, the exception handling must be fully uninterruptible as well.")
-    private static void jumpToHandler(Pointer sp, CodePointer handlerIP, boolean hasCalleeSavedRegisters, Pointer shadowEntry) {
+    private static void jumpToHandler(Pointer sp, CodePointer handlerIP, boolean hasCalleeSavedRegisters, Pointer shadowEntry, int chainsCrossed) {
         verifyTopFrameAnchor(sp);
 
         Throwable exception = currentException.get();
         currentException.set(null);
+
+        if (DeoptReturnStack.enabled()) {
+            /* Materialized frames below the handler frame are gone, see DeoptReturnStack. */
+            DeoptReturnStack.dropAtOrBelow(sp);
+        }
 
         if (SubstrateControlFlowIntegrity.useShadowStack() && shadowEntry.isNonNull()) {
             /*
@@ -330,6 +356,16 @@ public abstract class ExceptionUnwind {
              * transfers control with a jump, never with a ret. Nothing in this frame returns after
              * this point.
              */
+            for (int i = 0; ContinuationShadowStack.enabled() && i < chainsCrossed; i++) {
+                /*
+                 * The exception passed a chained method of a continuation: pop the entries of its
+                 * segment including the barrier and switch back to the previous segment, like the
+                 * barrier does on a return. That leaves the free token on the segment.
+                 */
+                ShadowStackUnwindNode.unwindTo(ContinuationShadowStack.getInnermostBarrierTop());
+                ShadowStackSwitchNode.switchTo(ContinuationShadowStack.getInnermostLink());
+                ContinuationShadowStack.afterUnchain();
+            }
             ShadowStackUnwindNode.unwindTo(shadowEntry.add(FrameAccess.returnAddressSize()));
         }
 

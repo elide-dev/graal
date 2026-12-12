@@ -47,6 +47,7 @@ import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.code.CodeInvalidationEpoch;
 import com.oracle.svm.core.code.FrameInfoQueryResult;
 import com.oracle.svm.core.code.UntetheredCodeInfoAccess;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -63,6 +64,7 @@ import com.oracle.svm.core.stack.JavaStackWalk;
 import com.oracle.svm.core.stack.JavaStackWalker;
 import com.oracle.svm.core.stack.StackFrameVisitor;
 import com.oracle.svm.core.thread.ContinuationInternals;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.thread.Safepoint;
 import com.oracle.svm.core.thread.Target_jdk_internal_vm_Continuation;
@@ -145,6 +147,23 @@ public final class StoredContinuationAccess {
     public static int allocateToYield(Target_jdk_internal_vm_Continuation c, Pointer baseSp, Pointer sp, CodePointer ip) {
         assert baseSp.isNonNull() && sp.isNonNull() && ip.isNonNull();
 
+        if (!ContinuationShadowStack.canYield(c)) {
+            /*
+             * The continuation runs on the shadow stack of its carrier, or part of it runs off its
+             * own shadow stack (see ContinuationShadowStack): pin until that has returned.
+             */
+            return ContinuationSupport.FREEZE_PINNED_NATIVE;
+        }
+
+        if (DeoptReturnStack.enabled() && DeoptReturnStack.hasEntriesIn(sp, baseSp)) {
+            /*
+             * Materialized deoptimization target frames return through the trampoline, with the
+             * real return addresses in the current thread's deoptimization return stack, which
+             * does not move with the frames. Pin until they have returned.
+             */
+            return ContinuationSupport.FREEZE_PINNED_NATIVE;
+        }
+
         Object[] tethers = null;
         if (DeoptimizationSupport.enabled()) {
             int runtimeFrames = scanFramesForYield(baseSp, sp, ip, null);
@@ -166,8 +185,10 @@ public final class StoredContinuationAccess {
         }
 
         int framesSize = UnsignedUtils.safeToInt(baseSp.subtract(sp));
+        /* Chain records of methods on larger shadow stack segments, see ContinuationShadowStack. */
+        long[] chain = ContinuationShadowStack.allocateChainSave();
         StoredContinuation instance = allocate(framesSize);
-        long epoch = fillUninterruptibly(instance, ip, sp, framesSize, tethers);
+        long epoch = fillUninterruptibly(c, instance, ip, baseSp, sp, framesSize, tethers, chain);
         ContinuationInternals.setStoredContinuation(c, instance);
         ContinuationInternals.setFrozenCodeInvalidationEpoch(c, epoch);
         return ContinuationSupport.FREEZE_OK;
@@ -213,8 +234,12 @@ public final class StoredContinuationAccess {
     }
 
     @Uninterruptible(reason = "Prevent modifications to the stack while initializing instance and copying frames.")
-    private static long fillUninterruptibly(StoredContinuation stored, CodePointer ip, Pointer sp, int size, Object[] tethers) {
+    private static long fillUninterruptibly(Target_jdk_internal_vm_Continuation c, StoredContinuation stored, CodePointer ip, Pointer baseSp, Pointer sp, int size, Object[] tethers,
+                    long[] chain) {
         UnmanagedMemoryUtil.copyWordsForward(sp, getFramesStart(stored), Word.unsigned(size));
+        if (ContinuationShadowStack.enabled()) {
+            ContinuationShadowStack.saveChain(c, baseSp, sp, getFramesStart(stored), chain);
+        }
         /*
          * The tethers belong to the StoredContinuation, not to its Continuation: the GC can walk a
          * garbage StoredContinuation in the old generation (via a dirty card) after a young

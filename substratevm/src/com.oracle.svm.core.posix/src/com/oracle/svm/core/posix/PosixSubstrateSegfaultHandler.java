@@ -43,6 +43,7 @@ import com.oracle.svm.core.posix.headers.Signal;
 import com.oracle.svm.core.posix.headers.Signal.AdvancedSignalDispatcher;
 import com.oracle.svm.core.posix.headers.Signal.siginfo_t;
 import com.oracle.svm.core.posix.headers.Signal.ucontext_t;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
 import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
 import com.oracle.svm.guest.staging.c.function.CEntryPointOptions.NoEpilogue;
@@ -72,6 +73,8 @@ class PosixSubstrateSegfaultHandler extends SubstrateSegfaultHandler {
 
         IsolateThread fallbackThreadMemory = UnsafeLateStackValue.get(VMThreadLocalSupport.singleton().sizeOfIsolateThread());
         if (tryEnterIsolate(uContext, fallbackThreadMemory)) {
+            /* The crash report does not fit into the reserve of a continuation shadow stack. */
+            ContinuationShadowStack.leaveSegmentForFatalError();
             dump(sigInfo, uContext, true);
             throw VMError.shouldNotReachHereAtRuntime();
         }

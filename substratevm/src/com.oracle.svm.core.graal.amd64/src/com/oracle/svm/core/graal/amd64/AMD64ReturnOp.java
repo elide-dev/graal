@@ -71,7 +71,12 @@ public class AMD64ReturnOp extends AMD64BlockEndOp implements StandardOp.BlockEn
              */
             masm.vzeroupper();
         }
-        emitReturn(masm);
+        if (crb.frameContext instanceof SubstrateAMD64Backend.DeoptExitStubContext exitStubContext && exitStubContext.usesReturnTrampoline()) {
+            /* Enters the deoptimization target frames without a ret, see DeoptReturnStack. */
+            exitStubContext.emitExit(crb);
+        } else {
+            emitReturn(masm);
+        }
         crb.frameContext.returned(crb);
     }
 
