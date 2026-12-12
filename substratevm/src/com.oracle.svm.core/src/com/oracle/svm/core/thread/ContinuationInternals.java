@@ -184,7 +184,14 @@ public final class ContinuationInternals {
      * @return {@link Integer} because we return here via {@link KnownIntrinsics#farReturn} and pass
      *         boxed {@link ContinuationSupport#FREEZE_OK} as result code.
      */
+    /** Boxing allocates, which {@link #doYield1} must not do itself. */
+    private static Integer boxStatus(int status) {
+        return status;
+    }
+
     @NeverInline("Accesses caller stack pointer and return address.")
+    @Uninterruptible(reason = "No stack overflow check: with continuation shadow stacks, the check could chain this method to another shadow stack segment, " +
+                    "but its frame is not frozen and it never returns normally (see ContinuationShadowStack.frozenChainRecords).", calleeMustBe = false)
     private static Integer doYield1(Target_jdk_internal_vm_Continuation c) {
         Pointer leafSP = KnownIntrinsics.readCallerStackPointer();
         CodePointer leafIP = KnownIntrinsics.readReturnAddress();
@@ -194,7 +201,7 @@ public final class ContinuationInternals {
 
         int preemptStatus = StoredContinuationAccess.allocateToYield(c, c.baseSP, leafSP, leafIP);
         if (preemptStatus != 0) {
-            return preemptStatus;
+            return boxStatus(preemptStatus);
         }
 
         c.ip = Word.nullPointer();

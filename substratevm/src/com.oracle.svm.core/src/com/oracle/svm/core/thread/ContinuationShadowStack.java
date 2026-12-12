@@ -807,6 +807,8 @@ public final class ContinuationShadowStack {
     static void setFrozenToken(Target_jdk_internal_vm_Continuation c, Pointer token) {
         int base = chainBase();
         int count = chainCount();
+        long[] saved = c.shstkChain;
+        VMError.guarantee(count - base == (saved == null ? 0 : saved.length / RECORD_WORDS), "Continuation shadow stack: the yield is chained");
         Slot segment = c.shstkSlot;
         for (int i = base; i < count; i++) {
             Pointer record = record(i);
@@ -858,14 +860,35 @@ public final class ContinuationShadowStack {
 
     /**
      * Allocates the array for the chain records that {@link #saveChain} saves at a yield of the
-     * current continuation, or returns null if no method is chained.
+     * current continuation whose frames to freeze start at {@code sp}, or returns null if none of
+     * them is chained.
      */
-    public static long[] allocateChainSave() {
+    public static long[] allocateChainSave(Pointer sp) {
         if (!enabled()) {
             return null;
         }
-        int n = chainCount() - chainBase();
+        int n = frozenChainRecords(sp);
         return n > 0 ? new long[n * RECORD_WORDS] : null;
+    }
+
+    /**
+     * The number of chain records of the mounted continuation whose chained methods are among the
+     * frames that a yield freezes, those in {@code [sp, baseSp)}. The others belong to the yield
+     * itself (a method called by {@code doYield1} that hit the bound of the segment): they are the
+     * innermost ones, and are unchained when those methods return, before the switch.
+     */
+    @Uninterruptible(reason = "Reads the chain records of the current thread.")
+    private static int frozenChainRecords(Pointer sp) {
+        int base = chainBase();
+        int count = chainCount();
+        int n = 0;
+        while (base + n < count && record(base + n).readLong(REC_SP) > sp.rawValue()) {
+            n++;
+        }
+        for (int i = base + n; i < count; i++) {
+            VMError.guarantee(record(i).readLong(REC_SP) <= sp.rawValue(), "Continuation shadow stack: chain records out of order at a yield");
+        }
+        return n;
     }
 
     /**
@@ -878,7 +901,7 @@ public final class ContinuationShadowStack {
     @Uninterruptible(reason = "Called while frames are copied.", callerMustBe = true)
     public static void saveChain(Target_jdk_internal_vm_Continuation c, Pointer baseSp, Pointer sp, Pointer framesStart, long[] save) {
         int base = chainBase();
-        int n = chainCount() - base;
+        int n = frozenChainRecords(sp);
         VMError.guarantee(n == (save == null ? 0 : save.length / RECORD_WORDS), "Continuation shadow stack: chain changed during yield");
         for (int i = 0; i < n; i++) {
             Pointer record = record(base + i);

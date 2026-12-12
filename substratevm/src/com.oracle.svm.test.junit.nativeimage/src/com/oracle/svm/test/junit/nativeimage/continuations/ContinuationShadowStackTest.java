@@ -186,6 +186,47 @@ public class ContinuationShadowStackTest {
     }
 
     /** Deep recursion chains to larger segments; everything keeps working across the switch. */
+    @NeverInline("Recursion depth must be real.")
+    static int parkAt(int depth) {
+        if (depth > 0) {
+            return 1 + parkAt(depth - 1);
+        }
+        LockSupport.parkNanos(100_000);
+        return 0;
+    }
+
+    /**
+     * Parks (yields) at every recursion depth up to well beyond the slot, sequentially, so that
+     * some yield hits the bound of the slot inside the yield itself (the methods that freeze the
+     * frames). Their chained calls must not be frozen: chaining doYield1, whose frame is not
+     * frozen, or saving the record of a method called by it, failed with "chained frame without
+     * barrier" at one exact depth (112 with the default sizes in a production image).
+     */
+    @Test
+    public void parkAtEveryDepth() throws Throwable {
+        if (isChild()) {
+            return;
+        }
+        int slotEntries = ContinuationShadowStack.enabled() ? ContinuationShadowStack.Options.ContinuationShadowStackSize.getValue() / 8 : 256;
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        for (int depth = 0; depth < slotEntries + 64; depth++) {
+            int d = depth;
+            Thread t = Thread.ofVirtual().start(() -> {
+                try {
+                    for (int i = 0; i < 3; i++) {
+                        Assert.assertEquals(d, parkAt(d));
+                    }
+                } catch (Throwable e) {
+                    failure.compareAndSet(null, e);
+                }
+            });
+            t.join();
+        }
+        if (failure.get() != null) {
+            throw failure.get();
+        }
+    }
+
     @Test
     public void deepRecursion() throws Throwable {
         if (isChild()) {
