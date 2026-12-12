@@ -825,7 +825,8 @@ public class ContinuationShadowStackTest {
      * The debug canary (-XX:ContinuationShadowStackCheckReserve, off by default): with a tiny
      * reserve, checked code legitimately runs below the reserve that the canary verifies, so it
      * must fail fatally; with the real reserve, deep recursion through chained segments, safepoints
-     * and JFR sampling must not trigger it.
+     * and JFR sampling must not trigger it, and the reserve audit must stay within 256 bytes of the
+     * top of the reserve.
      */
     @Test
     public void reserveCanary() throws Exception {
@@ -843,7 +844,13 @@ public class ContinuationShadowStackTest {
         result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackCheckReserve=1024");
         System.out.println("CSHSTK canary chain exit=" + result.exitCode + " " + result.output.lines().filter(l -> l.contains("CHAIN OK")).toList());
         Assert.assertTrue("canary fired (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
-        result = runChild("reserveAudit", "-XX:ContinuationShadowStackCheckReserve=1024");
+        /*
+         * Not the full reserve: checked code that unchecked code calls at the bound (the
+         * allocation in the stack walk of fillInStackTrace, see exceptionAtBound) legitimately
+         * runs in the reserve, and chains from there if needed.
+         */
+        int reserve = ContinuationShadowStack.Options.ContinuationShadowStackReserve.getValue();
+        result = runChild("reserveAudit", "-XX:ContinuationShadowStackCheckReserve=" + Math.max(64, reserve - 256));
         System.out.println("CSHSTK canary reserveAudit exit=" + result.exitCode + " lines=" + result.output.lines().filter(l -> l.contains("RESERVE action=")).count());
         Assert.assertTrue("canary fired (exit code " + result.exitCode + "):\n" + result.output,
                         result.exitCode == 0 && !result.output.contains("reserve violated") && result.output.lines().filter(l -> l.contains("RESERVE action=")).count() == 8);
