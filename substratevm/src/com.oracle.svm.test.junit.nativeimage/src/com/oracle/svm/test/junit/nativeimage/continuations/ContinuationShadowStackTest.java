@@ -611,6 +611,198 @@ public class ContinuationShadowStackTest {
         Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
     }
 
+    /*
+     * Audit of the reserve (see docs/CFI.md): code that does not check the stack overflow boundary
+     * must fit into the reserve at the bottom of a segment. Each action runs in a virtual thread on
+     * a fresh slot (zero when mapped; earlier slots stay in use), and the deepest entry written to
+     * the slot is found afterwards (a watermark).
+     */
+
+    static volatile boolean hammering;
+    static volatile long sink;
+
+    @NeverInline("Recursion depth must be real.")
+    static int auditRecurse(int depth) {
+        if (depth > 0) {
+            return 1 + auditRecurse(depth - 1);
+        }
+        return 0;
+    }
+
+    @NeverInline("A frame of its own, the base of the measurement.")
+    static long auditCall(Runnable action) {
+        long ssp = ContinuationShadowStack.readShadowStackPointerForTesting();
+        action.run();
+        return ssp;
+    }
+
+    static void spin(long millis) {
+        long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+        long x = 0;
+        while (System.nanoTime() < end) {
+            x += x * 31 + 7;
+        }
+        sink = x;
+    }
+
+    /**
+     * Runs {@code action} in a new virtual thread on a fresh slot, and returns the result line. The
+     * virtual thread stays parked in {@code keep}, so that its slot is not reused.
+     */
+    static String audit(String name, Runnable action, List<Thread> keep, CountDownLatch release) throws Exception {
+        for (int attempt = 0; attempt < 50; attempt++) {
+            AtomicReference<String> result = new AtomicReference<>();
+            CountDownLatch measured = new CountDownLatch(1);
+            Thread t = Thread.ofVirtual().start(() -> {
+                try {
+                    ContinuationShadowStackAllocator.Slot slot = ContinuationShadowStack.getSlot(continuationOf(Thread.currentThread()));
+                    long bottom = slot == null ? 0 : slot.getBottom();
+                    long top = slot == null ? 0 : slot.getTop();
+                    long ssp = ContinuationShadowStack.readShadowStackPointerForTesting();
+                    long before = ContinuationShadowStack.lowestWrittenForTesting(bottom, top);
+                    if (bottom == 0 || before < ssp - 64) {
+                        /* Not fresh (or not on a slot): try another slot. */
+                        result.set(null);
+                    } else {
+                        long base = auditCall(action);
+                        long after = ContinuationShadowStack.lowestWrittenForTesting(bottom, top);
+                        result.set(String.format("RESERVE action=%s entries=%d bytes=%d margin=%d", name, (base - after) / 8, base - after, after - bottom));
+                    }
+                } catch (Throwable e) {
+                    e.printStackTrace(System.out);
+                    result.set("RESERVE action=" + name + " failed=" + e);
+                } finally {
+                    measured.countDown();
+                }
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            keep.add(t);
+            measured.await();
+            if (result.get() != null) {
+                return result.get();
+            }
+        }
+        return "RESERVE action=" + name + " failed=no fresh slot";
+    }
+
+    static void runReserveAudit() throws Exception {
+        List<Thread> keep = new ArrayList<>();
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> lines = new ArrayList<>();
+        int reserve = ContinuationShadowStack.Options.ContinuationShadowStackReserve.getValue();
+        int slotSize = ContinuationShadowStack.Options.ContinuationShadowStackSize.getValue();
+        lines.add(audit("baseline", () -> {
+        }, keep, release));
+        lines.add(audit("nativeNoTransition", () -> {
+            /* clock_gettime, memmove: native calls without a thread state transition. */
+            long x = 0;
+            byte[] a = new byte[1 << 16];
+            byte[] b = new byte[1 << 16];
+            for (int i = 0; i < 1000; i++) {
+                x += System.nanoTime() + System.currentTimeMillis();
+                System.arraycopy(a, 0, b, 1, a.length - 1);
+            }
+            sink = x;
+        }, keep, release));
+        lines.add(audit("exception", () -> {
+            try {
+                throw new IllegalStateException("audit");
+            } catch (IllegalStateException e) {
+                sink = e.getStackTrace().length;
+            }
+        }, keep, release));
+        /* Safepoint slow paths: another thread collects garbage while this one spins. */
+        hammering = true;
+        Thread hammer = new Thread(() -> {
+            while (hammering) {
+                System.gc();
+                LockSupport.parkNanos(200_000);
+            }
+        });
+        hammer.start();
+        lines.add(audit("safepointSlowPath", () -> spin(300), keep, release));
+        /* Stack overflow slow path at the bound of the slot: recursion chains to a large segment. */
+        lines.add(audit("stackLimitSlowPathWithSafepoints", () -> {
+            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1000);
+            while (System.nanoTime() < end) {
+                auditRecurse(slotSize / 8 + 50);
+            }
+        }, keep, release));
+        hammering = false;
+        hammer.join();
+        lines.add(audit("stackLimitSlowPath", () -> auditRecurse(slotSize / 8 + 50), keep, release));
+        /* The SIGPROF handler of JFR sampling, also at the bound. */
+        /* JFR recordings cannot be started on a virtual thread. */
+        jdk.jfr.Recording recording = new jdk.jfr.Recording();
+        recording.enable("jdk.ExecutionSample").withPeriod(java.time.Duration.ofMillis(1));
+        recording.start();
+        lines.add(audit("sigprofSampling", () -> {
+            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1000);
+            while (System.nanoTime() < end) {
+                auditRecurse(slotSize / 8 + 50);
+            }
+        }, keep, release));
+        recording.stop();
+        recording.close();
+        release.countDown();
+        for (Thread t : keep) {
+            t.join();
+        }
+        for (String line : lines) {
+            System.out.println(line + " reserve=" + reserve);
+        }
+    }
+
+    /** A segmentation fault on a slot: the crash report runs on the shadow stack of the thread. */
+    static void fatalOnSlot() throws Exception {
+        Thread t = Thread.ofVirtual().start(() -> {
+            System.out.println("FATAL on slot " + (ContinuationShadowStack.getCurrentSegmentBottomForTesting() != 0));
+            System.out.flush();
+            Pointer address = org.graalvm.word.WordFactory.pointer(8L);
+            address.writeLong(0, 42L);
+        });
+        t.join();
+        System.out.println("FATAL not reached");
+    }
+
+    /**
+     * Measures how deep code without stack overflow checks goes on a slot (see docs/CFI.md), and
+     * checks that it fits into the reserve. A segmentation fault on a slot prints the full crash
+     * report (from the shadow stack of the thread).
+     */
+    @Test
+    public void reserveAudit() throws Exception {
+        String child = System.getProperty(CHILD_PROPERTY);
+        if (child != null) {
+            if (child.equals("reserveAudit")) {
+                runReserveAudit();
+            } else if (child.equals("fatalOnSlot")) {
+                fatalOnSlot();
+            }
+            return;
+        }
+        Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        ChildResult result = runChild("reserveAudit");
+        List<String> lines = result.output.lines().filter(l -> l.contains("RESERVE action=")).map(l -> l.substring(l.indexOf("RESERVE action="))).toList();
+        lines.forEach(l -> System.out.println("CSHSTK " + l));
+        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && lines.size() == 7);
+        for (String line : lines) {
+            Assert.assertFalse(line, line.contains("failed="));
+            long margin = Long.parseLong(line.replaceAll(".* margin=(-?[0-9]+).*", "$1"));
+            Assert.assertTrue("wrote below the slot: " + line, margin >= 0);
+        }
+        result = runChild("fatalOnSlot");
+        boolean report = result.output.contains("Segfault detected") && result.output.contains("Stacktrace for the failing thread");
+        System.out.println("CSHSTK fatalOnSlot exit=" + result.exitCode + " report=" + report + " onSlot=" + result.output.contains("FATAL on slot true"));
+        Assert.assertTrue(result.output, result.output.contains("FATAL on slot true") && !result.output.contains("FATAL not reached"));
+        Assert.assertTrue(result.output, report && result.output.contains("fatalOnSlot"));
+        Assert.assertFalse("crash report faulted: " + result.output, result.output.contains("si_code: 10,"));
+    }
+
     static final class Victim {
         volatile long returnAddressOffset;
         volatile long returnAddress;
