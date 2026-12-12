@@ -89,8 +89,8 @@ import jdk.internal.ref.CleanerFactory;
  * slot empty, and switches back like a yield, which leaves the token of a free slot.</li>
  * </ul>
  * Mounts nest: a continuation mounted while another one runs on a slot uses that slot as its
- * carrier stack. A continuation that cannot get a slot (no shadow stack mapping available) runs on
- * the carrier's shadow stack and is pinned: it cannot yield.
+ * carrier stack. The slot is allocated when the virtual thread is started; if none is available,
+ * the start fails with an {@link OutOfMemoryError} (see {@link #beforeStart}).
  *
  * <h2>Depth bound and pinning</h2> A slot holds {@code slotSize} bytes. On mount, the stack
  * overflow boundary checked by every interruptible method is raised to
@@ -126,7 +126,7 @@ public final class ContinuationShadowStack {
         public static final RuntimeOptionKey<Integer> ContinuationShadowStackReserve = new RuntimeOptionKey<>(1024);
 
         @Option(help = "Maximum number of 2 MiB shadow stack mappings for continuations in images built with -H:CFI=HW. " +
-                        "Continuations that are started when the limit is reached run pinned to their carrier thread.")//
+                        "Starting a virtual thread when no slot is free and the limit is reached fails with an OutOfMemoryError.")//
         public static final RuntimeOptionKey<Integer> ContinuationShadowStackMaxMappings = new RuntimeOptionKey<>(16384);
     }
 
@@ -221,11 +221,43 @@ public final class ContinuationShadowStack {
     }
 
     /**
-     * Chooses where a continuation runs, before its first mount. Not uninterruptible: may map a
-     * chunk and allocate.
+     * Called when a virtual thread is started, on the starting thread, before the thread is
+     * submitted to its scheduler: gets the slot of its continuation. If no slot is available (the
+     * shadow stack mappings are exhausted, see {@link Options#ContinuationShadowStackMaxMappings}),
+     * the start fails with an {@link OutOfMemoryError}, like the start of a platform thread whose
+     * stack cannot be allocated.
+     * <p>
+     * Running such a continuation pinned on the shadow stack of its carrier instead does not
+     * degrade gracefully: a pinned virtual thread that parks blocks its carrier, so a scheduler
+     * with more unscheduled threads than carriers stops making progress as soon as all carriers are
+     * blocked by pinned threads that wait for threads that never get to run (a hang, reproduced with
+     * many parked threads and a small mapping limit).
+     */
+    public static void beforeStart(Target_jdk_internal_vm_Continuation c) {
+        if (!enabled() || c.shstkPrepared) {
+            return;
+        }
+        if (!prepare(c, false)) {
+            ContinuationShadowStackAllocator a = getAllocator();
+            throw new OutOfMemoryError(exhaustedMessage(a));
+        }
+    }
+
+    private static String exhaustedMessage(ContinuationShadowStackAllocator a) {
+        if (a == null) {
+            return "Cannot start virtual thread: continuation shadow stacks are not available";
+        }
+        return "Cannot start virtual thread: continuation shadow stacks exhausted (" + a.getChunkCount() + " of at most " + a.getMaxChunks() + " shadow stack mappings of " +
+                        (ContinuationShadowStackAllocator.CHUNK_SIZE >> 20) + " MiB in use by " + a.getUsedSlots() + " continuations, " + a.getMapFailures() +
+                        " failed mappings; see -XX:ContinuationShadowStackMaxMappings)";
+    }
+
+    /**
+     * Chooses where a continuation runs, at its first mount, if that was not done when its virtual
+     * thread was started ({@link #beforeStart}). Not uninterruptible: may map a chunk and allocate.
      */
     static void prepareFirstMount(Target_jdk_internal_vm_Continuation c) {
-        if (!enabled()) {
+        if (!enabled() || c.shstkPrepared) {
             return;
         }
         /*
@@ -235,17 +267,24 @@ public final class ContinuationShadowStack {
          */
         c.pinCount++;
         try {
-            prepareFirstMount0(c);
+            /* Not expected (beforeStart got the slot): run pinned on the carrier if there is none. */
+            prepare(c, true);
         } finally {
             c.pinCount--;
         }
     }
 
-    private static void prepareFirstMount0(Target_jdk_internal_vm_Continuation c) {
+    /**
+     * Chooses the mode of {@code c} and gets its slot. Returns false if a slot is needed but none is
+     * available: then {@code c} is only prepared (to run pinned on its carrier) if
+     * {@code carrierFallback} is set.
+     */
+    private static boolean prepare(Target_jdk_internal_vm_Continuation c, boolean carrierFallback) {
         assert c.shstkSlot == null;
         if (!isActive()) {
             c.shstkMode = MODE_NONE;
-            return;
+            c.shstkPrepared = true;
+            return true;
         }
         ContinuationShadowStackAllocator a = getAllocator();
         Slot slot;
@@ -259,17 +298,22 @@ public final class ContinuationShadowStack {
             throw VMError.shouldNotReachHere(e);
         }
         if (slot == null) {
-            c.shstkMode = MODE_CARRIER;
-            return;
+            if (carrierFallback) {
+                c.shstkMode = MODE_CARRIER;
+                c.shstkPrepared = true;
+            }
+            return false;
         }
         c.shstkSlot = slot;
         c.shstkMode = MODE_SLOT;
+        c.shstkPrepared = true;
         /*
          * Registered here and not at the first yield: afterUnmount must not block, because after
          * a yield the state of the virtual thread is a transition state (for example YIELDING)
          * that blocking on a monitor would overwrite, so that the scheduler would lose the thread.
          */
         CleanerFactory.cleaner().register(c, slot);
+        return true;
     }
 
     /**

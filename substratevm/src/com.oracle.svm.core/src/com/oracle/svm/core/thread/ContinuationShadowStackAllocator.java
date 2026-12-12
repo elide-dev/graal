@@ -379,6 +379,11 @@ public final class ContinuationShadowStackAllocator {
         }
     }
 
+    /** The maximum number of chunks. */
+    public int getMaxChunks() {
+        return maxChunks;
+    }
+
     public long getUsedSlots() {
         return usedSlots;
     }
