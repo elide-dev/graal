@@ -64,6 +64,7 @@ import com.oracle.svm.core.stack.JavaStackWalk;
 import com.oracle.svm.core.stack.JavaStackWalker;
 import com.oracle.svm.core.stack.StackFrameVisitor;
 import com.oracle.svm.core.thread.ContinuationInternals;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.thread.Safepoint;
 import com.oracle.svm.core.thread.Target_jdk_internal_vm_Continuation;
@@ -145,6 +146,14 @@ public final class StoredContinuationAccess {
 
     public static int allocateToYield(Target_jdk_internal_vm_Continuation c, Pointer baseSp, Pointer sp, CodePointer ip) {
         assert baseSp.isNonNull() && sp.isNonNull() && ip.isNonNull();
+
+        if (!ContinuationShadowStack.canYield(c)) {
+            /*
+             * The continuation runs on the shadow stack of its carrier, or part of it runs off its
+             * own shadow stack (see ContinuationShadowStack): pin until that has returned.
+             */
+            return ContinuationSupport.FREEZE_PINNED_NATIVE;
+        }
 
         if (DeoptReturnStack.enabled() && DeoptReturnStack.hasEntriesIn(sp, baseSp)) {
             /*

@@ -39,6 +39,7 @@ import com.oracle.svm.core.heap.StoredContinuationAccess;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.stack.JavaFrameAnchor;
 import com.oracle.svm.core.stack.JavaFrameAnchors;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.shared.NeverInline;
@@ -77,6 +78,10 @@ public abstract class FrameAccess {
     public CodePointer readReturnAddress(IsolateThread thread, Pointer sourceSp) {
         verifyReturnAddressWithinJavaStack(thread, sourceSp);
         CodePointer returnAddress = unsafeReadReturnAddress(sourceSp);
+        if (ContinuationShadowStack.isChainBarrier(thread, returnAddress, sourceSp)) {
+            /* See ContinuationShadowStack: a method of a continuation is chained. */
+            returnAddress = ContinuationShadowStack.getChainReturnAddress(thread);
+        }
         if (DeoptReturnStack.isTrampoline(returnAddress)) {
             return DeoptReturnStack.translate(thread, sourceSp);
         }

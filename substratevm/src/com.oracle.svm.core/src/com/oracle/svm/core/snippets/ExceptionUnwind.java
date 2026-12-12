@@ -47,6 +47,7 @@ import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.graal.nodes.ReadShadowStackPointerNode;
+import com.oracle.svm.core.graal.nodes.ShadowStackSwitchNode;
 import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
@@ -55,6 +56,7 @@ import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
 import com.oracle.svm.core.stack.JavaStackWalker;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBoolean;
@@ -220,6 +222,11 @@ public abstract class ExceptionUnwind {
          * Jumping to a handler in that frame must pop the shadow stack up to and including it.
          */
         Pointer shadowEntry = Word.nullPointer();
+        /*
+         * The entry of the chain barrier on the shadow stack of the thread, once the walk crossed
+         * from a chained method to its caller (see ContinuationShadowStack).
+         */
+        Pointer barrierEntry = Word.nullPointer();
         boolean firstFrame = true;
 
         while (JavaStackWalker.advance(walk, thread)) {
@@ -228,6 +235,14 @@ public abstract class ExceptionUnwind {
             if (SubstrateControlFlowIntegrity.useShadowStack()) {
                 shadowEntry = nextShadowStackEntry(shadowEntry, frame.getSP(), firstFrame);
                 firstFrame = false;
+                if (ContinuationShadowStack.enabled() && barrierEntry.isNull() && shadowEntry.isNonNull()) {
+                    Pointer slotEntry = ContinuationShadowStack.slotEntryOfChainBarrier(shadowEntry, frame.getSP());
+                    if (slotEntry.notEqual(shadowEntry)) {
+                        VMError.guarantee(((UnsignedWord) slotEntry.readWord(0)).equal((UnsignedWord) ContinuationShadowStack.getChainReturnAddress(thread)), "Exception unwinding: continuation shadow stack does not match the stack");
+                        barrierEntry = shadowEntry;
+                        shadowEntry = slotEntry;
+                    }
+                }
             }
 
             if (!skipFrame) {
@@ -237,7 +252,7 @@ public abstract class ExceptionUnwind {
                     if (deoptFrame != null) {
                         /* Deoptimization entry points always have an exception handler. */
                         deoptFrame.takeException();
-                        jumpToHandler(sp, DeoptimizationSupport.getEagerDeoptStubPointer(), hasCalleeSavedRegisters, shadowEntry);
+                        jumpToHandler(sp, DeoptimizationSupport.getEagerDeoptStubPointer(), hasCalleeSavedRegisters, shadowEntry, barrierEntry);
                         UnreachableNode.unreachable();
                         return; /* Unreachable */
                     } else if (Deoptimizer.checkLazyDeoptimized(frame)) {
@@ -250,7 +265,7 @@ public abstract class ExceptionUnwind {
                              * deopt stub, because the Exception object is always passed as the
                              * return value.
                              */
-                            jumpToHandler(sp, DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer(), hasCalleeSavedRegisters, shadowEntry);
+                            jumpToHandler(sp, DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer(), hasCalleeSavedRegisters, shadowEntry, barrierEntry);
                             UnreachableNode.unreachable();
                             return; /* Unreachable */
                         }
@@ -260,7 +275,7 @@ public abstract class ExceptionUnwind {
                 long exceptionOffset = frame.getExceptionOffset();
                 if (exceptionOffset != CodeInfoQueryResult.NO_EXCEPTION_OFFSET) {
                     CodePointer handlerIP = (CodePointer) ((UnsignedWord) frame.getIP()).add(Word.signed(exceptionOffset));
-                    jumpToHandler(sp, handlerIP, hasCalleeSavedRegisters, shadowEntry);
+                    jumpToHandler(sp, handlerIP, hasCalleeSavedRegisters, shadowEntry, barrierEntry);
                     UnreachableNode.unreachable();
                     return; /* Unreachable */
                 }
@@ -299,8 +314,13 @@ public abstract class ExceptionUnwind {
             if (ssp.isNull()) {
                 return Word.nullPointer(); /* No shadow stack active. */
             }
+            /* Do not read beyond a continuation shadow stack slot. */
+            Pointer limit = ContinuationShadowStack.getCurrentSlotTop();
             for (int i = 0; i < MAX_UNWIND_MACHINERY_SHADOW_ENTRIES; i++) {
                 Pointer entry = ssp.add(i * FrameAccess.returnAddressSize());
+                if (limit.isNonNull() && entry.aboveOrEqual(limit)) {
+                    break;
+                }
                 UnsignedWord value = entry.readWord(0);
                 if (value.equal(returnAddress)) {
                     return entry;
@@ -318,7 +338,7 @@ public abstract class ExceptionUnwind {
     }
 
     @Uninterruptible(reason = "Code that is fully uninterruptible may throw and catch exceptions. Therefore, the exception handling must be fully uninterruptible as well.")
-    private static void jumpToHandler(Pointer sp, CodePointer handlerIP, boolean hasCalleeSavedRegisters, Pointer shadowEntry) {
+    private static void jumpToHandler(Pointer sp, CodePointer handlerIP, boolean hasCalleeSavedRegisters, Pointer shadowEntry, Pointer barrierEntry) {
         verifyTopFrameAnchor(sp);
 
         Throwable exception = currentException.get();
@@ -337,6 +357,16 @@ public abstract class ExceptionUnwind {
              * transfers control with a jump, never with a ret. Nothing in this frame returns after
              * this point.
              */
+            if (ContinuationShadowStack.enabled() && barrierEntry.isNonNull()) {
+                /*
+                 * The handler frame is on a continuation shadow stack slot, and the exception
+                 * passed the chained method: pop the entries of the thread including the barrier
+                 * and switch back to the slot, like the barrier does.
+                 */
+                ShadowStackUnwindNode.unwindTo(barrierEntry.add(FrameAccess.returnAddressSize()));
+                ShadowStackSwitchNode.switchTo(ContinuationShadowStack.getChainLink());
+                ContinuationShadowStack.afterUnchain();
+            }
             ShadowStackUnwindNode.unwindTo(shadowEntry.add(FrameAccess.returnAddressSize()));
         }
 

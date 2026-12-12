@@ -57,6 +57,7 @@ import com.oracle.svm.core.stack.JavaFrameAnchors;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
 import com.oracle.svm.core.stack.JavaStackWalker;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.util.PointerUtils;
 import com.oracle.svm.shared.NeverInline;
@@ -259,6 +260,9 @@ public final class JfrStackWalker {
                     }
 
                     ip = FrameAccess.singleton().unsafeReadReturnAddress(sp);
+                    if (ContinuationShadowStack.isChainBarrier(CurrentIsolate.getCurrentThread(), ip, sp)) {
+                        ip = ContinuationShadowStack.getChainReturnAddress(CurrentIsolate.getCurrentThread());
+                    }
                     if (DeoptReturnStack.isTrampoline(ip)) {
                         ip = DeoptReturnStack.lookup(CurrentIsolate.getCurrentThread(), sp);
                         if (ip.isNull()) {
@@ -432,6 +436,9 @@ public final class JfrStackWalker {
 
             /* Check if the return address points into compiled Java code. */
             CodePointer ip = FrameAccess.singleton().unsafeReadReturnAddress(callerSP);
+            if (ContinuationShadowStack.isChainBarrier(CurrentIsolate.getCurrentThread(), ip, callerSP)) {
+                ip = ContinuationShadowStack.getChainReturnAddress(CurrentIsolate.getCurrentThread());
+            }
             if (DeoptReturnStack.isTrampoline(ip)) {
                 /* The stack walk translates it, which requires an entry. */
                 return DeoptReturnStack.lookup(CurrentIsolate.getCurrentThread(), callerSP).isNonNull();

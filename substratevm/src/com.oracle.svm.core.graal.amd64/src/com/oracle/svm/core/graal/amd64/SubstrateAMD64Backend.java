@@ -114,6 +114,7 @@ import com.oracle.svm.core.nodes.SubstrateIndirectCallTargetNode;
 import com.oracle.svm.core.pltgot.GOTAccess;
 import com.oracle.svm.core.pltgot.GOTCall;
 import com.oracle.svm.core.pltgot.PLTGOTConfiguration;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.shared.option.HostedOptionValues;
@@ -315,7 +316,9 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         @Override
         public void emitCode(CompilationResultBuilder crb, AMD64MacroAssembler masm) {
             maybeTransitionToNative(crb, masm, javaFrameAnchor, javaFrameAnchorTemp, state, newThreadStatus);
+            maybeLeaveContinuationSlot(masm, javaFrameAnchor, javaFrameAnchorTemp);
             AMD64Call.directCall(crb, masm, callTarget, null, false, state);
+            maybeReturnToContinuationSlot(masm, javaFrameAnchor, destroysCallerSavedRegisters, result);
             emitDeoptSlotCheck(crb, masm, state, javaFrameAnchor, parameters);
         }
 
@@ -384,10 +387,15 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         @Override
         public void emitCode(CompilationResultBuilder crb, AMD64MacroAssembler masm) {
             maybeTransitionToNative(crb, masm, javaFrameAnchor, javaFrameAnchorTemp, state, newThreadStatus);
+            maybeLeaveContinuationSlot(masm, javaFrameAnchor, javaFrameAnchorTemp);
 
             int offset = AMD64Call.indirectCall(crb, masm, asRegister(targetAddress), callTarget, state, callingConventionType);
             if (offsetRecorder != null) {
                 offsetRecorder.accept(crb, offset);
+            }
+            maybeReturnToContinuationSlot(masm, javaFrameAnchor, destroysCallerSavedRegisters, result);
+            for (Value r : multipleResults) {
+                VMError.guarantee(ValueUtil.isIllegal(javaFrameAnchor) || !ValueUtil.isRegister(r) || !ValueUtil.asRegister(r).equals(AMD64.r11), "r11 is used to return to the shadow stack slot");
             }
             emitDeoptSlotCheck(crb, masm, state, javaFrameAnchor, parameters);
         }
@@ -583,6 +591,28 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         }
         masm.cmpq(slot, 0);
         masm.jcc(AMD64Assembler.ConditionFlag.NotEqual, frameContext.getDeoptSlotDispatch());
+    }
+
+    /**
+     * Calls that transition to native code run off the shadow stack slot of a continuation (see
+     * {@link ContinuationShadowStack}): native code does not check the stack overflow boundary of the
+     * slot.
+     */
+    static void maybeLeaveContinuationSlot(AMD64MacroAssembler masm, Value javaFrameAnchor, Value temp) {
+        if (ValueUtil.isIllegal(javaFrameAnchor) || !ContinuationShadowStack.enabled()) {
+            return;
+        }
+        AMD64ShadowStackOps.emitLeaveSlot(masm, ValueUtil.asRegister(temp));
+    }
+
+    static void maybeReturnToContinuationSlot(AMD64MacroAssembler masm, Value javaFrameAnchor, boolean destroysCallerSavedRegisters, Value result) {
+        if (ValueUtil.isIllegal(javaFrameAnchor) || !ContinuationShadowStack.enabled()) {
+            return;
+        }
+        /* r11 is caller saved and not used for return values. */
+        VMError.guarantee(destroysCallerSavedRegisters, "A call that transitions to native code must destroy the caller-saved registers");
+        VMError.guarantee(!ValueUtil.isRegister(result) || !ValueUtil.asRegister(result).equals(AMD64.r11), "r11 is used to return to the shadow stack slot");
+        AMD64ShadowStackOps.emitReturnToSlot(masm, AMD64.r11);
     }
 
     public static void maybeTransitionToNative(CompilationResultBuilder crb, AMD64MacroAssembler masm, Value javaFrameAnchor, Value temp, LIRFrameState state,
@@ -1009,6 +1039,25 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             AllocatableValue ssp = newVariable(LIRKind.value(AMD64Kind.QWORD));
             AllocatableValue count = newVariable(LIRKind.value(AMD64Kind.QWORD));
             append(new AMD64ShadowStackOps.ShadowStackUnwindOp(asAllocatable(target), ssp, count));
+        }
+
+        @Override
+        public Value emitShadowStackSwitch(Value token) {
+            Variable result = newVariable(LIRKind.value(AMD64Kind.QWORD));
+            append(new AMD64ShadowStackOps.SwitchOp(result, asAllocatable(token)));
+            return result;
+        }
+
+        @Override
+        public Value emitShadowStackPushBarrier() {
+            Variable result = newVariable(LIRKind.value(AMD64Kind.QWORD));
+            append(new AMD64ShadowStackOps.PushBarrierOp(result));
+            return result;
+        }
+
+        @Override
+        public void emitShadowStackOffSlot(boolean enter) {
+            append(new AMD64ShadowStackOps.OffSlotOp(enter, newVariable(LIRKind.value(AMD64Kind.QWORD))));
         }
 
         @Override

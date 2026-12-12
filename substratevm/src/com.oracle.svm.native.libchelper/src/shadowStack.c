@@ -30,14 +30,21 @@
 #if defined(__linux__) && defined(__x86_64__)
 
 #include <errno.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 /* From <asm/prctl.h>, which older headers lack. */
 #define SVM_ARCH_SHSTK_STATUS 0x5005
+/* From <asm/unistd_64.h> and <asm/mman.h> (Linux 6.6 and later). */
+#define SVM_NR_MAP_SHADOW_STACK 453
+#define SVM_SHADOW_STACK_SET_TOKEN 0x1
+#define SVM_PAGE_SIZE 4096UL
 
 /* Set in the environment of the re-executed process; see svm_shadow_stack_reexec. */
 #define SVM_SHADOW_STACK_REEXEC_ENV "SVM_SHADOW_STACK_REEXEC"
@@ -145,6 +152,132 @@ int svm_shadow_stack_reexec(char *const argv[]) {
     free(tunables);
     execve("/proc/self/exe", argv, environ);
     return errno;
+}
+
+/*
+ * Continuation shadow stacks (see ContinuationShadowStackAllocator). The functions below are only
+ * called while a shadow stack is active for the calling thread.
+ *
+ * Restore tokens: rstorssp [A] switches to the shadow stack whose token is at A (SSP = A) and
+ * consumes the token; the following saveprevssp leaves a token for the shadow stack that was left at
+ * (old SSP - 8) and pops, so that SSP = A + 8. map_shadow_stack(SHADOW_STACK_SET_TOKEN) creates a
+ * mapping with one token at its top - 8. No instruction writes a token at any other address, so new
+ * tokens are carried into place by walking SSP upwards with incsspq from a scratch mapping directly
+ * below the chunk ("minting"). The sequences are those measured by the probes recorded in
+ * docs/CFI.md. Signals are blocked while SSP is away from the calling thread's own shadow stack:
+ * signal delivery pushes onto the current shadow stack and would overwrite tokens or entries there.
+ */
+
+static long svm_map_shadow_stack(uintptr_t addr, unsigned long size) {
+    return syscall(SVM_NR_MAP_SHADOW_STACK, addr, size, SVM_SHADOW_STACK_SET_TOKEN);
+}
+
+/*
+ * Maps a shadow stack chunk of size bytes (with a token at its top - 8) at an address aligned to
+ * align, with at least gap unmapped bytes below it for scratch mappings. Returns the address of the
+ * chunk, or a negative errno value.
+ */
+long svm_shstk_map_chunk(unsigned long size, unsigned long gap, unsigned long align) {
+    for (int attempt = 0; attempt < 16; attempt++) {
+        unsigned long reserve = gap + size + align;
+        void *probe = mmap(NULL, reserve, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (probe == MAP_FAILED) {
+            return -errno;
+        }
+        munmap(probe, reserve);
+        uintptr_t base = ((uintptr_t) probe + gap + align - 1) & ~(uintptr_t) (align - 1);
+        /* A non-zero address is mapped with MAP_FIXED_NOREPLACE: another thread may have taken it. */
+        long result = svm_map_shadow_stack(base, size);
+        if (result == (long) base) {
+            return result;
+        }
+        if (result >= 0) {
+            munmap((void *) result, size);
+            return -EINVAL;
+        }
+        if (errno != EEXIST) {
+            return -errno;
+        }
+    }
+    return -EEXIST;
+}
+
+/* Unmaps a chunk mapped by svm_shstk_map_chunk. Returns 0 or errno. */
+int svm_shstk_unmap(unsigned long addr, unsigned long size) {
+    return munmap((void *) addr, size) == 0 ? 0 : errno;
+}
+
+/*
+ * Moves SSP to the token at token (rstorssp + saveprevssp: SSP = token + 8), walks SSP up to top,
+ * and switches back to the calling thread's shadow stack, which leaves a token (top | 1) at top - 8.
+ * The walk must only cross shadow stack pages. No call or ret may happen while away.
+ */
+static void svm_walk_and_return(uintptr_t token, uintptr_t top) {
+    uintptr_t words = (top - (token + 8)) / 8;
+    __asm__ volatile(
+        "rdsspq %%r10\n\t"             /* r10 = home SSP */
+        "rstorssp (%[tok])\n\t"
+        "saveprevssp\n\t"              /* SSP = token + 8, home token at r10 - 8 */
+        "1: cmpq $255, %[n]\n\t"
+        "jbe 2f\n\t"
+        "movq $255, %%r11\n\t"
+        "incsspq %%r11\n\t"
+        "subq $255, %[n]\n\t"
+        "jmp 1b\n\t"
+        "2: testq %[n], %[n]\n\t"
+        "jz 3f\n\t"
+        "incsspq %[n]\n\t"
+        "3: leaq -8(%%r10), %%r11\n\t"
+        "rstorssp (%%r11)\n\t"
+        "saveprevssp\n\t"              /* SSP = home, token top | 1 at top - 8 */
+        : [n] "+r"(words)
+        : [tok] "r"(token)
+        : "r10", "r11", "memory", "cc");
+}
+
+/*
+ * Creates tokens at tops[i] - 8 for i < count, for slots of the chunk at chunkBase (chunkBase < tops[i]
+ * <= chunkBase + chunk size; the slots must be unused). For token i, a scratch shadow stack page is
+ * mapped at chunkBase - (i + 1) * 4096, directly below the previous one, and its kernel token is
+ * walked up to tops[i]. All scratch pages are unmapped at the end. Returns the number of tokens
+ * created (the first ones of tops), or a negative errno value if none could be created.
+ */
+int svm_shstk_mint(unsigned long chunkBase, const unsigned long *tops, int count) {
+    sigset_t all;
+    sigset_t old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    int mapped = 0;
+    int error = 0;
+    for (; mapped < count; mapped++) {
+        uintptr_t scratch = chunkBase - (mapped + 1) * SVM_PAGE_SIZE;
+        if (svm_map_shadow_stack(scratch, SVM_PAGE_SIZE) != (long) scratch) {
+            error = errno;
+            break;
+        }
+    }
+    for (int i = 0; i < mapped; i++) {
+        /* The kernel token of scratch page i is at its top - 8. */
+        svm_walk_and_return(chunkBase - i * SVM_PAGE_SIZE - 8, tops[i]);
+    }
+    if (mapped > 0) {
+        munmap((void *) (chunkBase - mapped * SVM_PAGE_SIZE), mapped * SVM_PAGE_SIZE);
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return mapped > 0 ? mapped : -(error != 0 ? error : EINVAL);
+}
+
+/*
+ * Turns the slot with a token at token (the token that a yield left below the frozen entries) back
+ * into a free slot with its token at top - 8, without running anything on it.
+ */
+void svm_shstk_rearm(unsigned long token, unsigned long top) {
+    sigset_t all;
+    sigset_t old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &old);
+    svm_walk_and_return(token, top);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
 }
 
 #endif

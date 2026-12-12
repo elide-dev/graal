@@ -27,6 +27,7 @@ package com.oracle.svm.core.thread;
 import org.graalvm.nativeimage.CurrentIsolate;
 import org.graalvm.nativeimage.c.function.CodePointer;
 import org.graalvm.word.Pointer;
+import org.graalvm.word.UnsignedWord;
 
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.annotate.Alias;
@@ -87,6 +88,49 @@ public final class Target_jdk_internal_vm_Continuation {
     @Inject //
     long frozenCodeInvalidationEpoch;
 
+    /*
+     * CET shadow stacks (-H:CFI=HW), see ContinuationShadowStack. Only used when
+     * ContinuationShadowStack.enabled().
+     */
+
+    /** Shadow stack slot, from the first mount until completion. */
+    @Inject //
+    ContinuationShadowStackAllocator.Slot shstkSlot;
+
+    /** One of the ContinuationShadowStack.MODE_* constants, chosen at the first mount. */
+    @Inject //
+    byte shstkMode;
+
+    /** While mounted: the shadow stack pointer of enterSpecial1 (the entry of its return). */
+    @Inject //
+    Pointer shstkCarrierSsp;
+
+    /** While mounted on a slot: the restore token left on the carrier shadow stack. */
+    @Inject //
+    Pointer shstkCarrierToken;
+
+    /** While mounted on a slot: thread locals of the carrier, restored when unmounting. */
+    @Inject //
+    Pointer shstkSavedSlotTop;
+
+    @Inject //
+    UnsignedWord shstkSavedSlotBound;
+
+    @Inject //
+    Pointer shstkSavedThreadToken;
+
+    @Inject //
+    Pointer shstkSavedOffSlotToken;
+
+    @Inject //
+    Pointer shstkSavedOffSlotSsp;
+
+    @Inject //
+    Pointer shstkSavedOffSlotTop;
+
+    @Inject //
+    UnsignedWord shstkSavedOffSlotBound;
+
     @Substitute
     boolean isEmpty() {
         return stored == null;
@@ -145,6 +189,9 @@ public final class Target_jdk_internal_vm_Continuation {
         VMError.guarantee(!StackOverflowCheck.singleton().isYellowZoneAvailable());
 
         assert isContinue == (c.stored != null);
+        if (!isContinue) {
+            ContinuationShadowStack.prepareFirstMount(c);
+        }
         if (isContinue) {
             StackOverflowCheck.singleton().setState(c.overflowCheckState);
         }
@@ -157,6 +204,7 @@ public final class Target_jdk_internal_vm_Continuation {
             StackOverflowCheck.singleton().setState(stateBefore);
 
             assert c.sp.isNull() && c.ip.isNull() && c.baseSP.isNull();
+            ContinuationShadowStack.afterUnmount(c);
         }
     }
 

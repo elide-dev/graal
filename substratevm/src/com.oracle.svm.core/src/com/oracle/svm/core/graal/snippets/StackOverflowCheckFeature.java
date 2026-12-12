@@ -77,6 +77,9 @@ public final class StackOverflowCheckFeature implements InternalFeature {
     @Override
     public void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
         foreignCalls.register(StackOverflowCheckImpl.FOREIGN_CALLS);
+        if (com.oracle.svm.core.thread.ContinuationShadowStack.enabled()) {
+            foreignCalls.register(com.oracle.svm.core.thread.ContinuationShadowStack.STACK_LIMIT_SLOW_PATH);
+        }
     }
 
     @Override
