@@ -63,6 +63,7 @@ import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.c.BoxedRelocatedPointer;
 import com.oracle.svm.core.c.CGlobalDataLoadPolicy;
 import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationRuntime;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.Deoptimizer;
@@ -1995,15 +1996,157 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
      *
      * Note no special handling is necessary for CFI as this will be a direct call from the
      * {@link com.oracle.svm.jvmci.shared.meta.DeoptStub.StubType#EntryStub}.
+     * <p>
+     * Without return address patching ({@link DeoptReturnStack#enabled()}), the code starts with the
+     * deoptimization return trampoline (see {@link #emitReturnTrampoline}), and the epilogue enters
+     * the innermost target frame with a jump instead of a return (see {@link #emitExit}).
      */
     protected static class DeoptExitStubContext extends SubstrateAMD64FrameContext {
+        /** Pushes {@code S} r10 times, then jumps to r11. Bound by {@link #emitReturnTrampoline}. */
+        private Label pushTrampolines;
+
         protected DeoptExitStubContext(SharedMethod method, CallingConvention callingConvention) {
             super(method, callingConvention);
+        }
+
+        boolean usesReturnTrampoline() {
+            return DeoptReturnStack.enabled();
+        }
+
+        /**
+         * Emits the trampoline code before the prologue, at a fixed offset from the start of the
+         * method so that the runtime knows the address of {@code S} (see
+         * {@link DeoptReturnStack#TRAMPOLINE_OFFSET}):
+         *
+         * <pre>
+         *     jmp   prologue            ; rel32, never shortened
+         * push:                         ; r10 = number of pushes (at least 1), r11 = innermost IP
+         *     call  drop                ; non-zero displacement: pushes S on both stacks
+         * S:                            ; reached only by the ret of a materialized frame
+         *     sub   rsp, 16             ; rsp is the 16-byte aligned SP of the frame returned into
+         *     mov   [rsp + 8], rax      ; return values are live
+         *     movq  [rsp], xmm0
+         *     lea   arg0, [rsp + 16]
+         *     call  DeoptReturnStack.trampolineTarget   ; checked real return address or fatal error
+         *     mov   r11, rax
+         *     movq  xmm0, [rsp]
+         *     mov   rax, [rsp + 8]
+         *     add   rsp, 16
+         *     jmp   r11
+         * drop:
+         *     add   rsp, 8              ; drop the stack copy of S
+         *     dec   r10
+         *     jnz   push
+         *     jmp   r11
+         * prologue:
+         * </pre>
+         *
+         * All other registers are dead at the return sites of deoptimization target methods, which
+         * have no callee-saved registers (the deoptimizer rejects such targets). Without an active
+         * shadow stack, the call only writes the stack slot below the stack pointer.
+         */
+        private void emitReturnTrampoline(CompilationResultBuilder crb) {
+            AMD64MacroAssembler asm = (AMD64MacroAssembler) crb.asm;
+            RegisterConfig registerConfig = crb.frameMap.getRegisterConfig();
+            Register gpReturnReg = registerConfig.getReturnRegister(JavaKind.Long);
+            Register fpReturnReg = registerConfig.getReturnRegister(JavaKind.Double);
+            Register firstArgument = ((SubstrateAMD64RegisterConfig) registerConfig).getJavaGeneralParameterRegs().get(0);
+            /* The exit stub is AOT code: it is never compiled at run time. */
+            VMError.guarantee(SubstrateUtil.HOSTED, "The deoptimization exit stub is only compiled at image build time.");
+            ResolvedJavaMethod trampolineTarget = SubstrateUtil.HOSTED ? DeoptimizationSupport.getDeoptReturnTrampolineTargetMethod() : null;
+            int start = asm.position();
+            VMError.guarantee(start == 0, "The deoptimization exit stub must start with the return trampoline.");
+
+            Label prologue = new Label();
+            Label drop = new Label();
+            pushTrampolines = new Label();
+
+            /* A raw jmp rel32, so that the offset of S does not depend on jump shortening. */
+            prologue.addPatchAt(asm.position(), asm);
+            asm.emitByte(0xE9);
+            asm.emitInt(0);
+
+            asm.bind(pushTrampolines);
+            asm.call(drop);
+            VMError.guarantee(asm.position() - start == DeoptReturnStack.TRAMPOLINE_OFFSET, "Unexpected offset of the deoptimization return trampoline.");
+
+            asm.subq(rsp, 2 * FrameAccess.returnAddressSize());
+            asm.movq(new AMD64Address(rsp, FrameAccess.returnAddressSize()), gpReturnReg);
+            asm.movq(new AMD64Address(rsp, 0), fpReturnReg);
+            asm.leaq(firstArgument, new AMD64Address(rsp, 2 * FrameAccess.returnAddressSize()));
+            AMD64Call.directCall(crb, asm, trampolineTarget, null, false, null);
+            asm.movq(AMD64.r11, gpReturnReg);
+            asm.movq(fpReturnReg, new AMD64Address(rsp, 0));
+            asm.movq(gpReturnReg, new AMD64Address(rsp, FrameAccess.returnAddressSize()));
+            asm.addq(rsp, 2 * FrameAccess.returnAddressSize());
+            asm.jmp(AMD64.r11);
+
+            asm.bind(drop);
+            asm.addq(rsp, FrameAccess.returnAddressSize());
+            asm.decq(AMD64.r10);
+            asm.jcc(AMD64Assembler.ConditionFlag.NotZero, pushTrampolines);
+            asm.jmp(AMD64.r11);
+
+            asm.bind(prologue);
+        }
+
+        /**
+         * Replaces the final {@code ret}. On entry, the stack pointer points to the slot that holds
+         * the IP of the innermost target frame, below its stack pointer.
+         * <ol>
+         * <li>With a shadow stack, pop the entries of the deoptimization stubs, so that the entry of
+         * the return into the caller of the deoptimized frame is on top again
+         * ({@link DeoptReturnStack#exitShadowStackPointerTL}, 0 without a shadow stack).</li>
+         * <li>Push {@code S} once for every target frame except the outermost one
+         * ({@link DeoptReturnStack#exitTrampolineCountTL}) and jump to the innermost target frame.</li>
+         * </ol>
+         * Only r10, r11 and rcx are changed; the return value registers are live.
+         */
+        void emitExit(CompilationResultBuilder crb) {
+            AMD64MacroAssembler asm = (AMD64MacroAssembler) crb.asm;
+            Register thread = ReservedRegisters.singleton().getThreadRegister();
+            Register count = AMD64.r10;
+            Register target = AMD64.r11;
+            Register ssp = AMD64.rcx;
+
+            asm.pop(target);
+
+            if (SubstrateControlFlowIntegrity.useShadowStack()) {
+                Label noShadowStack = new Label();
+                Label loop = new Label();
+                Label last = new Label();
+                asm.movq(count, new AMD64Address(thread, VMThreadLocalOffsetProvider.getOffset(DeoptReturnStack.exitShadowStackPointerTL)));
+                asm.testqAndJcc(count, count, AMD64Assembler.ConditionFlag.Zero, noShadowStack, false);
+                asm.xorq(ssp, ssp);
+                asm.rdsspq(ssp);
+                asm.testqAndJcc(ssp, ssp, AMD64Assembler.ConditionFlag.Zero, noShadowStack, false);
+                asm.subq(count, ssp);
+                asm.shrq(count, 3);
+                /* INCSSPQ uses only the low 8 bits of its operand. */
+                asm.bind(loop);
+                asm.cmpqAndJcc(count, 255, AMD64Assembler.ConditionFlag.BelowEqual, last, true);
+                asm.movl(ssp, 255);
+                asm.incsspq(ssp);
+                asm.subq(count, 255);
+                asm.jmp(loop);
+                asm.bind(last);
+                asm.testqAndJcc(count, count, AMD64Assembler.ConditionFlag.Zero, noShadowStack, true);
+                asm.incsspq(count);
+                asm.bind(noShadowStack);
+            }
+
+            asm.movq(count, new AMD64Address(thread, VMThreadLocalOffsetProvider.getOffset(DeoptReturnStack.exitTrampolineCountTL)));
+            asm.testq(count, count);
+            asm.jcc(AMD64Assembler.ConditionFlag.NotZero, pushTrampolines);
+            asm.jmp(target);
         }
 
         @Override
         public void enter(CompilationResultBuilder tasm) {
             AMD64MacroAssembler asm = (AMD64MacroAssembler) tasm.asm;
+            if (usesReturnTrampoline()) {
+                emitReturnTrampoline(tasm);
+            }
 
             /* The new stack pointer is passed in as the first method parameter. */
             Register firstParameter = ValueUtil.asRegister(callingConvention.getArgument(0));

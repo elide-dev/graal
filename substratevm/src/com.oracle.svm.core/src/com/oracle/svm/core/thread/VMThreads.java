@@ -40,6 +40,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileClient;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileContext;
@@ -453,6 +454,9 @@ public abstract class VMThreads {
          * of this thread anymore.
          */
         cleanupExitedOsThread(threadToCleanup);
+        if (DeoptReturnStack.enabled()) {
+            DeoptReturnStack.freeForThread(thread);
+        }
         freeIsolateThread(thread);
     }
 

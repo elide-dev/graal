@@ -54,6 +54,9 @@ public class DeoptimizationSupport {
     @UnknownPrimitiveField(availability = ReadyForCompilation.class) private CFunctionPointer eagerDeoptStubPointer;
     @UnknownPrimitiveField(availability = ReadyForCompilation.class) private CFunctionPointer lazyDeoptStubPrimitiveReturnPointer;
     @UnknownPrimitiveField(availability = ReadyForCompilation.class) private CFunctionPointer lazyDeoptStubObjectReturnPointer;
+    /** See {@link DeoptReturnStack}: only without return address patching. */
+    @UnknownPrimitiveField(availability = ReadyForCompilation.class) private CFunctionPointer rewriteStackStubPointer;
+    @UnknownPrimitiveField(availability = ReadyForCompilation.class) private CFunctionPointer deoptReturnTrampolineTargetPointer;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public DeoptimizationSupport() {
@@ -96,6 +99,30 @@ public class DeoptimizationSupport {
         assert get().lazyDeoptStubObjectReturnPointer == null : "multiple lazyDeoptStubObjectReturn methods registered";
         assert Deoptimizer.Options.LazyDeoptimization.getValue() : "lazy deoptimization not enabled";
         get().lazyDeoptStubObjectReturnPointer = ptr;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void setDeoptReturnTrampolinePointers(CFunctionPointer rewriteStackStub, CFunctionPointer trampolineTarget) {
+        assert !Deoptimizer.patchesReturnAddresses() : "only without return address patching";
+        get().rewriteStackStubPointer = rewriteStackStub;
+        get().deoptReturnTrampolineTargetPointer = trampolineTarget;
+    }
+
+    /** The method that the deoptimization return trampoline calls, see {@link DeoptReturnStack}. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static ResolvedJavaMethod getDeoptReturnTrampolineTargetMethod() {
+        return MethodRefSupport.getMethod((MethodRef) get().deoptReturnTrampolineTargetPointer);
+    }
+
+    /**
+     * The start of the code of the deoptimization exit stub, which contains the deoptimization
+     * return trampoline, see {@link DeoptReturnStack}.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static CFunctionPointer getRewriteStackStubPointer() {
+        CFunctionPointer ptr = get().rewriteStackStubPointer;
+        assert ptr.rawValue() != 0;
+        return ptr;
     }
 
     /**

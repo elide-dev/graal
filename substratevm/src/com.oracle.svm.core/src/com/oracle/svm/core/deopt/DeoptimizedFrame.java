@@ -250,6 +250,16 @@ public abstract class DeoptimizedFrame {
             targetContent.writeWord(offset, encodedReturnAddress);
         }
 
+        /**
+         * Writes the address of the deoptimization return trampoline instead of the return address,
+         * which is recorded in the {@link DeoptReturnStack} instead.
+         */
+        @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+        protected void writeTrampoline(Deoptimizer.TargetContent targetContent) {
+            targetContent.writeWord(offset, DeoptReturnStack.getTrampolineAddress());
+        }
+
+        @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
         public long getReturnAddress() {
             return returnAddress;
         }

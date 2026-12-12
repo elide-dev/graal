@@ -170,6 +170,19 @@ public final class CodeInfoDecoder {
         return INVALID_FRAME_INFO_ENTRY_OFFSET;
     }
 
+    /**
+     * Returns true if {@code relativeIP} is exactly the IP of an entry that is a deoptimization
+     * entry point (the entries that {@link #lookupDeoptimizationEntrypoint} can return).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static boolean isDeoptEntryPointIP(CodeInfo info, long relativeIP) {
+        long entryOffset = lookupCodeInfoEntryOffset(info, relativeIP);
+        if (entryOffset < 0) {
+            return false;
+        }
+        return extractFI(loadEntryFlags(info, entryOffset)) == FI_DEOPT_ENTRY_INDEX_S4;
+    }
+
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static long lookupCodeInfoEntryOffsetOrDefault(CodeInfo info, long relativeIP, FrameInfoState state) {
         int chunksToSearch = 0;

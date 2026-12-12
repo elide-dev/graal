@@ -42,6 +42,7 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
@@ -322,6 +323,11 @@ public abstract class ExceptionUnwind {
 
         Throwable exception = currentException.get();
         currentException.set(null);
+
+        if (DeoptReturnStack.enabled()) {
+            /* Materialized frames below the handler frame are gone, see DeoptReturnStack. */
+            DeoptReturnStack.dropAtOrBelow(sp);
+        }
 
         if (SubstrateControlFlowIntegrity.useShadowStack() && shadowEntry.isNonNull()) {
             /*

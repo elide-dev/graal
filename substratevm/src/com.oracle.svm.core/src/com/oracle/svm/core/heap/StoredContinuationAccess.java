@@ -47,6 +47,7 @@ import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.code.CodeInvalidationEpoch;
 import com.oracle.svm.core.code.FrameInfoQueryResult;
 import com.oracle.svm.core.code.UntetheredCodeInfoAccess;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -144,6 +145,15 @@ public final class StoredContinuationAccess {
 
     public static int allocateToYield(Target_jdk_internal_vm_Continuation c, Pointer baseSp, Pointer sp, CodePointer ip) {
         assert baseSp.isNonNull() && sp.isNonNull() && ip.isNonNull();
+
+        if (DeoptReturnStack.enabled() && DeoptReturnStack.hasEntriesIn(sp, baseSp)) {
+            /*
+             * Materialized deoptimization target frames return through the trampoline, with the
+             * real return addresses in the current thread's deoptimization return stack, which
+             * does not move with the frames. Pin until they have returned.
+             */
+            return ContinuationSupport.FREEZE_PINNED_NATIVE;
+        }
 
         Object[] tethers = null;
         if (DeoptimizationSupport.enabled()) {
