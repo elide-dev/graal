@@ -59,8 +59,8 @@ public final class LLVMNativeMemory extends LLVMHandleMemoryBase {
     static {
         assert (DEREF_HANDLE_SPACE_START & HANDLE_HEADER_MASK) != (DEREF_HANDLE_SPACE_END & HANDLE_HEADER_MASK);
         assert (HANDLE_SPACE_START & HANDLE_HEADER_MASK) != (HANDLE_SPACE_END & HANDLE_HEADER_MASK);
-        assert (DEREF_HANDLE_SPACE_START & HANDLE_HEADER_MASK) != 0;
-        assert (HANDLE_SPACE_START & HANDLE_HEADER_MASK) != 0;
+        assert (DEREF_HANDLE_SPACE_START & HANDLE_HEADER_MASK) != 0L;
+        assert (HANDLE_SPACE_START & HANDLE_HEADER_MASK) != 0L;
 
         // (using temporary variable to avoid warnings)
         long tmp = HANDLE_HEADER_MASK;
