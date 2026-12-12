@@ -47,6 +47,43 @@ public final class AMD64ShadowStackOps {
     private AMD64ShadowStackOps() {
     }
 
+    /** INCSSPQ uses only the low 8 bits of its operand. */
+    private static final int MAX_POP = 255;
+
+    /**
+     * Pops shadow stack entries until the shadow stack pointer equals the value in {@code target},
+     * which must not be below the current shadow stack pointer. Does nothing if {@code target} is 0
+     * (recorded without an active shadow stack) or no shadow stack is active. Only {@code target}
+     * and {@code ssp} are changed (and the flags). Used by the epilogues of stubs that leave
+     * deoptimization stub frames with a jump instead of returning through them: the deoptimization
+     * exit stub and the interpreter deoptimization entry stub.
+     */
+    public static void emitPopShadowStackTo(AMD64MacroAssembler masm, Register target, Register ssp) {
+        Label done = new Label();
+        Label loop = new Label();
+        Label last = new Label();
+        masm.testqAndJcc(target, target, ConditionFlag.Zero, done, false);
+        masm.xorq(ssp, ssp);
+        masm.rdsspq(ssp);
+        /* INCSSPQ raises #UD without an active shadow stack. */
+        masm.testqAndJcc(ssp, ssp, ConditionFlag.Zero, done, false);
+        Register count = target;
+        masm.subq(count, ssp);
+        masm.shrq(count, 3);
+
+        masm.bind(loop);
+        masm.cmpqAndJcc(count, MAX_POP, ConditionFlag.BelowEqual, last, true);
+        masm.movl(ssp, MAX_POP);
+        masm.incsspq(ssp);
+        masm.subq(count, MAX_POP);
+        masm.jmp(loop);
+
+        masm.bind(last);
+        masm.testqAndJcc(count, count, ConditionFlag.Zero, done, true);
+        masm.incsspq(count);
+        masm.bind(done);
+    }
+
     /** Reads the shadow stack pointer, or 0 if no shadow stack is active. */
     @Opcode("READ_SSP")
     public static final class ReadShadowStackPointerOp extends AMD64LIRInstruction {
@@ -76,9 +113,6 @@ public final class AMD64ShadowStackOps {
     @Opcode("SHADOW_STACK_UNWIND")
     public static final class ShadowStackUnwindOp extends AMD64LIRInstruction {
         public static final LIRInstructionClass<ShadowStackUnwindOp> TYPE = LIRInstructionClass.create(ShadowStackUnwindOp.class);
-
-        /** INCSSPQ uses only the low 8 bits of its operand. */
-        private static final int MAX_POP = 255;
 
         /* Alive, not Use: target is read after the temporaries are written. */
         @Alive({REG}) protected AllocatableValue target;

@@ -2116,27 +2116,8 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             asm.pop(target);
 
             if (SubstrateControlFlowIntegrity.useShadowStack()) {
-                Label noShadowStack = new Label();
-                Label loop = new Label();
-                Label last = new Label();
                 asm.movq(count, new AMD64Address(thread, VMThreadLocalOffsetProvider.getOffset(DeoptReturnStack.exitShadowStackPointerTL)));
-                asm.testqAndJcc(count, count, AMD64Assembler.ConditionFlag.Zero, noShadowStack, false);
-                asm.xorq(ssp, ssp);
-                asm.rdsspq(ssp);
-                asm.testqAndJcc(ssp, ssp, AMD64Assembler.ConditionFlag.Zero, noShadowStack, false);
-                asm.subq(count, ssp);
-                asm.shrq(count, 3);
-                /* INCSSPQ uses only the low 8 bits of its operand. */
-                asm.bind(loop);
-                asm.cmpqAndJcc(count, 255, AMD64Assembler.ConditionFlag.BelowEqual, last, true);
-                asm.movl(ssp, 255);
-                asm.incsspq(ssp);
-                asm.subq(count, 255);
-                asm.jmp(loop);
-                asm.bind(last);
-                asm.testqAndJcc(count, count, AMD64Assembler.ConditionFlag.Zero, noShadowStack, true);
-                asm.incsspq(count);
-                asm.bind(noShadowStack);
+                AMD64ShadowStackOps.emitPopShadowStackTo(asm, count, ssp);
             }
 
             asm.movq(count, new AMD64Address(thread, VMThreadLocalOffsetProvider.getOffset(DeoptReturnStack.exitTrampolineCountTL)));
