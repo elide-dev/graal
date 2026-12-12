@@ -40,6 +40,7 @@ import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.guest.staging.core.c.NonmovableObjectArray;
 import com.oracle.svm.core.code.FrameInfoDecoder.ConstantAccess;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
+import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
 import com.oracle.svm.core.util.Counter;
 import com.oracle.svm.core.util.NonmovableByteArrayReader;
@@ -460,7 +461,21 @@ public final class CodeInfoDecoder {
     static final int FRAME_SIZE_ENTRY_POINT = 0b010;
     static final int FRAME_SIZE_HAS_CALLEE_SAVED_REGISTERS = 0b100;
 
-    public static final int FRAME_SIZE_STATUS_MASK = FRAME_SIZE_METHOD_START | FRAME_SIZE_ENTRY_POINT | FRAME_SIZE_HAS_CALLEE_SAVED_REGISTERS;
+    /**
+     * The method's frame has a deoptimization slot at {@code sp[0]} that deoptimization marks
+     * instead of patching the return address, and its code checks that slot after every call (see
+     * {@link Deoptimizer#patchesReturnAddresses()}). Only set when return addresses are not patched.
+     * Frame sizes are aligned to 8 bytes only, so this is a high bit (frame sizes are far smaller).
+     */
+    static final int FRAME_SIZE_HAS_DEOPT_SLOT = 1 << 30;
+
+    public static final int FRAME_SIZE_STATUS_MASK = FRAME_SIZE_METHOD_START | FRAME_SIZE_ENTRY_POINT | FRAME_SIZE_HAS_CALLEE_SAVED_REGISTERS | FRAME_SIZE_HAS_DEOPT_SLOT;
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static boolean decodeHasDeoptSlot(long sizeEncoding) {
+        assert sizeEncoding != INVALID_SIZE_ENCODING;
+        return !Deoptimizer.patchesReturnAddresses() && (sizeEncoding & FRAME_SIZE_HAS_DEOPT_SLOT) != 0;
+    }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean decodeIsEntryPoint(long sizeEncoding) {

@@ -39,6 +39,7 @@ public abstract class SharedCompilationResult extends CompilationResult {
     private int frameSize = -1;
     private int framePointerSaveAreaOffset = -1;
     private int codeAlignment = -1;
+    private boolean hasDeoptSlot;
 
     public SharedCompilationResult(CompilationIdentifier compilationId, String name) {
         super(compilationId, name);
@@ -78,6 +79,19 @@ public abstract class SharedCompilationResult extends CompilationResult {
     public void setFramePointerSaveAreaOffset(int value) {
         assert !hasFramePointerSaveAreaOffset();
         this.framePointerSaveAreaOffset = value;
+    }
+
+    /**
+     * Whether the code marks its frame as having a deoptimization slot that is cleared in the
+     * prologue and checked after calls, see
+     * {@link com.oracle.svm.core.deopt.Deoptimizer#patchesReturnAddresses()}.
+     */
+    public boolean hasDeoptSlot() {
+        return hasDeoptSlot;
+    }
+
+    public void setHasDeoptSlot(boolean value) {
+        this.hasDeoptSlot = value;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

@@ -243,6 +243,7 @@ public abstract class ExceptionUnwind {
                         long exceptionOffset = frame.getExceptionOffset();
                         if (exceptionOffset != CodeInfoQueryResult.NO_EXCEPTION_OFFSET) {
                             setLazyDeoptStubShouldReturnToExceptionHandler(true);
+                            Deoptimizer.prepareLazyDeoptStubForException(sp, frame.getIP());
                             /*
                              * When handling exceptions, we always jump to the "object return" lazy
                              * deopt stub, because the Exception object is always passed as the

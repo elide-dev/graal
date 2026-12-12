@@ -121,6 +121,16 @@ public class CodeInfoQueryResult {
     }
 
     /**
+     * Returns true if the frame of the method has a deoptimization slot that is checked after
+     * calls, i.e., deoptimization marks the slot instead of patching the return address (see
+     * {@link com.oracle.svm.core.deopt.Deoptimizer#patchesReturnAddresses()}).
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static boolean hasDeoptSlot(long encodedFrameSize) {
+        return CodeInfoDecoder.decodeHasDeoptSlot(encodedFrameSize);
+    }
+
+    /**
      * Returns the exception handler offset, i.e., the IP difference between the regular return
      * address and the exception handler entry point, for the IP.
      */

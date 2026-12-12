@@ -45,6 +45,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.Isolates;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
@@ -66,6 +67,7 @@ import com.oracle.svm.core.graal.meta.SharedRuntimeMethod;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.jvmci.shared.meta.DeoptStub;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.heap.SuspendSerialGCMaxHeapSize;
 import com.oracle.svm.core.heap.VMOperationInfos;
@@ -282,6 +284,55 @@ public final class Deoptimizer {
          */
         @Option(help = "Enables delayed deoptimization of runtime-compiled code. This slightly enlarges code metadata.")//
         public static final HostedOptionKey<Boolean> LazyDeoptimization = new HostedOptionKey<>(true);
+
+        /**
+         * See {@link Deoptimizer#patchesReturnAddresses()}. Hardware shadow stacks
+         * ({@code -H:CFI=HW}) require that return addresses are not patched.
+         */
+        @Option(help = "Deoptimize frames by patching their return addresses. If disabled, deoptimizable code checks a marker in its frame after every call instead, " +
+                        "so that return addresses are never written (implied by -H:CFI=HW, AMD64 only).")//
+        public static final HostedOptionKey<Boolean> DeoptPatchReturnAddresses = new HostedOptionKey<>(true);
+    }
+
+    /**
+     * Value of the deoptimization slot ({@code sp[0]}) of a frame that is pending lazy
+     * deoptimization through {@link #lazyDeoptStubObjectReturn}, if return addresses are not
+     * patched. A {@link DeoptimizedFrame} reference (eager deoptimization) can never have this
+     * value.
+     */
+    public static final long DEOPT_SLOT_LAZY_OBJECT_RETURN = 1;
+
+    /** Like {@link #DEOPT_SLOT_LAZY_OBJECT_RETURN}, for {@link #lazyDeoptStubPrimitiveReturn}. */
+    public static final long DEOPT_SLOT_LAZY_PRIMITIVE_RETURN = 2;
+
+    /**
+     * Returns true if deoptimization patches the return address of a deoptimized frame to enter a
+     * deoptimization stub (the default).
+     * <p>
+     * Otherwise (with {@code -H:-DeoptPatchReturnAddresses}, implied by hardware shadow stacks),
+     * return addresses are never written. The deoptimization slot at {@code sp[0]} is the only
+     * marker: {@code 0} (not deoptimized), {@link #DEOPT_SLOT_LAZY_OBJECT_RETURN} or
+     * {@link #DEOPT_SLOT_LAZY_PRIMITIVE_RETURN} (pending lazy deoptimization), or a reference to
+     * the {@link DeoptimizedFrame} (eager deoptimization). Methods that can be deoptimized clear the
+     * slot in their prologue and check it after every call with a frame state. If it is set, they
+     * jump to the matching deoptimization stub with the stack pointer of the frame, which is the
+     * state a patched return would have reached. Such frames are marked in the code metadata (see
+     * {@link CodeInfoQueryResult#hasDeoptSlot}), and stack walks see the frame as if its return
+     * address had been patched (see {@link #readVirtualReturnAddress}).
+     */
+    @Fold
+    public static boolean patchesReturnAddresses() {
+        return Options.DeoptPatchReturnAddresses.getValue() && !SubstrateControlFlowIntegrity.useShadowStack();
+    }
+
+    /**
+     * Returns true if code compiled for the method uses a deoptimization slot marker instead of
+     * return address patching (see {@link #patchesReturnAddresses()}): the prologue clears the
+     * slot, and calls are followed by a check of the slot. Note that a compilation can still opt
+     * out, see {@link com.oracle.svm.core.graal.code.SharedCompilationResult#hasDeoptSlot()}.
+     */
+    public static boolean usesDeoptSlotMarker(SharedMethod method) {
+        return DeoptimizationSupport.enabled() && !patchesReturnAddresses() && method.canDeoptimize() && method.getDeoptStubType() == DeoptStub.StubType.NoDeoptStub;
     }
 
     /**
@@ -344,7 +395,7 @@ public final class Deoptimizer {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static DeoptimizedFrame checkEagerDeoptimized(IsolateThread thread, Pointer sp) {
         if (DeoptimizationSupport.enabled()) {
-            CodePointer ip = FrameAccess.singleton().readReturnAddress(thread, sp);
+            CodePointer ip = readVirtualReturnAddress(thread, sp);
             return checkEagerDeoptimized0(sp, ip);
         }
         return null;
@@ -387,7 +438,7 @@ public final class Deoptimizer {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean checkLazyDeoptimized(IsolateThread thread, Pointer sp) {
         if (DeoptimizationSupport.enabled() && Options.LazyDeoptimization.getValue()) {
-            CodePointer ip = FrameAccess.singleton().readReturnAddress(thread, sp);
+            CodePointer ip = readVirtualReturnAddress(thread, sp);
             return isLazyDeoptStub(ip);
         }
         return false;
@@ -410,6 +461,110 @@ public final class Deoptimizer {
         return ip.equal(DeoptimizationSupport.getLazyDeoptStubPrimitiveReturnPointer()) || ip.equal(DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer());
     }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean isDeoptStub(CodePointer ip) {
+        return ip.equal(DeoptimizationSupport.getEagerDeoptStubPointer()) || (Options.LazyDeoptimization.getValue() && isLazyDeoptStub(ip));
+    }
+
+    /**
+     * Returns the return address of the frame at {@code sp} as deoptimization sees it. With
+     * {@linkplain #patchesReturnAddresses() return address patching}, this is the return address
+     * on the stack. Otherwise, it is the address of the deoptimization stub that the return address
+     * would have been patched to if the frame is marked as deoptimized, so that the predicates of
+     * this class and their callers do not depend on the mode.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static CodePointer readVirtualReturnAddress(IsolateThread thread, Pointer sp) {
+        CodePointer ip = FrameAccess.singleton().readReturnAddress(thread, sp);
+        if (patchesReturnAddresses() || isDeoptStub(ip) || sp.readLong(0) == 0) {
+            /* A deoptimization stub that runs on this frame writes its own return address. */
+            return ip;
+        }
+        return readVirtualReturnAddress0(sp, ip);
+    }
+
+    @NeverInline("Uninterruptible lookup of the CodeInfo, called from code that may be interruptible.")
+    @Uninterruptible(reason = "Prevent the GC from freeing the CodeInfo.")
+    private static CodePointer readVirtualReturnAddress0(Pointer sp, CodePointer ip) {
+        UntetheredCodeInfo untetheredInfo = CodeInfoTable.lookupCodeInfo(ip);
+        if (untetheredInfo.isNull()) {
+            return ip;
+        }
+        Object tether = CodeInfoAccess.acquireTether(untetheredInfo);
+        long encodedFrameSize;
+        try {
+            CodeInfo info = CodeInfoAccess.convert(untetheredInfo, tether);
+            encodedFrameSize = CodeInfoAccess.lookupEncodedFrameSize(info, ip);
+        } finally {
+            CodeInfoAccess.releaseTether(untetheredInfo, tether);
+        }
+        return virtualReturnAddress(sp, ip, encodedFrameSize);
+    }
+
+    /**
+     * See {@link #readVirtualReturnAddress}. {@code ip} is the return address on the stack, and
+     * {@code encodedFrameSize} is the encoded frame size at {@code ip}.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static CodePointer virtualReturnAddress(Pointer sp, CodePointer ip, long encodedFrameSize) {
+        if (patchesReturnAddresses() || !CodeInfoQueryResult.hasDeoptSlot(encodedFrameSize)) {
+            return ip;
+        }
+        long slot = sp.readLong(0);
+        if (slot == 0) {
+            return ip;
+        } else if (slot == DEOPT_SLOT_LAZY_OBJECT_RETURN || slot == ip.rawValue()) {
+            /*
+             * The slot also holds the original return address just before an exception is
+             * dispatched to the lazy deoptimization stub (see prepareLazyDeoptStubForException).
+             */
+            return DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer();
+        } else if (slot == DEOPT_SLOT_LAZY_PRIMITIVE_RETURN) {
+            return DeoptimizationSupport.getLazyDeoptStubPrimitiveReturnPointer();
+        } else {
+            return DeoptimizationSupport.getEagerDeoptStubPointer();
+        }
+    }
+
+    /**
+     * Called before an exception is dispatched to {@link #lazyDeoptStubObjectReturn} for the frame
+     * at {@code sp}. Without return address patching, the deoptimization slot holds a marker
+     * instead of the original return address, and the original return address on the stack is
+     * about to be replaced by the address of the stub. Store the original return address in the
+     * slot, where the stub expects it.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static void prepareLazyDeoptStubForException(Pointer sp, CodePointer originalReturnAddress) {
+        if (!patchesReturnAddresses()) {
+            sp.writeWord(0, originalReturnAddress);
+        }
+    }
+
+    /**
+     * Without return address patching, a lazy deoptimization stub is entered with the slot marker
+     * in {@code sp[0]} and the original return address still on the stack (or, for an exception,
+     * with the original return address already in the slot). Moves the original return address
+     * into the slot, so that the stub continues exactly as with return address patching.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static void enterLazyDeoptStub(Pointer originalStackPointer) {
+        if (!patchesReturnAddresses()) {
+            long slot = originalStackPointer.readLong(0);
+            if (slot == DEOPT_SLOT_LAZY_OBJECT_RETURN || slot == DEOPT_SLOT_LAZY_PRIMITIVE_RETURN) {
+                originalStackPointer.writeWord(0, FrameAccess.singleton().readReturnAddress(CurrentIsolate.getCurrentThread(), originalStackPointer));
+            }
+        }
+    }
+
+    /**
+     * Without return address patching, frames of code that does not check the deoptimization slot
+     * after calls cannot be deoptimized.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean canMarkFrame(long encodedFrameSize) {
+        return patchesReturnAddresses() || CodeInfoQueryResult.hasDeoptSlot(encodedFrameSize);
+    }
+
     @Uninterruptible(reason = "Switch to interruptible code and report a fatal error.", mayBeInlined = true, calleeMustBe = false)
     private static RuntimeException checkDeoptimizedError(Pointer sp) {
         throw checkDeoptimizedError0(sp);
@@ -423,11 +578,19 @@ public final class Deoptimizer {
 
     @Uninterruptible(reason = "Prevent stack walks from seeing an inconsistent stack.")
     private void installEagerDeoptimizedFrame(DeoptimizedFrame deoptimizedFrame, CodePointer eagerDeoptStub) {
-        /*
-         * Replace the return address to the deoptimized method with the entry point of
-         * eagerDeoptStub.
-         */
-        FrameAccess.singleton().writeReturnAddress(deoptState.targetThread, deoptState.sourceSp, eagerDeoptStub);
+        if (patchesReturnAddresses()) {
+            /*
+             * Replace the return address to the deoptimized method with the entry point of
+             * eagerDeoptStub.
+             */
+            FrameAccess.singleton().writeReturnAddress(deoptState.targetThread, deoptState.sourceSp, eagerDeoptStub);
+        } else {
+            /*
+             * The slot is the only marker, and the check after the call compares all of it. The
+             * reference may be stored compressed, so clear the full word first.
+             */
+            deoptState.sourceSp.writeWord(0, Word.zero());
+        }
 
         /*
          * GR-54888: leaveInterpreterStub uses the deoptSlot, thus an existing value should be saved
@@ -439,6 +602,12 @@ public final class Deoptimizer {
          * visit the DeoptimizedFrame object.
          */
         ReferenceAccess.singleton().writeObjectAt(deoptState.sourceSp, deoptimizedFrame, true);
+        if (!patchesReturnAddresses()) {
+            long slot = deoptState.sourceSp.readLong(0);
+            VMError.guarantee(slot != DEOPT_SLOT_LAZY_OBJECT_RETURN && slot != DEOPT_SLOT_LAZY_PRIMITIVE_RETURN &&
+                            slot != FrameAccess.singleton().readReturnAddress(deoptState.targetThread, deoptState.sourceSp).rawValue(),
+                            "DeoptimizedFrame reference is indistinguishable from a lazy deoptimization marker");
+        }
     }
 
     /**
@@ -522,6 +691,9 @@ public final class Deoptimizer {
         protected boolean visitRegularFrame(Pointer frameSp, CodePointer frameIp, CodeInfo codeInfo) {
             if (isInvalidatedRuntimeCode(codeInfo) && !checkLazyDeoptimized(thread, frameSp)) {
                 CodeInfoQueryResult queryResult = CodeInfoTable.lookupCodeInfoQueryResult(codeInfo, frameIp);
+                if (!canMarkFrame(queryResult.getEncodedFrameSize())) {
+                    throw fatalDeoptimizationError("Deoptimization: code does not check its deoptimization slot after calls", queryResult.getFrameInfo(), queryResult.getFrameInfo());
+                }
                 CFunctionPointer stub = getLazyDeoptStub(queryResult, frameIp, false);
                 if (count == sps.length) {
                     sps = Arrays.copyOf(sps, count * 2);
@@ -552,6 +724,11 @@ public final class Deoptimizer {
         for (int i = 0; i < count; i++) {
             Pointer sp = Word.pointer(sps[i]);
             if (checkLazyDeoptimized(thread, sp) || checkEagerDeoptimized(thread, sp) != null) {
+                continue;
+            }
+            if (!patchesReturnAddresses()) {
+                /* The frame checks the slot when the call it is suspended in returns. */
+                sp.writeWord(0, Word.unsigned(lazyDeoptSlotMarker(Word.pointer(stubs[i]))));
                 continue;
             }
             CodePointer originalReturnAddress = FrameAccess.singleton().readReturnAddress(thread, sp);
@@ -885,6 +1062,7 @@ public final class Deoptimizer {
     @DeoptStub(stubType = DeoptStub.StubType.EntryStub)
     @Uninterruptible(reason = "Rewriting stack; gpReturnValue holds object reference.")
     public static UnsignedWord lazyDeoptStubObjectReturn(Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue) {
+        enterLazyDeoptStub(originalStackPointer);
         /*
          * Establish the correct return address for this stub to make the stack walkable. The return
          * address could have been overwritten by an interrupt or signal handler if the ABI doesn't
@@ -920,6 +1098,7 @@ public final class Deoptimizer {
     @DeoptStub(stubType = DeoptStub.StubType.EntryStub)
     @Uninterruptible(reason = "Rewriting stack.")
     public static UnsignedWord lazyDeoptStubPrimitiveReturn(Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue) {
+        enterLazyDeoptStub(originalStackPointer);
         /* Establish the correct return address for this stub to make the stack walkable. */
         CodePointer returnAddress = DeoptimizationSupport.getLazyDeoptStubPrimitiveReturnPointer();
         FrameAccess.singleton().writeReturnAddress(CurrentIsolate.getCurrentThread(), originalStackPointer, returnAddress);
@@ -1172,6 +1351,12 @@ public final class Deoptimizer {
             return;
         }
 
+        if (!canMarkFrame(sourceChunk.getEncodedFrameSize())) {
+            if (ignoreNonDeoptimizable) {
+                return;
+            }
+            throw fatalDeoptimizationError("Deoptimization: code does not check its deoptimization slot after calls", sourceChunk.getFrameInfo(), sourceChunk.getFrameInfo());
+        }
         CFunctionPointer lazyStub = getLazyDeoptStub(sourceChunk, pc, ignoreNonDeoptimizable);
         if (lazyStub.isNull()) {
             return;
@@ -1271,6 +1456,14 @@ public final class Deoptimizer {
     private static void installLazyDeoptStubReturnAddress(CFunctionPointer lazyDeoptStub, Pointer sourceSp, IsolateThread targetThread) {
         assert Options.LazyDeoptimization.getValue();
         assert VMOperation.isInProgressAtSafepoint();
+        if (!patchesReturnAddresses()) {
+            /*
+             * The target thread is stopped in a call of the frame (at a safepoint, in native code,
+             * or in this VM operation) and checks the slot when that call returns.
+             */
+            sourceSp.writeWord(0, Word.unsigned(lazyDeoptSlotMarker(lazyDeoptStub)));
+            return;
+        }
         CodePointer originalReturnAddress = FrameAccess.singleton().readReturnAddress(targetThread, sourceSp);
 
         /*
@@ -1289,9 +1482,36 @@ public final class Deoptimizer {
         sourceSp.writeWord(0, originalReturnAddress);
     }
 
+    /** See {@link DeoptimizedFrame#setSourceCodeTether}. */
+    @Uninterruptible(reason = "Prevent the GC from freeing the CodeInfo.")
+    private static Object getCodeTether(CodePointer ip) {
+        UntetheredCodeInfo untetheredInfo = CodeInfoTable.lookupCodeInfo(ip);
+        VMError.guarantee(untetheredInfo.isNonNull(), "Deoptimized code must be in the code cache");
+        Object tether = CodeInfoAccess.acquireTether(untetheredInfo);
+        CodeInfoAccess.releaseTether(untetheredInfo, tether);
+        return tether;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static long lazyDeoptSlotMarker(CodePointer lazyDeoptStub) {
+        if (lazyDeoptStub.equal(DeoptimizationSupport.getLazyDeoptStubObjectReturnPointer())) {
+            return DEOPT_SLOT_LAZY_OBJECT_RETURN;
+        }
+        VMError.guarantee(lazyDeoptStub.equal(DeoptimizationSupport.getLazyDeoptStubPrimitiveReturnPointer()), "Not a lazy deoptimization stub");
+        return DEOPT_SLOT_LAZY_PRIMITIVE_RETURN;
+    }
+
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static CodePointer readLazyDeoptOriginalReturnAddress(IsolateThread thread, Pointer sp) {
         assert checkLazyDeoptimized(thread, sp);
+        if (!patchesReturnAddresses()) {
+            CodePointer ip = FrameAccess.singleton().readReturnAddress(thread, sp);
+            if (!isLazyDeoptStub(ip)) {
+                /* The return address is not patched, the slot holds a marker. */
+                return ip;
+            }
+            /* A lazy deoptimization stub runs on this frame, see enterLazyDeoptStub. */
+        }
         return sp.readWord(0);
     }
 
@@ -1299,6 +1519,11 @@ public final class Deoptimizer {
     private static void uninstallLazyDeoptStubReturnAddress(Pointer sourceSp, IsolateThread thread) {
         assert Options.LazyDeoptimization.getValue();
         assert VMOperation.isInProgressAtSafepoint();
+        if (!patchesReturnAddresses()) {
+            /* Only the marker in the slot needs to be cleared. */
+            sourceSp.writeWord(0, Word.zero());
+            return;
+        }
         CodePointer originalReturnAddress = sourceSp.readWord(0);
         assert originalReturnAddress.isNonNull();
         // Clear the original return address from the deopt slot
@@ -1379,7 +1604,7 @@ public final class Deoptimizer {
         }
 
         final FrameInfoQueryResult frameInfo = sourceChunk.getFrameInfo();
-        if (frameInfo == null) {
+        if (frameInfo == null || (isEagerDeopt && !canMarkFrame(sourceChunk.getEncodedFrameSize()))) {
             if (ignoreNonDeoptimizable) {
                 return null;
             } else {
@@ -1411,6 +1636,9 @@ public final class Deoptimizer {
         }
 
         if (isEagerDeopt) {
+            if (!patchesReturnAddresses()) {
+                deoptimizedFrame.setSourceCodeTether(getCodeTether(pc));
+            }
             installEagerDeoptimizedFrame(deoptimizedFrame, DeoptimizationSupport.getEagerDeoptStubPointer());
         }
 

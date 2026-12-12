@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.InternalPlatform;
@@ -36,6 +37,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.deopt.DeoptimizationCanaryFeature;
 import com.oracle.svm.core.deopt.DeoptimizationCounters;
 import com.oracle.svm.core.deopt.DeoptimizationRuntime;
@@ -50,9 +52,11 @@ import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.util.CounterFeature;
+import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.CompilationAccessImpl;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
@@ -94,6 +98,16 @@ public final class DeoptimizationFeature implements InternalFeature {
         }
         /* Counters for deoptimization. */
         ImageSingletons.add(DeoptimizationCounters.class, new DeoptimizationCounters());
+    }
+
+    @Override
+    public void duringSetup(DuringSetupAccess access) {
+        if (!Deoptimizer.patchesReturnAddresses()) {
+            /* The deoptimization slot checks after calls are only emitted by the AMD64 backend. */
+            UserError.guarantee(Platform.includedIn(Platform.AMD64.class) && !SubstrateOptions.useLLVMBackend() && !SubstrateOptions.useBitcodeBackend(),
+                            "Deoptimization without return address patching (%s) is only supported on AMD64 with the default compiler backend.",
+                            SubstrateOptionsParser.commandArgument(Deoptimizer.Options.DeoptPatchReturnAddresses, "-"));
+        }
     }
 
     @Override
