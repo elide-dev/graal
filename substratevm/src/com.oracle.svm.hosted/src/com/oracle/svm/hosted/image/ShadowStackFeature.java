@@ -91,15 +91,14 @@ public class ShadowStackFeature implements InternalFeature {
      * {@link SubstrateControlFlowIntegrity#continuationsSupported()}.
      */
     private static void checkNotYetSupported(String option) {
-        String suffix = " not supported with %s (shadow stacks) yet.";
         UserError.guarantee(ShadowStackLimitations.DEOPTIMIZATION_SUPPORTED || !DeoptimizationSupport.enabled(),
-                        "Deoptimization (runtime compilation, for example Truffle or Ristretto) is" + suffix, option);
+                        "Deoptimization (runtime compilation, for example Truffle or Ristretto) is not supported with %s (shadow stacks) yet.", option);
         UserError.guarantee(ShadowStackLimitations.RUNTIME_CLASS_LOADING_SUPPORTED || !RuntimeClassLoading.isSupported(),
-                        "Runtime class loading (%s) is" + suffix, SubstrateOptionsParser.commandArgument(RuntimeClassLoading.Options.RuntimeClassLoading, "+"), option);
+                        "Runtime class loading (%s) is not supported with %s (shadow stacks) yet.", SubstrateOptionsParser.commandArgument(RuntimeClassLoading.Options.RuntimeClassLoading, "+"), option);
         UserError.guarantee(ShadowStackLimitations.LAYERED_IMAGES_SUPPORTED || !ImageLayerBuildingSupport.buildingImageLayer(),
-                        "Layered images are" + suffix, option);
+                        "Layered images are not supported with %s (shadow stacks) yet.", option);
         UserError.guarantee(ShadowStackLimitations.PLT_GOT_SUPPORTED || !PLTGOTOptions.EnablePLTGOT.getValue(),
-                        "Calls through the PLT/GOT (%s) are" + suffix, SubstrateOptionsParser.commandArgument(PLTGOTOptions.EnablePLTGOT, "+"), option);
+                        "Calls through the PLT/GOT (%s) are not supported with %s (shadow stacks) yet.", SubstrateOptionsParser.commandArgument(PLTGOTOptions.EnablePLTGOT, "+"), option);
     }
 
     @Override
