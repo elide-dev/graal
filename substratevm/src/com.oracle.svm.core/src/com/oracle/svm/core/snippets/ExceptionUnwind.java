@@ -362,8 +362,11 @@ public abstract class ExceptionUnwind {
                  * segment including the barrier and switch back to the previous segment, like the
                  * barrier does on a return. That leaves the free token on the segment.
                  */
-                ShadowStackUnwindNode.unwindTo(ContinuationShadowStack.getInnermostBarrierTop());
-                ShadowStackSwitchNode.switchTo(ContinuationShadowStack.getInnermostLink());
+                if (!ContinuationShadowStack.isInnermostBoundRecord()) {
+                    ShadowStackUnwindNode.unwindTo(ContinuationShadowStack.getInnermostBarrierTop());
+                    ShadowStackSwitchNode.switchTo(ContinuationShadowStack.getInnermostLink());
+                }
+                /* A bound record stays on the segment: the unwinding below pops its B. */
                 ContinuationShadowStack.afterUnchain();
             }
             ShadowStackUnwindNode.unwindTo(shadowEntry.add(FrameAccess.returnAddressSize()));

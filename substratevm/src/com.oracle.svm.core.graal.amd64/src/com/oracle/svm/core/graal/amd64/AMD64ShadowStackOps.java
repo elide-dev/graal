@@ -296,7 +296,8 @@ public final class AMD64ShadowStackOps {
      * See {@link com.oracle.svm.core.graal.nodes.ShadowStackPushBarrierNode}. Emits
      * {@code call L; B: ...; L: pop result}. The barrier {@code B} is entered by the return of the
      * chained method (with its return value in registers) and changes only the flags: it saves r10
-     * and r11, switches to the link token of the innermost chain record, restores the thread locals
+     * and r11, switches to the link token of the innermost chain record (not for a bound record,
+     * which is on the same segment), restores the thread locals
      * of the previous segment and pops the record (like
      * {@link ContinuationShadowStack#afterUnchain}), and returns to the real return address of the
      * chained method, which the hardware checks against the genuine entry on the previous segment.
@@ -317,6 +318,7 @@ public final class AMD64ShadowStackOps {
             Label after = new Label();
             Label haveReal = new Label();
             Label storeRecord = new Label();
+            Label sameSegment = new Label();
             masm.call(after);
             /* B */
             Register r10 = AMD64.r10;
@@ -326,8 +328,10 @@ public final class AMD64ShadowStackOps {
             masm.push(r10);
             masm.movq(r10, tl(ContinuationShadowStack.chainRecordTL));
             masm.movq(r11, new AMD64Address(r10, ContinuationShadowStack.REC_LINK));
+            masm.testqAndJcc(r11, r11, ConditionFlag.Zero, sameSegment, true);
             masm.rstorssp(new AMD64Address(r11));
             masm.saveprevssp();
+            masm.bind(sameSegment);
             /* The real stack boundary (getRealBoundary), also the boundary until the max below. */
             masm.movq(r11, tl(com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl.stackBoundaryTL));
             masm.cmpq(tl(ContinuationShadowStack.slotBoundTL), 0);

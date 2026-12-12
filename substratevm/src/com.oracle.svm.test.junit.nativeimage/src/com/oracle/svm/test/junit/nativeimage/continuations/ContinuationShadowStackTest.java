@@ -652,6 +652,111 @@ public class ContinuationShadowStackTest {
         Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
     }
 
+    static final long[] FAT_VALUES = new long[16];
+    static long fatBottomSp;
+    static volatile boolean fatPark;
+    static long fatBottomSsp;
+
+    /**
+     * Recursion with large frames: 16 values read before the call (the call orders the reads) are
+     * live across it.
+     */
+    @NeverInline("Recursion depth must be real.")
+    static long fatRecursion(int depth) {
+        long a0 = FAT_VALUES[0] + depth;
+        long a1 = FAT_VALUES[1] + depth;
+        long a2 = FAT_VALUES[2] + depth;
+        long a3 = FAT_VALUES[3] + depth;
+        long a4 = FAT_VALUES[4] + depth;
+        long a5 = FAT_VALUES[5] + depth;
+        long a6 = FAT_VALUES[6] + depth;
+        long a7 = FAT_VALUES[7] + depth;
+        long a8 = FAT_VALUES[8] + depth;
+        long a9 = FAT_VALUES[9] + depth;
+        long a10 = FAT_VALUES[10] + depth;
+        long a11 = FAT_VALUES[11] + depth;
+        long a12 = FAT_VALUES[12] + depth;
+        long a13 = FAT_VALUES[13] + depth;
+        long a14 = FAT_VALUES[14] + depth;
+        long a15 = FAT_VALUES[15] + depth;
+        long r;
+        if (depth > 0) {
+            r = fatRecursion(depth - 1);
+        } else {
+            fatBottomSp = KnownIntrinsics.readStackPointer().rawValue();
+            fatBottomSsp = ContinuationShadowStack.readShadowStackPointerForTesting();
+            if (fatPark) {
+                /* Yields with bound records and chain records in the frozen frames. */
+                LockSupport.parkNanos(10_000);
+            }
+            r = 0;
+        }
+        return r + a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15;
+    }
+
+    /** Recursion with the smallest frames (16 bytes of stack per shadow stack entry). */
+    @NeverInline("Recursion depth must be real.")
+    static int thinRecursion(int depth) {
+        return depth > 0 ? thinRecursion(depth - 1) + 1 : 0;
+    }
+
+    /**
+     * The stack overflow slow path lowers the boundary of a segment when frames were larger than
+     * the minimum. That lower boundary only holds for the method that hit it and its callees:
+     * once they returned, recursion with small frames from a caller must hit the boundary before
+     * it gets into the reserve. With the lower boundary kept, small frames went below the slot
+     * (into the neighboring slots) before they hit it; the canary checks the reserve at every slow
+     * path.
+     */
+    @Test
+    public void boundRestoredAfterReturn() throws Exception {
+        String child = System.getProperty(CHILD_PROPERTY);
+        if (child != null) {
+            if (child.equals("fatThenThin")) {
+                int slotEntries = ContinuationShadowStack.Options.ContinuationShadowStackSize.getValue() / 8;
+                AtomicReference<Throwable> failure = new AtomicReference<>();
+                Thread t = Thread.ofVirtual().start(() -> {
+                    try {
+                        for (int i = 0; i < 4; i++) {
+                            fatPark = i >= 2;
+                            for (int depth = 0; depth < slotEntries + 16; depth += 3) {
+                                fatRecursion(depth);
+                                if (i == 0 && depth == 30) {
+                                    long sp = KnownIntrinsics.readStackPointer().rawValue();
+                                    long ssp = ContinuationShadowStack.readShadowStackPointerForTesting();
+                                    System.out.println("FAT stack bytes per entry " + (sp - fatBottomSp) / Math.max(1, (ssp - fatBottomSsp) / 8));
+                                }
+                            }
+                            /*
+                             * Deep enough to reach a boundary that was lowered by up to 10 times
+                             * the slot (large frames) and kept: small frames then pass the slot.
+                             */
+                            Assert.assertEquals(16 * slotEntries, thinRecursion(16 * slotEntries));
+                        }
+                    } catch (Throwable e) {
+                        failure.set(e);
+                    }
+                });
+                try {
+                    t.join();
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                if (failure.get() != null) {
+                    throw new AssertionError(failure.get());
+                }
+                System.out.println("BOUND OK");
+            }
+            return;
+        }
+        Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        int reserve = ContinuationShadowStack.Options.ContinuationShadowStackReserve.getValue();
+        ChildResult result = runChild("fatThenThin", "-XX:ContinuationShadowStackCheckReserve=" + reserve);
+        System.out.println("CSHSTK fatThenThin exit=" + result.exitCode + " " +
+                        result.output.lines().filter(l -> l.contains("BOUND OK") || l.contains("FAT stack") || l.contains("reserve violated: shadow stack pointer")).toList());
+        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("BOUND OK"));
+    }
+
     /*
      * Audit of the reserve (see docs/CFI.md): code that does not check the stack overflow boundary
      * must fit into the reserve at the bottom of a segment. Each action runs in a virtual thread on

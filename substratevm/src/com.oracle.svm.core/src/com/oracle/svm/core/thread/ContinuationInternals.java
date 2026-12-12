@@ -204,6 +204,7 @@ public final class ContinuationInternals {
             return boxStatus(preemptStatus);
         }
 
+        Pointer baseSp = c.baseSP;
         c.ip = Word.nullPointer();
         c.sp = Word.nullPointer();
         c.baseSP = Word.nullPointer();
@@ -215,7 +216,7 @@ public final class ContinuationInternals {
                  * entry of our own return, into doYield0, is the topmost one).
                  */
                 Pointer token = ShadowStackSwitchNode.switchTo(c.shstkCarrierToken);
-                ContinuationShadowStack.setFrozenToken(c, token);
+                ContinuationShadowStack.setFrozenToken(c, token, baseSp);
                 ContinuationShadowStack.exitSlot(c);
             }
             Pointer carrierSsp = c.shstkCarrierSsp;

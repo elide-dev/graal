@@ -215,7 +215,7 @@ public class DeoptMaterializationTest {
         static String inlinedMethods;
         /** If positive, deoptHere first recurses this deep and deoptimizes from there. */
         static int deoptDepth;
-        /** Whether the return address slot of the runtime-compiled frame held the barrier. */
+        /** Whether the runtime-compiled frame was chained to another shadow stack segment. */
         static boolean runtimeFrameChained;
         /** The chain state (see ContinuationShadowStack.getChainState) where deoptHere ran. */
         static int chainStateAtDeopt;
@@ -247,7 +247,7 @@ public class DeoptMaterializationTest {
                 inlinedMethods = Arrays.toString(runtimeFrame.methodNames);
                 assertTrue("caller of the runtime-compiled frame not found", runtimeFrame.callerSp.isNonNull());
                 long rawReturnAddress = runtimeFrame.callerSp.readLong(-FrameAccess.returnAddressSize());
-                runtimeFrameChained = ContinuationShadowStack.enabled() && ContinuationShadowStack.isBarrierForTesting(rawReturnAddress);
+                runtimeFrameChained = ContinuationShadowStack.enabled() && ContinuationShadowStack.isChainedForTesting(rawReturnAddress, runtimeFrame.callerSp.rawValue());
                 chainStateAtDeopt = ContinuationShadowStack.enabled() ? ContinuationShadowStack.getChainState() : 0;
                 if (mode == Mode.PROBE) {
                     return a;
