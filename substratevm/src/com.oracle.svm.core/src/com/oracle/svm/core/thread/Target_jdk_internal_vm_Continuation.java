@@ -93,9 +93,17 @@ public final class Target_jdk_internal_vm_Continuation {
      * ContinuationShadowStack.enabled().
      */
 
-    /** Shadow stack slot, from the first mount until completion. */
+    /** Shadow stack slot, from the start until completion. */
     @Inject //
     ContinuationShadowStackAllocator.Slot shstkSlot;
+
+    /** All shadow stack segments of this continuation (also its Cleaner action). */
+    @Inject //
+    ContinuationShadowStack.Segments shstkSegments;
+
+    /** While frozen with chained methods: their chain records (see ContinuationShadowStack). */
+    @Inject //
+    long[] shstkChain;
 
     /**
      * One of the ContinuationShadowStack.MODE_* constants, chosen when a virtual thread is started
@@ -137,6 +145,15 @@ public final class Target_jdk_internal_vm_Continuation {
 
     @Inject //
     UnsignedWord shstkSavedOffSlotBound;
+
+    @Inject //
+    int shstkSavedChainBase;
+
+    @Inject //
+    ContinuationShadowStackAllocator.Slot shstkSavedActiveLarge;
+
+    @Inject //
+    ContinuationShadowStackAllocator.Slot shstkSavedActiveHuge;
 
     @Substitute
     boolean isEmpty() {
@@ -199,6 +216,7 @@ public final class Target_jdk_internal_vm_Continuation {
         if (!isContinue) {
             ContinuationShadowStack.prepareFirstMount(c);
         }
+        ContinuationShadowStack.beforeMount(c);
         if (isContinue) {
             StackOverflowCheck.singleton().setState(c.overflowCheckState);
         }

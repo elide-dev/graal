@@ -47,12 +47,16 @@ import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
+import com.oracle.svm.core.thread.ContinuationShadowStackAllocator.Budget;
 import com.oracle.svm.core.thread.ContinuationShadowStackAllocator.Slot;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
+import com.oracle.svm.guest.staging.core.thread.ThreadListener;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.shared.NeverInline;
@@ -79,8 +83,9 @@ import jdk.internal.ref.CleanerFactory;
  * switches to the free token of the slot. The token left on the carrier is {@code carrierToken}.
  * {@code enterSpecial2} is then called on the slot.</li>
  * <li>Thaw ({@code ContinuationSupport.enter0}): after the frames are copied, switches to the token
- * that the yield left below the frozen entries; the top entry must be the return address of the
- * thawed {@code doYield1} frame, which is popped before the far return to it.</li>
+ * that the yield left below the frozen entries (of the innermost segment, see below); the top entry
+ * must be the return address of the thawed {@code doYield1} frame, which is popped before the far
+ * return to it.</li>
  * <li>Yield ({@code ContinuationInternals.doYield1}): switches to {@code carrierToken}, which leaves a
  * token below the frozen entries, pops the carrier's entries up to and including the one at
  * {@code carrierSsp} and far-returns to {@code enterSpecial0} (an emulated return from
@@ -92,42 +97,67 @@ import jdk.internal.ref.CleanerFactory;
  * carrier stack. The slot is allocated when the virtual thread is started; if none is available,
  * the start fails with an {@link OutOfMemoryError} (see {@link #beforeStart}).
  *
- * <h2>Depth bound and pinning</h2> A slot holds {@code slotSize} bytes. On mount, the stack
+ * <h2>Depth bound and chained segments</h2> A slot holds {@code slotSize} bytes. On mount, the stack
  * overflow boundary checked by every interruptible method is raised to
- * {@code sp - 2 * (ssp - slotBottom - reserve)}: every such frame uses at least 16 bytes of stack
- * and exactly 8 bytes of shadow stack. When the check fails on a slot, {@link #stackLimitSlowPath}
- * first recomputes the bound from the actual shadow stack pointer (frames are usually larger than
- * 16 bytes). If the slot is really full, it <em>chains</em> the method {@code M} that hit the bound
- * to the shadow stack of the thread: it pops its own entry, switches to the thread's shadow stack
- * (leaving a link token on the slot right below the entry of the return from {@code M}), pushes
- * the address of the barrier {@code B} there with a {@code call}, writes {@code B} into the return
- * address slot of {@code M}, and returns into {@code M}. {@code M} and its callees then run on the
- * thread's shadow stack with the real stack boundary, and the continuation is pinned. When
- * {@code M} returns, the return lands in {@code B} (it matches the pushed entry), which switches
- * back to the slot through the link token and returns to the real return address of {@code M}
- * (matching the genuine entry still on the slot). Exceptions that unwind past {@code M} do the
- * same in {@code ExceptionUnwind}. Stack walks translate {@code B} to the real return address (see
- * {@link #isChainBarrier}).
+ * {@code sp - 2 * (ssp - segmentBottom - reserve)}: every such frame uses at least 16 bytes of
+ * stack and exactly 8 bytes of shadow stack. When the check fails on a segment,
+ * {@link #stackLimitSlowPath} first recomputes the bound from the actual shadow stack pointer
+ * (frames are usually larger than 16 bytes). If the segment is really full, it <em>chains</em> the
+ * method {@code M} that hit the bound to a larger segment: it pops its own entry, switches to the
+ * free token of the new segment (leaving a <em>link</em> token on the old segment right below the
+ * entry of the return from {@code M}), pushes the address of the barrier {@code B} there with a
+ * {@code call}, records the link in a <em>chain record</em>, writes {@code B} into the return
+ * address slot of {@code M}, and returns into {@code M}. When {@code M} returns, the return lands in
+ * {@code B} (it matches the pushed entry), which switches back to the old segment through the link
+ * token (leaving the new segment empty, with its free token) and returns to the real return address
+ * of {@code M} (matching the genuine entry still on the old segment). Exceptions that unwind past
+ * {@code M} do the same in {@code ExceptionUnwind}. Stack walks translate {@code B} to the real
+ * return address (see {@link #translateReturnAddress}).
+ * <p>
+ * Segments, in chain order: the slot ({@code S}, default 2 KiB), a <em>large</em> segment
+ * ({@code L}, default 64 KiB, slots of 16 MiB chunks), a <em>huge</em> segment ({@code XL}, half
+ * the carrier's stack size, a dedicated mapping), and finally the shadow stack of the carrier
+ * thread itself. {@code L} and {@code XL} belong to the continuation: they stay with its frozen
+ * frames, so a continuation chained to them can still yield (its chain records are saved with the
+ * frames, relative to their base, and {@code B} is replaced by the real return addresses in the
+ * frozen copy). A continuation chained to the carrier's shadow stack is pinned until {@code M}
+ * returns. The carrier holds one spare {@code L} and {@code XL} (taken by the slow path, which cannot
+ * allocate, and refilled before the next mount); when none is available (the mapping limits are
+ * reached), the chain goes to the carrier's shadow stack, pinned. Pinning is only used there: it
+ * affects only threads deeper than {@code L}, and the alternative, an error thrown from an
+ * arbitrary method of a running computation, loses work.
  * <p>
  * Code that is not checked (uninterruptible methods, native code without a thread state transition,
- * stubs, signal handlers) must fit into the {@code reserve} of the slot. Native calls with a
- * transition and VM operations (garbage collections) are executed off the slot, on the shadow
- * stack of the thread (see {@link #offSlotTokenTL}).
+ * stubs, signal handlers) must fit into the {@code reserve} of a segment (see docs/CFI.md for the
+ * audit). Native calls with a transition and VM operations (garbage collections) are executed off
+ * the segment, on the shadow stack of the thread (see {@link #offSlotTokenTL}).
  */
 public final class ContinuationShadowStack {
 
     public static class Options {
         @Option(help = "Size in bytes of the shadow stack of a continuation (virtual thread) in images built with -H:CFI=HW. A power of two, at least 1024. " +
-                        "A continuation that gets deeper is pinned to its carrier thread until it returns below that depth.")//
+                        "A continuation that gets deeper continues on a larger shadow stack segment (see ContinuationShadowStackLargeSize).")//
         public static final RuntimeOptionKey<Integer> ContinuationShadowStackSize = new RuntimeOptionKey<>(2048);
 
-        @Option(help = "Bytes of the shadow stack of a continuation (see ContinuationShadowStackSize) that are reserved for code without stack overflow checks, " +
-                        "such as native code, uninterruptible VM code and signal handlers.")//
+        @Option(help = "Bytes of each shadow stack segment of a continuation (see ContinuationShadowStackSize) that are reserved for code without stack overflow checks, " +
+                        "such as native code without a thread state transition, uninterruptible VM code and signal handlers.")//
         public static final RuntimeOptionKey<Integer> ContinuationShadowStackReserve = new RuntimeOptionKey<>(1024);
 
-        @Option(help = "Maximum number of 2 MiB shadow stack mappings for continuations in images built with -H:CFI=HW. " +
-                        "Starting a virtual thread when no slot is free and the limit is reached fails with an OutOfMemoryError.")//
+        @Option(help = "Maximum number of shadow stack mappings for continuations in images built with -H:CFI=HW: chunks of 2 MiB for their slots " +
+                        "and of 16 MiB for large segments. Starting a virtual thread when no slot is free and the limit is reached fails with an OutOfMemoryError.")//
         public static final RuntimeOptionKey<Integer> ContinuationShadowStackMaxMappings = new RuntimeOptionKey<>(16384);
+
+        @Option(help = "Size in bytes of the large shadow stack segment that a continuation continues on when its slot is full (-H:CFI=HW). " +
+                        "A power of two between 4096 and 8 MiB.")//
+        public static final RuntimeOptionKey<Integer> ContinuationShadowStackLargeSize = new RuntimeOptionKey<>(64 * 1024);
+
+        @Option(help = "Size in bytes of the huge shadow stack segment (a dedicated mapping) that a continuation continues on when its large segment is full (-H:CFI=HW). " +
+                        "0: half of the stack size of the carrier thread, rounded up to a power of two.")//
+        public static final RuntimeOptionKey<Integer> ContinuationShadowStackHugeSize = new RuntimeOptionKey<>(0);
+
+        @Option(help = "Maximum number of huge shadow stack segments of continuations (see ContinuationShadowStackHugeSize), one mapping each. " +
+                        "Beyond it, a continuation whose large segment is full continues on the shadow stack of its carrier thread, pinned.")//
+        public static final RuntimeOptionKey<Integer> ContinuationShadowStackMaxHugeMappings = new RuntimeOptionKey<>(8192);
     }
 
     /** Without an active shadow stack: no switching. */
@@ -137,12 +167,52 @@ public final class ContinuationShadowStack {
     /** Runs on the shadow stack it was mounted from, pinned. */
     static final byte MODE_CARRIER = 2;
 
+    /* Kinds of chained segments, see chain records. */
+    static final long KIND_LARGE = 1;
+    static final long KIND_HUGE = 2;
+    static final long KIND_THREAD = 3;
+
+    /*
+     * A chain record (one per chained method, innermost last, in chainRecordsTL). Absolute
+     * addresses while mounted; REC_SP and REC_PREV_BOUND are saved relative to the base of the
+     * frames while frozen.
+     */
+    /** The link token on the previous segment. */
+    public static final int REC_LINK = 0;
+    /** The real return address of the chained method. */
+    public static final int REC_RETURN_ADDRESS = 8;
+    /** The stack pointer that the chained method returns to (its return address slot is below). */
+    public static final int REC_SP = 16;
+    /** {@link #slotTopTL} of the previous segment. */
+    public static final int REC_PREV_TOP = 24;
+    /** {@link #slotBoundTL} of the previous segment. */
+    public static final int REC_PREV_BOUND = 32;
+    /** The address right above the entry of {@code B} on the chained segment. */
+    public static final int REC_BARRIER_TOP = 40;
+    /** The lowest address of the chained segment, 0 for the shadow stack of the thread. */
+    public static final int REC_BOTTOM = 48;
+    /** One of the KIND_* constants. */
+    public static final int REC_KIND = 56;
+    public static final int RECORD_SIZE = 64;
+    private static final int RECORD_WORDS = RECORD_SIZE / 8;
+    /** Chain records per thread (nested continuations share them). */
+    static final int MAX_CHAIN_RECORDS = 8;
+
     /** Number of empty chunks that are kept mapped. */
     private static final int KEEP_EMPTY_CHUNKS = 4;
+    private static final int KEEP_EMPTY_LARGE_CHUNKS = 1;
+    private static final int KEEP_EMPTY_HUGE_MAPPINGS = 2;
+    /** Size of the chunks of large segments. */
+    static final long LARGE_CHUNK_SIZE = 16L * 1024 * 1024;
+    /** Large segments minted at once (minting commits the pages it walks over). */
+    private static final int LARGE_MINT_BATCH = 4;
 
-    /** Top of the slot that the thread executes on, or 0 if it executes on another shadow stack. */
+    /**
+     * Top of the segment that the thread executes on, or 0 if it executes on the shadow stack of
+     * the thread.
+     */
     public static final FastThreadLocalWord<Pointer> slotTopTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.slotTop");
-    /** Stack overflow boundary derived from the slot ({@link #slotTopTL}), or 0. */
+    /** Stack overflow boundary derived from the segment ({@link #slotTopTL}), or 0. */
     public static final FastThreadLocalWord<UnsignedWord> slotBoundTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.slotBound");
     /** While {@link #slotBoundTL} is set: the stack overflow boundary of the stack itself. */
     public static final FastThreadLocalWord<UnsignedWord> realBoundTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.realBound");
@@ -156,26 +226,36 @@ public final class ContinuationShadowStack {
     public static final FastThreadLocalWord<Pointer> offSlotTopTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.offSlotTop");
     /** While off the slot: the saved {@link #slotBoundTL}. */
     public static final FastThreadLocalWord<UnsignedWord> offSlotBoundTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.offSlotBound");
-    /** While a method is chained: the link token on the slot, else 0. */
-    public static final FastThreadLocalWord<Pointer> chainLinkTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainLink");
-    /** While a method is chained: the address of the barrier {@code B}, else 0. */
-    public static final FastThreadLocalWord<Pointer> chainBarrierTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainBarrier");
-    /** While a method is chained: the stack pointer that the chained method returns to. */
-    public static final FastThreadLocalWord<Pointer> chainSpTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainSp");
-    /** While a method is chained: its real return address. */
-    public static final FastThreadLocalWord<Pointer> chainReturnAddressTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainReturnAddress");
-    /** While a method is chained: the saved {@link #slotTopTL}. */
-    public static final FastThreadLocalWord<Pointer> chainTopTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainTop");
-    /** While a method is chained: the saved {@link #slotBoundTL}. */
-    public static final FastThreadLocalWord<UnsignedWord> chainBoundTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainBound");
+    /** The chain records of the thread, see {@link #REC_LINK}. */
+    public static final FastThreadLocalBytes<Pointer> chainRecordsTL = FastThreadLocalFactory.createBytes(() -> MAX_CHAIN_RECORDS * RECORD_SIZE, "ContinuationShadowStack.chainRecords");
+    /** Number of chain records in use. */
+    public static final FastThreadLocalWord<UnsignedWord> chainCountTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainCount");
+    /** The innermost chain record in use, or 0. */
+    public static final FastThreadLocalWord<Pointer> chainRecordTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainRecord");
+    /** Index of the first chain record of the continuation that is mounted on the thread. */
+    public static final FastThreadLocalWord<UnsignedWord> chainBaseTL = FastThreadLocalFactory.createWord("ContinuationShadowStack.chainBase");
+    /** The large segment of the mounted continuation, or null. */
+    static final FastThreadLocalObject<Slot> activeLargeTL = FastThreadLocalFactory.createObject(Slot.class, "ContinuationShadowStack.activeLarge");
+    /** The huge segment of the mounted continuation, or null. */
+    static final FastThreadLocalObject<Slot> activeHugeTL = FastThreadLocalFactory.createObject(Slot.class, "ContinuationShadowStack.activeHuge");
+    /** A free large segment for the next chain on this thread, or null. */
+    static final FastThreadLocalObject<Slot> spareLargeTL = FastThreadLocalFactory.createObject(Slot.class, "ContinuationShadowStack.spareLarge");
+    /** A free huge segment for the next chain on this thread, or null. */
+    static final FastThreadLocalObject<Slot> spareHugeTL = FastThreadLocalFactory.createObject(Slot.class, "ContinuationShadowStack.spareHuge");
 
     public static final SubstrateForeignCallDescriptor STACK_LIMIT_SLOW_PATH = SnippetRuntime.findForeignCall(ContinuationShadowStack.class, "stackLimitSlowPath", NO_SIDE_EFFECT);
 
-    private static final AtomicReference<ContinuationShadowStackAllocator> ALLOCATOR = new AtomicReference<>();
+    /** The allocators of slots, large segments and huge segments. */
+    private record Allocators(ContinuationShadowStackAllocator slots, ContinuationShadowStackAllocator large, ContinuationShadowStackAllocator huge) {
+    }
+
+    private static final AtomicReference<Allocators> ALLOCATORS = new AtomicReference<>();
     /** Copies of the options, read by uninterruptible code. */
     private static int slotSize;
     private static int reserve;
     private static volatile boolean allocatorFailed;
+    /** The address of the barrier {@code B}, once a method was chained. */
+    private static long barrierAddress;
 
     private ContinuationShadowStack() {
     }
@@ -198,26 +278,93 @@ public final class ContinuationShadowStack {
     }
 
     /**
-     * The allocator, or {@code null} if continuations cannot get slots. Lock free: called on a
-     * carrier thread while its current thread is a virtual thread that is not running yet, so
-     * that monitor contention must not try to unmount it (see {@link #prepareFirstMount}).
+     * The slot allocator, or {@code null} if continuations cannot get slots. Lock free: called on a
+     * carrier thread while its current thread is a virtual thread that is not running yet, so that
+     * monitor contention must not try to unmount it (see {@link #prepareFirstMount}).
      */
     public static ContinuationShadowStackAllocator getAllocator() {
-        ContinuationShadowStackAllocator result = ALLOCATOR.get();
+        Allocators result = getAllocators();
+        return result == null ? null : result.slots();
+    }
+
+    private static Allocators getAllocators() {
+        Allocators result = ALLOCATORS.get();
         if (result == null && hasBackend() && !allocatorFailed) {
             int size = Options.ContinuationShadowStackSize.getValue();
             int reserveBytes = Options.ContinuationShadowStackReserve.getValue();
-            if (Integer.bitCount(size) != 1 || size < 1024 || size > ContinuationShadowStackAllocator.CHUNK_SIZE / 2 || reserveBytes < 0 || reserveBytes > size / 2) {
+            int largeSize = Options.ContinuationShadowStackLargeSize.getValue();
+            int hugeSize = Options.ContinuationShadowStackHugeSize.getValue();
+            if (hugeSize == 0) {
+                hugeSize = defaultHugeSize(largeSize);
+            }
+            if (Integer.bitCount(size) != 1 || size < 1024 || size > ContinuationShadowStackAllocator.CHUNK_SIZE / 2 || reserveBytes < 0 || reserveBytes > size / 2 ||
+                            Integer.bitCount(largeSize) != 1 || largeSize < 4096 || largeSize > LARGE_CHUNK_SIZE / 2 ||
+                            Integer.bitCount(hugeSize) != 1 || hugeSize < 4096) {
                 allocatorFailed = true;
-                throw new IllegalArgumentException("ContinuationShadowStackSize must be a power of two of at least 1024 bytes, and ContinuationShadowStackReserve at most half of it");
+                throw new IllegalArgumentException("ContinuationShadowStackSize must be a power of two of at least 1024 bytes, ContinuationShadowStackReserve at most half of it, " +
+                                "ContinuationShadowStackLargeSize a power of two between 4096 bytes and 8 MiB, and ContinuationShadowStackHugeSize 0 or a power of two of at least 4096 bytes");
             }
             slotSize = size;
             reserve = reserveBytes;
-            ContinuationShadowStackAllocator created = new ContinuationShadowStackAllocator(ImageSingletons.lookup(ContinuationShadowStackAllocator.Backend.class), size,
-                            Options.ContinuationShadowStackMaxMappings.getValue(), KEEP_EMPTY_CHUNKS);
-            result = ALLOCATOR.compareAndSet(null, created) ? created : ALLOCATOR.get();
+            ContinuationShadowStackAllocator.Backend backend = ImageSingletons.lookup(ContinuationShadowStackAllocator.Backend.class);
+            /* Slots and large segments share the limit of mappings. */
+            Budget budget = new Budget(Options.ContinuationShadowStackMaxMappings.getValue());
+            Allocators created = new Allocators(
+                            new ContinuationShadowStackAllocator(backend, ContinuationShadowStackAllocator.CHUNK_SIZE, size, ContinuationShadowStackAllocator.MINT_BATCH, budget, KEEP_EMPTY_CHUNKS),
+                            new ContinuationShadowStackAllocator(backend, LARGE_CHUNK_SIZE, largeSize, LARGE_MINT_BATCH, budget, KEEP_EMPTY_LARGE_CHUNKS),
+                            new ContinuationShadowStackAllocator(backend, hugeSize, hugeSize, 0, new Budget(Options.ContinuationShadowStackMaxHugeMappings.getValue()), KEEP_EMPTY_HUGE_MAPPINGS));
+            result = ALLOCATORS.compareAndSet(null, created) ? created : ALLOCATORS.get();
         }
         return result;
+    }
+
+    /** Half of the stack of the current thread, rounded up to a power of two. */
+    private static int defaultHugeSize(int largeSize) {
+        long stackSize = VMThreads.StackBase.get().subtract(VMThreads.StackEnd.get()).rawValue();
+        long half = Math.min(Math.max(stackSize / 2, 2L * largeSize), 1L << 30);
+        return (int) Long.highestOneBit(half * 2 - 1);
+    }
+
+    /** The allocator of large segments, see {@link #getAllocator}. */
+    public static ContinuationShadowStackAllocator getLargeAllocator() {
+        Allocators result = getAllocators();
+        return result == null ? null : result.large();
+    }
+
+    /** The allocator of huge segments, see {@link #getAllocator}. */
+    public static ContinuationShadowStackAllocator getHugeAllocator() {
+        Allocators result = getAllocators();
+        return result == null ? null : result.huge();
+    }
+
+    /**
+     * The segments that a continuation owns: its slot, and the large and huge segments that it
+     * chained to. Also the cleanup action that frees them when the continuation becomes
+     * unreachable (it does not reference the continuation).
+     */
+    static final class Segments implements Runnable {
+        final Slot slot;
+        Slot large;
+        Slot huge;
+
+        Segments(Slot slot) {
+            this.slot = slot;
+        }
+
+        @Override
+        public void run() {
+            Slot l = large;
+            Slot h = huge;
+            large = null;
+            huge = null;
+            if (l != null) {
+                l.run();
+            }
+            if (h != null) {
+                h.run();
+            }
+            slot.run();
+        }
     }
 
     /**
@@ -247,9 +394,8 @@ public final class ContinuationShadowStack {
         if (a == null) {
             return "Cannot start virtual thread: continuation shadow stacks are not available";
         }
-        return "Cannot start virtual thread: continuation shadow stacks exhausted (" + a.getChunkCount() + " of at most " + a.getMaxChunks() + " shadow stack mappings of " +
-                        (ContinuationShadowStackAllocator.CHUNK_SIZE >> 20) + " MiB in use by " + a.getUsedSlots() + " continuations, " + a.getMapFailures() +
-                        " failed mappings; see -XX:ContinuationShadowStackMaxMappings)";
+        return "Cannot start virtual thread: continuation shadow stacks exhausted (" + a.getBudget().getUsed() + " of at most " + a.getMaxChunks() + " shadow stack mappings in use, " +
+                        a.getUsedSlots() + " continuations, " + a.getMapFailures() + " failed mappings; see -XX:ContinuationShadowStackMaxMappings)";
     }
 
     /**
@@ -287,16 +433,7 @@ public final class ContinuationShadowStack {
             return true;
         }
         ContinuationShadowStackAllocator a = getAllocator();
-        Slot slot;
-        try {
-            slot = a == null ? null : a.allocate();
-        } catch (RuntimeException e) {
-            /*
-             * The shadow stack memory of a free slot was changed, or an internal error: not
-             * recoverable, and an exception would be lost in the scheduler.
-             */
-            throw VMError.shouldNotReachHere(e);
-        }
+        Slot slot = a == null ? null : allocateOrFail(a);
         if (slot == null) {
             if (carrierFallback) {
                 c.shstkMode = MODE_CARRIER;
@@ -304,7 +441,9 @@ public final class ContinuationShadowStack {
             }
             return false;
         }
+        Segments segments = new Segments(slot);
         c.shstkSlot = slot;
+        c.shstkSegments = segments;
         c.shstkMode = MODE_SLOT;
         c.shstkPrepared = true;
         /*
@@ -312,28 +451,140 @@ public final class ContinuationShadowStack {
          * a yield the state of the virtual thread is a transition state (for example YIELDING)
          * that blocking on a monitor would overwrite, so that the scheduler would lose the thread.
          */
-        CleanerFactory.cleaner().register(c, slot);
+        CleanerFactory.cleaner().register(c, segments);
         return true;
+    }
+
+    private static Slot allocateOrFail(ContinuationShadowStackAllocator a) {
+        try {
+            return a.allocate();
+        } catch (RuntimeException e) {
+            /*
+             * The shadow stack memory of a free slot was changed, or an internal error: not
+             * recoverable, and an exception would be lost in the scheduler.
+             */
+            throw VMError.shouldNotReachHere(e);
+        }
+    }
+
+    /**
+     * Called before every mount of {@code c} (on the carrier, with the virtual thread of {@code c}
+     * as the current thread): refills the spare segments of the carrier that
+     * {@link #stackLimitSlowPath} takes, which cannot allocate.
+     */
+    static void beforeMount(Target_jdk_internal_vm_Continuation c) {
+        if (!enabled() || c.shstkMode != MODE_SLOT || (spareLargeTL.get() != null && spareHugeTL.get() != null)) {
+            return;
+        }
+        Allocators allocators = getAllocators();
+        if (allocators == null) {
+            return;
+        }
+        c.pinCount++;
+        try {
+            if (spareLargeTL.get() == null) {
+                spareLargeTL.set(allocateOrFail(allocators.large()));
+            }
+            if (spareHugeTL.get() == null) {
+                spareHugeTL.set(allocateOrFail(allocators.huge()));
+            }
+        } finally {
+            c.pinCount--;
+        }
+    }
+
+    /**
+     * An empty segment that a continuation no longer uses becomes the spare of the carrier if it
+     * has none, else it is freed.
+     */
+    private static void recycle(Slot segment, boolean large) {
+        if (large && spareLargeTL.get() == null) {
+            spareLargeTL.set(segment);
+        } else if (!large && spareHugeTL.get() == null) {
+            spareHugeTL.set(segment);
+        } else {
+            segment.run();
+        }
+    }
+
+    /** Frees the spare segments of a thread when it exits. */
+    public static final class SpareReleaser implements ThreadListener {
+        @Override
+        @Uninterruptible(reason = "Only uninterruptible because we need to prevent stack overflow errors.")
+        public void afterThreadRun() {
+            releaseSparesInterruptibly();
+        }
+
+        @Uninterruptible(reason = "Only uninterruptible because we need to prevent stack overflow errors.", calleeMustBe = false)
+        private static void releaseSparesInterruptibly() {
+            releaseSpares();
+        }
+    }
+
+    /** Frees the spare segments of the current thread, when it exits. */
+    static void releaseSpares() {
+        Slot l = spareLargeTL.get();
+        Slot h = spareHugeTL.get();
+        spareLargeTL.set(null);
+        spareHugeTL.set(null);
+        if (l != null) {
+            l.run();
+        }
+        if (h != null) {
+            h.run();
+        }
     }
 
     /**
      * Called after the continuation was unmounted, by a yield or by completion (on the carrier),
      * and before the scheduler sees the virtual thread in its new state: must not block (see
-     * {@link #prepareFirstMount}). Frees the slot of a completed continuation; the slot of a frozen
-     * one is freed by the Cleaner when the continuation becomes unreachable.
+     * {@link #prepareFirstMount}). Frees the segments of a completed continuation, and those of a
+     * frozen one that its frozen frames do not use; the others are freed by the Cleaner when the
+     * continuation becomes unreachable.
      */
     static void afterUnmount(Target_jdk_internal_vm_Continuation c) {
         if (!enabled()) {
             return;
         }
-        Slot slot = c.shstkSlot;
-        if (slot != null && c.stored == null) {
+        Segments segments = c.shstkSegments;
+        if (segments == null) {
+            return;
+        }
+        if (c.stored == null) {
             c.shstkSlot = null;
+            c.shstkSegments = null;
+            /* All chained methods returned: the segments are empty. */
+            if (segments.large != null) {
+                recycle(segments.large, true);
+                segments.large = null;
+            }
+            if (segments.huge != null) {
+                recycle(segments.huge, false);
+                segments.huge = null;
+            }
             /*
              * Not Cleanable.clean(), which locks the list of the Cleaner. The registration stays
              * until c is collected; releasing a slot a second time does nothing.
              */
-            slot.run();
+            segments.run();
+            return;
+        }
+        long[] chain = c.shstkChain;
+        boolean usesLarge = false;
+        boolean usesHuge = false;
+        for (int i = 0; chain != null && i < chain.length; i += RECORD_WORDS) {
+            usesLarge |= chain[i + REC_KIND / 8] == KIND_LARGE;
+            usesHuge |= chain[i + REC_KIND / 8] == KIND_HUGE;
+        }
+        Slot large = segments.large;
+        if (!usesLarge && large != null) {
+            segments.large = null;
+            recycle(large, true);
+        }
+        Slot huge = segments.huge;
+        if (!usesHuge && huge != null) {
+            segments.huge = null;
+            recycle(huge, false);
         }
     }
 
@@ -342,16 +593,84 @@ public final class ContinuationShadowStack {
         return c.shstkSlot;
     }
 
-    /** Records the token that a yield left below the frozen entries of the slot of {@code c}. */
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    static void setFrozenToken(Target_jdk_internal_vm_Continuation c, Pointer token) {
-        c.shstkSlot.frozenToken = token.rawValue();
+    /** The large segment of {@code c} while it is not mounted, or null. For tests. */
+    public static Slot getLargeSegment(Target_jdk_internal_vm_Continuation c) {
+        Segments segments = c.shstkSegments;
+        return segments == null ? null : segments.large;
     }
 
-    /** Returns and clears the token of the frozen entries of the slot of {@code c}. */
+    /** The number of chain records of {@code c} while it is frozen. For tests. */
+    public static int getFrozenChainLength(Target_jdk_internal_vm_Continuation c) {
+        long[] chain = c.shstkChain;
+        return chain == null ? 0 : chain.length / RECORD_WORDS;
+    }
+
+    /**
+     * The number of methods of the mounted continuation that are chained (0: it runs on its slot),
+     * and the kind of the innermost segment, as {@code count * 16 + kind} (kind 0: the slot). For
+     * tests.
+     */
+    @Uninterruptible(reason = "Reads the chain records of the current thread.")
+    public static int getChainState() {
+        int count = (int) (chainCountTL.get().rawValue() - chainBaseTL.get().rawValue());
+        Pointer record = chainRecordTL.get();
+        return count * 16 + (count == 0 || record.isNull() ? 0 : (int) record.readLong(REC_KIND));
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static Pointer record(int index) {
+        return chainRecordsTL.getAddress().add(index * RECORD_SIZE);
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int chainCount() {
+        return (int) chainCountTL.get().rawValue();
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int chainBase() {
+        return (int) chainBaseTL.get().rawValue();
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static void setChainCount(int count) {
+        chainCountTL.set(Word.unsigned(count));
+        chainRecordTL.set(count == 0 ? Word.nullPointer() : record(count - 1));
+    }
+
+    /** The segment of {@code c} that a chain record of the given kind refers to. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static Slot segmentOfKind(long kind) {
+        return kind == KIND_LARGE ? activeLargeTL.get() : activeHugeTL.get();
+    }
+
+    /** Records the token that a yield left below the frozen entries of the innermost segment. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static void setFrozenToken(Target_jdk_internal_vm_Continuation c, Pointer token) {
+        int base = chainBase();
+        int count = chainCount();
+        Slot segment = c.shstkSlot;
+        for (int i = base; i < count; i++) {
+            Pointer record = record(i);
+            /* The link token of a chained method is on the segment it was chained from. */
+            segment.frozenToken = record.readLong(REC_LINK);
+            segment = segmentOfKind(record.readLong(REC_KIND));
+        }
+        segment.frozenToken = token.rawValue();
+        /* The records were saved with the frozen frames (saveChain). */
+        setChainCount(base);
+    }
+
+    /** Returns and clears the token of the frozen entries of the innermost segment of {@code c}. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     static Pointer takeFrozenToken(Target_jdk_internal_vm_Continuation c) {
         Slot slot = c.shstkSlot;
+        long[] chain = c.shstkChain;
+        if (chain != null) {
+            long kind = chain[chain.length - RECORD_WORDS + REC_KIND / 8];
+            Segments segments = c.shstkSegments;
+            slot = kind == KIND_LARGE ? segments.large : segments.huge;
+        }
         long token = slot.frozenToken;
         VMError.guarantee(token != 0 && token >= slot.getBottom() && token < slot.getTop(), "Continuation shadow stack: invalid frozen token");
         slot.frozenToken = 0;
@@ -359,16 +678,63 @@ public final class ContinuationShadowStack {
     }
 
     /**
-     * Whether the frames of the current continuation {@code c} can be frozen: they must all be
-     * on its slot. Not when it runs on the shadow stack of its carrier, or when (a method of) it
-     * is chained or in a native call (then {@link #slotTopTL} is 0).
+     * Whether the frames of the current continuation {@code c} can be frozen: they must all be on
+     * its own segments. Not when it runs on the shadow stack of its carrier, or when (a method of)
+     * it is chained to the shadow stack of the thread or in a native call.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean canYield(Target_jdk_internal_vm_Continuation c) {
         if (!enabled() || c.shstkMode == MODE_NONE) {
             return true;
         }
-        return c.shstkMode == MODE_SLOT && slotTopTL.get().rawValue() == c.shstkSlot.getTop();
+        if (c.shstkMode != MODE_SLOT || offSlotTokenTL.get().isNonNull()) {
+            return false;
+        }
+        int count = chainCount();
+        if (count == chainBase()) {
+            return slotTopTL.get().rawValue() == c.shstkSlot.getTop();
+        }
+        Pointer record = record(count - 1);
+        return record.readLong(REC_KIND) != KIND_THREAD && slotTopTL.get().equal(record.readWord(REC_BARRIER_TOP));
+    }
+
+    /**
+     * Allocates the array for the chain records that {@link #saveChain} saves at a yield of the
+     * current continuation, or returns null if no method is chained.
+     */
+    public static long[] allocateChainSave() {
+        if (!enabled()) {
+            return null;
+        }
+        int n = chainCount() - chainBase();
+        return n > 0 ? new long[n * RECORD_WORDS] : null;
+    }
+
+    /**
+     * Called while the frames of the current continuation {@code c} in {@code [sp, baseSp)} are
+     * frozen, right after they were copied to {@code framesStart}: saves the chain records of
+     * {@code c} relative to {@code baseSp} in {@code save} (from {@link #allocateChainSave}) and
+     * replaces {@code B} by the real return addresses in the copy, so that the frozen frames look
+     * like any others to the code that walks them.
+     */
+    @Uninterruptible(reason = "Called while frames are copied.", callerMustBe = true)
+    public static void saveChain(Target_jdk_internal_vm_Continuation c, Pointer baseSp, Pointer sp, Pointer framesStart, long[] save) {
+        int base = chainBase();
+        int n = chainCount() - base;
+        VMError.guarantee(n == (save == null ? 0 : save.length / RECORD_WORDS), "Continuation shadow stack: chain changed during yield");
+        for (int i = 0; i < n; i++) {
+            Pointer record = record(base + i);
+            for (int w = 0; w < RECORD_WORDS; w++) {
+                save[i * RECORD_WORDS + w] = record.readLong(w * 8);
+            }
+            long recordSp = record.readLong(REC_SP);
+            save[i * RECORD_WORDS + REC_SP / 8] = baseSp.rawValue() - recordSp;
+            save[i * RECORD_WORDS + REC_PREV_BOUND / 8] = baseSp.rawValue() - record.readLong(REC_PREV_BOUND);
+            Pointer copiedReturnAddress = framesStart.add(Word.unsigned(recordSp - FrameAccess.returnAddressSize() - sp.rawValue()));
+            VMError.guarantee(copiedReturnAddress.readLong(0) == barrierAddress, "Continuation shadow stack: chained frame without barrier");
+            copiedReturnAddress.writeLong(0, record.readLong(REC_RETURN_ADDRESS));
+        }
+        c.shstkChain = save;
     }
 
     /** The stack overflow boundary of the stack itself (not of the slot). */
@@ -407,7 +773,7 @@ public final class ContinuationShadowStack {
 
     /**
      * The stack overflow boundary for a thread with stack pointer {@code sp} and shadow stack
-     * pointer {@code ssp} on a slot with lowest address {@code bottom}.
+     * pointer {@code ssp} on a segment with lowest address {@code bottom}.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static UnsignedWord computeBound(Pointer sp, Pointer ssp, UnsignedWord bottom) {
@@ -419,12 +785,14 @@ public final class ContinuationShadowStack {
     }
 
     /**
-     * Updates the thread locals after the thread switched onto the slot of {@code c} (stack pointer
-     * {@code sp} and shadow stack pointer {@code ssp} after the mount). Saves the previous state in
-     * {@code c}. The state of a native call or VM operation that the carrier executes off its own
-     * slot is saved too (the continuation was mounted from an upcall): it is only needed after the
-     * continuation is unmounted again. The chain state is not saved: it describes frames of the
-     * carrier, and a continuation does not chain while another method is chained.
+     * Updates the thread locals after the thread switched onto the slot (or, at a thaw, the
+     * innermost segment) of {@code c} (stack pointer {@code sp} and shadow stack pointer
+     * {@code ssp} after the mount). Saves the previous state in {@code c}. The state of a native
+     * call or VM operation that the carrier executes off its own slot is saved too (the
+     * continuation was mounted from an upcall): it is only needed after the continuation is
+     * unmounted again. The chain records of the carrier stay in place: those of {@code c} follow
+     * them. At a thaw, the chain records of {@code c} are restored and {@code B} is written back
+     * into the return address slots of its chained methods.
      */
     @Uninterruptible(reason = "Thread locals and the stack overflow boundary must be consistent.")
     static void enterSlot(Target_jdk_internal_vm_Continuation c, Pointer sp, Pointer ssp) {
@@ -438,6 +806,9 @@ public final class ContinuationShadowStack {
         c.shstkSavedOffSlotSsp = offSlotSspTL.get();
         c.shstkSavedOffSlotTop = offSlotTopTL.get();
         c.shstkSavedOffSlotBound = offSlotBoundTL.get();
+        c.shstkSavedChainBase = chainBase();
+        c.shstkSavedActiveLarge = activeLargeTL.get();
+        c.shstkSavedActiveHuge = activeHugeTL.get();
         offSlotTokenTL.set(Word.nullPointer());
         offSlotSspTL.set(Word.nullPointer());
         offSlotTopTL.set(Word.nullPointer());
@@ -446,14 +817,54 @@ public final class ContinuationShadowStack {
             /* Mounted from the shadow stack of the thread. */
             threadTokenTL.set(c.shstkCarrierToken);
         }
-        slotTopTL.set(Word.pointer(slot.getTop()));
-        setSlotBound(computeBound(sp, ssp, Word.unsigned(slot.getBottom())), real);
+        Segments segments = c.shstkSegments;
+        activeLargeTL.set(segments.large);
+        activeHugeTL.set(segments.huge);
+        int count = chainCount();
+        chainBaseTL.set(Word.unsigned(count));
+
+        long top = slot.getTop();
+        long bottom = slot.getBottom();
+        long[] chain = c.shstkChain;
+        if (chain != null) {
+            int n = chain.length / RECORD_WORDS;
+            VMError.guarantee(count + n <= MAX_CHAIN_RECORDS, "Continuation shadow stack: too many chain records");
+            long baseSp = c.baseSP.rawValue();
+            slot.frozenToken = 0;
+            if (segments.large != null) {
+                segments.large.frozenToken = 0;
+            }
+            if (segments.huge != null) {
+                segments.huge.frozenToken = 0;
+            }
+            for (int i = 0; i < n; i++) {
+                Pointer record = record(count + i);
+                for (int w = 0; w < RECORD_WORDS; w++) {
+                    record.writeLong(w * 8, chain[i * RECORD_WORDS + w]);
+                }
+                long recordSp = baseSp - chain[i * RECORD_WORDS + REC_SP / 8];
+                record.writeLong(REC_SP, recordSp);
+                record.writeLong(REC_PREV_BOUND, baseSp - chain[i * RECORD_WORDS + REC_PREV_BOUND / 8]);
+                Pointer returnAddressSlot = Word.pointer(recordSp - FrameAccess.returnAddressSize());
+                VMError.guarantee(returnAddressSlot.readLong(0) == record.readLong(REC_RETURN_ADDRESS), "Continuation shadow stack: thawed chained frame does not match");
+                returnAddressSlot.writeLong(0, barrierAddress);
+                top = record.readLong(REC_BARRIER_TOP);
+                bottom = record.readLong(REC_BOTTOM);
+            }
+            setChainCount(count + n);
+            c.shstkChain = null;
+        }
+        slotTopTL.set(Word.pointer(top));
+        setSlotBound(computeBound(sp, ssp, Word.unsigned(bottom)), real);
     }
 
     /** Restores the thread locals saved by {@link #enterSlot}, after switching back. */
     @Uninterruptible(reason = "Thread locals and the stack overflow boundary must be consistent.")
     static void exitSlot(Target_jdk_internal_vm_Continuation c) {
-        VMError.guarantee(offSlotTokenTL.get().isNull() && slotTopTL.get().rawValue() == c.shstkSlot.getTop(), "Continuation shadow stack: unmounting off the slot");
+        VMError.guarantee(offSlotTokenTL.get().isNull() && chainCount() == chainBase(), "Continuation shadow stack: unmounting off the slot");
+        Segments segments = c.shstkSegments;
+        segments.large = activeLargeTL.get();
+        segments.huge = activeHugeTL.get();
         UnsignedWord real = getRealBoundary();
         slotTopTL.set(c.shstkSavedSlotTop);
         threadTokenTL.set(c.shstkSavedThreadToken);
@@ -461,6 +872,9 @@ public final class ContinuationShadowStack {
         offSlotSspTL.set(c.shstkSavedOffSlotSsp);
         offSlotTopTL.set(c.shstkSavedOffSlotTop);
         offSlotBoundTL.set(c.shstkSavedOffSlotBound);
+        chainBaseTL.set(Word.unsigned(c.shstkSavedChainBase));
+        activeLargeTL.set(c.shstkSavedActiveLarge);
+        activeHugeTL.set(c.shstkSavedActiveHuge);
         UnsignedWord savedBound = c.shstkSavedSlotBound;
         if (savedBound.notEqual(0)) {
             setSlotBound(savedBound, real);
@@ -475,6 +889,9 @@ public final class ContinuationShadowStack {
         c.shstkSavedOffSlotSsp = Word.nullPointer();
         c.shstkSavedOffSlotTop = Word.nullPointer();
         c.shstkSavedOffSlotBound = Word.zero();
+        c.shstkSavedChainBase = 0;
+        c.shstkSavedActiveLarge = null;
+        c.shstkSavedActiveHuge = null;
     }
 
     /**
@@ -495,9 +912,9 @@ public final class ContinuationShadowStack {
      * Slow path of the stack overflow check of a method {@code M} with a shadow stack (see the class
      * comment), called from {@code M} after its frame is set up when its stack pointer is at or
      * below the boundary plus {@code deoptFrameSize}. Returns 0 if {@code M} must throw a
-     * {@link StackOverflowError}, and non-zero if it can continue: the boundary of the slot was
-     * lowered, or {@code M} was chained to the shadow stack of the thread (then this method returns
-     * with a far return).
+     * {@link StackOverflowError}, and non-zero if it can continue: the boundary of the segment was
+     * lowered, or {@code M} was chained to the next segment (then this method returns with a far
+     * return).
      */
     @SubstrateForeignCallTarget(stubCallingConvention = true, fullyUninterruptible = true)
     @Uninterruptible(reason = "Switches shadow stacks; runs without a stack overflow check.")
@@ -521,45 +938,107 @@ public final class ContinuationShadowStack {
         Pointer ssp = ReadShadowStackPointerNode.readShadowStackPointer();
         Pointer returnEntry = ssp.add(FrameAccess.returnAddressSize());
 
-        UnsignedWord bound = computeBound(callerSp, returnEntry, top.subtract(slotSize));
+        int count = chainCount();
+        int base = chainBase();
+        long kind = 0;
+        UnsignedWord bottom = top.subtract(slotSize);
+        if (count > base) {
+            Pointer innermost = record(count - 1);
+            kind = innermost.readLong(REC_KIND);
+            bottom = innermost.readWord(REC_BOTTOM);
+        }
+        UnsignedWord bound = computeBound(callerSp, returnEntry, bottom);
         if (bound.belowThan(slotBoundTL.get()) && callerSp.aboveThan(max(real, bound).add(Word.unsigned(deoptFrameSize)))) {
-            /* Frames were larger than the minimum: there is room on the slot after all. */
+            /* Frames were larger than the minimum: there is room on the segment after all. */
             setSlotBound(bound, real);
             return 1;
         }
-        if (chainBarrierTL.get().isNonNull()) {
-            /* Another method is chained already (a continuation mounted below it): no nesting. */
+        if (count >= MAX_CHAIN_RECORDS) {
             return 0;
         }
 
-        /* The slot is full: chain M to the shadow stack of the thread. */
+        /* The segment is full: chain M to the next one. */
         long frameSize = lookupTotalFrameSize(callerIp);
         Pointer returnAddressSlot = callerSp.add(Word.unsigned(frameSize)).subtract(FrameAccess.returnAddressSize());
         CodePointer realReturnAddress = returnAddressSlot.readWord(0);
-        if (!((UnsignedWord) returnEntry.readWord(0)).equal((UnsignedWord) realReturnAddress) || threadTokenTL.get().isNull()) {
+        if (!((UnsignedWord) returnEntry.readWord(0)).equal((UnsignedWord) realReturnAddress)) {
             /* Not expected. Not chaining is safe: M throws a StackOverflowError. */
             return 0;
+        }
+        Slot segment = null;
+        long newKind = KIND_THREAD;
+        if (kind == 0) {
+            segment = takeSegment(true);
+            newKind = KIND_LARGE;
+        }
+        if (segment == null && kind < KIND_HUGE) {
+            segment = takeSegment(false);
+            newKind = KIND_HUGE;
+        }
+        Pointer token;
+        if (segment != null) {
+            token = Word.pointer(segment.getFreeToken());
+        } else {
+            /* No segment available: the shadow stack of the thread, pinned. */
+            newKind = KIND_THREAD;
+            token = threadTokenTL.get();
+            if (token.isNull()) {
+                return 0;
+            }
         }
 
         ShadowStackUnwindNode.unwindTo(returnEntry);
         /* The link token is left right below the entry of the return from M. */
-        Pointer link = ShadowStackSwitchNode.switchTo(threadTokenTL.get());
+        Pointer link = ShadowStackSwitchNode.switchTo(token);
         CodePointer barrier = ShadowStackPushBarrierNode.pushBarrier();
 
-        chainReturnAddressTL.set((Pointer) realReturnAddress);
-        chainSpTL.set(returnAddressSlot.add(FrameAccess.returnAddressSize()));
-        chainTopTL.set(top);
-        chainBoundTL.set(slotBoundTL.get());
-        chainLinkTL.set(link);
-        slotTopTL.set(Word.nullPointer());
-        slotBoundTL.set(Word.zero());
-        StackOverflowCheckImpl.stackBoundaryTL.set(real);
-        /* Publish the barrier before writing it into the frame (stack walks translate it). */
-        chainBarrierTL.set((Pointer) barrier);
+        Pointer record = record(count);
+        record.writeWord(REC_LINK, link);
+        record.writeWord(REC_RETURN_ADDRESS, realReturnAddress);
+        record.writeWord(REC_SP, returnAddressSlot.add(FrameAccess.returnAddressSize()));
+        record.writeWord(REC_PREV_TOP, top);
+        record.writeWord(REC_PREV_BOUND, slotBoundTL.get());
+        record.writeWord(REC_BARRIER_TOP, token.add(FrameAccess.returnAddressSize()));
+        record.writeLong(REC_BOTTOM, segment != null ? segment.getBottom() : 0);
+        record.writeLong(REC_KIND, newKind);
+        barrierAddress = barrier.rawValue();
+        /* Publish the record before writing B into the frame (stack walks translate it). */
+        setChainCount(count + 1);
+        if (segment != null) {
+            Pointer segmentTop = Word.pointer(segment.getTop());
+            slotTopTL.set(segmentTop);
+            setSlotBound(computeBound(callerSp, segmentTop.subtract(FrameAccess.returnAddressSize()), Word.unsigned(segment.getBottom())), real);
+        } else {
+            slotTopTL.set(Word.nullPointer());
+            slotBoundTL.set(Word.zero());
+            StackOverflowCheckImpl.stackBoundaryTL.set(real);
+        }
         returnAddressSlot.writeWord(0, barrier);
 
         KnownIntrinsics.farReturn(CONTINUE, callerSp, callerIp, true);
         throw VMError.shouldNotReachHereAtRuntime();
+    }
+
+    /**
+     * The large or huge segment of the mounted continuation, or else the spare of the thread,
+     * which then belongs to the continuation. Its token is at its top - 8.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static Slot takeSegment(boolean large) {
+        Slot segment = large ? activeLargeTL.get() : activeHugeTL.get();
+        if (segment == null) {
+            segment = large ? spareLargeTL.get() : spareHugeTL.get();
+            if (segment != null) {
+                if (large) {
+                    spareLargeTL.set(null);
+                    activeLargeTL.set(segment);
+                } else {
+                    spareHugeTL.set(null);
+                    activeHugeTL.set(segment);
+                }
+            }
+        }
+        return segment;
     }
 
     @Uninterruptible(reason = "Prevent the code from being freed.")
@@ -576,61 +1055,78 @@ public final class ContinuationShadowStack {
     }
 
     /**
-     * Whether the return address {@code ip}, read from the slot below the frame with stack pointer
-     * {@code sp} of {@code thread}, is the chain barrier.
+     * If {@code ip}, read from the return address slot below the frame with stack pointer
+     * {@code sp} of {@code thread}, is the barrier {@code B} of a chained method, returns the real
+     * return address of that method, or null if {@code thread} has no such chain record. Else
+     * returns {@code ip}.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static boolean isChainBarrier(IsolateThread thread, CodePointer ip, Pointer sp) {
-        if (!enabled() || ip.isNull()) {
-            return false;
+    public static CodePointer translateReturnAddress(IsolateThread thread, CodePointer ip, Pointer sp) {
+        if (!enabled() || ip.isNull() || ip.rawValue() != barrierAddress) {
+            return ip;
         }
-        return ip.equal(chainBarrierTL.get(thread)) && sp.equal(chainSpTL.get(thread));
-    }
-
-    /** The real return address of the chained method, see {@link #isChainBarrier}. */
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static CodePointer getChainReturnAddress(IsolateThread thread) {
-        return (CodePointer) chainReturnAddressTL.get(thread);
+        Pointer records = chainRecordsTL.getAddress(thread);
+        int count = (int) chainCountTL.get(thread).rawValue();
+        for (int i = count - 1; i >= 0; i--) {
+            Pointer record = records.add(i * RECORD_SIZE);
+            if (record.readLong(REC_SP) == sp.rawValue()) {
+                return record.readWord(REC_RETURN_ADDRESS);
+            }
+        }
+        return Word.nullPointer();
     }
 
     /**
-     * For exception unwinding: if the frame with stack pointer {@code frameSp} is returned into
-     * through the chain barrier (whose entry on the shadow stack of the thread is at
-     * {@code entry}), returns the entry of the real return address on the slot, else {@code entry}.
+     * For exception unwinding on the current thread, after {@code crossed} chained methods were
+     * passed: if the frame with stack pointer {@code frameSp} is returned into through {@code B}
+     * (whose entry is at {@code entry}), returns the entry of the real return address on the
+     * previous segment, else {@code entry}.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static Pointer slotEntryOfChainBarrier(Pointer entry, Pointer frameSp) {
-        Pointer barrier = chainBarrierTL.get();
-        if (barrier.isNull() || !frameSp.equal(chainSpTL.get()) || !((UnsignedWord) entry.readWord(0)).equal(barrier)) {
+    public static Pointer translateUnwindEntry(Pointer entry, Pointer frameSp, int crossed) {
+        int index = chainCount() - 1 - crossed;
+        if (index < 0 || entry.readLong(0) != barrierAddress) {
             return entry;
         }
-        return chainLinkTL.get().add(FrameAccess.returnAddressSize());
+        Pointer record = record(index);
+        if (record.readLong(REC_SP) != frameSp.rawValue()) {
+            return entry;
+        }
+        Pointer link = record.readWord(REC_LINK);
+        Pointer previous = link.add(FrameAccess.returnAddressSize());
+        VMError.guarantee(previous.readLong(0) == record.readLong(REC_RETURN_ADDRESS), "Exception unwinding: continuation shadow stack does not match the stack");
+        return previous;
     }
 
-    /** The token to switch to when an exception unwinds past the chained method. */
+    /** For exception unwinding: the address above the entry of {@code B} of the innermost record. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public static Pointer getChainLink() {
-        return chainLinkTL.get();
+    public static Pointer getInnermostBarrierTop() {
+        return chainRecordTL.get().readWord(REC_BARRIER_TOP);
+    }
+
+    /** For exception unwinding: the link token of the innermost record. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static Pointer getInnermostLink() {
+        return chainRecordTL.get().readWord(REC_LINK);
     }
 
     /**
-     * Restores the thread locals of the slot after the thread switched back to it from a chained
-     * method: the same as the barrier {@code B} does on a return (see the AMD64 backend).
+     * Pops the innermost chain record and restores the thread locals of the previous segment,
+     * after the thread switched back to it: the same as the barrier {@code B} does on a return (see
+     * the AMD64 backend).
      */
     @Uninterruptible(reason = "Thread locals and the stack overflow boundary must be consistent.")
     public static void afterUnchain() {
-        UnsignedWord real = StackOverflowCheckImpl.stackBoundaryTL.get();
-        slotTopTL.set(chainTopTL.get());
-        setSlotBound(chainBoundTL.get(), real);
-        chainLinkTL.set(Word.nullPointer());
-        chainBarrierTL.set(Word.nullPointer());
-        chainSpTL.set(Word.nullPointer());
-        chainReturnAddressTL.set(Word.nullPointer());
+        Pointer record = chainRecordTL.get();
+        UnsignedWord real = getRealBoundary();
+        slotTopTL.set(record.readWord(REC_PREV_TOP));
+        setSlotBound(record.readWord(REC_PREV_BOUND), real);
+        setChainCount(chainCount() - 1);
     }
 
     /**
-     * The highest address of the shadow stack that the thread executes on, if it is a slot, else
-     * null. Searches on the shadow stack must not go beyond it.
+     * The highest address of the shadow stack segment that the thread executes on, if it is a
+     * segment of a continuation, else null. Searches on the shadow stack must not go beyond it.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static Pointer getCurrentSlotTop() {

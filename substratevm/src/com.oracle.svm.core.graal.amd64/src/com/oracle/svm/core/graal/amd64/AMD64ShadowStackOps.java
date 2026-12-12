@@ -295,9 +295,11 @@ public final class AMD64ShadowStackOps {
     /**
      * See {@link com.oracle.svm.core.graal.nodes.ShadowStackPushBarrierNode}. Emits
      * {@code call L; B: ...; L: pop result}. The barrier {@code B} is entered by the return of the
-     * chained method (with its return value in registers) and changes only the flags: it saves
-     * r11, switches to the link token, restores the slot thread locals (like
-     * {@link ContinuationShadowStack#afterUnchain}), and returns to the real return address.
+     * chained method (with its return value in registers) and changes only the flags: it saves r10
+     * and r11, switches to the link token of the innermost chain record, restores the thread locals
+     * of the previous segment and pops the record (like
+     * {@link ContinuationShadowStack#afterUnchain}), and returns to the real return address of the
+     * chained method, which the hardware checks against the genuine entry on the previous segment.
      */
     @Opcode("SHADOW_STACK_PUSH_BARRIER")
     public static final class PushBarrierOp extends AMD64LIRInstruction {
@@ -313,24 +315,41 @@ public final class AMD64ShadowStackOps {
         @Override
         public void emitCode(CompilationResultBuilder crb, AMD64MacroAssembler masm) {
             Label after = new Label();
+            Label haveReal = new Label();
+            Label storeRecord = new Label();
             masm.call(after);
             /* B */
+            Register r10 = AMD64.r10;
             Register r11 = AMD64.r11;
+            /* [rsp] becomes the real return address. */
             masm.push(r11);
-            masm.movq(r11, tl(ContinuationShadowStack.chainLinkTL));
+            masm.push(r10);
+            masm.movq(r10, tl(ContinuationShadowStack.chainRecordTL));
+            masm.movq(r11, new AMD64Address(r10, ContinuationShadowStack.REC_LINK));
             masm.rstorssp(new AMD64Address(r11));
             masm.saveprevssp();
+            /* The real stack boundary (getRealBoundary), also the boundary until the max below. */
             masm.movq(r11, tl(com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl.stackBoundaryTL));
+            masm.cmpq(tl(ContinuationShadowStack.slotBoundTL), 0);
+            masm.jcc(ConditionFlag.Equal, haveReal);
+            masm.movq(r11, tl(ContinuationShadowStack.realBoundTL));
+            masm.bind(haveReal);
             masm.movq(tl(ContinuationShadowStack.realBoundTL), r11);
-            masm.movq(r11, tl(ContinuationShadowStack.chainTopTL));
+            masm.movq(tl(com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl.stackBoundaryTL), r11);
+            masm.movq(r11, new AMD64Address(r10, ContinuationShadowStack.REC_PREV_TOP));
             masm.movq(tl(ContinuationShadowStack.slotTopTL), r11);
-            masm.movq(r11, tl(ContinuationShadowStack.chainBoundTL));
+            masm.movq(r11, new AMD64Address(r10, ContinuationShadowStack.REC_PREV_BOUND));
             masm.movq(tl(ContinuationShadowStack.slotBoundTL), r11);
             emitStoreMaxBoundary(masm, r11);
-            masm.movslq(tl(ContinuationShadowStack.chainBarrierTL), 0);
-            masm.movslq(tl(ContinuationShadowStack.chainLinkTL), 0);
-            masm.movslq(tl(ContinuationShadowStack.chainSpTL), 0);
-            masm.movq(r11, tl(ContinuationShadowStack.chainReturnAddressTL));
+            /* Pop the record: the previous one is right below it, unless this was the last. */
+            masm.leaq(r11, new AMD64Address(r10, -ContinuationShadowStack.RECORD_SIZE));
+            masm.decq(tl(ContinuationShadowStack.chainCountTL));
+            masm.jcc(ConditionFlag.NotZero, storeRecord);
+            masm.xorq(r11, r11);
+            masm.bind(storeRecord);
+            masm.movq(tl(ContinuationShadowStack.chainRecordTL), r11);
+            masm.movq(r11, new AMD64Address(r10, ContinuationShadowStack.REC_RETURN_ADDRESS));
+            masm.pop(r10);
             masm.xchgq(r11, new AMD64Address(AMD64.rsp));
             masm.ret(0);
             masm.bind(after);

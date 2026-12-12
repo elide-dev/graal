@@ -78,9 +78,11 @@ public abstract class FrameAccess {
     public CodePointer readReturnAddress(IsolateThread thread, Pointer sourceSp) {
         verifyReturnAddressWithinJavaStack(thread, sourceSp);
         CodePointer returnAddress = unsafeReadReturnAddress(sourceSp);
-        if (ContinuationShadowStack.isChainBarrier(thread, returnAddress, sourceSp)) {
-            /* See ContinuationShadowStack: a method of a continuation is chained. */
-            returnAddress = ContinuationShadowStack.getChainReturnAddress(thread);
+        if (ContinuationShadowStack.enabled()) {
+            /* See ContinuationShadowStack: a method of a continuation may be chained. */
+            CodePointer translated = ContinuationShadowStack.translateReturnAddress(thread, returnAddress, sourceSp);
+            VMError.guarantee(translated.isNonNull() || returnAddress.isNull(), "Continuation shadow stack barrier without a chain record");
+            returnAddress = translated;
         }
         if (DeoptReturnStack.isTrampoline(returnAddress)) {
             return DeoptReturnStack.translate(thread, sourceSp);

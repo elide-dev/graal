@@ -66,11 +66,13 @@ public class ContinuationShadowStackAllocatorTest {
         int rearmCalls;
         int failMapsAfter = Integer.MAX_VALUE;
         int mintLimit = Integer.MAX_VALUE;
+        long expectedChunkSize = CHUNK;
+        int expectedMintBatch = ContinuationShadowStackAllocator.MINT_BATCH;
 
         @Override
         public long mapChunk(long size, long gap, long align) {
-            assertEquals(CHUNK, size);
-            assertTrue(gap >= ContinuationShadowStackAllocator.MINT_BATCH * ContinuationShadowStackAllocator.PAGE_SIZE);
+            assertEquals(expectedChunkSize, size);
+            assertTrue(gap >= expectedMintBatch * ContinuationShadowStackAllocator.PAGE_SIZE);
             if (mapCalls >= failMapsAfter) {
                 return -12; /* ENOMEM */
             }
@@ -93,12 +95,12 @@ public class ContinuationShadowStackAllocatorTest {
         @Override
         public int mint(long chunkBase, long[] tops, int count) {
             assertTrue(mapped.contains(chunkBase));
-            assertTrue(count <= ContinuationShadowStackAllocator.MINT_BATCH);
+            assertTrue(count > 0 && count <= expectedMintBatch);
             mintCalls++;
             int n = Math.min(count, mintLimit);
             for (int i = 0; i < n; i++) {
                 long top = tops[i];
-                assertTrue(top > chunkBase && top <= chunkBase + CHUNK);
+                assertTrue(top > chunkBase && top <= chunkBase + expectedChunkSize);
                 assertFalse("minting over an existing token", words.containsKey(top - 8));
                 words.put(top - 8, top | 1);
             }
@@ -276,5 +278,99 @@ public class ContinuationShadowStackAllocatorTest {
         assertThrows(IllegalArgumentException.class, () -> new ContinuationShadowStackAllocator(backend, 3000, 1, 0));
         assertThrows(IllegalArgumentException.class, () -> new ContinuationShadowStackAllocator(backend, 256, 1, 0));
         assertThrows(IllegalArgumentException.class, () -> new ContinuationShadowStackAllocator(backend, (int) CHUNK, 1, 0));
+    }
+
+    /** Large segments: 64 KiB slots in 16 MiB chunks, minted 4 at a time. */
+    @Test
+    public void largeSlotsInLargeChunks() {
+        FakeBackend backend = new FakeBackend();
+        long chunk = 16L * 1024 * 1024;
+        backend.expectedChunkSize = chunk;
+        backend.expectedMintBatch = 4;
+        ContinuationShadowStackAllocator allocator = new ContinuationShadowStackAllocator(backend, chunk, 64 * 1024, 4, new ContinuationShadowStackAllocator.Budget(2), 1);
+        int perChunk = 256;
+        List<Slot> slots = new ArrayList<>();
+        Set<Long> tops = new HashSet<>();
+        for (int i = 0; i < 2 * perChunk; i++) {
+            Slot slot = allocator.allocate();
+            assertNotNull("slot " + i, slot);
+            assertEquals(64 * 1024, slot.getTop() - slot.getBottom());
+            assertTrue(tops.add(slot.getTop()));
+            backend.consume(slot.getFreeToken());
+            slots.add(slot);
+        }
+        assertNull("budget of 2 mappings", allocator.allocate());
+        assertEquals(2, backend.mapCalls);
+        /* 255 minted tokens per chunk (the kernel created one), 4 per call. */
+        assertEquals(2 * 64, backend.mintCalls);
+        for (Slot slot : slots) {
+            backend.complete(slot);
+            allocator.release(slot);
+        }
+        assertEquals("one empty chunk kept", 1, allocator.getChunkCount());
+    }
+
+    /** Huge segments: one slot per mapping, whose token the kernel creates; no minting. */
+    @Test
+    public void dedicatedMappings() {
+        FakeBackend backend = new FakeBackend();
+        backend.expectedChunkSize = 1L << 20;
+        backend.expectedMintBatch = 0;
+        ContinuationShadowStackAllocator allocator = new ContinuationShadowStackAllocator(backend, 1L << 20, 1 << 20, 0, new ContinuationShadowStackAllocator.Budget(3), 1);
+        Slot a = allocator.allocate();
+        Slot b = allocator.allocate();
+        Slot c = allocator.allocate();
+        assertNotNull(a);
+        assertNotNull(b);
+        assertNotNull(c);
+        assertNull(allocator.allocate());
+        assertEquals(0, backend.mintCalls);
+        assertEquals(3, backend.mapCalls);
+        /* A frozen huge segment is rearmed when it is released. */
+        backend.consume(a.getFreeToken());
+        a.setFrozenToken(backend.freeze(a, 100));
+        allocator.release(a);
+        assertEquals(1, backend.rearmCalls);
+        backend.complete(b);
+        allocator.release(b);
+        assertEquals("only one empty mapping kept", 1, backend.unmapCalls);
+        /* The kept mapping of a is reused. */
+        Slot again = allocator.allocate();
+        assertNotNull(again);
+        assertEquals(a.getTop(), again.getTop());
+        assertEquals(2, allocator.getBudget().getUsed());
+    }
+
+    /** Slots and large segments share the limit of mappings. */
+    @Test
+    public void sharedBudget() {
+        FakeBackend backend = new FakeBackend();
+        ContinuationShadowStackAllocator.Budget budget = new ContinuationShadowStackAllocator.Budget(2);
+        ContinuationShadowStackAllocator small = new ContinuationShadowStackAllocator(backend, CHUNK, 2048, ContinuationShadowStackAllocator.MINT_BATCH, budget, 0);
+        ContinuationShadowStackAllocator other = new ContinuationShadowStackAllocator(backend, CHUNK, 4096, ContinuationShadowStackAllocator.MINT_BATCH, budget, 0);
+        Slot s1 = small.allocate();
+        Slot o1 = other.allocate();
+        assertNotNull(s1);
+        assertNotNull(o1);
+        assertEquals(2, budget.getUsed());
+        /* Both chunks have more slots, but no allocator can map a third chunk. */
+        for (int i = 0; i < 1023; i++) {
+            assertNotNull(small.allocate());
+        }
+        assertNull(small.allocate());
+        backend.complete(o1);
+        other.release(o1);
+        assertEquals("trimmed: budget returned", 1, budget.getUsed());
+        assertNotNull(small.allocate());
+        assertEquals(2, budget.getUsed());
+    }
+
+    @Test
+    public void rejectsBadChunkConfigurations() {
+        FakeBackend backend = new FakeBackend();
+        ContinuationShadowStackAllocator.Budget budget = new ContinuationShadowStackAllocator.Budget(1);
+        assertThrows(IllegalArgumentException.class, () -> new ContinuationShadowStackAllocator(backend, 3L << 20, 2048, 64, budget, 0));
+        assertThrows(IllegalArgumentException.class, () -> new ContinuationShadowStackAllocator(backend, 1L << 20, 1 << 20, 64, budget, 0));
+        assertThrows(IllegalArgumentException.class, () -> new ContinuationShadowStackAllocator(backend, 1L << 20, 2048, 0, budget, 0));
     }
 }

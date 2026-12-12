@@ -26,6 +26,7 @@ package com.oracle.svm.core.thread;
 
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.oracle.svm.shared.Uninterruptible;
 
@@ -36,7 +37,7 @@ import com.oracle.svm.shared.Uninterruptible;
  * {@link Backend}.
  * <p>
  * Each mounted continuation runs on its own <em>slot</em>: a small region of a shadow stack
- * mapping. Slots are carved out of <em>chunks</em> of {@link #CHUNK_SIZE} bytes, each a single
+ * mapping. Slots are carved out of <em>chunks</em> (by default of {@link #CHUNK_SIZE} bytes), each a single
  * {@code map_shadow_stack} mapping (one VMA per chunk, not per continuation, so that millions of
  * virtual threads fit into the default {@code vm.max_map_count}). Slot {@code i} of a chunk at
  * {@code base} occupies {@code [base + i * slotSize, base + (i + 1) * slotSize)}; its <em>top</em>
@@ -54,13 +55,19 @@ import com.oracle.svm.shared.Uninterruptible;
  * {@code keepEmptyChunks} empty chunks to avoid mapping churn. When no chunk can be mapped (or the
  * chunk budget is exhausted), {@link #allocate} returns {@code null}, and the continuation runs
  * pinned on the stack of its carrier thread instead.
+ * <p>
+ * The same allocator serves the larger segments that deep continuations chain to (see
+ * {@link ContinuationShadowStack}): slots of 64 KiB in chunks of 16 MiB, and dedicated mappings
+ * (one slot per chunk, no minting). Allocators can share a {@link Budget} of mappings.
  */
 public final class ContinuationShadowStackAllocator {
 
-    /** Size of one chunk mapping. */
+    /** Default size of one chunk mapping. */
     public static final long CHUNK_SIZE = 2L * 1024 * 1024;
 
-    /** Number of tokens minted at once, and of scratch pages mapped below a chunk to do so. */
+    /**
+     * Default number of tokens minted at once, and of scratch pages mapped below a chunk to do so.
+     */
     public static final int MINT_BATCH = 64;
 
     /** Page size of the scratch mappings used for minting. */
@@ -68,6 +75,41 @@ public final class ContinuationShadowStackAllocator {
 
     /** Free address space kept below each chunk for the scratch mappings of {@link #MINT_BATCH}. */
     public static final long SCRATCH_GAP = (MINT_BATCH + 1) * PAGE_SIZE;
+
+    /** A limit on the number of mappings, shared by allocators. */
+    public static final class Budget {
+        private final int max;
+        private final AtomicInteger used = new AtomicInteger();
+
+        public Budget(int max) {
+            this.max = max;
+        }
+
+        boolean tryAcquire() {
+            while (true) {
+                int current = used.get();
+                if (current >= max) {
+                    return false;
+                }
+                if (used.compareAndSet(current, current + 1)) {
+                    return true;
+                }
+            }
+        }
+
+        void release() {
+            int after = used.decrementAndGet();
+            assert after >= 0;
+        }
+
+        public int getMax() {
+            return max;
+        }
+
+        public int getUsed() {
+            return used.get();
+        }
+    }
 
     /** Operating system operations. All addresses are virtual addresses. */
     public interface Backend {
@@ -130,6 +172,11 @@ public final class ContinuationShadowStackAllocator {
             return top - allocator.slotSize;
         }
 
+        /** The allocator that this slot belongs to. */
+        public ContinuationShadowStackAllocator getAllocator() {
+            return allocator;
+        }
+
         /** The address of the token of a free (empty) slot. */
         @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
         public long getFreeToken() {
@@ -174,9 +221,12 @@ public final class ContinuationShadowStackAllocator {
     }
 
     private final Backend backend;
+    private final long chunkSize;
     private final int slotSize;
     private final int slotsPerChunk;
-    private final int maxChunks;
+    private final int mintBatch;
+    private final long scratchGap;
+    private final Budget budget;
     private final int keepEmptyChunks;
 
     private final AtomicBoolean lock = new AtomicBoolean();
@@ -189,17 +239,36 @@ public final class ContinuationShadowStackAllocator {
     private long mintCalls;
     private long mapFailures;
     private long rearmed;
-    private final long[] mintTops = new long[MINT_BATCH];
+    private final long[] mintTops;
 
+    /** Slots of {@code slotSize} bytes in chunks of {@link #CHUNK_SIZE}, own budget. */
     public ContinuationShadowStackAllocator(Backend backend, int slotSize, int maxChunks, int keepEmptyChunks) {
-        if (Integer.bitCount(slotSize) != 1 || slotSize < 512 || slotSize > CHUNK_SIZE / 2) {
-            throw new IllegalArgumentException("The slot size must be a power of two between 512 bytes and half of a chunk");
+        this(backend, CHUNK_SIZE, slotSize, MINT_BATCH, new Budget(maxChunks), keepEmptyChunks);
+    }
+
+    /**
+     * Slots of {@code slotSize} bytes in chunks of {@code chunkSize} bytes (both powers of two),
+     * minted {@code mintBatch} at a time. With {@code mintBatch == 0}, a chunk holds a single slot
+     * (a dedicated mapping, whose token the kernel creates).
+     */
+    public ContinuationShadowStackAllocator(Backend backend, long chunkSize, int slotSize, int mintBatch, Budget budget, int keepEmptyChunks) {
+        if (Long.bitCount(chunkSize) != 1 || chunkSize < PAGE_SIZE || Integer.bitCount(slotSize) != 1 || slotSize < 512 ||
+                        !(slotSize <= chunkSize / 2 || (slotSize == chunkSize && mintBatch == 0)) || mintBatch < 0 || (mintBatch == 0 && slotSize != chunkSize)) {
+            throw new IllegalArgumentException("The slot size must be a power of two between 512 bytes and half of a chunk, or a whole chunk without minting");
         }
         this.backend = backend;
+        this.chunkSize = chunkSize;
         this.slotSize = slotSize;
-        this.slotsPerChunk = (int) (CHUNK_SIZE / slotSize);
-        this.maxChunks = maxChunks;
+        this.slotsPerChunk = (int) (chunkSize / slotSize);
+        this.mintBatch = mintBatch;
+        this.scratchGap = (mintBatch + 1) * PAGE_SIZE;
+        this.mintTops = new long[Math.max(1, mintBatch)];
+        this.budget = budget;
         this.keepEmptyChunks = keepEmptyChunks;
+    }
+
+    public long getChunkSize() {
+        return chunkSize;
     }
 
     public int getSlotSize() {
@@ -286,11 +355,12 @@ public final class ContinuationShadowStackAllocator {
     }
 
     private Chunk mapChunk() {
-        if (chunks.size() >= maxChunks) {
+        if (!budget.tryAcquire()) {
             return null;
         }
-        long base = backend.mapChunk(CHUNK_SIZE, SCRATCH_GAP, CHUNK_SIZE);
+        long base = backend.mapChunk(chunkSize, scratchGap, chunkSize);
         if (base <= 0) {
+            budget.release();
             mapFailures++;
             return null;
         }
@@ -309,12 +379,13 @@ public final class ContinuationShadowStackAllocator {
         chunks.remove(chunk);
         emptyChunks--;
         chunk.unmapped = true;
-        backend.unmapChunk(chunk.base, CHUNK_SIZE);
+        backend.unmapChunk(chunk.base, chunkSize);
+        budget.release();
     }
 
     /** Mints tokens for the next unarmed slots of the chunk, bottom-up. */
     private void armBatch(Chunk chunk) {
-        int count = Math.min(MINT_BATCH, slotsPerChunk - 1 - chunk.nextUnarmed);
+        int count = Math.min(mintBatch, slotsPerChunk - 1 - chunk.nextUnarmed);
         if (count <= 0) {
             return;
         }
@@ -381,7 +452,12 @@ public final class ContinuationShadowStackAllocator {
 
     /** The maximum number of chunks. */
     public int getMaxChunks() {
-        return maxChunks;
+        return budget.getMax();
+    }
+
+    /** The budget of mappings, which may be shared with other allocators. */
+    public Budget getBudget() {
+        return budget;
     }
 
     public long getUsedSlots() {

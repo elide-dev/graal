@@ -45,6 +45,7 @@ import com.oracle.svm.core.SubstrateDiagnostics.ErrorContext;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.ContinuationShadowStackAllocator;
+import com.oracle.svm.core.thread.ThreadListenerSupport;
 
 import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
@@ -241,6 +242,7 @@ class LinuxShadowStackFeature implements InternalFeature {
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (ContinuationShadowStack.enabled()) {
             ImageSingletons.add(ContinuationShadowStackAllocator.Backend.class, new LinuxShadowStack.ContinuationBackend());
+            ThreadListenerSupport.get().register(new ContinuationShadowStack.SpareReleaser());
         }
     }
 }

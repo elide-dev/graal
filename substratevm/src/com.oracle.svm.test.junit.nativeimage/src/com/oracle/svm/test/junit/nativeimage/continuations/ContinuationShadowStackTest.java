@@ -66,9 +66,10 @@ import com.oracle.svm.shared.Uninterruptible;
  * <ul>
  * <li>Many parked virtual threads at varying depths: the number of memory mappings stays small
  * (system property {@value #THREADS_PROPERTY}, default {@value #DEFAULT_THREADS}).</li>
- * <li>Deep recursion beyond the shadow stack of a continuation pins it on its carrier: returns,
- * exceptions, stack walks, garbage collections and a {@link StackOverflowError} across the
- * switch.</li>
+ * <li>Deep recursion beyond the slot of a continuation continues on larger segments (chained):
+ * returns, exceptions, stack walks, garbage collections, yields and a {@link StackOverflowError}
+ * across the switches, also through three chain levels and with exhausted segments (pinned).</li>
+ * <li>Slot exhaustion: starting a virtual thread fails with an {@link OutOfMemoryError}.</li>
  * <li>Negatives (child processes, active shadow stack only): a corrupted return address in frozen
  * frames and a corrupted resume token both fault.</li>
  * </ul>
@@ -135,6 +136,7 @@ public class ContinuationShadowStackTest {
         long rss = rssKiB();
         ContinuationShadowStackAllocator allocator = ContinuationShadowStack.enabled() ? ContinuationShadowStack.getAllocator() : null;
         int chunksParked = allocator != null ? allocator.getChunkCount() : -1;
+        int segmentMapsParked = segmentMappings();
         long usedParked = allocator != null ? allocator.getUsedSlots() : -1;
 
         long releaseStart = System.nanoTime();
@@ -157,13 +159,16 @@ public class ContinuationShadowStackTest {
         Assert.assertEquals(expected, sum.get());
         int chunksAfter = allocator != null ? allocator.getChunkCount() : -1;
         System.out.printf("CSHSTK threads=%d shstk=%b maps_before=%d maps_parked=%d ss_maps_before=%d ss_maps_parked=%d os_threads_before=%d os_threads_parked=%d " +
-                        "rss_kib=%d ramp_ms=%d release_ms=%d chunks_parked=%d used_parked=%d chunks_after=%d used_after=%d minted=%d mint_calls=%d%n",
-                        count, shadowStackActive(), mapsBefore, mapsParked, ssMapsBefore, ssMapsParked, threadsBefore, threadsParked, rss, rampMillis, releaseMillis, chunksParked, usedParked, chunksAfter,
+                        "segment_maps=%d rss_kib=%d ramp_ms=%d release_ms=%d chunks_parked=%d used_parked=%d chunks_after=%d used_after=%d minted=%d mint_calls=%d%n",
+                        count, shadowStackActive(), mapsBefore, mapsParked, ssMapsBefore, ssMapsParked, threadsBefore, threadsParked, segmentMapsParked, rss, rampMillis, releaseMillis, chunksParked, usedParked, chunksAfter,
                         allocator != null ? allocator.getUsedSlots() : -1, allocator != null ? allocator.getMintedTokens() : -1, allocator != null ? allocator.getMintCalls() : -1);
         if (allocator != null && shadowStackActive()) {
             Assert.assertTrue("not all threads got a slot: " + usedParked, usedParked >= count);
-            /* One mapping per chunk, plus the shadow stacks of new carrier threads. */
-            int expectedMaps = chunksParked + (threadsParked - threadsBefore);
+            /*
+             * One mapping per chunk of slots and large segments, one per huge segment (each carrier
+             * keeps a spare one), plus the shadow stacks of new carrier threads.
+             */
+            int expectedMaps = chunksParked + segmentMapsParked + (threadsParked - threadsBefore);
             Assert.assertTrue("too many shadow stack mappings: " + ssMapsParked + " (before " + ssMapsBefore + ", expected at most " + expectedMaps + " more)",
                             ssMapsParked - ssMapsBefore <= expectedMaps);
             Assert.assertEquals(0, allocator.getUsedSlots());
@@ -180,7 +185,7 @@ public class ContinuationShadowStackTest {
         return 1;
     }
 
-    /** Deep recursion pins the continuation; everything keeps working across the switch. */
+    /** Deep recursion chains to larger segments; everything keeps working across the switch. */
     @Test
     public void deepRecursion() throws Throwable {
         if (isChild()) {
@@ -425,6 +430,187 @@ public class ContinuationShadowStackTest {
         System.out.println("EXHAUSTION OK started=" + started.size() + " message=" + oome.getMessage());
     }
 
+    /*
+     * Chained segments: with small segment sizes (slot 2 KiB, large 4 KiB, huge 16 KiB), deep
+     * recursion crosses three chain levels: slot -> large -> huge -> the carrier's shadow stack.
+     */
+
+    private static final int KIND_SLOT = 0;
+    private static final int KIND_LARGE = 1;
+    private static final int KIND_HUGE = 2;
+    private static final int KIND_THREAD = 3;
+
+    private static final int ACTION_RETURN = 0;
+    private static final int ACTION_THROW = 1;
+    private static final int ACTION_WALK = 2;
+    private static final int ACTION_PARK = 3;
+
+    /** Shared between the deep virtual thread and the thread that checks it while it is parked. */
+    static final class ChainProbe {
+        /** firstLevel[n]: the first recursion level at which n methods were chained, else 0. */
+        final int[] firstLevel = new int[8];
+        /** The kind of the innermost segment at firstLevel[n]. */
+        final int[] kindAt = new int[8];
+        volatile boolean parked;
+        volatile int parkedState;
+        final AtomicInteger frozenParks = new AtomicInteger();
+        final AtomicInteger pinnedParks = new AtomicInteger();
+    }
+
+    @NeverInline("Recursion depth must be real.")
+    private static int chainRecurse(int depth, int action, ChainProbe probe, int level) {
+        int state = ContinuationShadowStack.getChainState();
+        int count = state >> 4;
+        if (count < probe.firstLevel.length && probe.firstLevel[count] == 0) {
+            probe.firstLevel[count] = level;
+            probe.kindAt[count] = state & 15;
+        }
+        if (depth > 1) {
+            return 1 + chainRecurse(depth - 1, action, probe, level + 1);
+        }
+        switch (action) {
+            case ACTION_THROW:
+                throw new IllegalStateException("bottom");
+            case ACTION_WALK: {
+                System.gc();
+                int frames = StackWalker.getInstance().walk(st -> (int) st.count());
+                Assert.assertTrue("frames " + frames + " at level " + level, frames > level);
+                return 1;
+            }
+            case ACTION_PARK:
+                probe.parkedState = state;
+                probe.parked = true;
+                while (probe.parked) {
+                    LockSupport.park();
+                }
+                return 1;
+            default:
+                return 1;
+        }
+    }
+
+    @NeverInline("Recursion depth must be real.")
+    private static int chainCatching(int depth, int catchLevel, ChainProbe probe, int level) {
+        if (level == catchLevel) {
+            try {
+                chainRecurse(depth, ACTION_THROW, probe, level);
+                Assert.fail("no exception");
+            } catch (IllegalStateException e) {
+                Assert.assertEquals("bottom", e.getMessage());
+                return depth;
+            }
+        }
+        return 1 + chainCatching(depth - 1, catchLevel, probe, level + 1);
+    }
+
+    private static void chainWork(ChainProbe probe, int maxDepth, int expectedLevels, boolean exhausted) {
+        /* Find the levels at which methods get chained. */
+        Assert.assertEquals(maxDepth, chainRecurse(maxDepth, ACTION_RETURN, probe, 1));
+        Assert.assertEquals(0, ContinuationShadowStack.getChainState());
+        int levels = 0;
+        while (levels + 1 < probe.firstLevel.length && probe.firstLevel[levels + 1] != 0) {
+            levels++;
+        }
+        Assert.assertEquals("chain levels " + java.util.Arrays.toString(probe.firstLevel), expectedLevels, levels);
+        for (int n = 1; n <= levels; n++) {
+            int expectedKind = exhausted ? KIND_THREAD : n;
+            Assert.assertEquals("kind of chain level " + n, expectedKind, probe.kindAt[n]);
+        }
+        for (int round = 0; round < 2; round++) {
+            for (int n = 0; n <= levels; n++) {
+                int depth = n == 0 ? 20 : probe.firstLevel[n] + 10;
+                /* Returns through every barrier. */
+                Assert.assertEquals(depth, chainRecurse(depth, ACTION_RETURN, probe, 1));
+                /* An exception through every barrier, caught at the top. */
+                try {
+                    chainRecurse(depth, ACTION_THROW, probe, 1);
+                    Assert.fail("no exception");
+                } catch (IllegalStateException e) {
+                    Assert.assertEquals("bottom", e.getMessage());
+                    Assert.assertTrue(e.getStackTrace().length > 1);
+                }
+                /* Caught right above each barrier and on the innermost segment. */
+                for (int k = 1; k <= n; k++) {
+                    int catchLevel = probe.firstLevel[k] - 2;
+                    Assert.assertEquals(depth, chainCatching(depth, catchLevel, probe, 1));
+                }
+                Assert.assertEquals(depth, chainCatching(depth, depth - 3, probe, 1));
+                /* Stack walks and a garbage collection on the innermost segment. */
+                Assert.assertEquals(depth, chainRecurse(depth, ACTION_WALK, probe, 1));
+                /* Parking: a yield on owned segments, pinned on the carrier's shadow stack. */
+                Assert.assertEquals(depth, chainRecurse(depth, ACTION_PARK, probe, 1));
+                Assert.assertEquals(0, ContinuationShadowStack.getChainState());
+                Thread.yield();
+            }
+        }
+    }
+
+    /** Runs {@link #chainWork} in a virtual thread and checks it whenever it parks. */
+    private static String runChainTest(int maxDepth, int expectedLevels, boolean exhausted) throws Exception {
+        ChainProbe probe = new ChainProbe();
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread t = Thread.ofVirtual().start(() -> {
+            try {
+                chainWork(probe, maxDepth, expectedLevels, exhausted);
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        });
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        while (t.isAlive()) {
+            Assert.assertTrue("timeout", System.nanoTime() < deadline);
+            if (probe.parked && t.getState() == Thread.State.WAITING) {
+                Target_jdk_internal_vm_Continuation cont = continuationOf(t);
+                boolean frozen = ContinuationInternals.getStoredContinuation(cont) != null;
+                int count = probe.parkedState >> 4;
+                int kind = probe.parkedState & 15;
+                if (frozen) {
+                    probe.frozenParks.incrementAndGet();
+                    Assert.assertEquals("frozen chain records", count, ContinuationShadowStack.getFrozenChainLength(cont));
+                } else {
+                    probe.pinnedParks.incrementAndGet();
+                }
+                if (shadowStackActive()) {
+                    Assert.assertEquals("parked with chain state " + count + "/" + kind + " frozen=" + frozen, kind != KIND_THREAD, frozen);
+                }
+                probe.parked = false;
+                LockSupport.unpark(t);
+            }
+            Thread.sleep(1);
+        }
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
+        return "levels=" + java.util.Arrays.toString(probe.firstLevel) + " kinds=" + java.util.Arrays.toString(probe.kindAt) + " frozenParks=" + probe.frozenParks.get() + " pinnedParks=" +
+                        probe.pinnedParks.get();
+    }
+
+    /**
+     * Deep recursion through three chain levels (slot, large, huge, carrier): returns, exceptions
+     * caught above every barrier, stack walks and garbage collections, and parking, which yields
+     * on the continuation's own segments and pins on the carrier's shadow stack.
+     */
+    @Test
+    public void chainedSegments() throws Exception {
+        String child = System.getProperty(CHILD_PROPERTY);
+        if (child != null) {
+            if (child.equals("chain")) {
+                System.out.println("CHAIN OK " + runChainTest(6000, 3, false));
+            } else if (child.equals("chainExhausted")) {
+                System.out.println("CHAIN OK " + runChainTest(3000, 1, true));
+            }
+            return;
+        }
+        Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        ChildResult result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384");
+        System.out.println("CSHSTK chain exit=" + result.exitCode + " " + result.output.lines().filter(l -> l.contains("CHAIN OK")).toList());
+        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
+        /* Large and huge segments exhausted: chained to the carrier's shadow stack, pinned. */
+        result = runChild("chainExhausted", "-XX:ContinuationShadowStackMaxMappings=1", "-XX:ContinuationShadowStackMaxHugeMappings=0");
+        System.out.println("CSHSTK chainExhausted exit=" + result.exitCode + " " + result.output.lines().filter(l -> l.contains("CHAIN OK")).toList());
+        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
+    }
+
     static final class Victim {
         volatile long returnAddressOffset;
         volatile long returnAddress;
@@ -522,6 +708,13 @@ public class ContinuationShadowStackTest {
             }
         }
         return -1;
+    }
+
+    /** The mappings of large and huge segments. */
+    private static int segmentMappings() {
+        ContinuationShadowStackAllocator large = ContinuationShadowStack.getLargeAllocator();
+        ContinuationShadowStackAllocator huge = ContinuationShadowStack.getHugeAllocator();
+        return (large != null ? large.getChunkCount() : 0) + (huge != null ? huge.getChunkCount() : 0);
     }
 
     private static boolean shadowStackActive() throws IOException {

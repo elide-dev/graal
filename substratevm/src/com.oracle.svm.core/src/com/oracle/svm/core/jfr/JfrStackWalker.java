@@ -260,8 +260,13 @@ public final class JfrStackWalker {
                     }
 
                     ip = FrameAccess.singleton().unsafeReadReturnAddress(sp);
-                    if (ContinuationShadowStack.isChainBarrier(CurrentIsolate.getCurrentThread(), ip, sp)) {
-                        ip = ContinuationShadowStack.getChainReturnAddress(CurrentIsolate.getCurrentThread());
+                    if (ContinuationShadowStack.enabled()) {
+                        CodePointer raw = ip;
+                        ip = ContinuationShadowStack.translateReturnAddress(CurrentIsolate.getCurrentThread(), ip, sp);
+                        if (ip.isNull() && raw.isNonNull()) {
+                            /* A barrier without a chain record. */
+                            return UNPARSEABLE_STACK;
+                        }
                     }
                     if (DeoptReturnStack.isTrampoline(ip)) {
                         ip = DeoptReturnStack.lookup(CurrentIsolate.getCurrentThread(), sp);
@@ -436,8 +441,11 @@ public final class JfrStackWalker {
 
             /* Check if the return address points into compiled Java code. */
             CodePointer ip = FrameAccess.singleton().unsafeReadReturnAddress(callerSP);
-            if (ContinuationShadowStack.isChainBarrier(CurrentIsolate.getCurrentThread(), ip, callerSP)) {
-                ip = ContinuationShadowStack.getChainReturnAddress(CurrentIsolate.getCurrentThread());
+            if (ContinuationShadowStack.enabled()) {
+                ip = ContinuationShadowStack.translateReturnAddress(CurrentIsolate.getCurrentThread(), ip, callerSP);
+                if (ip.isNull()) {
+                    return false;
+                }
             }
             if (DeoptReturnStack.isTrampoline(ip)) {
                 /* The stack walk translates it, which requires an entry. */
