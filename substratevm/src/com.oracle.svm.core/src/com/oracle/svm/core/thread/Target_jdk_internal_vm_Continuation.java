@@ -97,9 +97,16 @@ public final class Target_jdk_internal_vm_Continuation {
     @Inject //
     ContinuationShadowStackAllocator.Slot shstkSlot;
 
-    /** One of the ContinuationShadowStack.MODE_* constants, chosen at the first mount. */
+    /**
+     * One of the ContinuationShadowStack.MODE_* constants, chosen when a virtual thread is started
+     * or at the first mount.
+     */
     @Inject //
     byte shstkMode;
+
+    /** Whether shstkMode (and shstkSlot) have been chosen. */
+    @Inject //
+    boolean shstkPrepared;
 
     /** While mounted: the shadow stack pointer of enterSpecial1 (the entry of its return). */
     @Inject //

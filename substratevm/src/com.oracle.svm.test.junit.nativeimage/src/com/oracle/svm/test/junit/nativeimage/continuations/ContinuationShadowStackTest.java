@@ -324,19 +324,105 @@ public class ContinuationShadowStackTest {
             return;
         }
         Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        ChildResult result = runChild(kind);
+        System.out.println("CSHSTK negative " + kind + " exit=" + result.exitCode + " cperr=" + result.output.contains("si_signo: 11, si_code: " + SEGV_CPERR + ","));
+        Assert.assertFalse("Corrupted " + kind + " was not detected:\n" + result.output, result.output.contains("CHILD SURVIVED"));
+        Assert.assertTrue("Child did not fail with a control protection fault (exit code " + result.exitCode + "):\n" + result.output,
+                        result.output.contains("si_signo: 11, si_code: " + SEGV_CPERR + ",") && result.output.contains("Control protection fault"));
+    }
+
+    record ChildResult(int exitCode, String output) {
+    }
+
+    /** Runs this test class in a child process (this image, --run-explicit) as {@code kind}. */
+    private static ChildResult runChild(String kind, String... extraArgs) throws Exception {
         List<String> command = new ArrayList<>();
         command.add(ProcessProperties.getExecutableName());
         command.addAll(ManagementFactory.getRuntimeMXBean().getInputArguments());
+        command.addAll(List.of(extraArgs));
         command.add("-D" + CHILD_PROPERTY + "=" + kind);
         command.add("--run-explicit");
         command.add(ContinuationShadowStackTest.class.getName());
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes());
-        int exitCode = process.waitFor();
-        System.out.println("CSHSTK negative " + kind + " exit=" + exitCode + " cperr=" + output.contains("si_signo: 11, si_code: " + SEGV_CPERR + ","));
-        Assert.assertFalse("Corrupted " + kind + " was not detected:\n" + output, output.contains("CHILD SURVIVED"));
-        Assert.assertTrue("Child did not fail with a control protection fault (exit code " + exitCode + "):\n" + output,
-                        output.contains("si_signo: 11, si_code: " + SEGV_CPERR + ",") && output.contains("Control protection fault"));
+        Assert.assertTrue("child " + kind + " did not finish", process.waitFor(10, TimeUnit.MINUTES));
+        return new ChildResult(process.exitValue(), output);
+    }
+
+    /**
+     * Slot exhaustion: with a single shadow stack mapping (1024 slots of 2 KiB), starting more
+     * virtual threads than there are free slots fails with an {@link OutOfMemoryError} in
+     * {@link Thread#start} instead of running them pinned (which hangs as soon as all carriers are
+     * blocked by pinned parked threads). The threads that did start complete, and their slots can be
+     * used again afterwards.
+     */
+    @Test
+    public void exhaustion() throws Exception {
+        String child = System.getProperty(CHILD_PROPERTY);
+        if (child != null) {
+            if (child.equals("exhaustion")) {
+                exhaustionChild();
+            }
+            return;
+        }
+        Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        ChildResult result = runChild("exhaustion", "-XX:ContinuationShadowStackMaxMappings=1");
+        System.out.println("CSHSTK exhaustion exit=" + result.exitCode + " " + result.output.lines().filter(l -> l.contains("EXHAUSTION")).toList());
+        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("EXHAUSTION OK"));
+    }
+
+    private static void exhaustionChild() throws Exception {
+        int attempts = 5000;
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger parked = new AtomicInteger();
+        AtomicInteger done = new AtomicInteger();
+        List<Thread> started = new ArrayList<>();
+        OutOfMemoryError oome = null;
+        long start = System.nanoTime();
+        for (int i = 0; i < attempts && oome == null; i++) {
+            Thread t = Thread.ofVirtual().unstarted(() -> {
+                parked.incrementAndGet();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+                done.incrementAndGet();
+            });
+            try {
+                t.start();
+                started.add(t);
+            } catch (OutOfMemoryError e) {
+                oome = e;
+                Assert.assertEquals(Thread.State.TERMINATED, t.getState());
+            }
+        }
+        Assert.assertNotNull("no OutOfMemoryError after " + attempts + " starts", oome);
+        Assert.assertTrue(oome.getMessage(), oome.getMessage().contains("continuation shadow stacks exhausted"));
+        /* Everything that started can run and park at the same time: no carrier is pinned. */
+        while (parked.get() < started.size()) {
+            Assert.assertTrue("started threads did not all park", System.nanoTime() - start < TimeUnit.MINUTES.toNanos(5));
+            Thread.sleep(10);
+        }
+        release.countDown();
+        for (Thread t : started) {
+            t.join();
+        }
+        Assert.assertEquals(started.size(), done.get());
+        ContinuationShadowStackAllocator allocator = ContinuationShadowStack.getAllocator();
+        for (int i = 0; i < 1000 && allocator.getUsedSlots() != 0; i++) {
+            Thread.sleep(10);
+        }
+        /* The slots are free again. */
+        List<Thread> again = new ArrayList<>();
+        for (int i = 0; i < started.size(); i++) {
+            again.add(Thread.ofVirtual().start(done::incrementAndGet));
+        }
+        for (Thread t : again) {
+            t.join();
+        }
+        Assert.assertEquals(2 * started.size(), done.get());
+        System.out.println("EXHAUSTION OK started=" + started.size() + " message=" + oome.getMessage());
     }
 
     static final class Victim {
