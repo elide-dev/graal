@@ -1650,6 +1650,11 @@ public class FeatureImpl {
             return linkerInvocation.getImageSymbols(onlyGlobal);
         }
 
+        /** The linker invocation that produced the image, or null if the image was not linked. */
+        public LinkerInvocation getLinkerInvocation() {
+            return linkerInvocation;
+        }
+
         @Override
         public HostedMetaAccess getMetaAccess() {
             return hMetaAccess;

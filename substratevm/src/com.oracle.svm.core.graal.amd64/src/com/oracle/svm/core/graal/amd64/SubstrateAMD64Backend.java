@@ -930,6 +930,20 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
         }
 
         @Override
+        public Value emitReadShadowStackPointer() {
+            Variable result = newVariable(LIRKind.value(AMD64Kind.QWORD));
+            append(new AMD64ShadowStackOps.ReadShadowStackPointerOp(result));
+            return result;
+        }
+
+        @Override
+        public void emitShadowStackUnwind(Value target) {
+            AllocatableValue ssp = newVariable(LIRKind.value(AMD64Kind.QWORD));
+            AllocatableValue count = newVariable(LIRKind.value(AMD64Kind.QWORD));
+            append(new AMD64ShadowStackOps.ShadowStackUnwindOp(asAllocatable(target), ssp, count));
+        }
+
+        @Override
         public void emitPrefetchAllocate(Value address) {
             append(new AMD64PrefetchOp(asAddressValue(address), SubstrateOptions.AllocatePrefetchInstr.getValue()));
         }

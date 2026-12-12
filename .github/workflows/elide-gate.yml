@@ -14,6 +14,7 @@ on:
       - 'elide-25.4.x'
       - 'elide-25.5.x'
       - 'elide-25.6.x'
+      - 'elide-25.7.x'
     paths-ignore:
       - '**.md'
   workflow_dispatch:

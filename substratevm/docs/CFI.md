@@ -34,3 +34,52 @@ Native Image implements backward-edge CFI on AArch64 using pointer authenticatio
 The method prologue signs the return address in the link register with `paciasp`.
 After restoring the original stack pointer, the method epilogue authenticates the return address with `autiasp`.
 Authentication failure corrupts the address so that the subsequent return deliberately faults.
+
+### Shadow stacks on Linux AMD64
+
+On Linux AMD64, `-H:CFI=HW` builds an image for Intel CET user shadow stacks (SHSTK).
+With a shadow stack, the CPU keeps a second copy of every return address in memory that ordinary stores cannot write, and a `ret` whose address differs from the copy raises a control protection fault (`SIGSEGV` with `si_code` `SEGV_CPERR`).
+Indirect branch tracking (IBT) is not used.
+
+The image object carries `GNU_PROPERTY_X86_FEATURE_1_AND = SHSTK` in `.note.gnu.property`.
+The linker keeps that property only if every linked object has it, so all static libraries linked into the image must be built with `-fcf-protection=return` (or `full`).
+After linking, `ShadowStackFeature` reads the property of the image and fails the build if it is missing, listing the objects and archive members that lack it.
+`NONE` and `SW` images are never marked: software CFI returns with `pop` and `jmp`, which a shadow stack does not allow.
+
+The image does not enable the shadow stack itself; the C library does at startup if the executable and every library it loads are marked.
+glibc 2.39 and later only does so when asked with `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`.
+Without an active shadow stack, the image behaves exactly like a `NONE` image, so the same image runs on any machine.
+
+Runtime options control activation:
+* `-XX:+ShadowStack`: if no shadow stack is active and the CPU and kernel support one (the `user_shstk` CPU flag), the executable re-executes itself once with `SHSTK` added to the `glibc.cpu.hwcaps` tunable, keeping other tunables. If that is not possible, it prints a warning and continues without a shadow stack.
+* `-XX:+RequireShadowStack`: the same, but the process exits with an error if the shadow stack is still not active.
+
+Both can be set at build time with `-R:+ShadowStack` or `-R:+RequireShadowStack`.
+Re-executing is needed because glibc locks the shadow stack features at startup, so a running process cannot enable them.
+A shared library cannot re-execute its host process; start the host with `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK` instead.
+Crash reports show the state (`Shadow stack (-H:CFI=HW): active`, `inactive`, or `unsupported by the kernel`), and a control protection fault is reported as such.
+`grep x86_Thread_features /proc/<pid>/status` shows `shstk` when the shadow stack is active.
+
+All code that Native Image generates returns with `ret` to the address its caller pushed, with one exception: exception dispatch jumps to the handler without returning through the frames in between.
+Before that jump, `ExceptionUnwind` pops the shadow stack entries of the skipped frames (`incsspq`), and `AMD64FarReturnOp` jumps instead of returning.
+It finds the shadow stack entry of the throwing frame by searching up from the current shadow stack pointer, and checks every further entry against the return address in the corresponding frame.
+
+The following features change return addresses or switch stacks and are not supported with `-H:CFI=HW` yet; the build fails if they are enabled (see `ShadowStackLimitations`):
+* Deoptimization, and with it runtime compilation: deoptimization rewrites return addresses and replaces frames.
+* Continuations and virtual threads backed by continuations: yielding and resuming move frames between the stack and the heap. Virtual threads fall back to platform threads.
+* Runtime class loading (Crema): the interpreter stubs are not audited yet.
+* Layered images: every layer would need the same marking and check.
+
+Other control transfers were audited and keep calls and returns paired:
+
+| Path | Where | Result |
+|------|-------|--------|
+| PLT/GOT calls (`-H:+EnablePLTGOT`) | `AMD64PLTStubGenerator`, `AMD64MethodAddressResolutionDispatcher`, `AMD64ExitMethodAddressResolutionOp` | Stubs only jump; the resolver leaves its frame and tail-jumps to the resolved method. Supported. |
+| Foreign function upcalls and downcalls | `AbiUtils` (upcall trampoline), downcall stubs compiled by Graal | The trampoline jumps to the upcall stub; stubs use `call` and `ret`. |
+| Tail calls | `AMD64ReturnOp` with a tail call target | Leave the frame, then jump: the caller's return address stays in place. |
+| JNI trampolines | `SubstrateAMD64Backend.createJNITrampolineMethod` | Jump through a register. |
+| Return address writes | `FrameAccess.writeReturnAddress` | Only called by `Deoptimizer` (not supported). `WriteReturnAddressNode` has no callers. |
+| Stack pointer writes and far returns | `WriteStackPointerNode`, `KnownIntrinsics.farReturn` | Only used by continuations (not supported) and exception dispatch (handled as described above). |
+| Isolate and thread entry and exit | `CEntryPointSnippets`, `PosixPlatformThreads` | Ordinary calls and returns; threads end by returning from their start routine, never with `pthread_exit` or `longjmp`. |
+| Signal handlers | `PosixSubstrateSegfaultHandler`, `PosixSubstrateSigprofHandler` | Read the signal context and never change the instruction pointer. The kernel saves and checks the shadow stack around handlers. |
+| Stack overflow | `StackOverflowCheckImpl` | Checked in method prologues; throws through ordinary exception dispatch. |

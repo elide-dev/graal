@@ -130,6 +130,16 @@ public final class AMD64FarReturnOp extends AMD64BlockEndOp {
             var targetRegister = asRegister(cfiTargetRegister);
             masm.pop(targetRegister);
             masm.jmp(targetRegister);
+        } else if (SubstrateControlFlowIntegrity.useShadowStack()) {
+            /*
+             * A ret would be checked against the shadow stack, whose top is the handler frame's own
+             * return address after ExceptionUnwind popped the skipped entries, not the new
+             * instruction pointer. Jump instead. No register is free here (all callee-saved
+             * registers were just restored), so jump through the slot, which stays in the red zone
+             * below the new stack pointer.
+             */
+            masm.leaq(AMD64.rsp, masm.makeAddress(AMD64.rsp, FrameAccess.returnAddressSize()));
+            masm.jmp(masm.makeAddress(AMD64.rsp, -FrameAccess.returnAddressSize()));
         } else {
             masm.ret(0);
         }
