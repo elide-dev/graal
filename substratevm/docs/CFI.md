@@ -64,12 +64,20 @@ All code that Native Image generates returns with `ret` to the address its calle
 Before that jump, `ExceptionUnwind` pops the shadow stack entries of the skipped frames (`incsspq`), and `AMD64FarReturnOp` jumps instead of returning.
 It finds the shadow stack entry of the throwing frame by searching up from the current shadow stack pointer, and checks every further entry against the return address in the corresponding frame.
 
+Deoptimization, and with it runtime compilation and Truffle, is supported.
+`-H:CFI=HW` implies `-H:-DeoptPatchReturnAddresses` (AMD64 only): deoptimizable code clears a slot at `sp[0]` in its prologue and checks it after every call with a frame state, and deoptimization marks that slot instead of writing a return address.
+When the check finds a mark, the code jumps to the deoptimization stub, which replaces the frame with one or more target frames (one per inlined method).
+The stub does not return into the innermost target frame: it pops its own shadow stack entries, pushes one entry for the trampoline `S` per remaining target frame with a `call`, and jumps to the innermost frame.
+Each target frame except the innermost returns to its caller through `S`, so every `ret` matches its shadow stack entry.
+The real return addresses are kept in a per-thread deoptimization return stack (`DeoptReturnStack`), keyed by the stack pointer of the frame returned into.
+`S` takes the address from there and jumps to it only if it is a deoptimization entry point in image code; anything else is a fatal error.
+Returns through `S` are therefore checked against the set of deoptimization entry points, not against the exact address: an attacker who can write the deoptimization return stack while materialized frames are live can redirect such a return to another deoptimization entry point, but nowhere else.
+The same code runs without a shadow stack, so `-H:-DeoptPatchReturnAddresses` can be tested on any machine.
+Continuations whose frames return through `S` are pinned.
+
 The following features change return addresses or switch stacks and are not supported with `-H:CFI=HW` yet; the build fails if they are enabled (see `ShadowStackLimitations`):
-* Deoptimization, and with it runtime compilation: deoptimization replaces frames.
-  `-H:CFI=HW` implies `-H:-DeoptPatchReturnAddresses` (AMD64 only): deoptimizable code clears a slot at `sp[0]` in its prologue and checks it after every call with a frame state, and deoptimization marks that slot instead of writing a return address.
-  The deoptimization stubs still return with `ret` to an address they wrote, so deoptimization stays rejected for now.
 * Continuations and virtual threads backed by continuations: yielding and resuming move frames between the stack and the heap. Virtual threads fall back to platform threads.
-* Runtime class loading (Crema): the interpreter stubs are not audited yet.
+* Runtime class loading (Crema), and with it Ristretto: the interpreter stubs are not audited yet.
 * Layered images: every layer would need the same marking and check.
 
 Other control transfers were audited and keep calls and returns paired:
@@ -80,7 +88,8 @@ Other control transfers were audited and keep calls and returns paired:
 | Foreign function upcalls and downcalls | `AbiUtils` (upcall trampoline), downcall stubs compiled by Graal | The trampoline jumps to the upcall stub; stubs use `call` and `ret`. |
 | Tail calls | `AMD64ReturnOp` with a tail call target | Leave the frame, then jump: the caller's return address stays in place. |
 | JNI trampolines | `SubstrateAMD64Backend.createJNITrampolineMethod` | Jump through a register. |
-| Return address writes | `FrameAccess.writeReturnAddress` | Only called by `Deoptimizer` (not supported). Without return address patching, only the deoptimization stubs write their own return address. `WriteReturnAddressNode` has no callers. |
+| Return address writes | `FrameAccess.writeReturnAddress` | Only called by `Deoptimizer` with return address patching, which `-H:CFI=HW` turns off. Without it, only the deoptimization stubs write their own return address. `WriteReturnAddressNode` has no callers. |
+| Deoptimization | `Deoptimizer`, `DeoptExitStubContext`, `DeoptReturnStack` | Entered by a jump from the post-call check; the exit stub pops its shadow stack entries, pushes `S` with `call`, and jumps to the innermost target frame. Target frames return through `S`, which validates the real return address. |
 | Stack pointer writes and far returns | `WriteStackPointerNode`, `KnownIntrinsics.farReturn` | Only used by continuations (not supported) and exception dispatch (handled as described above). |
 | Isolate and thread entry and exit | `CEntryPointSnippets`, `PosixPlatformThreads` | Ordinary calls and returns; threads end by returning from their start routine, never with `pthread_exit` or `longjmp`. |
 | Signal handlers | `PosixSubstrateSegfaultHandler`, `PosixSubstrateSigprofHandler` | Read the signal context and never change the instruction pointer. The kernel saves and checks the shadow stack around handlers. |

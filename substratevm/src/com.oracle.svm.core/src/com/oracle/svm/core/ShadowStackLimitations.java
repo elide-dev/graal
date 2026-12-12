@@ -38,11 +38,13 @@ package com.oracle.svm.core;
 public final class ShadowStackLimitations {
 
     /**
-     * Deoptimization (runtime compilation, Truffle, Ristretto, deoptimization tests). The
-     * deoptimizer writes return addresses into existing frames and materializes frames that were
-     * never entered with a {@code call}, so they have no shadow stack entries.
+     * Deoptimization (runtime compilation, Truffle, deoptimization tests). Supported: with
+     * {@code -H:CFI=HW}, deoptimization marks a slot in the frame instead of writing its return
+     * address ({@code Deoptimizer.patchesReturnAddresses()}), and materialized frames return through
+     * a trampoline that pushes one shadow stack entry per frame ({@code DeoptReturnStack}).
+     * Ristretto stays rejected because it needs runtime class loading.
      */
-    public static final boolean DEOPTIMIZATION_SUPPORTED = false;
+    public static final boolean DEOPTIMIZATION_SUPPORTED = true;
 
     /**
      * Continuations (virtual threads on their own stacks). Yielding skips frames without

@@ -100,9 +100,9 @@ public class ShadowStackFeature implements InternalFeature {
      */
     private static void checkNotYetSupported(String option) {
         UserError.guarantee(ShadowStackLimitations.DEOPTIMIZATION_SUPPORTED || !DeoptimizationSupport.enabled(),
-                        "Deoptimization (runtime compilation, for example Truffle or Ristretto) is not supported with %s (shadow stacks) yet.", option);
+                        "Deoptimization (runtime compilation, for example Truffle) is not supported with %s (shadow stacks) yet.", option);
         UserError.guarantee(ShadowStackLimitations.RUNTIME_CLASS_LOADING_SUPPORTED || !RuntimeClassLoading.isSupported(),
-                        "Runtime class loading (%s) is not supported with %s (shadow stacks) yet.", SubstrateOptionsParser.commandArgument(RuntimeClassLoading.Options.RuntimeClassLoading, "+"), option);
+                        "Runtime class loading (%s, also needed by Ristretto) is not supported with %s (shadow stacks) yet.", SubstrateOptionsParser.commandArgument(RuntimeClassLoading.Options.RuntimeClassLoading, "+"), option);
         UserError.guarantee(ShadowStackLimitations.LAYERED_IMAGES_SUPPORTED || !ImageLayerBuildingSupport.buildingImageLayer(),
                         "Layered images are not supported with %s (shadow stacks) yet.", option);
         UserError.guarantee(ShadowStackLimitations.PLT_GOT_SUPPORTED || !PLTGOTOptions.EnablePLTGOT.getValue(),
