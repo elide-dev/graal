@@ -27,7 +27,6 @@ package com.oracle.svm.test.junit.shared.net;
 import java.net.Socket;
 import java.net.StandardSocketOptions;
 
-import org.graalvm.nativeimage.Platform;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
@@ -47,11 +46,13 @@ public class ReusePortAvailableTest {
     /**
      * The "net" library is loaded when it is first needed, not at startup. Its JNI_OnLoad probes
      * for SO_REUSEPORT support, so the option is only reported if that ran before the socket asked
-     * for it.
+     * for it. The class also runs on HotSpot, where Platform.includedIn is unavailable (it needs
+     * ImageSingletons), so it checks os.name.
      */
     @Test
     public void testReusePortSupportedAfterLazyNetLoading() throws Exception {
-        Assume.assumeTrue("SO_REUSEPORT is probed on Linux and macOS", Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class));
+        String osName = System.getProperty("os.name");
+        Assume.assumeTrue("SO_REUSEPORT is probed on Linux and macOS", osName.startsWith("Linux") || osName.startsWith("Mac"));
         try (Socket s = new Socket()) {
             Assert.assertTrue("SO_REUSEPORT missing from " + s.supportedOptions(), s.supportedOptions().contains(StandardSocketOptions.SO_REUSEPORT));
         }

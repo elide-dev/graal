@@ -26,6 +26,7 @@
 package com.oracle.svm.hosted.webimage.test.unit;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -46,12 +47,15 @@ import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ReturnNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.StructuredGraph.AllowAssumptions;
+import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.calc.ReinterpretNode;
 import jdk.graal.compiler.nodes.extended.ForeignCallNode;
 import jdk.graal.compiler.nodes.java.AbstractCompareAndSwapNode;
 import jdk.graal.compiler.nodes.java.LogicCompareAndSwapNode;
 import jdk.graal.compiler.nodes.java.ValueCompareAndSwapNode;
 import jdk.graal.compiler.nodes.memory.address.OffsetAddressNode;
 import jdk.graal.compiler.test.AddExports;
+import jdk.vm.ci.meta.JavaKind;
 
 @AddExports("org.graalvm.nativeimage/org.graalvm.nativeimage.impl")
 public class WasmLMSingleThreadedAtomicsTest {
@@ -128,5 +132,76 @@ public class WasmLMSingleThreadedAtomicsTest {
     @Test
     public void valueLongCAS() {
         checkCAS(64, false, SingleThreadedAtomics.VALUE_COMPARE_AND_SWAP_LONG);
+    }
+
+    /**
+     * A CAS on a {@code float} or {@code double} location becomes the {@code int} or {@code long}
+     * variant on the raw bits of the values.
+     */
+    private static void checkFloatCAS(JavaKind kind, boolean logic, ForeignCallDescriptor descriptor) {
+        JavaKind bitsKind = kind == JavaKind.Float ? JavaKind.Int : JavaKind.Long;
+        var options = GraalCompilerTest.getInitialOptions();
+        try (DebugContext debug = new DebugContext.Builder(options).build()) {
+            StructuredGraph graph = new StructuredGraph.Builder(options, debug, AllowAssumptions.NO).build();
+            OffsetAddressNode address = graph.unique(new OffsetAddressNode(ConstantNode.forLong(0, graph), ConstantNode.forLong(0, graph)));
+            ConstantNode expected = ConstantNode.forFloatingKind(kind, 1.0, graph);
+            ConstantNode replacement = ConstantNode.forFloatingKind(kind, 2.0, graph);
+            AbstractCompareAndSwapNode cas = graph.add(logic
+                            ? new LogicCompareAndSwapNode(address, expected, replacement, LocationIdentity.any(), BarrierType.NONE, MemoryOrderMode.VOLATILE)
+                            : new ValueCompareAndSwapNode(address, expected, replacement, LocationIdentity.any(), BarrierType.NONE, MemoryOrderMode.VOLATILE));
+            var resultStamp = cas.stamp(NodeView.DEFAULT);
+            ReturnNode ret = graph.add(new ReturnNode(cas));
+            graph.start().setNext(cas);
+            cas.setNext(ret);
+            assertTrue(graph.verify());
+
+            new TestPhase().lower(cas);
+
+            assertEquals(0, graph.getNodes().filter(AbstractCompareAndSwapNode.class).count());
+            assertEquals(1, graph.getNodes().filter(ForeignCallNode.class).count());
+            ForeignCallNode call = graph.getNodes().filter(ForeignCallNode.class).first();
+            assertSame(descriptor, call.getDescriptor());
+
+            ValueNode expectedBits = call.getArguments().get(1);
+            ValueNode replacementBits = call.getArguments().get(2);
+            assertEquals(bitsKind, expectedBits.getStackKind());
+            assertEquals(bitsKind, replacementBits.getStackKind());
+            long expectedRaw = kind == JavaKind.Float ? Float.floatToRawIntBits(1.0f) : Double.doubleToRawLongBits(1.0);
+            long replacementRaw = kind == JavaKind.Float ? Float.floatToRawIntBits(2.0f) : Double.doubleToRawLongBits(2.0);
+            assertEquals(expectedRaw, expectedBits.asJavaConstant().asLong());
+            assertEquals(replacementRaw, replacementBits.asJavaConstant().asLong());
+
+            if (logic) {
+                assertEquals(resultStamp, call.stamp(NodeView.DEFAULT));
+                assertSame(call, ret.result());
+            } else {
+                // The old value comes back as raw bits and is reinterpreted to the float kind.
+                assertEquals(bitsKind, call.getStackKind());
+                ReinterpretNode result = (ReinterpretNode) ret.result();
+                assertNotNull(result);
+                assertSame(call, result.getValue());
+                assertEquals(kind, result.getStackKind());
+            }
+        }
+    }
+
+    @Test
+    public void logicalFloatCAS() {
+        checkFloatCAS(JavaKind.Float, true, SingleThreadedAtomics.LOGIC_COMPARE_AND_SWAP_INT);
+    }
+
+    @Test
+    public void logicalDoubleCAS() {
+        checkFloatCAS(JavaKind.Double, true, SingleThreadedAtomics.LOGIC_COMPARE_AND_SWAP_LONG);
+    }
+
+    @Test
+    public void valueFloatCAS() {
+        checkFloatCAS(JavaKind.Float, false, SingleThreadedAtomics.VALUE_COMPARE_AND_SWAP_INT);
+    }
+
+    @Test
+    public void valueDoubleCAS() {
+        checkFloatCAS(JavaKind.Double, false, SingleThreadedAtomics.VALUE_COMPARE_AND_SWAP_LONG);
     }
 }

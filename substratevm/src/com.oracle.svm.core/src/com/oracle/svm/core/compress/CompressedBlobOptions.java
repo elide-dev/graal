@@ -26,12 +26,16 @@ package com.oracle.svm.core.compress;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.impl.InternalPlatform;
 
+import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.BundleMember;
 import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
 
+import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.Option;
 
 /**
@@ -40,8 +44,9 @@ import jdk.graal.compiler.options.Option;
  * metadata). Compressed blobs are inflated lazily at run time by the statically linked zstd decoder.
  */
 public final class CompressedBlobOptions {
-    @Option(help = "Compress large cold image-heap blobs (encoded graphs, frame information, embedded resources, reflection and heap-dump metadata) with zstd at build time and inflate them lazily at run time.")//
-    public static final HostedOptionKey<Boolean> CompressHeapBlobs = new HostedOptionKey<>(true);
+    @Option(help = "Compress large cold image-heap blobs (encoded graphs, frame information, embedded resources, reflection and heap-dump metadata) with zstd at build time and inflate them lazily at run time. " +
+                    "Only supported on native platforms; ignored by default elsewhere (e.g. Web Image).")//
+    public static final HostedOptionKey<Boolean> CompressHeapBlobs = new HostedOptionKey<>(true, CompressedBlobOptions::validateCompressHeapBlobs);
 
     @Option(help = "Zstd compression level used for image-heap blobs. Only affects build time.")//
     public static final HostedOptionKey<Integer> HeapBlobCompressionLevel = new HostedOptionKey<>(19);
@@ -70,6 +75,27 @@ public final class CompressedBlobOptions {
     @Option(help = "Write a profile of the compressed image-heap blobs that this run reads to the given file when the isolate tears down, for -H:HeapBlobProfile. " +
                     "Requires an image built with -H:+HeapBlobProfiling.")//
     public static final RuntimeOptionKey<String> RecordHeapBlobProfile = new RuntimeOptionKey<>(null);
+
+    /**
+     * Whether image-heap blobs are compressed. Compressed blobs are inflated by the statically
+     * linked native zstd decoder through {@link org.graalvm.nativeimage.PinnedObject pinned}
+     * arrays, so this is only supported on native platforms: on others (Web Image) the default is
+     * ignored, which keeps the inflation paths unreachable.
+     */
+    @Fold
+    public static boolean isEnabled() {
+        return CompressHeapBlobs.getValue() && isSupported();
+    }
+
+    private static boolean isSupported() {
+        return Platform.includedIn(InternalPlatform.NATIVE_ONLY.class);
+    }
+
+    private static void validateCompressHeapBlobs(HostedOptionKey<Boolean> optionKey) {
+        if (optionKey.hasBeenSet() && optionKey.getValue() && !isSupported()) {
+            throw UserError.abort("%s is supported only with native target platforms.", SubstrateOptionsParser.commandArgument(optionKey, "+"));
+        }
+    }
 
     /** Whether images include support for recording heap-blob profiles. */
     @Platforms(Platform.HOSTED_ONLY.class)
