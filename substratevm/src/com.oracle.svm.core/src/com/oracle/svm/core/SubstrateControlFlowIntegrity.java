@@ -50,7 +50,10 @@ public class SubstrateControlFlowIntegrity {
         @Option(help = """
                         Options for configuring control flow integrity (CFI) enforcement.
                         NONE               No CFI enforcement
-                        HW                 CFI enforcement leveraging hardware support. Currently only on aarch64: enforcing backward-edge CFI using pointer authentication codes (PAC).
+                        HW                 CFI enforcement leveraging hardware support, for backward edges (returns).
+                                           On aarch64: pointer authentication codes (PAC).
+                                           On amd64 (Linux, glibc): CET shadow stacks (SHSTK). The image is marked as shadow stack compatible,
+                                           and the C library enables the shadow stack at startup if the CPU, kernel and C library support it.
                         SW                 CFI enforcement entirely in software.
                         SW_NONATIVE        CFI enforcement in software, except for transitions to/from native code, which are not validated.""", type = OptionType.User, stability = OptionStability.EXPERIMENTAL)//
         public static final HostedOptionKey<CFIOptions> CFI = new HostedOptionKey<>(CFIOptions.NONE);
@@ -103,6 +106,15 @@ public class SubstrateControlFlowIntegrity {
         return true;
     }
 
+    /**
+     * Returns true if return addresses are protected by a hardware shadow stack (CET SHSTK on
+     * AMD64). Code that transfers control without a matching {@code call}/{@code ret} pair, for
+     * example exception unwinding, must then keep the shadow stack in sync with the stack.
+     */
+    protected boolean usesShadowStack() {
+        return false;
+    }
+
     @Fold
     public static SubstrateControlFlowIntegrity singleton() {
         return ImageSingletons.lookup(SubstrateControlFlowIntegrity.class);
@@ -112,6 +124,12 @@ public class SubstrateControlFlowIntegrity {
     public static boolean enabled() {
         var cfiMode = singleton().getCFIMode();
         return cfiMode != CFIOptions.NONE;
+    }
+
+    /** See {@link #usesShadowStack()}. */
+    @Fold
+    public static boolean useShadowStack() {
+        return singleton().usesShadowStack();
     }
 
     @Fold
