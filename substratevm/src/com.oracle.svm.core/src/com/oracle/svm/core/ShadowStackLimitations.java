@@ -42,7 +42,6 @@ public final class ShadowStackLimitations {
      * {@code -H:CFI=HW}, deoptimization marks a slot in the frame instead of writing its return
      * address ({@code Deoptimizer.patchesReturnAddresses()}), and materialized frames return through
      * a trampoline that pushes one shadow stack entry per frame ({@code DeoptReturnStack}).
-     * Ristretto stays rejected because it needs runtime class loading.
      */
     public static final boolean DEOPTIMIZATION_SUPPORTED = true;
 
@@ -55,10 +54,13 @@ public final class ShadowStackLimitations {
     public static final boolean CONTINUATIONS_SUPPORTED = false;
 
     /**
-     * Runtime class loading and the Crema interpreter. The interpreter leave stub builds a frame
-     * that has not been audited for shadow stack compatibility.
+     * Runtime class loading, the Crema interpreter and Ristretto. Supported: the interpreter stubs
+     * (enter, leave, upcall and downcall stubs, bytecode handler dispatch) keep calls and returns
+     * paired. Deoptimization of Ristretto code to the interpreter ends in a stub that jumps to the
+     * interpreter entry point with the stack pointer of the caller of the deoptimized frame; it pops
+     * the shadow stack entries of the deoptimization stubs first, like the deoptimization exit stub.
      */
-    public static final boolean RUNTIME_CLASS_LOADING_SUPPORTED = false;
+    public static final boolean RUNTIME_CLASS_LOADING_SUPPORTED = true;
 
     /** Layered images. Every layer object must be checked; not done or tested yet. */
     public static final boolean LAYERED_IMAGES_SUPPORTED = false;
