@@ -11,7 +11,7 @@
 # elide-sanitizer-natives workflow. All three must pass before any release artifacts are published.
 #
 # Triggers:
-#   - Push a tag `gvm-elide-<version>`, e.g. `gvm-elide-25.6.0-elide.1`, to build and publish.
+#   - Push a tag `gvm-elide-<version>`, e.g. `gvm-elide-25.7.0-elide.1`, to build and publish.
 #     A tag ending in `-dryrun` builds and smoke-tests only.
 #   - Manual dispatch (once this file is on the default branch).
 #
@@ -26,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version, e.g. 25.6.0-elide.1"
+        description: "Release version, e.g. 25.7.0-elide.1"
         required: true
         type: string
       publish:
@@ -44,9 +44,9 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: 44b07d60b01747ea1037e541ac7b85bcdac87dbf  # elide-25.6.x: upstream release/graal-vm/25.6 (#16), foreign prototype registry (#17), foreign string === (#18), GR-81870 nanoTime behind TruffleBoundary (#19)
+  GRAALJS_REF: 7033a710a702cd0511785f9bec2220f3e207433e  # elide-25.7.x: the 25.6 line plus upstream e3f47cc2f4f, graal dd75dcff902's import (elide-dev/graaljs#20)
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 756e97ba1cc4d802fa545e337e149029104517e8  # elide-25.6.x with elide-dev/graalpython#14 (#12 for 25.6), GR-81869 time operations behind TruffleBoundary (#32)
+  GRAALPYTHON_REF: 1f0e361415f38e013ba7df672f2f523670d93e38  # elide-25.7.x: the 25.6 line plus upstream 31768513ed7, graal dd75dcff902's import (elide-dev/graalpython#44)
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -98,15 +98,15 @@ env:
   # distribution in place of LabsJDK's (same members and global symbols, checked), and smoke-tests
   # an -H:CFI=HW image. CE only: Oracle's EE JDK libraries come from different, unpublished
   # sources, so the EE distribution keeps Oracle's and does not support -H:CFI=HW.
-  # "false" on the 25.6 line, which has no -H:CFI.
-  CET_STATIC_LIBS: "false"
+  # "true" from the 25.7 line, which has -H:CFI=HW (elide-dev/graal#338).
+  CET_STATIC_LIBS: "true"
   # The Oracle GraalVM build the EE distribution is made from (ci/elide/build-ee.py). It must be
   # built from the fork's upstream base: same GraalVM version and JVMCI, which build-ee.py checks.
   # Update it when the fork moves to a new upstream base.
   ORACLE_EE_REPOSITORY: graalvm/oracle-graalvm-ea-builds
-  ORACLE_EE_TAG: jdk-25i6-25.0.5.1-ea.03
-  # Whether to build and publish the EE distribution. jdk-25i6-25.0.5.1-ea.03 is built from
-  # upstream 03a1aa65d5c on jvmci-25.6-b27, the fork's JVMCI (build-ee.py refuses a mismatch).
+  ORACLE_EE_TAG: jdk-25i7-25.0.5.1-ea.03
+  # Whether to build and publish the EE distribution. jdk-25i7-25.0.5.1-ea.03 is built from
+  # upstream dd75dcff902 on jvmci-25.7-b28, the fork's JVMCI (build-ee.py refuses a mismatch).
   BUILD_EE: "true"
   # The native GC libraries (svmgc: Shenandoah, and G1) come from the substratevm-gcs suite, a
   # reduced HotSpot source tree in labs-openjdk. Its sources must match the fork's GC integration
@@ -114,7 +114,7 @@ env:
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
-  LABS_OPENJDK_REF: 667f63b1fde7791e4dc345063d5de574b4d8a77c  # elide-25.6.x (jvmci-25.6-b27): G1 interface 250502 (#8), G1 conc-mark break (#12), Shenandoah sync steps 2-6 (#13, #14, #16, #17, #18), PerfData (#15), fast startup (#19) and explicit GC waits for a global cycle (#21), Shenandoah interface 250605
+  LABS_OPENJDK_REF: f58177103ccf4c50dcb959f4fc5b97ca41bd6c2a  # elide-25.7.x (jvmci-25.7-b28): GR-81334 native side (#20), the 25.6 line (#23); G1 and Shenandoah interface 250700
   SVMGC_IMPORTS: substratevm-gcs
   SVMGC_COMPONENTS: svmgc
   # The doclet that renders the -javadoc.jar files (the javadoc job): the released elide-dev/doclet
@@ -505,7 +505,7 @@ jobs:
       - name: Check macOS floor EE (macOS)
         if: runner.os == 'macOS' && env.BUILD_EE == 'true'
         run: |
-          # Oracle's prebuilt binaries, which build-ee.py keeps, need macOS 14.0 (jdk-25i6 ea.03);
+          # Oracle's prebuilt binaries, which build-ee.py keeps, need macOS 14.0 (jdk-25i7 ea.03);
           # the native-image launcher and lib/svm/clibraries are the fork's, built here.
           archive=$(grep '^archive=' build-ee.out | cut -d= -f2-)
           python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" \
