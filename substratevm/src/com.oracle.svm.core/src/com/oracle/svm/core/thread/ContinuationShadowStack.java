@@ -119,7 +119,8 @@ import jdk.internal.ref.PhantomCleanable;
  * return address (see {@link #translateReturnAddress}).
  * <p>
  * Segments, in chain order: the slot ({@code S}, default 2 KiB), a <em>large</em> segment
- * ({@code L}, default 64 KiB, slots of 16 MiB chunks), a <em>huge</em> segment ({@code XL}, half
+ * ({@code L}, default 64 KiB, slots of 16 MiB chunks, each its own mapping so that only the
+ * pages it uses are resident), a <em>huge</em> segment ({@code XL}, half
  * the carrier's stack size, a dedicated mapping), and finally the shadow stack of the carrier
  * thread itself. {@code L} and {@code XL} belong to the continuation: they stay with its frozen
  * frames, so a continuation chained to them can still yield (its chain records are saved with the
@@ -217,8 +218,11 @@ public final class ContinuationShadowStack {
     private static final int KEEP_EMPTY_HUGE_MAPPINGS = 2;
     /** Size of the chunks of large segments. */
     static final long LARGE_CHUNK_SIZE = 16L * 1024 * 1024;
-    /** Large segments minted at once (minting commits the pages it walks over). */
-    private static final int LARGE_MINT_BATCH = 4;
+    /**
+     * Large segments mapped at once. Each is its own mapping (adjacent ones merge), so that only
+     * the pages a continuation uses become resident (minting would commit all of them).
+     */
+    private static final int LARGE_MAP_BATCH = 4;
 
     /**
      * Top of the segment that the thread executes on, or 0 if it executes on the shadow stack of
@@ -330,7 +334,7 @@ public final class ContinuationShadowStack {
             Budget budget = new Budget(Options.ContinuationShadowStackMaxMappings.getValue());
             Allocators created = new Allocators(
                             new ContinuationShadowStackAllocator(backend, ContinuationShadowStackAllocator.CHUNK_SIZE, size, ContinuationShadowStackAllocator.MINT_BATCH, budget, KEEP_EMPTY_CHUNKS),
-                            new ContinuationShadowStackAllocator(backend, LARGE_CHUNK_SIZE, largeSize, LARGE_MINT_BATCH, budget, KEEP_EMPTY_LARGE_CHUNKS),
+                            new ContinuationShadowStackAllocator(backend, LARGE_CHUNK_SIZE, largeSize, LARGE_MAP_BATCH, budget, KEEP_EMPTY_LARGE_CHUNKS, true),
                             new ContinuationShadowStackAllocator(backend, hugeSize, hugeSize, 0, new Budget(Options.ContinuationShadowStackMaxHugeMappings.getValue()), KEEP_EMPTY_HUGE_MAPPINGS));
             result = ALLOCATORS.compareAndSet(null, created) ? created : ALLOCATORS.get();
         }

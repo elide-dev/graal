@@ -171,6 +171,15 @@ public final class LinuxShadowStack {
 
         @CFunction("svm_shstk_rearm")
         static native void rearm(long token, long top);
+
+        @CFunction("svm_shstk_map_first_segment")
+        static native long mapFirstSegment(long chunkSize, long slotSize, long align);
+
+        @CFunction("svm_shstk_map_segments")
+        static native int mapSegments(long address, long slotSize, int count);
+
+        @CFunction("svm_shstk_discard")
+        static native void discard(long address, long size);
     }
 
     /** Shadow stack mappings for continuation shadow stacks, see ContinuationShadowStack. */
@@ -204,6 +213,21 @@ public final class LinuxShadowStack {
         @Override
         public long readWord(long address) {
             return ((Pointer) Word.pointer(address)).readLong(0);
+        }
+
+        @Override
+        public long mapFirstSegment(long chunkSize, long slotSize, long align) {
+            return LibCHelper.mapFirstSegment(chunkSize, slotSize, align);
+        }
+
+        @Override
+        public int mapSegments(long address, long slotSize, int count) {
+            return LibCHelper.mapSegments(address, slotSize, count);
+        }
+
+        @Override
+        public void discard(long address, long size) {
+            LibCHelper.discard(address, size);
         }
     }
 }

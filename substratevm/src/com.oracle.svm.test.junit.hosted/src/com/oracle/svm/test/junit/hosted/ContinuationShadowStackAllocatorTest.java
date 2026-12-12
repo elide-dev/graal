@@ -68,6 +68,10 @@ public class ContinuationShadowStackAllocatorTest {
         int mintLimit = Integer.MAX_VALUE;
         long expectedChunkSize = CHUNK;
         int expectedMintBatch = ContinuationShadowStackAllocator.MINT_BATCH;
+        int segmentMapCalls;
+        int segmentLimit = Integer.MAX_VALUE;
+        int discardCalls;
+        final Map<Long, Long> unmappedSizes = new HashMap<>();
 
         @Override
         public long mapChunk(long size, long gap, long align) {
@@ -86,8 +90,42 @@ public class ContinuationShadowStackAllocatorTest {
         }
 
         @Override
+        public long mapFirstSegment(long chunkSize, long slotSize, long align) {
+            assertEquals(expectedChunkSize, chunkSize);
+            if (mapCalls >= failMapsAfter) {
+                return -12; /* ENOMEM */
+            }
+            mapCalls++;
+            long base = (nextBase + align - 1) & -align;
+            nextBase = base + chunkSize;
+            mapped.add(base);
+            words.put(base + slotSize - 8, (base + slotSize) | 1);
+            return base;
+        }
+
+        @Override
+        public int mapSegments(long address, long slotSize, int count) {
+            assertTrue(count > 0 && count <= expectedMintBatch);
+            segmentMapCalls++;
+            int n = Math.min(count, segmentLimit);
+            for (int i = 0; i < n; i++) {
+                long top = address + (i + 1) * slotSize;
+                assertFalse("mapping over an existing token", words.containsKey(top - 8));
+                words.put(top - 8, top | 1);
+            }
+            return n;
+        }
+
+        @Override
+        public void discard(long address, long size) {
+            discardCalls++;
+            words.keySet().removeIf(a -> a >= address && a < address + size);
+        }
+
+        @Override
         public void unmapChunk(long base, long size) {
             assertTrue("unmap of an unmapped chunk", mapped.remove(base));
+            unmappedSizes.put(base, size);
             unmapCalls++;
             words.keySet().removeIf(a -> a >= base && a < base + size);
         }
@@ -339,6 +377,63 @@ public class ContinuationShadowStackAllocatorTest {
         assertNotNull(again);
         assertEquals(a.getTop(), again.getTop());
         assertEquals(2, allocator.getBudget().getUsed());
+    }
+
+    /**
+     * Mapped segments: each slot is its own mapping with a kernel token, mapped bottom-up next to
+     * the previous one (no minting walk); released slots discard all but their top page.
+     */
+    @Test
+    public void mappedSegments() {
+        FakeBackend backend = new FakeBackend();
+        long chunk = 1L << 20;
+        int slotSize = 64 * 1024;
+        backend.expectedChunkSize = chunk;
+        backend.expectedMintBatch = 4;
+        ContinuationShadowStackAllocator allocator = new ContinuationShadowStackAllocator(backend, chunk, slotSize, 4, new ContinuationShadowStackAllocator.Budget(3), 0, true);
+        assertTrue(allocator.isMappedSegments());
+        List<Slot> slots = new ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            Slot slot = allocator.allocate();
+            assertNotNull(slot);
+            backend.consume(slot.getFreeToken());
+            slots.add(slot);
+        }
+        /* Lowest slot first, the rest in ascending order. */
+        for (int i = 0; i < 16; i++) {
+            assertEquals(slots.get(0).getBottom() + (long) i * slotSize, slots.get(i).getBottom());
+        }
+        assertEquals(1, backend.mapCalls);
+        assertEquals(0, backend.mintCalls);
+        assertEquals("15 slots mapped 4 at a time", 4, backend.segmentMapCalls);
+        /* A released slot keeps its token and discards the pages below its top page. */
+        Slot first = slots.get(0);
+        backend.complete(first);
+        allocator.release(first);
+        assertEquals(1, backend.discardCalls);
+        assertEquals(first.getTop() | 1, backend.readWord(first.getFreeToken()));
+        Slot again = allocator.allocate();
+        assertEquals(first.getTop(), again.getTop());
+        backend.consume(again.getFreeToken());
+        slots.set(0, again);
+        /* A new chunk; the address space above its second slot is taken: the chunk is closed. */
+        Slot next = allocator.allocate();
+        backend.consume(next.getFreeToken());
+        assertEquals(2, backend.mapCalls);
+        backend.segmentLimit = 1;
+        Slot second = allocator.allocate();
+        backend.consume(second.getFreeToken());
+        assertEquals(next.getTop() + slotSize, second.getTop());
+        backend.segmentLimit = Integer.MAX_VALUE;
+        Slot third = allocator.allocate();
+        backend.consume(third.getFreeToken());
+        assertEquals("closed chunk not used again", 3, backend.mapCalls);
+        /* Only the mapped part of a chunk is unmapped. */
+        for (Slot slot : List.of(next, second)) {
+            backend.complete(slot);
+            allocator.release(slot);
+        }
+        assertEquals(Long.valueOf(2L * slotSize), backend.unmappedSizes.get(next.getBottom()));
     }
 
     /** Slots and large segments share the limit of mappings. */
