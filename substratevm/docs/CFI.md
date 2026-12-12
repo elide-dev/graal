@@ -75,9 +75,12 @@ Returns through `S` are therefore checked against the set of deoptimization entr
 The same code runs without a shadow stack, so `-H:-DeoptPatchReturnAddresses` can be tested on any machine.
 Continuations whose frames return through `S` are pinned.
 
+Runtime class loading (Crema) and Ristretto are supported.
+Ristretto code can deoptimize to the interpreter instead of to image code: then the deoptimization stub does not build target frames, but calls into the interpreter deoptimization entry stub, which jumps to the interpreter entry point with the stack pointer of the caller of the deoptimized frame and its return address in place.
+Before that jump, the stub pops the shadow stack entries of the calls since the deoptimization stub was entered, so that the entry of the return into the caller is on top, the same way as the deoptimization exit stub.
+
 The following features change return addresses or switch stacks and are not supported with `-H:CFI=HW` yet; the build fails if they are enabled (see `ShadowStackLimitations`):
 * Continuations and virtual threads backed by continuations: yielding and resuming move frames between the stack and the heap. Virtual threads fall back to platform threads.
-* Runtime class loading (Crema), and with it Ristretto: the interpreter stubs are not audited yet.
 * Layered images: every layer would need the same marking and check.
 
 Other control transfers were audited and keep calls and returns paired:
@@ -90,6 +93,10 @@ Other control transfers were audited and keep calls and returns paired:
 | JNI trampolines | `SubstrateAMD64Backend.createJNITrampolineMethod` | Jump through a register. |
 | Return address writes | `FrameAccess.writeReturnAddress` | Only called by `Deoptimizer` with return address patching, which `-H:CFI=HW` turns off. Without it, only the deoptimization stubs write their own return address. `WriteReturnAddressNode` has no callers. |
 | Deoptimization | `Deoptimizer`, `DeoptExitStubContext`, `DeoptReturnStack` | Entered by a jump from the post-call check; the exit stub pops its shadow stack entries, pushes `S` with `call`, and jumps to the innermost target frame. Target frames return through `S`, which validates the real return address. |
+| Interpreter stubs (Crema) | `AMD64InterpreterStubs`: enter stub and its trampolines, leave stub, JNI and foreign function upcall stubs, native downcall stub | Ordinary calls and returns; the enter and vtable trampolines only jump. The leave stub's frame size word at `sp[0]` is not a deoptimization slot (interpreter stubs never get one). |
+| Bytecode handler dispatch (Crema) | `AMD64ReturnOp` with a tail call target | Tail jumps, as above. |
+| Interpreter deoptimization entry (Ristretto) | `Deoptimizer`, `RistrettoDeoptimizedInterpreterFrame`, `InterpreterEntryPointStubFrameContext` | Reached through calls from the deoptimization stub; the stub writes back the return address into the caller of the deoptimized frame, pops the shadow stack entries down to the one recorded in the deoptimization stub (`DeoptReturnStack.exitShadowStackPointerTL`), and jumps to the interpreter entry point. The return address must not be `S` (checked). |
+| On-stack replacement and exceptions (Ristretto) | `RistrettoOSRSupport`, `ExceptionUnwind` | OSR enters compiled code with a call; exceptions out of and into interpreted frames use ordinary exception dispatch. |
 | Stack pointer writes and far returns | `WriteStackPointerNode`, `KnownIntrinsics.farReturn` | Only used by continuations (not supported) and exception dispatch (handled as described above). |
 | Isolate and thread entry and exit | `CEntryPointSnippets`, `PosixPlatformThreads` | Ordinary calls and returns; threads end by returning from their start routine, never with `pthread_exit` or `longjmp`. |
 | Signal handlers | `PosixSubstrateSegfaultHandler`, `PosixSubstrateSigprofHandler` | Read the signal context and never change the instruction pointer. The kernel saves and checks the shadow stack around handlers. |
