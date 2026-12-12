@@ -39,6 +39,7 @@ import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.code.FrameInfoDecoder;
 import com.oracle.svm.core.code.FrameInfoQueryResult;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
 import com.oracle.svm.core.deopt.VirtualFrame;
@@ -311,6 +312,15 @@ public class RistrettoDeoptimizedInterpreterFrame extends DeoptimizedFrame {
         Pointer revertSp = originalStackPointer.add(WordFactory.unsigned(getSourceTotalFrameSize()));
         JavaFrameAnchors.verifyTopFrameAnchor(revertSp);
         CodePointer returnAddressOfDeoptedMethod = FrameAccess.singleton().readReturnAddress(targetThread, revertSp);
+        /*
+         * The stub writes back the return address read above. If the deoptimized frame returned
+         * through the deoptimization return trampoline, that is the real return address (see
+         * FrameAccess.readReturnAddress), which does not match the trampoline's shadow stack entry.
+         * The deoptimized frame is runtime-compiled code, never a materialized deoptimization
+         * target, so this does not happen.
+         */
+        VMError.guarantee(!DeoptReturnStack.isTrampoline(revertSp.readWord(-FrameAccess.returnAddressSize())),
+                        "Deoptimization to the interpreter of a frame that returns through the deoptimization return trampoline.");
         Pointer basePointerOfDeoptedMethod = revertSp.readWord(-(FrameAccess.returnAddressSize() + Deoptimizer.savedBasePointerSize()));
 
         // Eager deoptimization shares one stub for normal and exceptional returns. Its

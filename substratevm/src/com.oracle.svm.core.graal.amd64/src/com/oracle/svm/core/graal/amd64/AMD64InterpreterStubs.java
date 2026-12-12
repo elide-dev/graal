@@ -53,11 +53,13 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.ReservedRegisters;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.c.struct.OffsetOf;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.core.deopt.DeoptReturnStack;
 import com.oracle.svm.core.deopt.DeoptimizationSlotPacking;
 import com.oracle.svm.core.graal.code.InterpreterAccessStubData;
 import com.oracle.svm.core.graal.code.PreparedSignature;
@@ -71,6 +73,7 @@ import com.oracle.svm.core.interpreter.InterpreterEnterStub;
 import com.oracle.svm.core.interpreter.InterpreterForeignFunctionsSupport.ForeignUpcallPlan;
 import com.oracle.svm.core.interpreter.InterpreterJNIUpcallStub;
 import com.oracle.svm.core.jni.CallVariant;
+import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalBytes;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
@@ -1144,7 +1147,9 @@ public class AMD64InterpreterStubs {
      * Frame context for
      * {@link com.oracle.svm.jvmci.shared.meta.DeoptStub.StubType#InterpreterDeoptEntryPointStub}. This
      * transition restores the source-frame stack/base pointers, recreates the original return
-     * address edge, and jumps to the interpreter deoptimization entry point.
+     * address edge, and jumps to the interpreter deoptimization entry point. With a shadow stack, it
+     * first pops the shadow stack entries of the deoptimization stubs it was called through (see
+     * {@link AMD64ShadowStackOps#emitPopShadowStackTo}).
      */
     public static class InterpreterEntryPointStubFrameContext extends SubstrateAMD64Backend.SubstrateAMD64FrameContext {
         public InterpreterEntryPointStubFrameContext(SharedMethod method, CallingConvention callingConvention) {
@@ -1196,6 +1201,22 @@ public class AMD64InterpreterStubs {
              * walkers expect [rsp] to be the current return-address word.
              */
             asm.leaq(rsp, asm.makeAddress(regRevertSp, -FrameAccess.returnAddressSize()));
+
+            if (SubstrateControlFlowIntegrity.useShadowStack()) {
+                /*
+                 * The stub was reached through real calls (deoptimization stub, Deoptimizer,
+                 * RistrettoDeoptimizedInterpreterFrame) that pushed shadow stack entries. Pop them,
+                 * so that the entry of the return into the caller of the deoptimized frame (which
+                 * matches the return address written above) is on top again when the interpreter
+                 * entry point returns. The deoptimization entry stub recorded that shadow stack
+                 * pointer in DeoptReturnStack.exitShadowStackPointerTL. r10 and r11 are not Java
+                 * argument registers; arg0 (the frame) and the entry point register stay live.
+                 */
+                VMError.guarantee(!r10.equals(regInterpEntryPoint) && !r11.equals(regInterpEntryPoint), "Interpreter deopt entry point must not be in a scratch register");
+                Register thread = ReservedRegisters.singleton().getThreadRegister();
+                asm.movq(r10, new AMD64Address(thread, VMThreadLocalOffsetProvider.getOffset(DeoptReturnStack.exitShadowStackPointerTL)));
+                AMD64ShadowStackOps.emitPopShadowStackTo(asm, r10, r11);
+            }
 
             asm.jmp(regInterpEntryPoint);
         }

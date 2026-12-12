@@ -1169,6 +1169,7 @@ public final class Deoptimizer {
         if (SubstrateOptions.useRistretto() && deoptFrame.getTargetTier() == DeoptimizedFrame.DeoptTargetTier.Interpreter) {
             VMError.guarantee(SubstrateOptions.useRistretto(), "Interpreter deopt target requires Ristretto");
             UnsignedWord interpreterGpReturnValue = gpReturnValueObject == null ? gpReturnValue : Word.zero();
+            prepareInterpreterDeoptEntry(entryShadowStackPointer);
             return InterpreterSupport.singleton().continueInterpreterDeoptimization(deoptFrame, originalStackPointer, interpreterGpReturnValue, fpReturnValue, hasException, gpReturnValueObject);
         }
 
@@ -1266,6 +1267,7 @@ public final class Deoptimizer {
 
             if (SubstrateOptions.useRistretto() && frame.getTargetTier() == DeoptimizedFrame.DeoptTargetTier.Interpreter) {
                 VMError.guarantee(SubstrateOptions.useRistretto(), "Interpreter deopt target requires Ristretto");
+                prepareInterpreterDeoptEntry(entryShadowStackPointer);
                 return InterpreterSupport.singleton().continueInterpreterDeoptimization(frame, originalStackPointer, gpReturnValue, fpReturnValue, false, null);
             }
 
@@ -1290,6 +1292,21 @@ public final class Deoptimizer {
 
         } catch (Throwable t) {
             throw VMError.shouldNotReachHere("Exception in eager deopt stub", t);
+        }
+    }
+
+    /**
+     * Called by the deoptimization entry stubs before a deoptimization to the interpreter tier
+     * continues in {@link InterpreterSupport#continueInterpreterDeoptimization}, which ends in a
+     * stub that jumps to the interpreter entry point with the stack pointer of the caller of the
+     * deoptimized frame. That stub pops the shadow stack entries of the calls in between down to
+     * {@code entryShadowStackPointer} (see {@link DeoptReturnStack#exitShadowStackPointerTL}), so
+     * the entry of the return into the caller is on top when the interpreter entry point returns.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static void prepareInterpreterDeoptEntry(Pointer entryShadowStackPointer) {
+        if (DeoptReturnStack.enabled()) {
+            DeoptReturnStack.exitShadowStackPointerTL.set(entryShadowStackPointer);
         }
     }
 
