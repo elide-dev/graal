@@ -319,9 +319,15 @@ public final class Deoptimizer {
      * state a patched return would have reached. Such frames are marked in the code metadata (see
      * {@link CodeInfoQueryResult#hasDeoptSlot}), and stack walks see the frame as if its return
      * address had been patched (see {@link #readVirtualReturnAddress}).
+     * <p>
+     * Without deoptimization support, there is nothing to mark, so this returns true: the slot
+     * handling is then never compiled into the image.
      */
     @Fold
     public static boolean patchesReturnAddresses() {
+        if (!DeoptimizationSupport.enabled()) {
+            return true;
+        }
         return Options.DeoptPatchReturnAddresses.getValue() && !SubstrateControlFlowIntegrity.useShadowStack();
     }
 
