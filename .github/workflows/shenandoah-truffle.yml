@@ -8,7 +8,7 @@ on:
       - 'compiler/**'
       - 'truffle/**'
   push:
-    branches: ['elide-25.5.x', 'elide-25.6.x']
+    branches: ['elide-25.5.x', 'elide-25.6.x', 'elide-25.7.x']
     paths:
       - '.github/workflows/shenandoah-truffle.yml'
       - 'substratevm/**'
