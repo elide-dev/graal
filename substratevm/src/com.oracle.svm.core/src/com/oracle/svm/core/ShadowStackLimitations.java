@@ -61,8 +61,12 @@ public final class ShadowStackLimitations {
     /** Layered images. Every layer object must be checked; not done or tested yet. */
     public static final boolean LAYERED_IMAGES_SUPPORTED = false;
 
-    /** Calls through the PLT/GOT ({@code -H:+EnablePLTGOT}). The stubs have not been audited. */
-    public static final boolean PLT_GOT_SUPPORTED = false;
+    /**
+     * Calls through the PLT/GOT ({@code -H:+EnablePLTGOT}). Supported: the PLT stubs and the
+     * resolver exit only jump (the resolver leaves its frame and tail-jumps to the resolved
+     * method), so calls and returns stay paired.
+     */
+    public static final boolean PLT_GOT_SUPPORTED = true;
 
     private ShadowStackLimitations() {
     }
