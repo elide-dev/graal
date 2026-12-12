@@ -79,8 +79,18 @@ Runtime class loading (Crema) and Ristretto are supported.
 Ristretto code can deoptimize to the interpreter instead of to image code: then the deoptimization stub does not build target frames, but calls into the interpreter deoptimization entry stub, which jumps to the interpreter entry point with the stack pointer of the caller of the deoptimized frame and its return address in place.
 Before that jump, the stub pops the shadow stack entries of the calls since the deoptimization stub was entered, so that the entry of the return into the caller is on top, the same way as the deoptimization exit stub.
 
-The following features change return addresses or switch stacks and are not supported with `-H:CFI=HW` yet; the build fails if they are enabled (see `ShadowStackLimitations`):
-* Continuations and virtual threads backed by continuations: yielding and resuming move frames between the stack and the heap. Virtual threads fall back to platform threads.
+Continuations, and with them virtual threads, are supported (`ContinuationShadowStack`).
+Yielding copies frames to the heap and resuming copies them back, possibly on another carrier thread, but their return addresses are also on the shadow stack, which user code cannot write.
+So each continuation runs on its own small shadow stack, a slot of `-XX:ContinuationShadowStackSize` bytes (default 2 KiB, 256 entries), whose entries stay in place while it is frozen:
+* Slots are carved out of 2 MiB `map_shadow_stack` mappings (one memory mapping per 1024 slots, so that a million virtual threads stay far below the default `vm.max_map_count` of 65530), with a limit of `-XX:ContinuationShadowStackMaxMappings` mappings.
+  The kernel creates a restore token only at the top of a mapping; the tokens of the other slots are created in batches of 64 by mapping scratch shadow stack pages directly below the mapping and walking their token up into the slot with `incsspq`, with signals blocked. Empty mappings are unmapped (four are kept).
+* The first mount switches to the free slot with `rstorssp` and `saveprevssp`, which leaves a token on the carrier's shadow stack. A yield switches back to that token, which leaves a token below the frozen entries; resuming switches to it on whatever carrier runs the continuation, checks that the top entry is the return address of the resumed frame, and pops it. Completion leaves the slot empty with a token at its top again, so it can be reused at once. The slot of a continuation that becomes unreachable while frozen is freed by a `Cleaner`, which walks the frozen entries away first.
+* Every frame of interruptible code uses at least 16 bytes of stack and exactly one 8-byte shadow stack entry, so on mount the stack overflow boundary is raised to `sp - 2 * (free slot bytes - reserve)`, and the prologue checks are replaced by the in-body check (`StackOverflowCheckImpl`), whose slow path can return. When it fails on a slot, the boundary is first recomputed from the actual shadow stack pointer; if the slot is really full, the method that hit the limit is *chained* to the shadow stack of the thread: it continues there with the real boundary, its return goes through a barrier that switches back to the slot (the barrier's address is pushed with a real `call`, and stack walks translate it), and the continuation is pinned to its carrier until the method returns. Exception dispatch performs the same switch when it unwinds past the chained method.
+* Native calls with a thread state transition and VM operations (garbage collections) run on the shadow stack of the thread, not on the slot.
+* A continuation that cannot get a slot (no mapping available) runs pinned on its carrier's shadow stack.
+* Uninterruptible VM code, native calls without a transition, and signal handlers do not check the boundary: they must fit into the reserve of `-XX:ContinuationShadowStackReserve` bytes (default 1 KiB) at the bottom of the slot. If they do not, they overflow into the neighboring slot, which corrupts its entries; its next return then faults with `SEGV_CPERR` (a crash, not a control-flow hijack).
+
+The following features are not supported with `-H:CFI=HW` yet; the build fails if they are enabled (see `ShadowStackLimitations`):
 * Layered images: every layer would need the same marking and check.
 
 Other control transfers were audited and keep calls and returns paired:
@@ -97,10 +107,10 @@ Other control transfers were audited and keep calls and returns paired:
 | Bytecode handler dispatch (Crema) | `AMD64ReturnOp` with a tail call target | Tail jumps, as above. |
 | Interpreter deoptimization entry (Ristretto) | `Deoptimizer`, `RistrettoDeoptimizedInterpreterFrame`, `InterpreterEntryPointStubFrameContext` | Reached through calls from the deoptimization stub; the stub writes back the return address into the caller of the deoptimized frame, pops the shadow stack entries down to the one recorded in the deoptimization stub (`DeoptReturnStack.exitShadowStackPointerTL`), and jumps to the interpreter entry point. The return address must not be `S` (checked). |
 | On-stack replacement and exceptions (Ristretto) | `RistrettoOSRSupport`, `ExceptionUnwind` | OSR enters compiled code with a call; exceptions out of and into interpreted frames use ordinary exception dispatch. |
-| Stack pointer writes and far returns | `WriteStackPointerNode`, `KnownIntrinsics.farReturn` | Only used by continuations (not supported) and exception dispatch (handled as described above). |
+| Stack pointer writes and far returns | `WriteStackPointerNode`, `KnownIntrinsics.farReturn` | Used by continuations (each far return pops the entries of the frames it skips, or switches shadow stacks, see above), the chaining of deep continuation frames, and exception dispatch (handled as described above). |
 | Isolate and thread entry and exit | `CEntryPointSnippets`, `PosixPlatformThreads` | Ordinary calls and returns; threads end by returning from their start routine, never with `pthread_exit` or `longjmp`. |
 | Signal handlers | `PosixSubstrateSegfaultHandler`, `PosixSubstrateSigprofHandler` | Read the signal context and never change the instruction pointer. The kernel saves and checks the shadow stack around handlers. |
-| Stack overflow | `StackOverflowCheckImpl` | Checked in method prologues; throws through ordinary exception dispatch. |
+| Stack overflow | `StackOverflowCheckImpl` | Checked in method bodies with continuations (in prologues otherwise); throws through ordinary exception dispatch. |
 
 #### Measured shadow stack behavior
 

@@ -114,6 +114,13 @@ public final class SubstrateFrameContextSupport {
         if (!SubstrateOptions.StackOverflowCheckInPrologue.getValue()) {
             /* The optimization is explicitly disabled. */
             return false;
+        } else if (com.oracle.svm.core.thread.ContinuationShadowStack.enabled()) {
+            /*
+             * A failed check can be a full continuation shadow stack slot, which must be handled
+             * by a returning call (see ContinuationShadowStack.stackLimitSlowPath) instead of the
+             * tail call of the prologue check.
+             */
+            return false;
         } else if (tempOverwritesCalleeSavedRegister(method)) {
             /*
              * The stack overflow check requires a temporary register. When all registers are

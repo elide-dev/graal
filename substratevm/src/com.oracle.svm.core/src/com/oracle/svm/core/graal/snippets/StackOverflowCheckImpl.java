@@ -54,6 +54,7 @@ import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.PlatformThreads;
 import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMThreads;
@@ -157,7 +158,7 @@ public final class StackOverflowCheckImpl implements StackOverflowCheck {
     @Override
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public boolean isWithinBounds(UnsignedWord address) {
-        return stackBoundaryTL.get().belowOrEqual(address) && VMThreads.StackBase.get().aboveOrEqual(address);
+        return getRealBoundary().belowOrEqual(address) && VMThreads.StackBase.get().aboveOrEqual(address);
     }
 
     @NodeIntrinsic(value = ForeignCallNode.class)
@@ -209,7 +210,7 @@ public final class StackOverflowCheckImpl implements StackOverflowCheck {
              */
             RecurringCallbackSupport.suspendCallbackTimer("Recurring callbacks are considered user code and must not run in yellow zone");
 
-            stackBoundaryTL.set(stackBoundaryTL.get().subtract(Options.StackYellowZoneSize.getValue()));
+            setRealBoundary(getRealBoundary().subtract(Options.StackYellowZoneSize.getValue()));
         }
 
         /*
@@ -217,7 +218,7 @@ public final class StackOverflowCheckImpl implements StackOverflowCheck {
          * Otherwise we would immediately throw a StackOverflowError when reaching the first
          * non-Uninterruptible callee, and then we would recursively end up here again.
          */
-        UnsignedWord stackBoundary = StackOverflowCheckImpl.stackBoundaryTL.get();
+        UnsignedWord stackBoundary = getRealBoundary();
         if (KnownIntrinsics.readStackPointer().belowOrEqual(stackBoundary)) {
             throw VMError.shouldNotReachHere("StackOverflowError: Enabling the yellow zone of the stack did not make any stack space available. Possible reasons for that: " +
                             "1) A call from native code to Java code provided the wrong JNI environment or the wrong IsolateThread; " +
@@ -249,7 +250,7 @@ public final class StackOverflowCheckImpl implements StackOverflowCheck {
         if (newState == STATE_YELLOW_ENABLED) {
             RecurringCallbackSupport.resumeCallbackTimerAtNextSafepointCheck();
 
-            stackBoundaryTL.set(stackBoundaryTL.get().add(Options.StackYellowZoneSize.getValue()));
+            setRealBoundary(getRealBoundary().add(Options.StackYellowZoneSize.getValue()));
         }
     }
 
@@ -311,7 +312,28 @@ public final class StackOverflowCheckImpl implements StackOverflowCheck {
 
     @Override
     public UnsignedWord getStackOverflowBoundary() {
+        return getRealBoundary();
+    }
+
+    /**
+     * The stack overflow boundary of the stack itself. While a continuation runs on a shadow stack
+     * slot, {@link #stackBoundaryTL} can be higher (see {@link ContinuationShadowStack}).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static UnsignedWord getRealBoundary() {
+        if (ContinuationShadowStack.enabled()) {
+            return ContinuationShadowStack.getRealBoundary();
+        }
         return stackBoundaryTL.get();
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static void setRealBoundary(UnsignedWord boundary) {
+        if (ContinuationShadowStack.enabled()) {
+            ContinuationShadowStack.setRealBoundary(boundary);
+        } else {
+            stackBoundaryTL.set(boundary);
+        }
     }
 
     /**
@@ -472,6 +494,15 @@ final class StackOverflowCheckSnippets extends SubstrateTemplates implements Sni
             stackBoundary = stackBoundary.add(Word.unsigned(deoptFrameSize));
         }
         if (probability(EXTREMELY_SLOW_PATH_PROBABILITY, KnownIntrinsics.readStackPointer().belowOrEqual(stackBoundary))) {
+            if (ContinuationShadowStack.enabled()) {
+                /*
+                 * The boundary can be the one of a continuation shadow stack slot, which is either
+                 * lowered or not in effect anymore after the call (this method is chained).
+                 */
+                if (callStackLimitSlowPath(ContinuationShadowStack.STACK_LIMIT_SLOW_PATH, deoptFrameSize) != 0) {
+                    return;
+                }
+            }
 
             /*
              * This check is constant folded during snippet lowering, to avoid setting up a boolean
@@ -491,6 +522,9 @@ final class StackOverflowCheckSnippets extends SubstrateTemplates implements Sni
 
     @NodeIntrinsic(value = ForeignCallNode.class)
     private static native void callSlowPath(@ConstantNodeParameter ForeignCallDescriptor descriptor);
+
+    @NodeIntrinsic(value = ForeignCallNode.class)
+    private static native long callStackLimitSlowPath(@ConstantNodeParameter ForeignCallDescriptor descriptor, long deoptFrameSize);
 
     /*
      * Boilerplate code to register and perform the lowering.

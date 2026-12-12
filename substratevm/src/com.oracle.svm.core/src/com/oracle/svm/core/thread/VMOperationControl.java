@@ -45,6 +45,7 @@ import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.core.collections.RingBuffer;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
+import com.oracle.svm.core.graal.nodes.ShadowStackOffSlotNode;
 import com.oracle.svm.core.heap.VMOperationInfos;
 import com.oracle.svm.core.locks.VMCondition;
 import com.oracle.svm.core.locks.VMMutex;
@@ -264,6 +265,45 @@ public final class VMOperationControl {
      * Enqueues a {@link VMOperation} and returns as soon as the operation was executed.
      */
     private void enqueue(VMOperation operation, NativeVMOperationData data) {
+        if (ContinuationShadowStack.enabled()) {
+            enqueueOffSlot(operation, data);
+        } else {
+            enqueue0(operation, data);
+        }
+    }
+
+    /**
+     * VM operations (garbage collections in particular) run deep uninterruptible code without stack
+     * overflow checks: execute them on the shadow stack of the thread, not on the small shadow
+     * stack slot of a continuation (see {@link ContinuationShadowStack}).
+     */
+    @NeverInline("Switches shadow stacks around a call.")
+    private void enqueueOffSlot(VMOperation operation, NativeVMOperationData data) {
+        ShadowStackOffSlotNode.offSlot(true);
+        Throwable t = enqueueCatching(operation, data);
+        ShadowStackOffSlotNode.offSlot(false);
+        if (t != null) {
+            throw rethrow(t);
+        }
+    }
+
+    /** Exceptions must not unwind across the switch: catch them on the same shadow stack. */
+    @NeverInline("Must have its own frame on the shadow stack of the thread.")
+    private Throwable enqueueCatching(VMOperation operation, NativeVMOperationData data) {
+        try {
+            enqueue0(operation, data);
+            return null;
+        } catch (Throwable t) {
+            return t;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> RuntimeException rethrow(Throwable t) throws T {
+        throw (T) t;
+    }
+
+    private void enqueue0(VMOperation operation, NativeVMOperationData data) {
         StackOverflowCheck.singleton().makeYellowZoneAvailable();
         try {
             VMError.guarantee(!SafepointBehavior.ignoresSafepoints(), "could cause deadlocks otherwise");

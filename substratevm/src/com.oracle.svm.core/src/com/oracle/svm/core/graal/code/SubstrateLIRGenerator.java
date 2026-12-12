@@ -65,4 +65,19 @@ public interface SubstrateLIRGenerator extends LIRGeneratorTool {
     default void emitShadowStackUnwind(Value target) {
         throw VMError.shouldNotReachHere("Shadow stacks are not supported on this architecture");
     }
+
+    /** See {@link com.oracle.svm.core.graal.nodes.ShadowStackSwitchNode}. */
+    default Value emitShadowStackSwitch(Value token) {
+        throw VMError.shouldNotReachHere("Shadow stacks are not supported on this architecture");
+    }
+
+    /** See {@link com.oracle.svm.core.graal.nodes.ShadowStackPushBarrierNode}. */
+    default Value emitShadowStackPushBarrier() {
+        throw VMError.shouldNotReachHere("Shadow stacks are not supported on this architecture");
+    }
+
+    /** See {@link com.oracle.svm.core.graal.nodes.ShadowStackOffSlotNode}. */
+    default void emitShadowStackOffSlot(boolean enter) {
+        throw VMError.shouldNotReachHere("Shadow stacks are not supported on this architecture");
+    }
 }

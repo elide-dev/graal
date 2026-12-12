@@ -39,6 +39,9 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.code.CodeInfoQueryResult;
 import com.oracle.svm.core.deopt.Deoptimizer;
+import com.oracle.svm.core.graal.nodes.ReadShadowStackPointerNode;
+import com.oracle.svm.core.graal.nodes.ShadowStackSwitchNode;
+import com.oracle.svm.core.graal.nodes.ShadowStackUnwindNode;
 import com.oracle.svm.core.graal.nodes.WriteStackPointerNode;
 import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -163,14 +166,14 @@ public class ContinuationSupport {
      */
     @NeverInline("Modifies the stack pointer manually, which breaks stack accesses.")
     @Uninterruptible(reason = "Manipulates the stack pointer.")
-    public static void enter(StoredContinuation storedCont, Pointer topSP, Object preparedData) {
+    public static void enter(Target_jdk_internal_vm_Continuation c, StoredContinuation storedCont, Pointer topSP, Object preparedData) {
         WriteStackPointerNode.write(topSP);
-        enter0(storedCont, topSP, preparedData);
+        enter0(c, storedCont, topSP, preparedData);
     }
 
     @NeverInline("The caller modified the stack pointer manually, so we need a new stack frame.")
     @Uninterruptible(reason = "Copies stack frames containing references.")
-    private static void enter0(StoredContinuation storedCont, Pointer topSP, Object preparedData) {
+    private static void enter0(Target_jdk_internal_vm_Continuation c, StoredContinuation storedCont, Pointer topSP, Object preparedData) {
         /*
          * References on the stack must be up-to-date for the GC, so give the GC a chance to apply
          * load barriers to the stored frames before they are copied with raw memory accesses. This
@@ -182,6 +185,19 @@ public class ContinuationSupport {
         CodePointer enterIP = singleton().copyFrames(storedCont, topSP, preparedData);
         patchStackAddressesInCopiedFrames(storedCont, enterIP, topSP);
         StoredContinuationAccess.markThawed(storedCont);
+        if (ContinuationShadowStack.enabled() && c.shstkMode == ContinuationShadowStack.MODE_SLOT) {
+            /*
+             * Drop the entries of the returns to enterSpecial1 and enter (neither returns), switch
+             * to the frozen entries on the slot and pop the entry of the return from doYield1,
+             * which the far return below emulates.
+             */
+            ShadowStackUnwindNode.unwindTo(c.shstkCarrierSsp);
+            c.shstkCarrierToken = ShadowStackSwitchNode.switchTo(ContinuationShadowStack.takeFrozenToken(c));
+            Pointer entry = ReadShadowStackPointerNode.readShadowStackPointer();
+            ContinuationShadowStack.checkEntry(entry, enterIP);
+            ShadowStackUnwindNode.unwindTo(entry.add(8));
+            ContinuationShadowStack.enterSlot(c, topSP, entry.add(8));
+        }
         KnownIntrinsics.farReturn(BOXED_FREEZE_OK, topSP, enterIP, false);
     }
 
