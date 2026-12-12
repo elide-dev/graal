@@ -624,6 +624,20 @@ def svm_gate_body(args, tasks):
                 # not touch its foreign-functions singleton when the analysis did not reach it
                 # (elide-dev/graal#108).
                 helloworld(svm_experimental_options(['-H:+RuntimeClassLoading', '-H:-ForeignAPISupport']) + args.extra_image_builder_arguments)
+                if mx.is_linux() and mx.get_arch() == 'amd64':
+                    # Control flow integrity in an image without virtual threads: the backend's
+                    # continuation shadow stack code must not need continuations to be reachable.
+                    helloworld(svm_experimental_options(['-H:CFI=SW_NONATIVE']) + args.extra_image_builder_arguments)
+                    # -H:CFI=SW images trap at startup (elide-dev/graal#336): build only.
+                    helloworld(['--build-only'] + svm_experimental_options(['-H:CFI=SW']) + args.extra_image_builder_arguments)
+                    # -H:CFI=HW links only against shadow stack compatible static libraries
+                    # (SVM_CET_STATIC_LIBS, see ShadowStackFeature). Without them, compile and
+                    # write the object file but do not link.
+                    cet_static_libs = mx.get_env('SVM_CET_STATIC_LIBS')
+                    if cet_static_libs:
+                        helloworld(svm_experimental_options(['-H:CFI=HW', '-H:CLibraryPath=' + cet_static_libs]) + args.extra_image_builder_arguments)
+                    else:
+                        helloworld(['--build-only'] + svm_experimental_options(['-H:CFI=HW', '-H:+ExitAfterRelocatableImageWrite']) + args.extra_image_builder_arguments)
 
     with Task('terminus helloworld', tasks, tags=[GraalTags.terminus]) as t:
         if t: _run_terminus_gate(args)
