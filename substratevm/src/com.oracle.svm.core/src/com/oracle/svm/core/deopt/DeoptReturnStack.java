@@ -36,6 +36,7 @@ import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
+import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.graal.nodes.ReadShadowStackPointerNode;
 import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
@@ -94,6 +95,16 @@ public final class DeoptReturnStack {
      */
     public static final int TRAMPOLINE_OFFSET = 10;
 
+    /**
+     * Offset of the return address of the call of {@link #trampolineTarget} in {@code S} from the
+     * start of the code of the exit stub. Stack walks that start in {@link #trampolineTarget} see
+     * it as the return address of that frame (see {@link #isTrampolineCallReturn}).
+     */
+    public static final int TRAMPOLINE_CALL_RETURN_OFFSET = TRAMPOLINE_OFFSET + 27;
+
+    /** Bytes that {@code S} allocates on the stack below the frame returned into. */
+    public static final int TRAMPOLINE_FRAME_SIZE = 16;
+
     private static final int ENTRY_SIZE = 2 * Long.BYTES;
     private static final int RETURN_ADDRESS_OFFSET = Long.BYTES;
     private static final int INITIAL_CAPACITY = 16;
@@ -133,6 +144,18 @@ public final class DeoptReturnStack {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean isTrampoline(CodePointer ip) {
         return enabled() && ip.equal(getTrampolineAddress());
+    }
+
+    /**
+     * Returns true if {@code ip} is the return address of the call of {@link #trampolineTarget} in
+     * {@code S}. {@code S} has no frame information: a stack walk continues with the frame that was
+     * returned into, at {@link #TRAMPOLINE_FRAME_SIZE} bytes above the stack pointer of {@code S},
+     * whose instruction pointer is the deoptimization return stack entry (see
+     * {@code JavaStackWalker}).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static boolean isTrampolineCallReturn(CodePointer ip) {
+        return enabled() && ip.rawValue() == DeoptimizationSupport.getRewriteStackStubPointer().rawValue() + TRAMPOLINE_CALL_RETURN_OFFSET;
     }
 
     /**
@@ -232,14 +255,27 @@ public final class DeoptReturnStack {
             count--;
         }
         if (count == 0 || keyAt(entries, count - 1).notEqual(sp)) {
+            logTrampolineError(sp, entries, count);
             throw VMError.shouldNotReachHere("Deoptimization return trampoline: no deoptimization return stack entry for the frame that is returned into.");
         }
         CodePointer target = returnAddressAt(entries, count - 1);
         if (!isValidTarget(target)) {
+            logTrampolineError(sp, entries, count);
             throw VMError.shouldNotReachHere("Deoptimization return trampoline: the return address is not a deoptimization entry point.");
         }
         countTL.setVolatile(count - 1);
         return target;
+    }
+
+    @Uninterruptible(reason = "Not really uninterruptible, but we are about to fatally fail.", calleeMustBe = false)
+    private static void logTrampolineError(Pointer sp, Pointer entries, int count) {
+        Log log = Log.log().string("Deoptimization return trampoline: frame returned into at sp=").zhex(sp);
+        if (count > 0) {
+            log.string(", innermost deoptimization return stack entry: sp=").zhex(keyAt(entries, count - 1)).string(" ip=").zhex(returnAddressAt(entries, count - 1));
+        } else {
+            log.string(", the deoptimization return stack is empty");
+        }
+        log.newline().string("The stack trace below ends at the trampoline: the return address of the frame returned into is unknown.").newline();
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -273,6 +309,16 @@ public final class DeoptReturnStack {
             }
         }
         return Word.nullPointer();
+    }
+
+    /**
+     * Like {@link #lookup}, but also returns null if the trampoline would reject the return address
+     * (see {@link #trampolineTarget}).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static CodePointer lookupValidTarget(IsolateThread thread, Pointer sp) {
+        CodePointer result = lookup(thread, sp);
+        return result.isNonNull() && isValidTarget(result) ? result : Word.nullPointer();
     }
 
     /**

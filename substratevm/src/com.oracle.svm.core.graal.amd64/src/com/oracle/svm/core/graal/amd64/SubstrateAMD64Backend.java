@@ -2070,15 +2070,19 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             asm.call(drop);
             VMError.guarantee(asm.position() - start == DeoptReturnStack.TRAMPOLINE_OFFSET, "Unexpected offset of the deoptimization return trampoline.");
 
-            asm.subq(rsp, 2 * FrameAccess.returnAddressSize());
+            asm.subq(rsp, DeoptReturnStack.TRAMPOLINE_FRAME_SIZE);
             asm.movq(new AMD64Address(rsp, FrameAccess.returnAddressSize()), gpReturnReg);
             asm.movq(new AMD64Address(rsp, 0), fpReturnReg);
-            asm.leaq(firstArgument, new AMD64Address(rsp, 2 * FrameAccess.returnAddressSize()));
+            asm.leaq(firstArgument, new AMD64Address(rsp, DeoptReturnStack.TRAMPOLINE_FRAME_SIZE));
             AMD64Call.directCall(crb, asm, trampolineTarget, null, false, null);
+            if (SubstrateUtil.HOSTED) {
+                VMError.guarantee(asm.position() - start == DeoptReturnStack.TRAMPOLINE_CALL_RETURN_OFFSET, "Unexpected offset %s of the return address in the deoptimization return trampoline.",
+                                asm.position() - start);
+            }
             asm.movq(AMD64.r11, gpReturnReg);
             asm.movq(fpReturnReg, new AMD64Address(rsp, 0));
             asm.movq(gpReturnReg, new AMD64Address(rsp, FrameAccess.returnAddressSize()));
-            asm.addq(rsp, 2 * FrameAccess.returnAddressSize());
+            asm.addq(rsp, DeoptReturnStack.TRAMPOLINE_FRAME_SIZE);
             asm.jmp(AMD64.r11);
 
             asm.bind(drop);
