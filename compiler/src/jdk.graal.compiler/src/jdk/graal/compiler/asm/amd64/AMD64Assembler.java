@@ -4765,6 +4765,36 @@ public class AMD64Assembler extends AMD64BaseAssembler implements MemoryReadInte
         emitModRM(5, src);
     }
 
+    /**
+     * Switches the CET shadow stack ({@code RSTORSSP m64}, encoding {@code F3 0F 01 /5}): checks
+     * that the 8-byte word at {@code adr} is a valid restore token, makes the address above it the
+     * new shadow stack pointer, and leaves a previous-SSP token at {@code adr} for
+     * {@link #saveprevssp}. Faults if the token is invalid.
+     *
+     * Raises {@code #UD} when shadow stacks are not enabled.
+     */
+    public final void rstorssp(AMD64Address adr) {
+        emitByte(0xF3);
+        prefix(adr);
+        emitByte(0x0F);
+        emitByte(0x01);
+        emitOperandHelper(5, adr, 0);
+    }
+
+    /**
+     * Completes a shadow stack switch ({@code SAVEPREVSSP}, encoding {@code F3 0F 01 EA}): pops the
+     * previous-SSP token that {@link #rstorssp} left on the new shadow stack and writes a restore
+     * token for the old shadow stack onto the old shadow stack, so that it can be switched back to.
+     *
+     * Raises {@code #UD} when shadow stacks are not enabled.
+     */
+    public final void saveprevssp() {
+        emitByte(0xF3);
+        emitByte(0x0F);
+        emitByte(0x01);
+        emitByte(0xEA);
+    }
+
     public final void fcos() {
         emitByte(0xD9);
         emitByte(0xFF);

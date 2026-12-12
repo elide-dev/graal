@@ -83,3 +83,11 @@ Other control transfers were audited and keep calls and returns paired:
 | Isolate and thread entry and exit | `CEntryPointSnippets`, `PosixPlatformThreads` | Ordinary calls and returns; threads end by returning from their start routine, never with `pthread_exit` or `longjmp`. |
 | Signal handlers | `PosixSubstrateSegfaultHandler`, `PosixSubstrateSigprofHandler` | Read the signal context and never change the instruction pointer. The kernel saves and checks the shadow stack around handlers. |
 | Stack overflow | `StackOverflowCheckImpl` | Checked in method prologues; throws through ordinary exception dispatch. |
+
+#### Measured shadow stack behavior
+
+Recorded for the planned support of deoptimization and continuations (elide-dev/graal#337), on an AMD Zen 5 CPU with Linux 7.0 and glibc 2.43 (`GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`):
+* A `call` to the next instruction (`call +0`) does not push onto the shadow stack; a `call` with a non-zero displacement pushes 8 bytes. Code that must push an entry uses a non-zero displacement.
+* `map_shadow_stack` with `SHADOW_STACK_SET_TOKEN` succeeds for a mapping directly below an existing shadow stack, and adjacent shadow stack mappings merge into one VMA.
+* `rstorssp` on a restore token followed by `saveprevssp` switches to the new shadow stack and leaves a restore token for the old one. A consumed token cannot be used again (`SEGV_CPERR`), and `saveprevssp` or `rstorssp` on a word that is not a token faults.
+* Walking a shadow stack with `incsspq` commits its pages. A signal handler uses 32 bytes of the current shadow stack.
