@@ -52,6 +52,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import com.oracle.svm.core.FrameAccess;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.code.FrameInfoQueryResult;
@@ -60,6 +61,7 @@ import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.stack.JavaStackWalker;
 import com.oracle.svm.core.stack.StackFrameVisitor;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.graal.SubstrateGraalUtils;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature.AllowInliningPredicate.InlineDecision;
@@ -88,6 +90,8 @@ import jdk.vm.ci.code.InstalledCode;
 @NativeImageBuildArgs({
                 "--features=com.oracle.svm.test.junit.nativeimage.DeoptMaterializationTest$TestFeature",
                 "-H:MaxRuntimeCompileMethods=1000",
+                /* Virtual threads with runtime-compiled frames, on continuation shadow stacks. */
+                "-H:+VMContinuationsWithRuntimeCompilation",
                 /* Let the loop in level3 be trivial, so that it is inlined for runtime compilation. */
                 "-H:MaxNodesInTrivialMethod=40",
 })
@@ -109,7 +113,7 @@ public class DeoptMaterializationTest {
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false,
                             "org.graalvm.nativeimage.builder",
                             "com.oracle.svm.graal", "com.oracle.svm.graal.hosted.runtimecompilation", "com.oracle.svm.hosted",
-                            "com.oracle.svm.core", "com.oracle.svm.core.code", "com.oracle.svm.core.deopt", "com.oracle.svm.core.stack");
+                            "com.oracle.svm.core", "com.oracle.svm.core.code", "com.oracle.svm.core.deopt", "com.oracle.svm.core.stack", "com.oracle.svm.core.thread");
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "org.graalvm.nativeimage.guest.staging", "com.oracle.svm.guest.staging.core.graal",
                             "com.oracle.svm.guest.staging.core.code", "com.oracle.svm.guest.staging.c.function");
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "jdk.internal.vm.ci", "jdk.vm.ci.code");
@@ -193,6 +197,8 @@ public class DeoptMaterializationTest {
 
     enum Mode {
         NONE,
+        /** Only finds the runtime-compiled frame. */
+        PROBE,
         LAZY,
         EAGER
     }
@@ -207,16 +213,45 @@ public class DeoptMaterializationTest {
         };
         static int inliningDepth;
         static String inlinedMethods;
+        /** If positive, deoptHere first recurses this deep and deoptimizes from there. */
+        static int deoptDepth;
+        /** Whether the return address slot of the runtime-compiled frame held the barrier. */
+        static boolean runtimeFrameChained;
+        /** The chain state (see ContinuationShadowStack.getChainState) where deoptHere ran. */
+        static int chainStateAtDeopt;
 
         /** Deoptimizes the runtime-compiled frame that called {@link #hook}. */
         @NeverInline("Must remain a separate AOT frame.")
         static int deoptHere(int a) {
+            if (mode != Mode.NONE && deoptDepth > 0) {
+                return deepen(deoptDepth, a);
+            }
+            return deoptHere0(a);
+        }
+
+        @NeverInline("Recursion depth must be real.")
+        static int deepen(int depth, int a) {
+            if (depth > 0) {
+                return deepen(depth - 1, a) + 0;
+            }
+            return deoptHere0(a);
+        }
+
+        @NeverInline("Must remain a separate AOT frame.")
+        static int deoptHere0(int a) {
             if (mode != Mode.NONE) {
                 FindRuntimeFrame runtimeFrame = new FindRuntimeFrame();
                 JavaStackWalker.walkCurrentThread(KnownIntrinsics.readStackPointer(), runtimeFrame);
                 assertTrue("runtime-compiled frame not found", runtimeFrame.sp.isNonNull());
                 inliningDepth = runtimeFrame.inliningDepth;
                 inlinedMethods = Arrays.toString(runtimeFrame.methodNames);
+                assertTrue("caller of the runtime-compiled frame not found", runtimeFrame.callerSp.isNonNull());
+                long rawReturnAddress = runtimeFrame.callerSp.readLong(-FrameAccess.returnAddressSize());
+                runtimeFrameChained = ContinuationShadowStack.enabled() && ContinuationShadowStack.isBarrierForTesting(rawReturnAddress);
+                chainStateAtDeopt = ContinuationShadowStack.enabled() ? ContinuationShadowStack.getChainState() : 0;
+                if (mode == Mode.PROBE) {
+                    return a;
+                }
                 if (mode == Mode.EAGER) {
                     Deoptimizer.deoptimizeFrameEagerly(runtimeFrame.sp, false, null);
                 } else {
@@ -241,11 +276,17 @@ public class DeoptMaterializationTest {
 
     static final class FindRuntimeFrame extends StackFrameVisitor {
         Pointer sp = WordFactory.nullPointer();
+        /** The stack pointer of the caller of the runtime-compiled frame. */
+        Pointer callerSp = WordFactory.nullPointer();
         int inliningDepth;
         final String[] methodNames = new String[8];
 
         @Override
         protected boolean visitRegularFrame(Pointer frameSp, CodePointer frameIp, CodeInfo codeInfo) {
+            if (sp.isNonNull()) {
+                callerSp = frameSp;
+                return false;
+            }
             if (!CodeInfoAccess.isAOTImageCode(codeInfo)) {
                 sp = frameSp;
                 for (FrameInfoQueryResult f = CodeInfoTable.lookupCodeInfoQueryResult(codeInfo, frameIp).getFrameInfo(); f != null; f = f.getCaller()) {
@@ -254,7 +295,6 @@ public class DeoptMaterializationTest {
                     }
                     inliningDepth++;
                 }
-                return false;
             }
             return true;
         }
@@ -309,11 +349,15 @@ public class DeoptMaterializationTest {
         Hooks.afterDeopt = v -> {
         };
         Hooks.inliningDepth = 0;
+        Hooks.deoptDepth = 0;
+        activeCode = code;
     }
 
     @After
     public void invalidate() {
         Hooks.mode = Mode.NONE;
+        Hooks.deoptDepth = 0;
+        activeCode = null;
         if (code.isAlive()) {
             code.invalidate();
         }
@@ -322,6 +366,214 @@ public class DeoptMaterializationTest {
     int run(int x) {
         ComputeFn fn = WordFactory.pointer(code.getEntryPoint());
         return fn.invoke(x);
+    }
+
+    /** The installed code, for virtual threads. */
+    static volatile InstalledCode activeCode;
+
+    static int runActive(int x) {
+        ComputeFn fn = WordFactory.pointer(activeCode.getEntryPoint());
+        return fn.invoke(x);
+    }
+
+    /** Calls the runtime-compiled code at the given recursion depth. */
+    @NeverInline("Recursion depth must be real.")
+    static int descend(int depth, int x) {
+        if (depth > 0) {
+            return descend(depth - 1, x) + 0;
+        }
+        return runActive(x);
+    }
+
+    /** Runs {@code body} in a virtual thread and rethrows what it throws. */
+    static void inVirtualThread(Runnable body) {
+        Throwable[] failure = new Throwable[1];
+        Thread t = Thread.ofVirtual().unstarted(() -> {
+            try {
+                body.run();
+            } catch (Throwable e) {
+                failure[0] = e;
+            }
+        });
+        t.start();
+        try {
+            t.join();
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+        if (failure[0] != null) {
+            throw new AssertionError(failure[0]);
+        }
+    }
+
+    /**
+     * Deoptimizes the runtime-compiled frame in a virtual thread with an active continuation
+     * shadow stack: either the frame itself is chained (its return goes through the barrier), or a
+     * frame deeper than it is chained (the runtime-compiled frame is below the barrier, on the
+     * previous segment). The materialized frames return and unwind through the barrier.
+     */
+    private static void chainedDeopt(Mode mode, boolean chainedSelf, boolean throwing) {
+        inVirtualThread(() -> {
+            boolean chaining = SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActiveUnchecked();
+            if (chaining) {
+                assertTrue("not on a continuation shadow stack slot", ContinuationShadowStack.getCurrentSegmentBottomForTesting() != 0);
+            }
+            int depth = 0;
+            if (chainedSelf) {
+                /*
+                 * Find a recursion depth at which the runtime-compiled frame is chained: its return
+                 * address slot holds the barrier. The calls must be made from this frame, like the
+                 * one below, so that the stack and shadow stack pointers are the same.
+                 */
+                depth = -1;
+                Hooks.mode = Mode.PROBE;
+                for (int d = 0; d < 2000 && depth < 0; d++) {
+                    Hooks.runtimeFrameChained = false;
+                    assertEquals(expected(7), descend(d, 7));
+                    if (Hooks.runtimeFrameChained) {
+                        depth = d;
+                    }
+                }
+                Hooks.mode = Mode.NONE;
+                if (chaining) {
+                    assertTrue("no depth at which the runtime-compiled frame is chained", depth >= 0);
+                } else {
+                    depth = 300;
+                }
+            } else {
+                Hooks.deoptDepth = 3000;
+            }
+            int[] seen = new int[1];
+            Hooks.mode = mode;
+            Hooks.afterDeopt = v -> {
+                seen[0]++;
+                checkMaterializedFrames(1);
+                if (throwing) {
+                    throw new TestException(v);
+                }
+            };
+            Hooks.runtimeFrameChained = false;
+            Hooks.chainStateAtDeopt = 0;
+            int result = descend(depth, 7);
+            assertEquals(throwing ? -(7 + 3) : expected(7), result);
+            assertEquals("afterDeopt calls", 1, seen[0]);
+            if (chaining) {
+                assertEquals("runtime-compiled frame chained", chainedSelf, Hooks.runtimeFrameChained);
+                assertTrue("chain state at the deoptimization: " + Hooks.chainStateAtDeopt, (Hooks.chainStateAtDeopt >> 4) >= 1);
+                assertEquals("chain state after the return", 0, ContinuationShadowStack.getChainState());
+            }
+            if (usesTrampoline()) {
+                assertEquals("deoptimization return stack not empty", 0, DeoptReturnStack.sizeForTesting());
+            }
+            Hooks.mode = Mode.NONE;
+            Hooks.deoptDepth = 0;
+            Hooks.afterDeopt = v -> {
+            };
+            /* The code is still installed: it runs again on the same segments. */
+            assertEquals(expected(9), descend(depth, 9));
+        });
+        System.out.println("DMT chained mode=" + mode + " self=" + chainedSelf + " throwing=" + throwing + " chained=" + Hooks.runtimeFrameChained + " chainState=" + Hooks.chainStateAtDeopt);
+    }
+
+    @Test
+    public void eagerDeoptOfChainedFrame() {
+        assumeNotChild();
+        chainedDeopt(Mode.EAGER, true, false);
+        chainedDeopt(Mode.EAGER, true, true);
+    }
+
+    @Test
+    public void lazyDeoptOfChainedFrame() {
+        assumeNotChild();
+        chainedDeopt(Mode.LAZY, true, false);
+        chainedDeopt(Mode.LAZY, true, true);
+    }
+
+    @Test
+    public void eagerDeoptBelowBarrier() {
+        assumeNotChild();
+        chainedDeopt(Mode.EAGER, false, false);
+        chainedDeopt(Mode.EAGER, false, true);
+    }
+
+    @Test
+    public void lazyDeoptBelowBarrier() {
+        assumeNotChild();
+        chainedDeopt(Mode.LAZY, false, false);
+        chainedDeopt(Mode.LAZY, false, true);
+    }
+
+    /**
+     * Measures how deep a deoptimization goes on a fresh continuation shadow stack slot (zero when
+     * mapped, see docs/CFI.md): the deoptimization stubs and the trampoline helper do not check
+     * the stack overflow boundary and must fit into the reserve.
+     */
+    private static int measureDeoptDepth(Mode mode) {
+        List<Thread> keep = new ArrayList<>();
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        int[] entries = {-1};
+        try {
+            for (int attempt = 0; attempt < 50 && entries[0] < 0; attempt++) {
+                boolean[] stale = new boolean[1];
+                java.util.concurrent.CountDownLatch measured = new java.util.concurrent.CountDownLatch(1);
+                Thread t = Thread.ofVirtual().start(() -> {
+                    try {
+                        long bottom = ContinuationShadowStack.getCurrentSegmentBottomForTesting();
+                        long top = ContinuationShadowStack.getCurrentSlotTop().rawValue();
+                        long ssp = ContinuationShadowStack.readShadowStackPointerForTesting();
+                        if (bottom == 0 || ContinuationShadowStack.lowestWrittenForTesting(bottom, top) < ssp - 64) {
+                            stale[0] = true;
+                            return;
+                        }
+                        Hooks.mode = mode;
+                        long base = ContinuationShadowStack.readShadowStackPointerForTesting();
+                        assertEquals(expected(7), descend(0, 7));
+                        Hooks.mode = Mode.NONE;
+                        entries[0] = (int) ((base - ContinuationShadowStack.lowestWrittenForTesting(bottom, top)) / 8);
+                    } finally {
+                        measured.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                });
+                keep.add(t);
+                measured.await();
+                if (!stale[0] && entries[0] < 0) {
+                    break;
+                }
+            }
+            release.countDown();
+            for (Thread t : keep) {
+                t.join();
+            }
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        }
+        return entries[0];
+    }
+
+    @Test
+    public void deoptFitsIntoReserve() {
+        assumeNotChild();
+        Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActiveUnchecked());
+        int reserveEntries = ContinuationShadowStack.Options.ContinuationShadowStackReserve.getValue() / 8;
+        for (Mode mode : new Mode[]{Mode.NONE, Mode.EAGER, Mode.LAZY}) {
+            int entries = measureDeoptDepth(mode);
+            System.out.println("DMT RESERVE deopt mode=" + mode + " entries=" + entries + " reserveEntries=" + reserveEntries);
+            assertTrue("no measurement for " + mode, entries > 0);
+            assertTrue("deoptimization deeper than the reserve: " + entries, entries < reserveEntries);
+        }
+    }
+
+    static boolean shadowStackActiveUnchecked() {
+        try {
+            return shadowStackActive();
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
     }
 
     static boolean usesTrampoline() {

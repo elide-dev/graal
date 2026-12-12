@@ -633,6 +633,11 @@ public final class ContinuationShadowStack {
         return slotTopTL.get().rawValue() - slotSize;
     }
 
+    /** Whether {@code address} is the barrier {@code B} of chained methods. For tests. */
+    public static boolean isBarrierForTesting(long address) {
+        return enabled() && address != 0 && address == barrierAddress;
+    }
+
     /** The shadow stack pointer of the caller (above the entry of this call). For tests. */
     @NeverInline("Reads the shadow stack pointer of the caller.")
     @Uninterruptible(reason = "Reads the shadow stack pointer.")
