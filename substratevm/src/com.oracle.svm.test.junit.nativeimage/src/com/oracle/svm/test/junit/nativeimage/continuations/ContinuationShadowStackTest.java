@@ -803,6 +803,34 @@ public class ContinuationShadowStackTest {
         Assert.assertFalse("crash report faulted: " + result.output, result.output.contains("si_code: 10,"));
     }
 
+    /**
+     * The debug canary (-XX:ContinuationShadowStackCheckReserve, off by default): with a tiny
+     * reserve, checked code legitimately runs below the reserve that the canary verifies, so it
+     * must fail fatally; with the real reserve, deep recursion through chained segments, safepoints
+     * and JFR sampling must not trigger it.
+     */
+    @Test
+    public void reserveCanary() throws Exception {
+        if (System.getProperty(CHILD_PROPERTY) != null) {
+            return;
+        }
+        Assert.assertEquals("off by default", 0, (int) ContinuationShadowStack.Options.ContinuationShadowStackCheckReserve.getValue());
+        Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        ChildResult result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackReserve=64",
+                        "-XX:ContinuationShadowStackCheckReserve=1024");
+        boolean fired = result.output.contains("Continuation shadow stack reserve violated");
+        System.out.println("CSHSTK canary tiny reserve exit=" + result.exitCode + " fired=" + fired + " " +
+                        result.output.lines().filter(l -> l.contains("reserve violated: shadow stack pointer")).findFirst().orElse(""));
+        Assert.assertTrue("canary did not fire (exit code " + result.exitCode + "):\n" + result.output, fired && result.exitCode != 0 && !result.output.contains("CHAIN OK"));
+        result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackCheckReserve=1024");
+        System.out.println("CSHSTK canary chain exit=" + result.exitCode + " " + result.output.lines().filter(l -> l.contains("CHAIN OK")).toList());
+        Assert.assertTrue("canary fired (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
+        result = runChild("reserveAudit", "-XX:ContinuationShadowStackCheckReserve=1024");
+        System.out.println("CSHSTK canary reserveAudit exit=" + result.exitCode + " lines=" + result.output.lines().filter(l -> l.contains("RESERVE action=")).count());
+        Assert.assertTrue("canary fired (exit code " + result.exitCode + "):\n" + result.output,
+                        result.exitCode == 0 && !result.output.contains("reserve violated") && result.output.lines().filter(l -> l.contains("RESERVE action=")).count() == 7);
+    }
+
     static final class Victim {
         volatile long returnAddressOffset;
         volatile long returnAddress;
