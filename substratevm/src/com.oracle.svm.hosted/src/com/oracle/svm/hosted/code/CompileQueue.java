@@ -1360,8 +1360,12 @@ public class CompileQueue {
             customizedOptions = new OptionValues(customizedOptions, GraalOptions.OptFloatingReads, false, GraalOptions.OptDeduplicateReadsAcrossBranches, false,
                             LinearScan.Options.LIROptLSRACallClobberAwareSpilling, true);
         }
-        if (SubstrateOptions.isOptimizedForSize(method.getDeclaringClass().toJavaName())) {
-            /* Cold packages get the -Os settings while the rest of the image keeps its level. */
+        if (SubstrateOptions.isOptimizedForSize(method.getDeclaringClass().toJavaName()) || (method.isDeoptTarget() && SubstrateOptions.OptimizeDeoptTargetsForSize.getValue())) {
+            /*
+             * Cold packages and deoptimization targets get the -Os settings while the rest of the
+             * image keeps its level. The -Os settings only disable optimizations, so deoptimization
+             * targets keep all their deoptimization entry points and frame states.
+             */
             EconomicMap<OptionKey<?>, Object> sizeOptions = OptionValues.newOptionMap();
             SubstrateOptions.configureOptimizeForCodeSize(sizeOptions, true, true, true);
             customizedOptions = new OptionValues(customizedOptions, sizeOptions);

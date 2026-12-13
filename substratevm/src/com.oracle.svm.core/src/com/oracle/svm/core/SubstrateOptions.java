@@ -371,6 +371,10 @@ public class SubstrateOptions {
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> OptimizeForSizePackages = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings
                     .buildWithCommaDelimiter());
 
+    @Option(help = "Compile the deoptimization target variants of methods (the code that runtime-compiled code deoptimizes to) with the code-size settings of -Os. " +
+                    "Execution only stays in a deoptimization target until its method returns, so they are rarely performance critical.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> OptimizeDeoptTargetsForSize = new HostedOptionKey<>(true);
+
     /** Whether the methods of the given class are compiled with the code-size settings of -Os. */
     public static boolean isOptimizedForSize(String className) {
         if (!OptimizeForSizePackages.hasBeenSet()) {
