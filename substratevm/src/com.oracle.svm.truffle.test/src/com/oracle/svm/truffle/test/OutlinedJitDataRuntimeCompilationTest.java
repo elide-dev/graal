@@ -1,0 +1,220 @@
+/*
+ * Copyright (c) 2026, 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.svm.truffle.test;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.graalvm.nativeimage.ImageInfo;
+import org.graalvm.nativeimage.ProcessProperties;
+import org.graalvm.polyglot.Context;
+import org.junit.Assert;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Test;
+
+import com.oracle.svm.core.compress.OutlinedData;
+import com.oracle.svm.graal.RuntimeCompilationSupport;
+import com.oracle.svm.test.api.NativeImageBuildArgs;
+import com.oracle.truffle.api.CallTarget;
+import com.oracle.truffle.api.CompilerDirectives;
+import com.oracle.truffle.api.frame.VirtualFrame;
+import com.oracle.truffle.api.nodes.RootNode;
+
+/**
+ * The encoded graphs for runtime compilation are outlined into the jit role
+ * ({@code .svm_outlined.jit}): they are mapped at the first compilation only, and without them
+ * Truffle runs interpreter-only with one warning (or the image fails with
+ * {@code -XX:OutlinedData=jit=require}). The degraded cases run in child processes started from a
+ * copy of this image whose jit section was renamed.
+ */
+@NativeImageBuildArgs({
+                "--macro:truffle",
+                "-H:MaxRuntimeCompileMethods=2000",
+})
+public class OutlinedJitDataRuntimeCompilationTest {
+    private static final String CHILD_PROPERTY = "svm.test.outlinedJitChild";
+    private static final String MODE_FRESH = "fresh";
+    private static final String MODE_MISSING = "missing";
+    private static final String WARNING = "Truffle compilations are disabled and Truffle runs interpreter-only";
+
+    /** Whether the most recent execution of the root ran in compiled code. */
+    static volatile boolean lastExecutionCompiled;
+
+    static final class CompiledRoot extends RootNode {
+        CompiledRoot() {
+            super(null);
+        }
+
+        @Override
+        public Object execute(VirtualFrame frame) {
+            lastExecutionCompiled = CompilerDirectives.inCompiledCode();
+            return 42;
+        }
+
+        @Override
+        public String getName() {
+            return "outlined-jit";
+        }
+    }
+
+    @Before
+    public void setUp() {
+        Assume.assumeTrue("Needs runtime compilation in a native image", ImageInfo.inImageRuntimeCode());
+        Assume.assumeTrue("Image built without outlined data", OutlinedData.isEnabled());
+    }
+
+    private static String childMode() {
+        return System.getProperty(CHILD_PROPERTY);
+    }
+
+    /** Calls a root with immediate compilation; returns whether it ran compiled. */
+    private static boolean callUntilCompiled() {
+        try (Context context = Context.newBuilder().allowExperimentalOptions(true) //
+                        .option("engine.CompileImmediately", "true") //
+                        .option("engine.BackgroundCompilation", "false") //
+                        .option("engine.MultiTier", "false") //
+                        .build()) {
+            context.enter();
+            try {
+                CallTarget target = new CompiledRoot().getCallTarget();
+                boolean compiled = false;
+                for (int attempt = 0; attempt < 10 && !compiled; attempt++) {
+                    Assert.assertEquals(42, target.call());
+                    compiled = lastExecutionCompiled;
+                }
+                return compiled;
+            } finally {
+                context.leave();
+            }
+        }
+    }
+
+    @Test
+    public void testCompilationMapsJitRole() {
+        String mode = childMode();
+        if (mode != null && !mode.equals(MODE_FRESH)) {
+            return;
+        }
+        if (MODE_FRESH.equals(mode)) {
+            Assert.assertFalse("jit role mapped before the first compilation", OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
+        }
+        Assert.assertTrue("root did not run in compiled code", callUntilCompiled());
+        Assert.assertTrue(RuntimeCompilationSupport.isGraphEncodingAvailable());
+        Assert.assertTrue(OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
+        if (MODE_FRESH.equals(mode)) {
+            System.out.println("jit role mapped at first compilation");
+        }
+    }
+
+    @Test
+    public void testJitRoleUnmappedAtStartup() throws Exception {
+        if (childMode() != null) {
+            return;
+        }
+        ChildResult result = runChild(Path.of(ProcessProperties.getExecutableName()), MODE_FRESH);
+        Assert.assertEquals("Child failed:\n" + result.output, 0, result.exitCode);
+        Assert.assertTrue(result.output, result.output.contains("jit role mapped at first compilation"));
+    }
+
+    @Test
+    public void testInterpreterOnlyWithoutJitRole() throws Exception {
+        if (MODE_MISSING.equals(childMode())) {
+            boolean compiled = callUntilCompiled();
+            compiled |= callUntilCompiled();
+            System.out.println("compiled without jit data: " + compiled);
+            return;
+        }
+        if (childMode() != null) {
+            return;
+        }
+        Path dir = Files.createTempDirectory("outlined-jit-test");
+        Path copy = dir.resolve("image");
+        try {
+            Files.copy(Path.of(ProcessProperties.getExecutableName()), copy);
+            renameSection(copy, OutlinedData.getSectionName(OutlinedData.ROLE_JIT));
+            copy.toFile().setExecutable(true);
+
+            ChildResult result = runChild(copy, MODE_MISSING);
+            Assert.assertEquals("Child failed:\n" + result.output, 0, result.exitCode);
+            Assert.assertTrue(result.output, result.output.contains("compiled without jit data: false"));
+            /* One warning per engine; the child creates two engines. */
+            Assert.assertEquals(result.output, 2, result.output.split(WARNING, -1).length - 1);
+
+            result = runChild(copy, MODE_MISSING, "-XX:OutlinedData=jit=require");
+            Assert.assertNotEquals("Child did not fail with -XX:OutlinedData=jit=require:\n" + result.output, 0, result.exitCode);
+            Assert.assertTrue(result.output, result.output.contains("Fatal error: the outlined image data of role 'jit'"));
+        } finally {
+            Files.deleteIfExists(copy);
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    private record ChildResult(int exitCode, String output) {
+    }
+
+    private static ChildResult runChild(Path executable, String mode, String... options) throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>();
+        command.add(executable.toString());
+        command.addAll(List.of(options));
+        command.add("-D" + CHILD_PROPERTY + "=" + mode);
+        command.add("--run-explicit");
+        command.add(OutlinedJitDataRuntimeCompilationTest.class.getName());
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes());
+        return new ChildResult(process.waitFor(), output);
+    }
+
+    /** Renames the section, as if a tool removed it from the image file. */
+    private static void renameSection(Path image, String sectionName) throws IOException {
+        byte[] bytes = Files.readAllBytes(image);
+        ByteBuffer elf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        long shoff = elf.getLong(0x28);
+        int shentsize = elf.getShort(0x3A) & 0xFFFF;
+        int shnum = elf.getShort(0x3C) & 0xFFFF;
+        int shstrndx = elf.getShort(0x3E) & 0xFFFF;
+        int strings = (int) elf.getLong((int) (shoff + (long) shstrndx * shentsize) + 0x18);
+        byte[] name = (sectionName + "\0").getBytes(StandardCharsets.US_ASCII);
+        for (int i = 0; i < shnum; i++) {
+            int nameOffset = strings + elf.getInt((int) (shoff + (long) i * shentsize));
+            boolean match = nameOffset >= 0 && nameOffset + name.length <= bytes.length;
+            for (int j = 0; match && j < name.length; j++) {
+                match = bytes[nameOffset + j] == name[j];
+            }
+            if (match) {
+                bytes[nameOffset + name.length - 2] ^= 0x20;
+                Files.write(image, bytes);
+                return;
+            }
+        }
+        Assert.fail("Section " + sectionName + " not found in " + image);
+    }
+}

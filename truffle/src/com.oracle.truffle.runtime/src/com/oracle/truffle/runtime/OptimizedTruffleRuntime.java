@@ -1471,4 +1471,14 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         return CompilationActivityMode.RUN_COMPILATION;
     }
 
+    /**
+     * Returns the warning logged once when {@link #getCompilationActivityMode()} reports
+     * {@link CompilationActivityMode#SHUTDOWN_COMPILATION}. The default explains the only reason
+     * HotSpot has, a full code cache.
+     */
+    protected String getCompilationShutdownMessage() {
+        return "Truffle compilations permanently disabled because of full code cache. " +
+                        "Increase the code cache size using '-XX:ReservedCodeCacheSize=' and/or run with '-XX:+UseCodeCacheFlushing -XX:+MethodFlushing'.";
+    }
+
 }

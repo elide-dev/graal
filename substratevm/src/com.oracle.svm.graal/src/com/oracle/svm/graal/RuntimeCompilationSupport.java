@@ -42,7 +42,9 @@ import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.HeapBlobProfile;
+import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.hosted.compress.BlobCompressor;
+import com.oracle.svm.hosted.compress.OutlinedDataFeature;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterAnalysis;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
@@ -61,6 +63,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 import jdk.graal.compiler.core.CompilationWrapper.ExceptionAction;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
+import jdk.graal.compiler.core.common.PermanentBailoutException;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.DebugContext.Builder;
 import jdk.graal.compiler.debug.DebugContext.Description;
@@ -264,16 +267,36 @@ public class RuntimeCompilationSupport {
         if (recordStarts.length > 0 && BlobCompressor.shouldCompressBlob(graphEncoding.length, HeapBlobProfile.GRAPH_ENCODINGS)) {
             CompressedBlob blob = BlobCompressor.compressAligned(graphEncoding, recordStarts, HeapBlobProfile.GRAPH_ENCODINGS);
             if (blob != null) {
-                support.compressedGraphEncoding = blob;
+                /*
+                 * Only needed from the first runtime compilation on, so stored outside the mapped
+                 * image in the jit role: without it, runtime compilation is disabled.
+                 */
+                support.compressedGraphEncoding = OutlinedDataFeature.outline(blob, OutlinedData.ROLE_JIT, OutlinedData.KIND_GRAPH_ENCODINGS);
                 support.graphEncoding = null;
             }
         }
     }
 
+    /**
+     * Maps the encoded graphs if they are outlined (chunks are verified when they are inflated).
+     * Returns false if outlined graphs are unavailable, in which case nothing can be compiled at
+     * run time. Must be called from interruptible code; cheap after the first call.
+     */
+    public static boolean isGraphEncodingAvailable() {
+        CompressedBlob blob = get().compressedGraphEncoding;
+        return blob == null || blob.ensureMapped();
+    }
+
+    /** Why {@link #isGraphEncodingAvailable()} returned false. */
+    public static String getGraphEncodingUnavailableReason() {
+        return "the encoded graphs for runtime compilation, which are stored outside the mapped image in the " + OutlinedData.getSectionName(OutlinedData.ROLE_JIT) +
+                        " section of the image file, are unavailable: " + OutlinedData.getUnavailableReason(OutlinedData.ROLE_JIT);
+    }
+
     public static int getGraphEncodingSizeInImage() {
         RuntimeCompilationSupport support = get();
         if (support.compressedGraphEncoding != null) {
-            return support.compressedGraphEncoding.getCompressedLength() + support.compressedGraphEncoding.getDictionaryLength();
+            return support.compressedGraphEncoding.getImageHeapLength();
         }
         return support.graphEncoding == null ? 0 : support.graphEncoding.length;
     }
@@ -359,6 +382,9 @@ public class RuntimeCompilationSupport {
         }
         byte[] result = inflatedGraphChunks[chunk];
         if (result == null) {
+            if (!compressedGraphEncoding.ensureChunkAvailable(chunk)) {
+                throw new PermanentBailoutException("Runtime compilation is not possible: %s", getGraphEncodingUnavailableReason());
+            }
             result = compressedGraphEncoding.inflateChunk(chunk);
             inflatedGraphChunks[chunk] = result;
         }
