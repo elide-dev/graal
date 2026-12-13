@@ -165,6 +165,8 @@ public final class OutlinedData {
     /* Blob kinds, recorded in the directory for diagnostics. */
     public static final int KIND_HEAP_DUMP_METADATA = 1;
     public static final int KIND_GRAPH_ENCODINGS = 2;
+    /** The deoptimization-entry frames at the end of the frame information of image code. */
+    public static final int KIND_DEOPT_FRAME_INFO = 3;
 
     /** Body alignment within a role file, so that bodies can be mapped or advised separately. */
     public static final int BODY_ALIGNMENT = 4096;
@@ -317,6 +319,35 @@ public final class OutlinedData {
         int index = getIndex(reference);
         Pointer record = getRecord(role);
         VMError.guarantee(record.isNonNull() && record.readByte(RECORD_STATES + index) == STATE_VERIFIED, "ensureBlob must succeed before ensureChunk");
+        if (verifyChunk(record, index, chunk, frameStart, frameLength) != STATE_VERIFIED) {
+            setReason(role, REASON_CHECKSUM);
+            return unavailable(role);
+        }
+        return true;
+    }
+
+    /**
+     * Like {@link #ensureChunk}, but callable from uninterruptible code (e.g., while walking a
+     * stack): the role must have been mapped and the blob checked by {@link #ensureBlob} before.
+     * There is no fallback at that point, so a role that was not mapped or a corrupt chunk is a
+     * fatal error.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static void ensureMappedChunk(int reference, int chunk, long frameStart, long frameLength) {
+        int role = getRole(reference);
+        int index = getIndex(reference);
+        Pointer record = getRecord(role);
+        if (record.isNull() || record.readByte(RECORD_STATES + index) != STATE_VERIFIED) {
+            throw VMError.shouldNotReachHere("Outlined image data accessed before it was mapped");
+        }
+        if (verifyChunk(record, index, chunk, frameStart, frameLength) != STATE_VERIFIED) {
+            throw VMError.shouldNotReachHere("Outlined image data is corrupt: a chunk does not match its checksum");
+        }
+    }
+
+    /** Verifies a chunk on first use and returns its state. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private static byte verifyChunk(Pointer record, int index, int chunk, long frameStart, long frameLength) {
         Pointer base = record.readWord(RECORD_BASE);
         Pointer stateAddress = record.add(Word.unsigned(RECORD_STATES + record.readWord(RECORD_COUNT).rawValue() + getFirstChunkState(base, index) + chunk));
         byte state = stateAddress.readByte(0);
@@ -331,14 +362,11 @@ public final class OutlinedData {
             state = valid ? STATE_VERIFIED : STATE_CORRUPT;
             stateAddress.writeByte(0, state);
         }
-        if (state != STATE_VERIFIED) {
-            setReason(role, REASON_CHECKSUM);
-            return unavailable(role);
-        }
-        return true;
+        return state;
     }
 
     /** Index of the blob's first chunk among the chunk states of its role. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static long getFirstChunkState(Pointer base, int index) {
         long first = 0;
         for (int i = 0; i < index; i++) {

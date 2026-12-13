@@ -51,10 +51,11 @@ import com.oracle.truffle.api.nodes.RootNode;
 
 /**
  * The encoded graphs for runtime compilation are outlined into the jit role
- * ({@code .svm_outlined.jit}): they are mapped at the first compilation only, and without them
- * Truffle runs interpreter-only with one warning (or the image fails with
+ * ({@code .svm_outlined.jit}), and the deoptimization entry points of the image code into the deopt
+ * role ({@code .svm_outlined.deopt}): both are mapped at the first compilation only, and without
+ * either Truffle runs interpreter-only with one warning (or the image fails with
  * {@code -XX:OutlinedData=jit=require}). The degraded cases run in child processes started from a
- * copy of this image whose jit section was renamed.
+ * copy of this image whose section was renamed.
  */
 @NativeImageBuildArgs({
                 "--macro:truffle",
@@ -64,10 +65,36 @@ public class OutlinedJitDataRuntimeCompilationTest {
     private static final String CHILD_PROPERTY = "svm.test.outlinedJitChild";
     private static final String MODE_FRESH = "fresh";
     private static final String MODE_MISSING = "missing";
+    private static final String MODE_DEOPT = "deopt";
     private static final String WARNING = "Truffle compilations are disabled and Truffle runs interpreter-only";
 
     /** Whether the most recent execution of the root ran in compiled code. */
     static volatile boolean lastExecutionCompiled;
+
+    /** Deoptimizes once when called with {@code true} after compilation. */
+    static final class DeoptimizingRoot extends RootNode {
+        DeoptimizingRoot() {
+            super(null);
+        }
+
+        @Override
+        public Object execute(VirtualFrame frame) {
+            boolean deoptimize = (Boolean) frame.getArguments()[0];
+            int local = frame.getArguments().length * 7;
+            if (deoptimize) {
+                CompilerDirectives.transferToInterpreterAndInvalidate();
+                lastExecutionCompiled = CompilerDirectives.inCompiledCode();
+                return local + 1;
+            }
+            lastExecutionCompiled = CompilerDirectives.inCompiledCode();
+            return local;
+        }
+
+        @Override
+        public String getName() {
+            return "outlined-deopt";
+        }
+    }
 
     static final class CompiledRoot extends RootNode {
         CompiledRoot() {
@@ -126,10 +153,12 @@ public class OutlinedJitDataRuntimeCompilationTest {
         }
         if (MODE_FRESH.equals(mode)) {
             Assert.assertFalse("jit role mapped before the first compilation", OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
+            Assert.assertFalse("deopt role mapped before the first compilation", OutlinedData.isRoleMapped(OutlinedData.ROLE_DEOPT));
         }
         Assert.assertTrue("root did not run in compiled code", callUntilCompiled());
-        Assert.assertTrue(RuntimeCompilationSupport.isGraphEncodingAvailable());
+        Assert.assertTrue(RuntimeCompilationSupport.isRuntimeCompilationDataAvailable());
         Assert.assertTrue(OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
+        Assert.assertTrue("deopt role not mapped by the first compilation", OutlinedData.isRoleMapped(OutlinedData.ROLE_DEOPT));
         if (MODE_FRESH.equals(mode)) {
             System.out.println("jit role mapped at first compilation");
         }
@@ -172,6 +201,67 @@ public class OutlinedJitDataRuntimeCompilationTest {
             result = runChild(copy, MODE_MISSING, "-XX:OutlinedData=jit=require");
             Assert.assertNotEquals("Child did not fail with -XX:OutlinedData=jit=require:\n" + result.output, 0, result.exitCode);
             Assert.assertTrue(result.output, result.output.contains("Fatal error: the outlined image data of role 'jit'"));
+        } finally {
+            Files.deleteIfExists(copy);
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    /**
+     * Deoptimizes compiled code to AOT deoptimization targets, whose frame information is read
+     * from the outlined deopt role.
+     */
+    @Test
+    public void testDeoptimizationReadsOutlinedFrames() {
+        if (childMode() != null && !MODE_DEOPT.equals(childMode())) {
+            return;
+        }
+        try (Context context = Context.newBuilder().allowExperimentalOptions(true) //
+                        .option("engine.CompileImmediately", "true") //
+                        .option("engine.BackgroundCompilation", "false") //
+                        .option("engine.MultiTier", "false") //
+                        .build()) {
+            context.enter();
+            try {
+                CallTarget target = new DeoptimizingRoot().getCallTarget();
+                boolean compiled = false;
+                for (int attempt = 0; attempt < 10 && !compiled; attempt++) {
+                    Assert.assertEquals(7, target.call(false));
+                    compiled = lastExecutionCompiled;
+                }
+                Assert.assertTrue("root did not run in compiled code", compiled);
+                Assert.assertEquals(8, target.call(true));
+                Assert.assertFalse("did not deoptimize", lastExecutionCompiled);
+                Assert.assertEquals(7, target.call(false));
+            } finally {
+                context.leave();
+            }
+        }
+        if (OutlinedData.isRoleMapped(OutlinedData.ROLE_DEOPT)) {
+            System.out.println("deoptimized with outlined deopt data");
+        }
+    }
+
+    @Test
+    public void testInterpreterOnlyWithoutDeoptRole() throws Exception {
+        if (childMode() != null) {
+            return;
+        }
+        Path dir = Files.createTempDirectory("outlined-deopt-test");
+        Path copy = dir.resolve("image");
+        try {
+            Files.copy(Path.of(ProcessProperties.getExecutableName()), copy);
+            renameSection(copy, OutlinedData.getSectionName(OutlinedData.ROLE_DEOPT));
+            copy.toFile().setExecutable(true);
+
+            ChildResult result = runChild(copy, MODE_MISSING);
+            Assert.assertEquals("Child failed:\n" + result.output, 0, result.exitCode);
+            Assert.assertTrue(result.output, result.output.contains("compiled without jit data: false"));
+            Assert.assertTrue(result.output, result.output.contains("the deoptimization entry points of the image code"));
+
+            result = runChild(Path.of(ProcessProperties.getExecutableName()), MODE_DEOPT);
+            Assert.assertEquals("Child failed:\n" + result.output, 0, result.exitCode);
+            Assert.assertTrue(result.output, result.output.contains("deoptimized with outlined deopt data"));
         } finally {
             Files.deleteIfExists(copy);
             Files.deleteIfExists(dir);
