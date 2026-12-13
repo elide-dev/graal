@@ -145,11 +145,11 @@ public final class ContinuationShadowStack {
     public static class Options {
         @Option(help = "Size in bytes of the shadow stack of a continuation (virtual thread) in images built with -H:CFI=HW. A power of two, at least 1024. " +
                         "A continuation that gets deeper continues on a larger shadow stack segment (see ContinuationShadowStackLargeSize).")//
-        public static final RuntimeOptionKey<Integer> ContinuationShadowStackSize = new RuntimeOptionKey<>(2048);
+        public static final RuntimeOptionKey<Integer> ContinuationShadowStackSize = new RuntimeOptionKey<>(1024);
 
         @Option(help = "Bytes of each shadow stack segment of a continuation (see ContinuationShadowStackSize) that are reserved for code without stack overflow checks, " +
                         "such as native code without a thread state transition, uninterruptible VM code and signal handlers.")//
-        public static final RuntimeOptionKey<Integer> ContinuationShadowStackReserve = new RuntimeOptionKey<>(1024);
+        public static final RuntimeOptionKey<Integer> ContinuationShadowStackReserve = new RuntimeOptionKey<>(512);
 
         @Option(help = "Maximum number of shadow stack mappings for continuations in images built with -H:CFI=HW: chunks of 2 MiB for their slots " +
                         "and of 16 MiB for large segments. Starting a virtual thread when no slot is free and the limit is reached fails with an OutOfMemoryError.")//

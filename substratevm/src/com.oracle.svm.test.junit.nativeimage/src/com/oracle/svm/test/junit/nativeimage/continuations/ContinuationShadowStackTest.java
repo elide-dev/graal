@@ -396,7 +396,7 @@ public class ContinuationShadowStackTest {
     }
 
     /**
-     * Slot exhaustion: with a single shadow stack mapping (1024 slots of 2 KiB), starting more
+     * Slot exhaustion: with a single shadow stack mapping (2048 slots of 1 KiB), starting more
      * virtual threads than there are free slots fails with an {@link OutOfMemoryError} in
      * {@link Thread#start} instead of running them pinned (which hangs as soon as all carriers are
      * blocked by pinned parked threads). The threads that did start complete, and their slots can be
@@ -472,7 +472,7 @@ public class ContinuationShadowStackTest {
     }
 
     /*
-     * Chained segments: with small segment sizes (slot 2 KiB, large 4 KiB, huge 16 KiB), deep
+     * Chained segments: with small segment sizes (slot 1 KiB, large 4 KiB, huge 16 KiB), deep
      * recursion crosses three chain levels: slot -> large -> huge -> the carrier's shadow stack.
      */
 
@@ -981,13 +981,14 @@ public class ContinuationShadowStackTest {
         }
         Assert.assertEquals("off by default", 0, (int) ContinuationShadowStack.Options.ContinuationShadowStackCheckReserve.getValue());
         Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        int defaultReserve = ContinuationShadowStack.Options.ContinuationShadowStackReserve.getValue();
         ChildResult result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackReserve=64",
-                        "-XX:ContinuationShadowStackCheckReserve=1024");
+                        "-XX:ContinuationShadowStackCheckReserve=" + defaultReserve);
         boolean fired = result.output.contains("Continuation shadow stack reserve violated");
         System.out.println("CSHSTK canary tiny reserve exit=" + result.exitCode + " fired=" + fired + " " +
                         result.output.lines().filter(l -> l.contains("reserve violated: shadow stack pointer")).findFirst().orElse(""));
         Assert.assertTrue("canary did not fire (exit code " + result.exitCode + "):\n" + result.output, fired && result.exitCode != 0 && !result.output.contains("CHAIN OK"));
-        result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackCheckReserve=1024");
+        result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackCheckReserve=" + defaultReserve);
         System.out.println("CSHSTK canary chain exit=" + result.exitCode + " " + result.output.lines().filter(l -> l.contains("CHAIN OK")).toList());
         Assert.assertTrue("canary fired (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
         /*

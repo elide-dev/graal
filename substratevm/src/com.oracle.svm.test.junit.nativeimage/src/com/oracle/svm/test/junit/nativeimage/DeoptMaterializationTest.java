@@ -581,8 +581,11 @@ public class DeoptMaterializationTest {
             assertTrue("deoptimization deeper than the reserve: " + entries, entries < reserveEntries);
         }
         int slotEntries = ContinuationShadowStack.Options.ContinuationShadowStackSize.getValue() / 8;
-        for (Mode mode : new Mode[]{Mode.EAGER, Mode.LAZY}) {
-            /* At the bound: the reserve used is the reserve minus the margin left below. */
+        for (Mode mode : new Mode[]{Mode.PROBE, Mode.EAGER, Mode.LAZY}) {
+            /*
+             * At the bound: the reserve used is the reserve minus the margin left below. PROBE is
+             * the control: the stack walk of the hook without a deoptimization.
+             */
             int[] r = measureDeoptDepth(mode, slotEntries + 16);
             System.out.println("DMT RESERVE deoptAtBound mode=" + mode + " marginBytes=" + r[1] + " reserveUsedEntries=" + (reserveEntries - r[1] / 8) + " reserveEntries=" + reserveEntries);
             /*
