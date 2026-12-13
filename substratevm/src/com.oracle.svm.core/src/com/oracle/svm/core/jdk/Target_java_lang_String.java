@@ -82,4 +82,8 @@ public final class Target_java_lang_String {
 
     @Alias @RecomputeFieldValue(kind = Kind.None, isFinal = true) //
     public byte[] value;
+
+    /** The cached {@link String#hashCode()}, zero if not computed yet (or zero). */
+    @Alias //
+    public int hash;
 }

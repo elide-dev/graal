@@ -1032,6 +1032,10 @@ public class SubstrateOptions {
         }
     });
 
+    @Option(help = "Write image heap objects whose identity hash code can be derived from their immutable value (java.lang.String with a precomputed hash code) without an identity hash code slot. " +
+                    "Only applies when identity hash code fields are optional (serial and epsilon GC).", type = Expert)//
+    public static final HostedOptionKey<Boolean> ElideImageHeapIdentityHashSlots = new HostedOptionKey<>(true);
+
     public static boolean canUseOptionalIdentityHashCodes() {
         return useCompressedReferences() && ConcealedOptions.UseCompressedReferenceShift.getValue();
     }

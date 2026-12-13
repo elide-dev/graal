@@ -351,9 +351,19 @@ public class LayoutEncoding {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static Pointer getImageHeapObjectEnd(Object obj) {
         assert Heap.getHeap().isInImageHeap(obj);
-        /* Image heap objects never move and always have an identity hash code field. */
-        UnsignedWord size = getSizeFromObjectInline(obj, true);
+        /*
+         * Image heap objects never move and have an identity hash code field, except for those
+         * whose identity hash code is derived from their value.
+         */
+        boolean withOptionalIdHashField = !ObjectLayout.singleton().isIdentityHashFieldOptional() || !hasIdentityHashFromValue(obj);
+        UnsignedWord size = getSizeFromObjectInline(obj, withOptionalIdHashField);
         return Word.objectToUntrackedPointer(obj).add(size);
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean hasIdentityHashFromValue(Object obj) {
+        ObjectHeader oh = Heap.getHeap().getObjectHeader();
+        return oh.hasIdentityHashFromValue(oh.readHeaderFromObject(obj));
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)

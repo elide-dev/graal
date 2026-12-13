@@ -34,6 +34,8 @@ import org.graalvm.word.SignedWord;
 import org.graalvm.word.impl.ObjectAccess;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.core.jdk.Target_java_lang_String;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -99,6 +101,10 @@ public final class IdentityHashCodeSupport {
              */
             return readIdentityHashCodeFromField(obj);
         }
+        if (oh.hasIdentityHashFromValue(header)) {
+            /* An image heap object: the state never changes and the object never moves. */
+            return computeIdentityHashCodeFromValue(obj);
+        }
         if (!oh.hasIdentityHashFromAddress(header)) {
             oh.setIdentityHashFromAddress(objPtr, header);
         }
@@ -113,6 +119,47 @@ public final class IdentityHashCodeSupport {
         int hash = mix32(salted.rawValue()) >>> 1; // shift: ensure positive, same as on HotSpot
         return (hash == 0) ? 1 : hash; // ensure nonzero
     }
+
+    /**
+     * Computes the identity hash code of an image heap object that has no identity hash code slot
+     * because its identity hash code is derived from its value. The image builder ensures that the
+     * object's build-time identity hash code is the same value (see
+     * {@link #identityHashCodeFromValueHash}), and that the value it is derived from does not change
+     * at run time.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private static int computeIdentityHashCodeFromValue(Object obj) {
+        if (obj instanceof String) {
+            /* The builder only uses this state for strings with a precomputed non-zero hash. */
+            int valueHash = SubstrateUtil.cast(obj, Target_java_lang_String.class).hash;
+            return identityHashCodeFromValueHash(valueHash);
+        }
+        throw VMError.shouldNotReachHere("Unexpected object with a value-derived identity hash code");
+    }
+
+    /**
+     * Returns true if the object is an image heap object without an identity hash code slot whose
+     * identity hash code is derived from its value. For tests and diagnostics.
+     */
+    public static boolean hasIdentityHashCodeFromValue(Object obj) {
+        ObjectHeader oh = Heap.getHeap().getObjectHeader();
+        return oh.hasIdentityHashFromValue(oh.readHeaderFromObject(obj));
+    }
+
+    /**
+     * Maps a value-based hash code (such as {@link String#hashCode()}) to an identity hash code.
+     * The result is in the same range as HotSpot identity hash codes (positive and non-zero, at
+     * most 31 bits), so the image builder can install it as the identity hash code of the hosted
+     * object.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static int identityHashCodeFromValueHash(int valueHash) {
+        int hash = mix32(valueHash ^ VALUE_HASH_SALT) >>> 1;
+        return (hash == 0) ? 1 : hash;
+    }
+
+    /** Separates value-derived identity hash codes from the plain value hash codes. */
+    private static final long VALUE_HASH_SALT = 0x5DEECE66DL;
 
     /** Avalanching bit mixer, from {@link SplittableRandom}. */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)

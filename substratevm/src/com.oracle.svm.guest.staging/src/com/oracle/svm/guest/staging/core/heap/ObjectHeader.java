@@ -175,6 +175,27 @@ public abstract class ObjectHeader {
     @Uninterruptible(reason = "Prevent a GC interfering with the object's identity hash state.", callerMustBe = true)
     public abstract void setIdentityHashFromAddress(Pointer ptr, Word currentHeader);
 
+    /**
+     * Returns true if the header marks an image heap object that has no identity hash code slot
+     * because its identity hash code is derived from the object's immutable value. The builder
+     * only uses this state for objects whose build-time identity hash code already equals that
+     * derived value, so the identity hash code is the same at build time and at run time. Only
+     * object headers that return true from {@link #supportsIdentityHashFromValue()} use this state.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public boolean hasIdentityHashFromValue(@SuppressWarnings("unused") Word header) {
+        return false;
+    }
+
+    /**
+     * Returns true if image heap objects can be written in the {@link #hasIdentityHashFromValue}
+     * state.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public boolean supportsIdentityHashFromValue() {
+        return false;
+    }
+
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private boolean isDynamicHub(Pointer potentialDynamicHub) {
         if (Heap.getHeap().isInImageHeap(potentialDynamicHub) || Metaspace.singleton().isInAllocatedMemory(potentialDynamicHub)) {
