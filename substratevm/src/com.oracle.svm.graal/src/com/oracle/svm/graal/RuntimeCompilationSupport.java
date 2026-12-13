@@ -61,6 +61,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.core.CompilationWrapper.ExceptionAction;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
@@ -284,6 +285,10 @@ public class RuntimeCompilationSupport {
      * run time. Must be called from interruptible code; cheap after the first call.
      */
     public static boolean isGraphEncodingAvailable() {
+        if (SubstrateUtil.HOSTED) {
+            /* During the image build (see ImageCodeInfo.ensureDeoptFrameInfoAvailable). */
+            return true;
+        }
         CompressedBlob blob = get().compressedGraphEncoding;
         return blob == null || blob.ensureMapped();
     }

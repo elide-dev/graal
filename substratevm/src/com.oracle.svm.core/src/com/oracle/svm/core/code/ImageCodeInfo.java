@@ -53,6 +53,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.MultiLayer;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = MultiLayer.class)
@@ -175,6 +176,13 @@ public class ImageCodeInfo {
      * time.
      */
     public static boolean ensureDeoptFrameInfoAvailable() {
+        if (SubstrateUtil.HOSTED) {
+            /*
+             * During the image build, e.g., when a context pre-initialized at build time makes a
+             * call target hot: nothing is outlined or mapped yet, and the layers are run-time only.
+             */
+            return true;
+        }
         for (ImageCodeInfo imageCodeInfo : MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class)) {
             if (imageCodeInfo.frameInfoBlob != null && !imageCodeInfo.frameInfoBlob.ensureMapped()) {
                 return false;
@@ -185,6 +193,9 @@ public class ImageCodeInfo {
 
     /** The outlined-data role of the outlined deoptimization-entry frames; -1 if none are outlined. */
     public static int getDeoptFrameInfoRole() {
+        if (SubstrateUtil.HOSTED) {
+            return -1;
+        }
         for (ImageCodeInfo imageCodeInfo : MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class)) {
             if (imageCodeInfo.frameInfoBlob != null && imageCodeInfo.frameInfoBlob.isOutlined()) {
                 return imageCodeInfo.frameInfoBlob.getOutlinedRole();

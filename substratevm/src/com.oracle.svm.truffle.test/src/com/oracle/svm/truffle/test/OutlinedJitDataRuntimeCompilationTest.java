@@ -35,12 +35,14 @@ import java.util.List;
 
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ProcessProperties;
+import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.polyglot.Context;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 
+import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.test.api.NativeImageBuildArgs;
@@ -60,8 +62,27 @@ import com.oracle.truffle.api.nodes.RootNode;
 @NativeImageBuildArgs({
                 "--macro:truffle",
                 "-H:MaxRuntimeCompileMethods=2000",
+                "--features=com.oracle.svm.truffle.test.OutlinedJitDataRuntimeCompilationTest$BuildTimeAvailabilityFeature",
 })
 public class OutlinedJitDataRuntimeCompilationTest {
+    /**
+     * A context pre-initialized at build time can make a call target hot, and Truffle then asks
+     * {@link RuntimeCompilationSupport#isRuntimeCompilationDataAvailable()} during the image build,
+     * before anything is outlined. It must not fail there (it threw "This can only be called during
+     * runtime" for the deopt role); the image build fails otherwise.
+     */
+    public static final class BuildTimeAvailabilityFeature implements Feature {
+        @Override
+        public void beforeAnalysis(BeforeAnalysisAccess access) {
+            if (!RuntimeCompilationSupport.isRuntimeCompilationDataAvailable()) {
+                throw new AssertionError("runtime compilation data must count as available during the image build");
+            }
+            if (ImageCodeInfo.getDeoptFrameInfoRole() != -1) {
+                throw new AssertionError("nothing is outlined during the image build");
+            }
+        }
+    }
+
     private static final String CHILD_PROPERTY = "svm.test.outlinedJitChild";
     private static final String MODE_FRESH = "fresh";
     private static final String MODE_MISSING = "missing";
