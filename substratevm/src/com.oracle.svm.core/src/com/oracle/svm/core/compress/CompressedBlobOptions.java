@@ -24,18 +24,21 @@
  */
 package com.oracle.svm.core.compress;
 
+import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.BundleMember;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 
 import jdk.graal.compiler.api.replacements.Fold;
+import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.Option;
 
 /**
@@ -76,6 +79,20 @@ public final class CompressedBlobOptions {
                     "Requires an image built with -H:+HeapBlobProfiling.")//
     public static final RuntimeOptionKey<String> RecordHeapBlobProfile = new RuntimeOptionKey<>(null);
 
+    @Option(help = "Store cold image-heap blobs (e.g. heap-dump metadata) outside the mapped image, in non-allocated sections of the image file that are mapped on first use, one per role " +
+                    "(error, jit, deopt, diagnostics, resources, lang). Only supported for Linux images built with the LIR backend; ignored elsewhere.")//
+    public static final HostedOptionKey<Boolean> OutlineHeapBlobs = new HostedOptionKey<>(true);
+
+    @Option(help = "What to do when outlined image data is missing or invalid, e.g. because a tool removed its section from the image file: 'optional' degrades the feature that needs it " +
+                    "(heap dumps report that they are unsupported), 'require' is a fatal error. A comma-separated list sets the policy per role, e.g. 'optional,diagnostics=require'.")//
+    public static final RuntimeOptionKey<String> OutlinedData = new RuntimeOptionKey<>("optional", null, CompressedBlobOptions::validateOutlinedData) {
+        @Override
+        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
+            super.onValueUpdate(values, oldValue, newValue);
+            requiredOutlinedRoles = parseRequiredOutlinedRoles(newValue);
+        }
+    };
+
     /**
      * Whether image-heap blobs are compressed. Compressed blobs are inflated by the statically
      * linked native zstd decoder through {@link org.graalvm.nativeimage.PinnedObject pinned}
@@ -95,6 +112,67 @@ public final class CompressedBlobOptions {
         if (optionKey.hasBeenSet() && optionKey.getValue() && !isSupported()) {
             throw UserError.abort("%s is supported only with native target platforms.", SubstrateOptionsParser.commandArgument(optionKey, "+"));
         }
+    }
+
+    private static final String POLICY_REQUIRE = "require";
+    private static final String POLICY_OPTIONAL = "optional";
+
+    private static void validateOutlinedData(RuntimeOptionKey<String> optionKey) {
+        String value = optionKey.getValue();
+        for (String token : value.split(",", -1)) {
+            String policy = token;
+            int equals = token.indexOf('=');
+            if (equals >= 0) {
+                String role = token.substring(0, equals);
+                boolean known = false;
+                for (int r = 0; r < com.oracle.svm.core.compress.OutlinedData.ROLE_COUNT; r++) {
+                    known |= com.oracle.svm.core.compress.OutlinedData.getRoleName(r).equals(role);
+                }
+                if (!known) {
+                    throw RuntimeOptionValidation.abort("Option '" + optionKey.getName() + "': unknown outlined-data role '" + role + "'.");
+                }
+                policy = token.substring(equals + 1);
+            }
+            if (!POLICY_REQUIRE.equals(policy) && !POLICY_OPTIONAL.equals(policy)) {
+                throw RuntimeOptionValidation.abort("Option '" + optionKey.getName() + "': the policy must be 'require' or 'optional', but is '" + policy + "'.");
+            }
+        }
+    }
+
+    /**
+     * Bit per role whose data {@link #OutlinedData} requires, updated whenever the option changes
+     * (including at build time, so that a baked-in default is part of the image).
+     */
+    private static int requiredOutlinedRoles;
+
+    private static int parseRequiredOutlinedRoles(String value) {
+        int defaultMask = 0;
+        int overridden = 0;
+        int required = 0;
+        for (String token : value.split(",", -1)) {
+            int equals = token.indexOf('=');
+            if (equals < 0) {
+                defaultMask = POLICY_REQUIRE.equals(token) ? (1 << com.oracle.svm.core.compress.OutlinedData.ROLE_COUNT) - 1 : 0;
+                continue;
+            }
+            String role = token.substring(0, equals);
+            for (int r = 0; r < com.oracle.svm.core.compress.OutlinedData.ROLE_COUNT; r++) {
+                if (com.oracle.svm.core.compress.OutlinedData.getRoleName(r).equals(role)) {
+                    overridden |= 1 << r;
+                    required = POLICY_REQUIRE.equals(token.substring(equals + 1)) ? required | (1 << r) : required & ~(1 << r);
+                }
+            }
+        }
+        /* Per-role policies win over the default, regardless of their order. */
+        return (defaultMask & ~overridden) | required;
+    }
+
+    /**
+     * Whether {@link #OutlinedData} requires the data of the given role. Does not allocate, so that
+     * it can be called from code that must not allocate.
+     */
+    public static boolean isOutlinedRoleRequired(int role) {
+        return (requiredOutlinedRoles & (1 << role)) != 0;
     }
 
     /** Whether images include support for recording heap-blob profiles. */

@@ -41,6 +41,7 @@ import org.graalvm.nativeimage.impl.HeapDumpSupport;
 import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.HeapBlobProfile;
+import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.heap.dump.HProfType;
@@ -56,6 +57,7 @@ import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.hosted.compress.BlobCompressor;
+import com.oracle.svm.hosted.compress.OutlinedDataFeature;
 import com.oracle.svm.jvmci.shared.meta.SharedField;
 import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.util.ByteArrayReader;
@@ -135,6 +137,14 @@ public class HeapDumpFeature implements InternalFeature {
             /* Only ever read when a heap dump is written, so keep it compressed in the image. */
             String kind = HeapBlobProfile.HEAP_DUMP_METADATA;
             CompressedBlob compressed = BlobCompressor.shouldCompressBlob(metadata.length, kind) ? BlobCompressor.compressWholeBlob(metadata, kind) : null;
+            if (OutlinedData.isEnabled() && BlobCompressor.isEnabled() && !BlobCompressor.profile().isHotWhole(kind)) {
+                /*
+                 * Store it outside the mapped image, in the diagnostics role: raw if compression
+                 * does not pay off. Heap dumps report that they are unsupported if it is missing.
+                 */
+                CompressedBlob stored = compressed != null ? compressed : CompressedBlob.createRaw(metadata);
+                compressed = OutlinedDataFeature.outline(stored, OutlinedData.ROLE_DIAGNOSTICS, OutlinedData.KIND_HEAP_DUMP_METADATA);
+            }
             if (compressed != null) {
                 HeapDumpMetadata.HeapDumpEncodedData.setCompressedData(compressed);
                 compressed.registerAsImmutable(access::registerAsImmutable);
