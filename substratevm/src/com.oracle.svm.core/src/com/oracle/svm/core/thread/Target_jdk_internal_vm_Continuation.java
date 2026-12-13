@@ -105,6 +105,13 @@ public final class Target_jdk_internal_vm_Continuation {
     long[] shstkChain;
 
     /**
+     * While frozen: the base stack pointer minus the stack overflow boundary of the frozen frames
+     * (see ContinuationShadowStack), or 0.
+     */
+    @Inject //
+    long shstkFrozenBound;
+
+    /**
      * One of the ContinuationShadowStack.MODE_* constants, chosen when a virtual thread is started
      * or at the first mount.
      */

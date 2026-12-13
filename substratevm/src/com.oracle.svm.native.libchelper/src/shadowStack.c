@@ -173,11 +173,11 @@ static long svm_map_shadow_stack(uintptr_t addr, unsigned long size) {
 }
 
 /*
- * Maps a shadow stack chunk of size bytes (with a token at its top - 8) at an address aligned to
- * align, with at least gap unmapped bytes below it for scratch mappings. Returns the address of the
- * chunk, or a negative errno value.
+ * Finds free address space of size bytes at an address aligned to align, with at least gap unmapped
+ * bytes below it for scratch mappings, and maps mapSize bytes of shadow stack (with a token at
+ * mapSize - 8) at its start. Returns the address, or a negative errno value.
  */
-long svm_shstk_map_chunk(unsigned long size, unsigned long gap, unsigned long align) {
+static long svm_shstk_map_at_free(unsigned long size, unsigned long gap, unsigned long align, unsigned long mapSize) {
     for (int attempt = 0; attempt < 16; attempt++) {
         unsigned long reserve = gap + size + align;
         void *probe = mmap(NULL, reserve, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -187,12 +187,12 @@ long svm_shstk_map_chunk(unsigned long size, unsigned long gap, unsigned long al
         munmap(probe, reserve);
         uintptr_t base = ((uintptr_t) probe + gap + align - 1) & ~(uintptr_t) (align - 1);
         /* A non-zero address is mapped with MAP_FIXED_NOREPLACE: another thread may have taken it. */
-        long result = svm_map_shadow_stack(base, size);
+        long result = svm_map_shadow_stack(base, mapSize);
         if (result == (long) base) {
             return result;
         }
         if (result >= 0) {
-            munmap((void *) result, size);
+            munmap((void *) result, mapSize);
             return -EINVAL;
         }
         if (errno != EEXIST) {
@@ -200,6 +200,49 @@ long svm_shstk_map_chunk(unsigned long size, unsigned long gap, unsigned long al
         }
     }
     return -EEXIST;
+}
+
+/*
+ * Maps a shadow stack chunk of size bytes (with a token at its top - 8) at an address aligned to
+ * align, with at least gap unmapped bytes below it for scratch mappings. Returns the address of the
+ * chunk, or a negative errno value.
+ */
+long svm_shstk_map_chunk(unsigned long size, unsigned long gap, unsigned long align) {
+    return svm_shstk_map_at_free(size, gap, align, size);
+}
+
+/*
+ * Chunks of mapped segments: each slot is its own shadow stack mapping, with its own kernel token
+ * at its top - 8, mapped right above the previous slot of the chunk. Adjacent shadow stack
+ * mappings merge into one VMA. Nothing walks over the slots, so only the pages that are used become
+ * resident.
+ *
+ * Maps the first slot (slotSize bytes) of a chunk of chunkSize bytes of free address space aligned
+ * to align. Returns the address of the chunk, or a negative errno value.
+ */
+long svm_shstk_map_first_segment(unsigned long chunkSize, unsigned long slotSize, unsigned long align) {
+    return svm_shstk_map_at_free(chunkSize, 0, align, slotSize);
+}
+
+/*
+ * Maps count slots of slotSize bytes at addr, addr + slotSize, ..., each with its token at its top
+ * - 8. Stops at the first slot that cannot be mapped (the address space is taken). Returns the
+ * number of slots mapped.
+ */
+int svm_shstk_map_segments(unsigned long addr, unsigned long slotSize, int count) {
+    int mapped = 0;
+    for (; mapped < count; mapped++) {
+        uintptr_t slot = addr + mapped * slotSize;
+        if (svm_map_shadow_stack(slot, slotSize) != (long) slot) {
+            break;
+        }
+    }
+    return mapped;
+}
+
+/* Discards the contents of size bytes of shadow stack pages at addr (they read as zero afterwards). */
+void svm_shstk_discard(unsigned long addr, unsigned long size) {
+    madvise((void *) addr, size, MADV_DONTNEED);
 }
 
 /* Unmaps a chunk mapped by svm_shstk_map_chunk. Returns 0 or errno. */

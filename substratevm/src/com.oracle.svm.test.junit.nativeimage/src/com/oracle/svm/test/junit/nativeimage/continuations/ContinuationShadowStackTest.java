@@ -186,6 +186,47 @@ public class ContinuationShadowStackTest {
     }
 
     /** Deep recursion chains to larger segments; everything keeps working across the switch. */
+    @NeverInline("Recursion depth must be real.")
+    static int parkAt(int depth) {
+        if (depth > 0) {
+            return 1 + parkAt(depth - 1);
+        }
+        LockSupport.parkNanos(100_000);
+        return 0;
+    }
+
+    /**
+     * Parks (yields) at every recursion depth up to well beyond the slot, sequentially, so that
+     * some yield hits the bound of the slot inside the yield itself (the methods that freeze the
+     * frames). Their chained calls must not be frozen: chaining doYield1, whose frame is not
+     * frozen, or saving the record of a method called by it, failed with "chained frame without
+     * barrier" at one exact depth (112 with the default sizes in a production image).
+     */
+    @Test
+    public void parkAtEveryDepth() throws Throwable {
+        if (isChild()) {
+            return;
+        }
+        int slotEntries = ContinuationShadowStack.enabled() ? ContinuationShadowStack.Options.ContinuationShadowStackSize.getValue() / 8 : 256;
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        for (int depth = 0; depth < slotEntries + 64; depth++) {
+            int d = depth;
+            Thread t = Thread.ofVirtual().start(() -> {
+                try {
+                    for (int i = 0; i < 3; i++) {
+                        Assert.assertEquals(d, parkAt(d));
+                    }
+                } catch (Throwable e) {
+                    failure.compareAndSet(null, e);
+                }
+            });
+            t.join();
+        }
+        if (failure.get() != null) {
+            throw failure.get();
+        }
+    }
+
     @Test
     public void deepRecursion() throws Throwable {
         if (isChild()) {
@@ -355,7 +396,7 @@ public class ContinuationShadowStackTest {
     }
 
     /**
-     * Slot exhaustion: with a single shadow stack mapping (1024 slots of 2 KiB), starting more
+     * Slot exhaustion: with a single shadow stack mapping (2048 slots of 1 KiB), starting more
      * virtual threads than there are free slots fails with an {@link OutOfMemoryError} in
      * {@link Thread#start} instead of running them pinned (which hangs as soon as all carriers are
      * blocked by pinned parked threads). The threads that did start complete, and their slots can be
@@ -431,7 +472,7 @@ public class ContinuationShadowStackTest {
     }
 
     /*
-     * Chained segments: with small segment sizes (slot 2 KiB, large 4 KiB, huge 16 KiB), deep
+     * Chained segments: with small segment sizes (slot 1 KiB, large 4 KiB, huge 16 KiB), deep
      * recursion crosses three chain levels: slot -> large -> huge -> the carrier's shadow stack.
      */
 
@@ -611,6 +652,111 @@ public class ContinuationShadowStackTest {
         Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
     }
 
+    static final long[] FAT_VALUES = new long[16];
+    static long fatBottomSp;
+    static volatile boolean fatPark;
+    static long fatBottomSsp;
+
+    /**
+     * Recursion with large frames: 16 values read before the call (the call orders the reads) are
+     * live across it.
+     */
+    @NeverInline("Recursion depth must be real.")
+    static long fatRecursion(int depth) {
+        long a0 = FAT_VALUES[0] + depth;
+        long a1 = FAT_VALUES[1] + depth;
+        long a2 = FAT_VALUES[2] + depth;
+        long a3 = FAT_VALUES[3] + depth;
+        long a4 = FAT_VALUES[4] + depth;
+        long a5 = FAT_VALUES[5] + depth;
+        long a6 = FAT_VALUES[6] + depth;
+        long a7 = FAT_VALUES[7] + depth;
+        long a8 = FAT_VALUES[8] + depth;
+        long a9 = FAT_VALUES[9] + depth;
+        long a10 = FAT_VALUES[10] + depth;
+        long a11 = FAT_VALUES[11] + depth;
+        long a12 = FAT_VALUES[12] + depth;
+        long a13 = FAT_VALUES[13] + depth;
+        long a14 = FAT_VALUES[14] + depth;
+        long a15 = FAT_VALUES[15] + depth;
+        long r;
+        if (depth > 0) {
+            r = fatRecursion(depth - 1);
+        } else {
+            fatBottomSp = KnownIntrinsics.readStackPointer().rawValue();
+            fatBottomSsp = ContinuationShadowStack.readShadowStackPointerForTesting();
+            if (fatPark) {
+                /* Yields with bound records and chain records in the frozen frames. */
+                LockSupport.parkNanos(10_000);
+            }
+            r = 0;
+        }
+        return r + a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9 + a10 + a11 + a12 + a13 + a14 + a15;
+    }
+
+    /** Recursion with the smallest frames (16 bytes of stack per shadow stack entry). */
+    @NeverInline("Recursion depth must be real.")
+    static int thinRecursion(int depth) {
+        return depth > 0 ? thinRecursion(depth - 1) + 1 : 0;
+    }
+
+    /**
+     * The stack overflow slow path lowers the boundary of a segment when frames were larger than
+     * the minimum. That lower boundary only holds for the method that hit it and its callees:
+     * once they returned, recursion with small frames from a caller must hit the boundary before
+     * it gets into the reserve. With the lower boundary kept, small frames went below the slot
+     * (into the neighboring slots) before they hit it; the canary checks the reserve at every slow
+     * path.
+     */
+    @Test
+    public void boundRestoredAfterReturn() throws Exception {
+        String child = System.getProperty(CHILD_PROPERTY);
+        if (child != null) {
+            if (child.equals("fatThenThin")) {
+                int slotEntries = ContinuationShadowStack.Options.ContinuationShadowStackSize.getValue() / 8;
+                AtomicReference<Throwable> failure = new AtomicReference<>();
+                Thread t = Thread.ofVirtual().start(() -> {
+                    try {
+                        for (int i = 0; i < 4; i++) {
+                            fatPark = i >= 2;
+                            for (int depth = 0; depth < slotEntries + 16; depth += 3) {
+                                fatRecursion(depth);
+                                if (i == 0 && depth == 30) {
+                                    long sp = KnownIntrinsics.readStackPointer().rawValue();
+                                    long ssp = ContinuationShadowStack.readShadowStackPointerForTesting();
+                                    System.out.println("FAT stack bytes per entry " + (sp - fatBottomSp) / Math.max(1, (ssp - fatBottomSsp) / 8));
+                                }
+                            }
+                            /*
+                             * Deep enough to reach a boundary that was lowered by up to 10 times
+                             * the slot (large frames) and kept: small frames then pass the slot.
+                             */
+                            Assert.assertEquals(16 * slotEntries, thinRecursion(16 * slotEntries));
+                        }
+                    } catch (Throwable e) {
+                        failure.set(e);
+                    }
+                });
+                try {
+                    t.join();
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                if (failure.get() != null) {
+                    throw new AssertionError(failure.get());
+                }
+                System.out.println("BOUND OK");
+            }
+            return;
+        }
+        Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        int reserve = ContinuationShadowStack.Options.ContinuationShadowStackReserve.getValue();
+        ChildResult result = runChild("fatThenThin", "-XX:ContinuationShadowStackCheckReserve=" + reserve);
+        System.out.println("CSHSTK fatThenThin exit=" + result.exitCode + " " +
+                        result.output.lines().filter(l -> l.contains("BOUND OK") || l.contains("FAT stack") || l.contains("reserve violated: shadow stack pointer")).toList());
+        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("BOUND OK"));
+    }
+
     /*
      * Audit of the reserve (see docs/CFI.md): code that does not check the stack overflow boundary
      * must fit into the reserve at the bottom of a segment. Each action runs in a virtual thread on
@@ -627,6 +773,14 @@ public class ContinuationShadowStackTest {
             return 1 + auditRecurse(depth - 1);
         }
         return 0;
+    }
+
+    @NeverInline("Recursion depth must be real.")
+    static int auditThrow(int depth) {
+        if (depth > 0) {
+            return 1 + auditThrow(depth - 1);
+        }
+        throw new IllegalStateException("audit");
     }
 
     @NeverInline("A frame of its own, the base of the measurement.")
@@ -735,6 +889,16 @@ public class ContinuationShadowStackTest {
         hammering = false;
         hammer.join();
         lines.add(audit("stackLimitSlowPath", () -> auditRecurse(slotSize / 8 + 50), keep, release));
+        /* Exceptions thrown at every depth up to the bound: creation and dispatch at the bound. */
+        lines.add(audit("exceptionAtBound", () -> {
+            for (int d = 0; d < slotSize / 8 + 16; d++) {
+                try {
+                    sink += auditThrow(d);
+                } catch (IllegalStateException e) {
+                    sink += d;
+                }
+            }
+        }, keep, release));
         /* The SIGPROF handler of JFR sampling, also at the bound. */
         /* JFR recordings cannot be started on a virtual thread. */
         jdk.jfr.Recording recording = new jdk.jfr.Recording();
@@ -789,7 +953,7 @@ public class ContinuationShadowStackTest {
         ChildResult result = runChild("reserveAudit");
         List<String> lines = result.output.lines().filter(l -> l.contains("RESERVE action=")).map(l -> l.substring(l.indexOf("RESERVE action="))).toList();
         lines.forEach(l -> System.out.println("CSHSTK " + l));
-        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && lines.size() == 7);
+        Assert.assertTrue("child failed (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && lines.size() == 8);
         for (String line : lines) {
             Assert.assertFalse(line, line.contains("failed="));
             long margin = Long.parseLong(line.replaceAll(".* margin=(-?[0-9]+).*", "$1"));
@@ -807,7 +971,8 @@ public class ContinuationShadowStackTest {
      * The debug canary (-XX:ContinuationShadowStackCheckReserve, off by default): with a tiny
      * reserve, checked code legitimately runs below the reserve that the canary verifies, so it
      * must fail fatally; with the real reserve, deep recursion through chained segments, safepoints
-     * and JFR sampling must not trigger it.
+     * and JFR sampling must not trigger it, and the reserve audit must stay within 256 bytes of the
+     * top of the reserve.
      */
     @Test
     public void reserveCanary() throws Exception {
@@ -816,19 +981,26 @@ public class ContinuationShadowStackTest {
         }
         Assert.assertEquals("off by default", 0, (int) ContinuationShadowStack.Options.ContinuationShadowStackCheckReserve.getValue());
         Assume.assumeTrue("No active shadow stack", SubstrateControlFlowIntegrity.useShadowStack() && shadowStackActive());
+        int defaultReserve = ContinuationShadowStack.Options.ContinuationShadowStackReserve.getValue();
         ChildResult result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackReserve=64",
-                        "-XX:ContinuationShadowStackCheckReserve=1024");
+                        "-XX:ContinuationShadowStackCheckReserve=" + defaultReserve);
         boolean fired = result.output.contains("Continuation shadow stack reserve violated");
         System.out.println("CSHSTK canary tiny reserve exit=" + result.exitCode + " fired=" + fired + " " +
                         result.output.lines().filter(l -> l.contains("reserve violated: shadow stack pointer")).findFirst().orElse(""));
         Assert.assertTrue("canary did not fire (exit code " + result.exitCode + "):\n" + result.output, fired && result.exitCode != 0 && !result.output.contains("CHAIN OK"));
-        result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackCheckReserve=1024");
+        result = runChild("chain", "-XX:ContinuationShadowStackLargeSize=4096", "-XX:ContinuationShadowStackHugeSize=16384", "-XX:ContinuationShadowStackCheckReserve=" + defaultReserve);
         System.out.println("CSHSTK canary chain exit=" + result.exitCode + " " + result.output.lines().filter(l -> l.contains("CHAIN OK")).toList());
         Assert.assertTrue("canary fired (exit code " + result.exitCode + "):\n" + result.output, result.exitCode == 0 && result.output.contains("CHAIN OK"));
-        result = runChild("reserveAudit", "-XX:ContinuationShadowStackCheckReserve=1024");
+        /*
+         * Not the full reserve: checked code that unchecked code calls at the bound (the
+         * allocation in the stack walk of fillInStackTrace, see exceptionAtBound) legitimately
+         * runs in the reserve, and chains from there if needed.
+         */
+        int reserve = ContinuationShadowStack.Options.ContinuationShadowStackReserve.getValue();
+        result = runChild("reserveAudit", "-XX:ContinuationShadowStackCheckReserve=" + Math.max(64, reserve - 256));
         System.out.println("CSHSTK canary reserveAudit exit=" + result.exitCode + " lines=" + result.output.lines().filter(l -> l.contains("RESERVE action=")).count());
         Assert.assertTrue("canary fired (exit code " + result.exitCode + "):\n" + result.output,
-                        result.exitCode == 0 && !result.output.contains("reserve violated") && result.output.lines().filter(l -> l.contains("RESERVE action=")).count() == 7);
+                        result.exitCode == 0 && !result.output.contains("reserve violated") && result.output.lines().filter(l -> l.contains("RESERVE action=")).count() == 8);
     }
 
     static final class Victim {

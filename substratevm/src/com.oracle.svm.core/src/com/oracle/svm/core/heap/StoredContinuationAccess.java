@@ -186,7 +186,7 @@ public final class StoredContinuationAccess {
 
         int framesSize = UnsignedUtils.safeToInt(baseSp.subtract(sp));
         /* Chain records of methods on larger shadow stack segments, see ContinuationShadowStack. */
-        long[] chain = ContinuationShadowStack.allocateChainSave();
+        long[] chain = ContinuationShadowStack.allocateChainSave(sp);
         StoredContinuation instance = allocate(framesSize);
         long epoch = fillUninterruptibly(c, instance, ip, baseSp, sp, framesSize, tethers, chain);
         ContinuationInternals.setStoredContinuation(c, instance);

@@ -27,6 +27,7 @@ package com.oracle.svm.core.thread;
 import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.graalvm.nativeimage.ImageSingletons;
@@ -105,7 +106,10 @@ import jdk.internal.ref.PhantomCleanable;
  * {@code sp - 2 * (ssp - segmentBottom - reserve)}: every such frame uses at least 16 bytes of
  * stack and exactly 8 bytes of shadow stack. When the check fails on a segment,
  * {@link #stackLimitSlowPath} first recomputes the bound from the actual shadow stack pointer
- * (frames are usually larger than 16 bytes). If the segment is really full, it <em>chains</em> the
+ * (frames are usually larger than 16 bytes). The lower bound holds only for the method {@code M}
+ * that hit it and its callees, so {@code M} returns through the barrier {@code B} (see below),
+ * which restores the bound of its caller: a <em>bound record</em>, without a switch. If the
+ * segment is really full, it <em>chains</em> the
  * method {@code M} that hit the bound to a larger segment: it pops its own entry, switches to the
  * free token of the new segment (leaving a <em>link</em> token on the old segment right below the
  * entry of the return from {@code M}), pushes the address of the barrier {@code B} there with a
@@ -118,7 +122,8 @@ import jdk.internal.ref.PhantomCleanable;
  * return address (see {@link #translateReturnAddress}).
  * <p>
  * Segments, in chain order: the slot ({@code S}, default 2 KiB), a <em>large</em> segment
- * ({@code L}, default 64 KiB, slots of 16 MiB chunks), a <em>huge</em> segment ({@code XL}, half
+ * ({@code L}, default 64 KiB, slots of 16 MiB chunks, each its own mapping so that only the
+ * pages it uses are resident), a <em>huge</em> segment ({@code XL}, half
  * the carrier's stack size, a dedicated mapping), and finally the shadow stack of the carrier
  * thread itself. {@code L} and {@code XL} belong to the continuation: they stay with its frozen
  * frames, so a continuation chained to them can still yield (its chain records are saved with the
@@ -140,11 +145,11 @@ public final class ContinuationShadowStack {
     public static class Options {
         @Option(help = "Size in bytes of the shadow stack of a continuation (virtual thread) in images built with -H:CFI=HW. A power of two, at least 1024. " +
                         "A continuation that gets deeper continues on a larger shadow stack segment (see ContinuationShadowStackLargeSize).")//
-        public static final RuntimeOptionKey<Integer> ContinuationShadowStackSize = new RuntimeOptionKey<>(2048);
+        public static final RuntimeOptionKey<Integer> ContinuationShadowStackSize = new RuntimeOptionKey<>(1024);
 
         @Option(help = "Bytes of each shadow stack segment of a continuation (see ContinuationShadowStackSize) that are reserved for code without stack overflow checks, " +
                         "such as native code without a thread state transition, uninterruptible VM code and signal handlers.")//
-        public static final RuntimeOptionKey<Integer> ContinuationShadowStackReserve = new RuntimeOptionKey<>(1024);
+        public static final RuntimeOptionKey<Integer> ContinuationShadowStackReserve = new RuntimeOptionKey<>(512);
 
         @Option(help = "Maximum number of shadow stack mappings for continuations in images built with -H:CFI=HW: chunks of 2 MiB for their slots " +
                         "and of 16 MiB for large segments. Starting a virtual thread when no slot is free and the limit is reached fails with an OutOfMemoryError.")//
@@ -166,6 +171,10 @@ public final class ContinuationShadowStack {
                         "stays at least this many bytes above the bottom of the segment (set it to ContinuationShadowStackReserve to verify the reserve), " +
                         "and fail with a fatal error if not. 0 (the default) disables the check.")//
         public static final RuntimeOptionKey<Integer> ContinuationShadowStackCheckReserve = new RuntimeOptionKey<>(0);
+
+        @Option(help = "Diagnostic: print statistics of continuation shadow stacks at exit (-H:CFI=HW): mappings and segments per class, chained methods, " +
+                        "and the distribution of the shadow stack depth of continuations when they yield.")//
+        public static final RuntimeOptionKey<Boolean> ContinuationShadowStackStatistics = new RuntimeOptionKey<>(false);
     }
 
     /** Without an active shadow stack: no switching. */
@@ -185,7 +194,11 @@ public final class ContinuationShadowStack {
      * addresses while mounted; REC_SP and REC_PREV_BOUND are saved relative to the base of the
      * frames while frozen.
      */
-    /** The link token on the previous segment. */
+    /**
+     * The link token on the previous segment, or 0 for a <em>bound record</em>: the method was not
+     * chained to another segment, but returns through {@code B} only to restore the stack overflow
+     * boundary of its caller (see {@link #stackLimitSlowPath}).
+     */
     public static final int REC_LINK = 0;
     /** The real return address of the chained method. */
     public static final int REC_RETURN_ADDRESS = 8;
@@ -195,16 +208,29 @@ public final class ContinuationShadowStack {
     public static final int REC_PREV_TOP = 24;
     /** {@link #slotBoundTL} of the previous segment. */
     public static final int REC_PREV_BOUND = 32;
-    /** The address right above the entry of {@code B} on the chained segment. */
+    /**
+     * The address right above the entry of {@code B} on the chained segment (the top of the segment).
+     * For a bound record, the top of the segment the method runs on.
+     */
     public static final int REC_BARRIER_TOP = 40;
     /** The lowest address of the chained segment, 0 for the shadow stack of the thread. */
     public static final int REC_BOTTOM = 48;
     /** One of the KIND_* constants. */
     public static final int REC_KIND = 56;
-    public static final int RECORD_SIZE = 64;
+    /**
+     * The address of {@code B} that was pushed for the chained method (the code of the slow path
+     * that pushes it can be duplicated by the compiler, so there can be more than one).
+     */
+    public static final int REC_BARRIER = 64;
+    public static final int RECORD_SIZE = 72;
     private static final int RECORD_WORDS = RECORD_SIZE / 8;
     /** Chain records per thread (nested continuations share them). */
-    static final int MAX_CHAIN_RECORDS = 8;
+    static final int MAX_CHAIN_RECORDS = 24;
+    /**
+     * Records that bound records leave free for chaining to the next segments (the large and huge
+     * segment and the shadow stack of the thread, of this and of a nested continuation).
+     */
+    private static final int CHAIN_RECORDS_KEPT_FOR_CHAINING = 8;
 
     /** Number of empty chunks that are kept mapped. */
     private static final int KEEP_EMPTY_CHUNKS = 4;
@@ -212,8 +238,11 @@ public final class ContinuationShadowStack {
     private static final int KEEP_EMPTY_HUGE_MAPPINGS = 2;
     /** Size of the chunks of large segments. */
     static final long LARGE_CHUNK_SIZE = 16L * 1024 * 1024;
-    /** Large segments minted at once (minting commits the pages it walks over). */
-    private static final int LARGE_MINT_BATCH = 4;
+    /**
+     * Large segments mapped at once. Each is its own mapping (adjacent ones merge), so that only
+     * the pages a continuation uses become resident (minting would commit all of them).
+     */
+    private static final int LARGE_MAP_BATCH = 4;
 
     /**
      * Top of the segment that the thread executes on, or 0 if it executes on the shadow stack of
@@ -264,8 +293,6 @@ public final class ContinuationShadowStack {
     private static int checkReserveBytes;
     private static int reserve;
     private static volatile boolean allocatorFailed;
-    /** The address of the barrier {@code B}, once a method was chained. */
-    private static long barrierAddress;
 
     private ContinuationShadowStack() {
     }
@@ -317,12 +344,15 @@ public final class ContinuationShadowStack {
             slotSize = size;
             reserve = reserveBytes;
             checkReserveBytes = Math.max(0, Options.ContinuationShadowStackCheckReserve.getValue());
+            if (Options.ContinuationShadowStackStatistics.getValue()) {
+                Statistics.enable(size);
+            }
             ContinuationShadowStackAllocator.Backend backend = ImageSingletons.lookup(ContinuationShadowStackAllocator.Backend.class);
             /* Slots and large segments share the limit of mappings. */
             Budget budget = new Budget(Options.ContinuationShadowStackMaxMappings.getValue());
             Allocators created = new Allocators(
                             new ContinuationShadowStackAllocator(backend, ContinuationShadowStackAllocator.CHUNK_SIZE, size, ContinuationShadowStackAllocator.MINT_BATCH, budget, KEEP_EMPTY_CHUNKS),
-                            new ContinuationShadowStackAllocator(backend, LARGE_CHUNK_SIZE, largeSize, LARGE_MINT_BATCH, budget, KEEP_EMPTY_LARGE_CHUNKS),
+                            new ContinuationShadowStackAllocator(backend, LARGE_CHUNK_SIZE, largeSize, LARGE_MAP_BATCH, budget, KEEP_EMPTY_LARGE_CHUNKS, true),
                             new ContinuationShadowStackAllocator(backend, hugeSize, hugeSize, 0, new Budget(Options.ContinuationShadowStackMaxHugeMappings.getValue()), KEEP_EMPTY_HUGE_MAPPINGS));
             result = ALLOCATORS.compareAndSet(null, created) ? created : ALLOCATORS.get();
         }
@@ -599,6 +629,9 @@ public final class ContinuationShadowStack {
             return;
         }
         long[] chain = c.shstkChain;
+        if (Statistics.enabled) {
+            Statistics.recordYield(c, segments, chain);
+        }
         boolean usesLarge = false;
         boolean usesHuge = false;
         for (int i = 0; chain != null && i < chain.length; i += RECORD_WORDS) {
@@ -631,7 +664,13 @@ public final class ContinuationShadowStack {
     /** The number of chain records of {@code c} while it is frozen. For tests. */
     public static int getFrozenChainLength(Target_jdk_internal_vm_Continuation c) {
         long[] chain = c.shstkChain;
-        return chain == null ? 0 : chain.length / RECORD_WORDS;
+        int n = 0;
+        for (int i = 0; chain != null && i < chain.length / RECORD_WORDS; i++) {
+            if (chain[i * RECORD_WORDS + REC_LINK / 8] != 0) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /**
@@ -641,9 +680,16 @@ public final class ContinuationShadowStack {
      */
     @Uninterruptible(reason = "Reads the chain records of the current thread.")
     public static int getChainState() {
-        int count = (int) (chainCountTL.get().rawValue() - chainBaseTL.get().rawValue());
-        Pointer record = chainRecordTL.get();
-        return count * 16 + (count == 0 || record.isNull() ? 0 : (int) record.readLong(REC_KIND));
+        int base = (int) chainBaseTL.get().rawValue();
+        int count = 0;
+        long kind = 0;
+        for (int i = base; i < (int) chainCountTL.get().rawValue(); i++) {
+            if (record(i).readLong(REC_LINK) != 0) {
+                count++;
+                kind = record(i).readLong(REC_KIND);
+            }
+        }
+        return count * 16 + (int) kind;
     }
 
     /**
@@ -707,9 +753,22 @@ public final class ContinuationShadowStack {
         throw VMError.shouldNotReachHere("Continuation shadow stack reserve violated");
     }
 
-    /** Whether {@code address} is the barrier {@code B} of chained methods. For tests. */
-    public static boolean isBarrierForTesting(long address) {
-        return enabled() && address != 0 && address == barrierAddress;
+    /**
+     * Whether {@code address}, read from the return address slot below the frame with stack
+     * pointer {@code sp}, is the barrier {@code B} of a method that was chained to another segment
+     * (not of a bound record). For tests.
+     */
+    public static boolean isChainedForTesting(long address, long sp) {
+        if (!enabled() || address == 0) {
+            return false;
+        }
+        for (int i = chainBase(); i < chainCount(); i++) {
+            Pointer record = record(i);
+            if (record.readLong(REC_BARRIER) == address && record.readLong(REC_SP) == sp) {
+                return record.readLong(REC_LINK) != 0;
+            }
+        }
+        return false;
     }
 
     /** The shadow stack pointer of the caller (above the entry of this call). For tests. */
@@ -787,19 +846,35 @@ public final class ContinuationShadowStack {
         return kind == KIND_LARGE ? activeLargeTL.get() : activeHugeTL.get();
     }
 
-    /** Records the token that a yield left below the frozen entries of the innermost segment. */
+    /**
+     * Records the token that a yield left below the frozen entries of the innermost segment, and
+     * the stack overflow boundary of the frozen frames relative to {@code baseSp}.
+     */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    static void setFrozenToken(Target_jdk_internal_vm_Continuation c, Pointer token) {
+    static void setFrozenToken(Target_jdk_internal_vm_Continuation c, Pointer token, Pointer baseSp) {
         int base = chainBase();
         int count = chainCount();
+        long[] saved = c.shstkChain;
+        VMError.guarantee(count - base == (saved == null ? 0 : saved.length / RECORD_WORDS), "Continuation shadow stack: the yield is chained");
         Slot segment = c.shstkSlot;
         for (int i = base; i < count; i++) {
             Pointer record = record(i);
+            if (record.readLong(REC_LINK) == 0) {
+                /* A bound record: the method was not chained to another segment. */
+                continue;
+            }
             /* The link token of a chained method is on the segment it was chained from. */
             segment.frozenToken = record.readLong(REC_LINK);
             segment = segmentOfKind(record.readLong(REC_KIND));
         }
         segment.frozenToken = token.rawValue();
+        /*
+         * The boundary is restored as is at the thaw: one computed from the stack pointer there
+         * would be too low after the frozen frames return if they are larger than the minimum
+         * (see stackLimitSlowPath).
+         */
+        UnsignedWord bound = slotBoundTL.get();
+        c.shstkFrozenBound = bound.equal(0) ? 0 : baseSp.rawValue() - bound.rawValue();
         /* The records were saved with the frozen frames (saveChain). */
         setChainCount(base);
     }
@@ -809,10 +884,13 @@ public final class ContinuationShadowStack {
     static Pointer takeFrozenToken(Target_jdk_internal_vm_Continuation c) {
         Slot slot = c.shstkSlot;
         long[] chain = c.shstkChain;
-        if (chain != null) {
-            long kind = chain[chain.length - RECORD_WORDS + REC_KIND / 8];
-            Segments segments = c.shstkSegments;
-            slot = kind == KIND_LARGE ? segments.large : segments.huge;
+        for (int i = chain == null ? -1 : chain.length / RECORD_WORDS - 1; i >= 0; i--) {
+            if (chain[i * RECORD_WORDS + REC_LINK / 8] != 0) {
+                long kind = chain[i * RECORD_WORDS + REC_KIND / 8];
+                Segments segments = c.shstkSegments;
+                slot = kind == KIND_LARGE ? segments.large : segments.huge;
+                break;
+            }
         }
         long token = slot.frozenToken;
         VMError.guarantee(token != 0 && token >= slot.getBottom() && token < slot.getTop(), "Continuation shadow stack: invalid frozen token");
@@ -843,14 +921,35 @@ public final class ContinuationShadowStack {
 
     /**
      * Allocates the array for the chain records that {@link #saveChain} saves at a yield of the
-     * current continuation, or returns null if no method is chained.
+     * current continuation whose frames to freeze start at {@code sp}, or returns null if none of
+     * them is chained.
      */
-    public static long[] allocateChainSave() {
+    public static long[] allocateChainSave(Pointer sp) {
         if (!enabled()) {
             return null;
         }
-        int n = chainCount() - chainBase();
+        int n = frozenChainRecords(sp);
         return n > 0 ? new long[n * RECORD_WORDS] : null;
+    }
+
+    /**
+     * The number of chain records of the mounted continuation whose chained methods are among the
+     * frames that a yield freezes, those in {@code [sp, baseSp)}. The others belong to the yield
+     * itself (a method called by {@code doYield1} that hit the bound of the segment): they are the
+     * innermost ones, and are unchained when those methods return, before the switch.
+     */
+    @Uninterruptible(reason = "Reads the chain records of the current thread.")
+    private static int frozenChainRecords(Pointer sp) {
+        int base = chainBase();
+        int count = chainCount();
+        int n = 0;
+        while (base + n < count && record(base + n).readLong(REC_SP) > sp.rawValue()) {
+            n++;
+        }
+        for (int i = base + n; i < count; i++) {
+            VMError.guarantee(record(i).readLong(REC_SP) <= sp.rawValue(), "Continuation shadow stack: chain records out of order at a yield");
+        }
+        return n;
     }
 
     /**
@@ -863,7 +962,7 @@ public final class ContinuationShadowStack {
     @Uninterruptible(reason = "Called while frames are copied.", callerMustBe = true)
     public static void saveChain(Target_jdk_internal_vm_Continuation c, Pointer baseSp, Pointer sp, Pointer framesStart, long[] save) {
         int base = chainBase();
-        int n = chainCount() - base;
+        int n = frozenChainRecords(sp);
         VMError.guarantee(n == (save == null ? 0 : save.length / RECORD_WORDS), "Continuation shadow stack: chain changed during yield");
         for (int i = 0; i < n; i++) {
             Pointer record = record(base + i);
@@ -874,7 +973,7 @@ public final class ContinuationShadowStack {
             save[i * RECORD_WORDS + REC_SP / 8] = baseSp.rawValue() - recordSp;
             save[i * RECORD_WORDS + REC_PREV_BOUND / 8] = baseSp.rawValue() - record.readLong(REC_PREV_BOUND);
             Pointer copiedReturnAddress = framesStart.add(Word.unsigned(recordSp - FrameAccess.returnAddressSize() - sp.rawValue()));
-            VMError.guarantee(copiedReturnAddress.readLong(0) == barrierAddress, "Continuation shadow stack: chained frame without barrier");
+            VMError.guarantee(copiedReturnAddress.readLong(0) == record.readLong(REC_BARRIER), "Continuation shadow stack: chained frame without barrier");
             copiedReturnAddress.writeLong(0, record.readLong(REC_RETURN_ADDRESS));
         }
         c.shstkChain = save;
@@ -995,7 +1094,7 @@ public final class ContinuationShadowStack {
                 record.writeLong(REC_PREV_BOUND, baseSp - chain[i * RECORD_WORDS + REC_PREV_BOUND / 8]);
                 Pointer returnAddressSlot = Word.pointer(recordSp - FrameAccess.returnAddressSize());
                 VMError.guarantee(returnAddressSlot.readLong(0) == record.readLong(REC_RETURN_ADDRESS), "Continuation shadow stack: thawed chained frame does not match");
-                returnAddressSlot.writeLong(0, barrierAddress);
+                returnAddressSlot.writeLong(0, record.readLong(REC_BARRIER));
                 top = record.readLong(REC_BARRIER_TOP);
                 bottom = record.readLong(REC_BOTTOM);
             }
@@ -1003,7 +1102,14 @@ public final class ContinuationShadowStack {
             c.shstkChain = null;
         }
         slotTopTL.set(Word.pointer(top));
-        setSlotBound(computeBound(sp, ssp, Word.unsigned(bottom)), real);
+        long frozenBound = c.shstkFrozenBound;
+        c.shstkFrozenBound = 0;
+        if (frozenBound != 0) {
+            /* A thaw (see setFrozenToken). */
+            setSlotBound(Word.unsigned(c.baseSP.rawValue() - frozenBound), real);
+        } else {
+            setSlotBound(computeBound(sp, ssp, Word.unsigned(bottom)), real);
+        }
     }
 
     /** Restores the thread locals saved by {@link #enterSlot}, after switching back. */
@@ -1153,49 +1259,67 @@ public final class ContinuationShadowStack {
             kind = innermost.readLong(REC_KIND);
             bottom = innermost.readWord(REC_BOTTOM);
         }
-        UnsignedWord bound = computeBound(callerSp, returnEntry, bottom);
-        if (bound.belowThan(slotBoundTL.get()) && callerSp.aboveThan(max(real, bound).add(Word.unsigned(deoptFrameSize)))) {
-            /* Frames were larger than the minimum: there is room on the segment after all. */
-            setSlotBound(bound, real);
+        /* With the entry of B (see below). */
+        UnsignedWord bound = computeBound(callerSp, returnEntry.subtract(FrameAccess.returnAddressSize()), bottom);
+        /*
+         * Frames were larger than the minimum: there is room on the segment after all. The lower
+         * boundary holds only for M and its callees: after M returns, its callers could call
+         * methods with smaller frames, which would get below the reserve before they hit it (the
+         * boundary assumes 16 bytes of stack per entry from where it is computed). So M returns
+         * through B, which restores the boundary of its caller: a bound record, with B pushed on
+         * the same segment right below the entry of the return from M.
+         */
+        boolean lower = bound.belowThan(slotBoundTL.get()) && callerSp.aboveThan(max(real, bound).add(Word.unsigned(deoptFrameSize)));
+        if (lower && count >= MAX_CHAIN_RECORDS - CHAIN_RECORDS_KEPT_FOR_CHAINING) {
+            /* No free record: the callees of M take this slow path, which checks exactly. */
             return 1;
         }
         if (count >= MAX_CHAIN_RECORDS) {
             return 0;
         }
-
-        /* The segment is full: chain M to the next one. */
         long frameSize = lookupTotalFrameSize(callerIp);
         Pointer returnAddressSlot = callerSp.add(Word.unsigned(frameSize)).subtract(FrameAccess.returnAddressSize());
         CodePointer realReturnAddress = returnAddressSlot.readWord(0);
         if (!((UnsignedWord) returnEntry.readWord(0)).equal((UnsignedWord) realReturnAddress)) {
-            /* Not expected. Not chaining is safe: M throws a StackOverflowError. */
-            return 0;
+            /*
+             * Not expected. Continuing with the current boundary is safe; not chaining is safe
+             * too: M throws a StackOverflowError.
+             */
+            return lower ? 1 : 0;
         }
+
+        /* If the segment is full: chain M to the next one. */
         Slot segment = null;
-        long newKind = KIND_THREAD;
-        if (kind == 0) {
-            segment = takeSegment(true);
-            newKind = KIND_LARGE;
-        }
-        if (segment == null && kind < KIND_HUGE) {
-            segment = takeSegment(false);
-            newKind = KIND_HUGE;
-        }
-        Pointer token;
-        if (segment != null) {
-            token = Word.pointer(segment.getFreeToken());
-        } else {
-            /* No segment available: the shadow stack of the thread, pinned. */
+        long newKind = kind;
+        Pointer token = Word.nullPointer();
+        if (!lower) {
             newKind = KIND_THREAD;
-            token = threadTokenTL.get();
-            if (token.isNull()) {
-                return 0;
+            if (kind == 0) {
+                segment = takeSegment(true);
+                newKind = KIND_LARGE;
+            }
+            if (segment == null && kind < KIND_HUGE) {
+                segment = takeSegment(false);
+                newKind = KIND_HUGE;
+            }
+            if (segment != null) {
+                token = Word.pointer(segment.getFreeToken());
+            } else {
+                /* No segment available: the shadow stack of the thread, pinned. */
+                newKind = KIND_THREAD;
+                token = threadTokenTL.get();
+                if (token.isNull()) {
+                    return 0;
+                }
             }
         }
 
         ShadowStackUnwindNode.unwindTo(returnEntry);
-        /* The link token is left right below the entry of the return from M. */
-        Pointer link = ShadowStackSwitchNode.switchTo(token);
+        Pointer link = Word.nullPointer();
+        if (!lower) {
+            /* The link token is left right below the entry of the return from M. */
+            link = ShadowStackSwitchNode.switchTo(token);
+        }
         CodePointer barrier = ShadowStackPushBarrierNode.pushBarrier();
 
         Pointer record = record(count);
@@ -1204,13 +1328,15 @@ public final class ContinuationShadowStack {
         record.writeWord(REC_SP, returnAddressSlot.add(FrameAccess.returnAddressSize()));
         record.writeWord(REC_PREV_TOP, top);
         record.writeWord(REC_PREV_BOUND, slotBoundTL.get());
-        record.writeWord(REC_BARRIER_TOP, token.add(FrameAccess.returnAddressSize()));
-        record.writeLong(REC_BOTTOM, segment != null ? segment.getBottom() : 0);
+        record.writeWord(REC_BARRIER_TOP, lower ? top : token.add(FrameAccess.returnAddressSize()));
+        record.writeWord(REC_BOTTOM, lower ? bottom : Word.unsigned(segment != null ? segment.getBottom() : 0));
         record.writeLong(REC_KIND, newKind);
-        barrierAddress = barrier.rawValue();
+        record.writeWord(REC_BARRIER, barrier);
         /* Publish the record before writing B into the frame (stack walks translate it). */
         setChainCount(count + 1);
-        if (segment != null) {
+        if (lower) {
+            setSlotBound(bound, real);
+        } else if (segment != null) {
             Pointer segmentTop = Word.pointer(segment.getTop());
             slotTopTL.set(segmentTop);
             setSlotBound(computeBound(callerSp, segmentTop.subtract(FrameAccess.returnAddressSize()), Word.unsigned(segment.getBottom())), real);
@@ -1220,6 +1346,14 @@ public final class ContinuationShadowStack {
             StackOverflowCheckImpl.stackBoundaryTL.set(real);
         }
         returnAddressSlot.writeWord(0, barrier);
+        if (Statistics.enabled) {
+            /* Not atomic (uninterruptible stub): concurrent records may be lost from the counts. */
+            if (lower) {
+                Statistics.boundRecords++;
+            } else {
+                Statistics.chains[(int) newKind]++;
+            }
+        }
 
         KnownIntrinsics.farReturn(CONTINUE, callerSp, callerIp, true);
         throw VMError.shouldNotReachHereAtRuntime();
@@ -1262,24 +1396,24 @@ public final class ContinuationShadowStack {
 
     /**
      * If {@code ip}, read from the return address slot below the frame with stack pointer
-     * {@code sp} of {@code thread}, is the barrier {@code B} of a chained method, returns the real
-     * return address of that method, or null if {@code thread} has no such chain record. Else
-     * returns {@code ip}.
+     * {@code sp} of {@code thread}, is the barrier {@code B} of a chain record of {@code thread}
+     * for that frame, returns the real return address of the chained method. Else returns
+     * {@code ip}.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static CodePointer translateReturnAddress(IsolateThread thread, CodePointer ip, Pointer sp) {
-        if (!enabled() || ip.isNull() || ip.rawValue() != barrierAddress) {
+        if (!enabled() || ip.isNull()) {
             return ip;
         }
         Pointer records = chainRecordsTL.getAddress(thread);
         int count = (int) chainCountTL.get(thread).rawValue();
         for (int i = count - 1; i >= 0; i--) {
             Pointer record = records.add(i * RECORD_SIZE);
-            if (record.readLong(REC_SP) == sp.rawValue()) {
+            if (record.readLong(REC_SP) == sp.rawValue() && record.readLong(REC_BARRIER) == ip.rawValue()) {
                 return record.readWord(REC_RETURN_ADDRESS);
             }
         }
-        return Word.nullPointer();
+        return ip;
     }
 
     /**
@@ -1291,15 +1425,16 @@ public final class ContinuationShadowStack {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static Pointer translateUnwindEntry(Pointer entry, Pointer frameSp, int crossed) {
         int index = chainCount() - 1 - crossed;
-        if (index < 0 || entry.readLong(0) != barrierAddress) {
+        if (index < 0) {
             return entry;
         }
         Pointer record = record(index);
-        if (record.readLong(REC_SP) != frameSp.rawValue()) {
+        if (record.readLong(REC_SP) != frameSp.rawValue() || entry.readLong(0) != record.readLong(REC_BARRIER)) {
             return entry;
         }
         Pointer link = record.readWord(REC_LINK);
-        Pointer previous = link.add(FrameAccess.returnAddressSize());
+        /* A bound record: the entry of the return from M is right above B on the same segment. */
+        Pointer previous = link.isNull() ? entry.add(FrameAccess.returnAddressSize()) : link.add(FrameAccess.returnAddressSize());
         VMError.guarantee(previous.readLong(0) == record.readLong(REC_RETURN_ADDRESS), "Exception unwinding: continuation shadow stack does not match the stack");
         return previous;
     }
@@ -1308,6 +1443,12 @@ public final class ContinuationShadowStack {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static Pointer getInnermostBarrierTop() {
         return chainRecordTL.get().readWord(REC_BARRIER_TOP);
+    }
+
+    /** For exception unwinding: whether the innermost record is a bound record (no switch). */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static boolean isInnermostBoundRecord() {
+        return chainRecordTL.get().readLong(REC_LINK) == 0;
     }
 
     /** For exception unwinding: the link token of the innermost record. */
@@ -1340,5 +1481,82 @@ public final class ContinuationShadowStack {
             return Word.nullPointer();
         }
         return slotTopTL.get();
+    }
+
+    /** See {@link Options#ContinuationShadowStackStatistics}. */
+    static final class Statistics {
+        static volatile boolean enabled;
+        /** Chain events by kind of the new segment (approximate: counted without atomics). */
+        static final long[] chains = new long[(int) KIND_THREAD + 1];
+        /** Bound records, see {@link ContinuationShadowStack#stackLimitSlowPath}. */
+        static long boundRecords;
+        /** Yields by the number of entries on the slot (unchained continuations only). */
+        static AtomicLongArray parkDepth;
+        /** Yields by the deepest entry ever written to the slot (lowest non-zero word). */
+        static AtomicLongArray parkWatermark;
+        /** Yields of chained continuations, by the kind of the innermost segment. */
+        static final AtomicLongArray chainedYields = new AtomicLongArray((int) KIND_THREAD + 1);
+
+        static synchronized void enable(int slotBytes) {
+            if (enabled) {
+                return;
+            }
+            parkDepth = new AtomicLongArray(slotBytes / 8 + 1);
+            parkWatermark = new AtomicLongArray(slotBytes / 8 + 1);
+            enabled = true;
+            Runtime.getRuntime().addShutdownHook(new Thread(Statistics::print, "ContinuationShadowStackStatistics"));
+        }
+
+        static void recordYield(Target_jdk_internal_vm_Continuation c, Segments segments, long[] chain) {
+            Slot slot = segments.slot;
+            if (chain != null) {
+                chainedYields.incrementAndGet((int) chain[chain.length - RECORD_WORDS + REC_KIND / 8]);
+                return;
+            }
+            long token = slot.getFrozenToken();
+            if (token == 0) {
+                return;
+            }
+            parkDepth.incrementAndGet((int) ((slot.getTop() - token - 8) / 8));
+            long lowest = lowestWrittenForTesting(slot.getBottom(), slot.getTop());
+            parkWatermark.incrementAndGet((int) ((slot.getTop() - lowest) / 8));
+        }
+
+        static String percentiles(AtomicLongArray h) {
+            long total = 0;
+            for (int i = 0; i < h.length(); i++) {
+                total += h.get(i);
+            }
+            double[] ps = {0.5, 0.9, 0.99, 0.999, 1.0};
+            StringBuilder sb = new StringBuilder("n=").append(total);
+            long seen = 0;
+            int p = 0;
+            for (int i = 0; i < h.length() && p < ps.length; i++) {
+                seen += h.get(i);
+                while (p < ps.length && total > 0 && seen >= (long) Math.ceil(ps[p] * total)) {
+                    sb.append(p == ps.length - 1 ? " max=" : " p" + (ps[p] * 100) + "=").append(i);
+                    p++;
+                }
+            }
+            return sb.toString();
+        }
+
+        static void print() {
+            Allocators a = ALLOCATORS.get();
+            StringBuilder sb = new StringBuilder("ContinuationShadowStackStatistics:");
+            if (a != null) {
+                for (ContinuationShadowStackAllocator x : new ContinuationShadowStackAllocator[]{a.slots(), a.large(), a.huge()}) {
+                    sb.append(" [class ").append(x.getSlotSize()).append(" chunks=").append(x.getChunkCount()).append(" peakChunks=").append(x.getPeakChunks())
+                                    .append(" used=").append(x.getUsedSlots()).append(" peakUsed=").append(x.getPeakUsedSlots()).append(" minted=").append(x.getMintedTokens())
+                                    .append(" mintCalls=").append(x.getMintCalls()).append(" mapFailures=").append(x.getMapFailures()).append(']');
+                }
+            }
+            sb.append(" chains(L,XL,THREAD)=").append(chains[(int) KIND_LARGE]).append(',').append(chains[(int) KIND_HUGE]).append(',').append(chains[(int) KIND_THREAD]);
+            sb.append(" boundRecords=").append(boundRecords);
+            sb.append(" chainedYields(L,XL)=").append(chainedYields.get((int) KIND_LARGE)).append(',').append(chainedYields.get((int) KIND_HUGE));
+            sb.append("\n  parkDepthEntries ").append(percentiles(parkDepth));
+            sb.append("\n  parkWatermarkEntries ").append(percentiles(parkWatermark));
+            System.out.println(sb);
+        }
     }
 }

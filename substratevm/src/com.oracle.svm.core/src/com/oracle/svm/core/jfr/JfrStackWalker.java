@@ -169,6 +169,14 @@ public final class JfrStackWalker {
         CodePointer ip = topFrameIP;
         Pointer sp = topFrameSP;
         JavaFrameAnchor anchor = JavaFrameAnchors.getFrameAnchor();
+        if (ContinuationShadowStack.enabled()) {
+            /*
+             * A safepoint poll at a return runs after the frame of the method is gone: the polling
+             * IP is then its return address, which can be the barrier B of a chained method. The
+             * code of B is part of another method, whose frame size does not apply.
+             */
+            ip = ContinuationShadowStack.translateReturnAddress(CurrentIsolate.getCurrentThread(), ip, sp);
+        }
 
         if (isAsync) {
             if (VMThreads.SafepointBehavior.isCrashedThread(CurrentIsolate.getCurrentThread())) {

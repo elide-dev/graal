@@ -180,11 +180,18 @@ public final class ContinuationInternals {
         return doYield1(c);
     }
 
+    /** Boxing allocates, which {@link #doYield1} must not do itself. */
+    private static Integer boxStatus(int status) {
+        return status;
+    }
+
     /**
      * @return {@link Integer} because we return here via {@link KnownIntrinsics#farReturn} and pass
      *         boxed {@link ContinuationSupport#FREEZE_OK} as result code.
      */
     @NeverInline("Accesses caller stack pointer and return address.")
+    @Uninterruptible(reason = "No stack overflow check: with continuation shadow stacks, the check could chain this method to another shadow stack segment, " +
+                    "but its frame is not frozen and it never returns normally (see ContinuationShadowStack.frozenChainRecords).", calleeMustBe = false)
     private static Integer doYield1(Target_jdk_internal_vm_Continuation c) {
         Pointer leafSP = KnownIntrinsics.readCallerStackPointer();
         CodePointer leafIP = KnownIntrinsics.readReturnAddress();
@@ -194,9 +201,10 @@ public final class ContinuationInternals {
 
         int preemptStatus = StoredContinuationAccess.allocateToYield(c, c.baseSP, leafSP, leafIP);
         if (preemptStatus != 0) {
-            return preemptStatus;
+            return boxStatus(preemptStatus);
         }
 
+        Pointer baseSp = c.baseSP;
         c.ip = Word.nullPointer();
         c.sp = Word.nullPointer();
         c.baseSP = Word.nullPointer();
@@ -208,7 +216,7 @@ public final class ContinuationInternals {
                  * entry of our own return, into doYield0, is the topmost one).
                  */
                 Pointer token = ShadowStackSwitchNode.switchTo(c.shstkCarrierToken);
-                ContinuationShadowStack.setFrozenToken(c, token);
+                ContinuationShadowStack.setFrozenToken(c, token, baseSp);
                 ContinuationShadowStack.exitSlot(c);
             }
             Pointer carrierSsp = c.shstkCarrierSsp;

@@ -64,6 +64,7 @@ import com.oracle.svm.core.deopt.DeoptimizedFrame.DeoptTargetTier;
 import com.oracle.svm.core.deopt.DeoptimizedFrame.RelockObjectData;
 import com.oracle.svm.core.graal.code.StubCallingConvention;
 import com.oracle.svm.core.graal.meta.SharedRuntimeMethod;
+import com.oracle.svm.core.graal.nodes.ShadowStackOffSlotNode;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.jvmci.shared.meta.DeoptStub;
@@ -81,6 +82,7 @@ import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaStackWalker;
 import com.oracle.svm.core.stack.StackFrameVisitor;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
+import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.JavaVMOperation;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.core.thread.VMThreads;
@@ -1147,24 +1149,23 @@ public final class Deoptimizer {
         CodePointer originalReturnAddress = originalStackPointer.readWord(0);
         VMError.guarantee(originalReturnAddress.isNonNull());
 
-        DeoptimizedFrame deoptFrame;
-        try {
-            deoptFrame = constructLazilyDeoptimizedFrameInterruptibly(originalStackPointer, originalReturnAddress, hasException);
-        } catch (OutOfMemoryError ex) {
+        Object prepared;
+        if (ContinuationShadowStack.enabled()) {
+            prepared = prepareLazyDeoptOffSlot(originalStackPointer, originalReturnAddress, hasException);
+        } else {
+            prepared = prepareLazyDeopt(originalStackPointer, originalReturnAddress, hasException);
+        }
+        if (prepared instanceof OutOfMemoryError ex) {
             /*
              * If a OutOfMemoryError occurs during lazy deoptimization, we cannot let the frame
              * being deoptimized handle the exception, because it might have been invalidated due to
-             * incorrect assumptions. Note that since unwindExceptionSkippingCaller does not return,
-             * this try...catch must not have a finally block, as it will not be executed.
+             * incorrect assumptions.
              */
             ExceptionUnwind.unwindExceptionSkippingCaller(ex, originalStackPointer);
             throw UnreachableNode.unreachable();
         }
-
-        DeoptimizationCounters.counters().deoptCount.inc();
-        VMError.guarantee(deoptFrame != null, "was not able to lazily construct a deoptimized frame");
+        DeoptimizedFrame deoptFrame = (DeoptimizedFrame) prepared;
         verifyLazyDeoptStubState(originalStackPointer, originalReturnAddress, deoptStubAddress);
-        recordCompletedDeoptimizationEvent(deoptFrame);
 
         if (SubstrateOptions.useRistretto() && deoptFrame.getTargetTier() == DeoptimizedFrame.DeoptTargetTier.Interpreter) {
             VMError.guarantee(SubstrateOptions.useRistretto(), "Interpreter deopt target requires Ristretto");
@@ -1177,10 +1178,8 @@ public final class Deoptimizer {
                         "Expected baseline deoptimized frame in lazy deopt stub");
         DeoptimizedBaselineCompiledFrame baselineFrame = (DeoptimizedBaselineCompiledFrame) deoptFrame;
 
+        /* The content of the target frames was built by prepareLazyDeopt. */
         Pointer newSp = computeNewStackPointer(originalStackPointer, baselineFrame);
-
-        /* Build the content of the deopt target stack frames. */
-        baselineFrame.buildContent(newSp);
 
         // From this point on, only uninterruptible code may be executed.
         UnsignedWord updatedGpReturnValue = gpReturnValue;
@@ -1190,6 +1189,76 @@ public final class Deoptimizer {
 
         /* Do the stack rewriting. Return directly to the deopt target. */
         return rewriteStackStub(newSp, updatedGpReturnValue, fpReturnValue, baselineFrame, entryShadowStackPointer);
+    }
+
+    /**
+     * The deoptimization entry stubs run deep code without stack overflow checks (and lazy
+     * deoptimization also interruptible code): with continuation shadow stacks, that code runs on
+     * the shadow stack of the thread, not on the small slot of the continuation, whose reserve it
+     * would exceed when the slot is full (measured: 158 entries for lazy, 61 for eager
+     * deoptimization; see docs/CFI.md). Only the stack rewriting, which needs a few entries, runs
+     * on the slot. Nothing may unwind across the switches.
+     */
+    @NeverInline("Switches shadow stacks around a call.")
+    @Uninterruptible(reason = "Rewriting stack.")
+    private static Object prepareLazyDeoptOffSlot(Pointer originalStackPointer, CodePointer originalReturnAddress, boolean hasException) {
+        ShadowStackOffSlotNode.offSlot(true);
+        Object result = prepareLazyDeopt(originalStackPointer, originalReturnAddress, hasException);
+        ShadowStackOffSlotNode.offSlot(false);
+        return result;
+    }
+
+    /**
+     * Constructs the deoptimized frame of a lazy deoptimization and, for the baseline tier, the
+     * content of its target frames. Returns the {@link DeoptimizedFrame}, or the
+     * {@link OutOfMemoryError} that prevented its construction.
+     */
+    @NeverInline("Must have its own frame, see prepareLazyDeoptOffSlot.")
+    @Uninterruptible(reason = "Rewriting stack.")
+    private static Object prepareLazyDeopt(Pointer originalStackPointer, CodePointer originalReturnAddress, boolean hasException) {
+        DeoptimizedFrame deoptFrame;
+        try {
+            deoptFrame = constructLazilyDeoptimizedFrameInterruptibly(originalStackPointer, originalReturnAddress, hasException);
+        } catch (OutOfMemoryError ex) {
+            return ex;
+        }
+        DeoptimizationCounters.counters().deoptCount.inc();
+        VMError.guarantee(deoptFrame != null, "was not able to lazily construct a deoptimized frame");
+        recordCompletedDeoptimizationEvent(deoptFrame);
+        if (deoptFrame instanceof DeoptimizedBaselineCompiledFrame baselineFrame && deoptFrame.getTargetTier() == DeoptTargetTier.BaselineCompiledCode) {
+            /* Build the content of the deopt target stack frames. */
+            baselineFrame.buildContent(computeNewStackPointer(originalStackPointer, baselineFrame));
+        }
+        return deoptFrame;
+    }
+
+    /** See {@link #prepareLazyDeoptOffSlot}. */
+    @NeverInline("Switches shadow stacks around a call.")
+    @Uninterruptible(reason = "Frame holds Objects in unmanaged storage.")
+    private static void prepareEagerDeoptOffSlot(DeoptimizedFrame frame, Pointer originalStackPointer) {
+        ShadowStackOffSlotNode.offSlot(true);
+        prepareEagerDeopt(frame, originalStackPointer);
+        ShadowStackOffSlotNode.offSlot(false);
+    }
+
+    /** The bookkeeping of an eager deoptimization and the content of the target frames. */
+    @NeverInline("Must have its own frame, see prepareLazyDeoptOffSlot.")
+    @Uninterruptible(reason = "Frame holds Objects in unmanaged storage.")
+    private static void prepareEagerDeopt(DeoptimizedFrame frame, Pointer originalStackPointer) {
+        DeoptimizationCounters.counters().deoptCount.inc();
+        if (DeoptimizationCounters.Options.ProfileDeoptimization.getValue()) {
+            DeoptimizationCounters.startTime.set(System.nanoTime());
+        }
+        recordCompletedDeoptimizationEvent(frame);
+        if (frame instanceof DeoptimizedBaselineCompiledFrame baselineFrame && frame.getTargetTier() == DeoptTargetTier.BaselineCompiledCode) {
+            /* Build the content of the deopt target stack frames. */
+            baselineFrame.buildContent(computeNewStackPointer(originalStackPointer, baselineFrame));
+            /*
+             * The frame was pinned to keep it from moving during construction. I can unpin it now
+             * that I am uninterruptible. (And I have to unpin it.)
+             */
+            baselineFrame.unpin();
+        }
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -1259,11 +1328,11 @@ public final class Deoptimizer {
             DeoptimizedFrame frame = (DeoptimizedFrame) ReferenceAccess.singleton().readObjectAt(originalStackPointer, true);
             VMError.guarantee(frame != null, "was not able to read eager deoptimized frame");
 
-            DeoptimizationCounters.counters().deoptCount.inc();
-            if (DeoptimizationCounters.Options.ProfileDeoptimization.getValue()) {
-                DeoptimizationCounters.startTime.set(System.nanoTime());
+            if (ContinuationShadowStack.enabled()) {
+                prepareEagerDeoptOffSlot(frame, originalStackPointer);
+            } else {
+                prepareEagerDeopt(frame, originalStackPointer);
             }
-            recordCompletedDeoptimizationEvent(frame);
 
             if (SubstrateOptions.useRistretto() && frame.getTargetTier() == DeoptimizedFrame.DeoptTargetTier.Interpreter) {
                 VMError.guarantee(SubstrateOptions.useRistretto(), "Interpreter deopt target requires Ristretto");
@@ -1275,16 +1344,8 @@ public final class Deoptimizer {
                             "Expected baseline deoptimized frame in eager deopt stub");
             DeoptimizedBaselineCompiledFrame baselineFrame = (DeoptimizedBaselineCompiledFrame) frame;
 
+            /* prepareEagerDeopt built the content of the target frames and unpinned the frame. */
             final Pointer newSp = computeNewStackPointer(originalStackPointer, baselineFrame);
-
-            /* Build the content of the deopt target stack frames. */
-            baselineFrame.buildContent(newSp);
-
-            /*
-             * The frame was pinned to keep it from moving during construction. I can unpin it now
-             * that I am uninterruptible. (And I have to unpin it.)
-             */
-            baselineFrame.unpin();
 
             /* Do the stack rewriting. Return directly to the deopt target. */
             rewriteStackStub(newSp, gpReturnValue, fpReturnValue, baselineFrame, entryShadowStackPointer);
