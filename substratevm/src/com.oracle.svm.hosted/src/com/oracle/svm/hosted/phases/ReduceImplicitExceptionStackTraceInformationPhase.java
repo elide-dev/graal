@@ -58,6 +58,7 @@ import jdk.graal.compiler.phases.common.FrameStateAssignmentPhase;
 import jdk.graal.compiler.phases.tiers.LowTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
  * This phase reduces the runtime metadata for implicit exceptions, at the cost of stack trace
@@ -114,8 +115,77 @@ import jdk.graal.compiler.phases.util.Providers;
  * which object can not be cast, ... Removing this information is a major part of the code size
  * reduction achieved by this phase, because it avoids the machine code to move all these values
  * into the proper argument registers.
+ * <p>
+ * The phase can be scoped to a subset of the image with
+ * {@link SubstrateOptions#ReduceImplicitExceptionStackTraceInformationIncludes} and
+ * {@link SubstrateOptions#ReduceImplicitExceptionStackTraceInformationExcludes}, see
+ * {@link Scope}. The scope is decided per compilation unit by the declaring class of its root
+ * method: all implicit exceptions of a compilation unit, including those of inlined callees, are
+ * either reduced or kept.
  */
 class ReduceImplicitExceptionStackTraceInformationPhase extends BasePhase<LowTierContext> {
+
+    /**
+     * Decides which compilation units the phase applies to: a method is reduced if its declaring
+     * class does not match an exclude pattern, and either the reduction is enabled for the whole
+     * image or the declaring class matches an include pattern. A pattern is a class name prefix,
+     * or {@code *} followed by a suffix of the top-level class name (the part of the binary name
+     * before the first {@code $}), so that {@code *Gen} matches {@code FooNodeGen} and its
+     * nested classes such as {@code FooNodeGen$Uncached}.
+     */
+    record Scope(boolean reduceAll, List<String> includes, List<String> excludes) {
+
+        static Scope fromOptions() {
+            return new Scope(SubstrateOptions.ReduceImplicitExceptionStackTraceInformation.getValue(),
+                            patterns(SubstrateOptions.ReduceImplicitExceptionStackTraceInformationIncludes.getValue().values()),
+                            patterns(SubstrateOptions.ReduceImplicitExceptionStackTraceInformationExcludes.getValue().values()));
+        }
+
+        private static List<String> patterns(List<String> values) {
+            return values.stream().map(String::strip).filter(pattern -> !pattern.isEmpty() && !pattern.equals("*")).distinct().toList();
+        }
+
+        /** Whether the phase can apply to any method at all. */
+        boolean isActive() {
+            return reduceAll || !includes.isEmpty();
+        }
+
+        boolean appliesTo(ResolvedJavaMethod method) {
+            if (method == null) {
+                /* Stubs without a root method only follow the image-wide setting. */
+                return reduceAll;
+            }
+            String className = method.getDeclaringClass().toJavaName();
+            if (matchesAny(excludes, className)) {
+                return false;
+            }
+            return reduceAll || matchesAny(includes, className);
+        }
+
+        static boolean matchesAny(List<String> patterns, String className) {
+            for (String pattern : patterns) {
+                if (matches(pattern, className)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static boolean matches(String pattern, String className) {
+            if (pattern.startsWith("*")) {
+                int nested = className.indexOf('$');
+                String topLevelClassName = nested < 0 ? className : className.substring(0, nested);
+                return topLevelClassName.endsWith(pattern.substring(1));
+            }
+            return className.startsWith(pattern);
+        }
+    }
+
+    private final Scope scope;
+
+    ReduceImplicitExceptionStackTraceInformationPhase(Scope scope) {
+        this.scope = scope;
+    }
 
     private static final Map<ForeignCallDescriptor, ForeignCallDescriptor> optimizedCreateDescriptors = Map.ofEntries(
                     Map.entry(ImplicitExceptions.CREATE_NULL_POINTER_EXCEPTION, ImplicitExceptions.CREATE_OPT_NULL_POINTER_EXCEPTION),
@@ -155,6 +225,9 @@ class ReduceImplicitExceptionStackTraceInformationPhase extends BasePhase<LowTie
 
     @Override
     protected void run(StructuredGraph graph, LowTierContext context) {
+        if (!scope.appliesTo(graph.method())) {
+            return;
+        }
         EconomicMap<ForeignCallDescriptor, FixedNode> optimizedThrowReplacements = EconomicMap.create();
 
         /* We need a snapshot so that new ForeignCallNode added by this phase are not processed. */
@@ -283,19 +356,31 @@ class ReduceImplicitExceptionStackTraceInformationPhase extends BasePhase<LowTie
 class ReduceImplicitExceptionStackTraceInformationFeature implements InternalFeature {
     @Override
     public void registerGraalPhases(Providers providers, Suites suites, boolean hosted, boolean fallback) {
-        if (hosted && !fallback && SubstrateOptions.ReduceImplicitExceptionStackTraceInformation.getValue()) {
-            /*
-             * Add as late as possible, before the final canonicalization. A canonicalization is
-             * necessary because this phase can make other nodes unreachable, and the canonicalizer
-             * cleans that up.
-             */
-            ListIterator<BasePhase<? super LowTierContext>> finalCanonicalizer = suites.getLowTier().findPhase(FinalCanonicalizerPhase.class);
-            if (finalCanonicalizer == null) {
-                throw VMError.shouldNotReachHere("In a reduced phase plan without a final canonicalization, the " +
-                                SubstrateOptions.ReduceImplicitExceptionStackTraceInformation.getName() + " option must be disabled.");
-            }
-            finalCanonicalizer.previous();
-            finalCanonicalizer.add(new ReduceImplicitExceptionStackTraceInformationPhase());
+        if (!hosted || fallback) {
+            return;
         }
+        var scope = ReduceImplicitExceptionStackTraceInformationPhase.Scope.fromOptions();
+        if (!scope.isActive()) {
+            return;
+        }
+        /*
+         * Add as late as possible, before the final canonicalization. A canonicalization is
+         * necessary because this phase can make other nodes unreachable, and the canonicalizer
+         * cleans that up.
+         */
+        ListIterator<BasePhase<? super LowTierContext>> finalCanonicalizer = suites.getLowTier().findPhase(FinalCanonicalizerPhase.class);
+        if (finalCanonicalizer == null) {
+            if (!scope.reduceAll()) {
+                /*
+                 * A scoped reduction is a best-effort size optimization: reduced phase plans (for
+                 * example -Ob) just keep the full metadata.
+                 */
+                return;
+            }
+            throw VMError.shouldNotReachHere("In a reduced phase plan without a final canonicalization, the " +
+                            SubstrateOptions.ReduceImplicitExceptionStackTraceInformation.getName() + " option must be disabled.");
+        }
+        finalCanonicalizer.previous();
+        finalCanonicalizer.add(new ReduceImplicitExceptionStackTraceInformationPhase(scope));
     }
 }

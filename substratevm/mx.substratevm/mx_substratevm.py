@@ -703,6 +703,9 @@ def svm_gate_body(args, tasks):
                 # installed and freed, with and without compilation isolates (elide-dev/graal#227).
                 # The test class declares its build arguments with @NativeImageBuildArgs.
                 native_unittest(['com.oracle.svm.test.junit.nativeimage.RuntimeCodeMemoryUsageTest', '--build-args'] + args.extra_image_builder_arguments)
+                # Implicit exception metadata reduction scoped by class name patterns. The test class
+                # declares the scope with @NativeImageBuildArgs.
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.ScopedImplicitExceptionStackTraceTest', '--build-args'] + args.extra_image_builder_arguments)
                 # Continuation-backed virtual threads with runtime compilation (elide-dev/graal#6)
                 # and virtual thread mount listeners. Both test classes declare their build
                 # arguments with @NativeImageBuildArgs, so they are excluded from the default image

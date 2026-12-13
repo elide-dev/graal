@@ -2029,6 +2029,18 @@ public class SubstrateOptions {
                     "This makes the image smaller, but also the stack trace of implicit exceptions less precise.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> ReduceImplicitExceptionStackTraceInformation = new HostedOptionKey<>(false);
 
+    @Option(help = "Comma-separated list of class name patterns whose methods get the reduced implicit exception metadata of ReduceImplicitExceptionStackTraceInformation " +
+                    "even when that option is disabled. A pattern is a class name prefix (for example 'com.oracle.truffle.js.'), or '*' followed by a suffix " +
+                    "of the top-level class name (for example '*Gen' for Truffle DSL generated classes). The declaring class of the compiled method decides, " +
+                    "so code inlined into a matching method is reduced too.", type = OptionType.Expert)//
+    public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> ReduceImplicitExceptionStackTraceInformationIncludes = new HostedOptionKey<>(
+                    AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
+
+    @Option(help = "Comma-separated list of class name patterns, in the format of ReduceImplicitExceptionStackTraceInformationIncludes, whose methods keep " +
+                    "the full implicit exception metadata. Takes precedence over ReduceImplicitExceptionStackTraceInformation and its Includes list.", type = OptionType.Expert)//
+    public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> ReduceImplicitExceptionStackTraceInformationExcludes = new HostedOptionKey<>(
+                    AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
+
     @Option(help = "Allow all instantiated types to be allocated via Unsafe.allocateInstance().", type = OptionType.Expert, //
                     deprecated = true, deprecationMessage = "ThrowMissingRegistrationErrors is the preferred way of configuring this on a per-type level.") //
     public static final HostedOptionKey<Boolean> AllowUnsafeAllocationOfAllInstantiatedTypes = new HostedOptionKey<>(null);
