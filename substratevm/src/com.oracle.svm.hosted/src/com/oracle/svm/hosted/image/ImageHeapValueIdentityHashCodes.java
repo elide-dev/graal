@@ -29,11 +29,14 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.core.common.type.CompressibleConstant;
+import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaField;
 
 /**
  * Image heap objects whose identity hash code is derived from their immutable value, so that they
@@ -55,10 +58,22 @@ import jdk.vm.ci.meta.JavaKind;
  * build-time identity hash code (which is what any build-time code observed) <em>equals</em> the
  * derived value, and its hash code is precomputed and non-zero, so the {@code hash} field never
  * changes at run time. All other objects keep their slot.</li>
+ * <li>At the same time, the byte array that holds the string's characters gets
+ * {@link IdentityHashCodeSupport#identityHashCodeFromValueHash} of
+ * {@link IdentityHashCodeSupport#byteArrayValueHash} of its contents, again only if nobody has
+ * hashed it yet. A byte array is written without a slot only if it is immutable, which places it in
+ * a read-only partition (mapped read-only at run time, so its contents never change), and its
+ * build-time identity hash code equals the value derived from the contents that are written.</li>
  * </ul>
  *
  * The decision depends only on that equality, so it is correct regardless of who hashed the object
- * at build time. The injection only determines how many strings qualify.
+ * at build time. The injection only determines how many objects qualify.
+ *
+ * Objects whose identity hash code cannot be derived from an immutable value keep their slot. In
+ * particular, a hash derived from the address of an object is not possible: the builder hashes
+ * every object it scans (snapshots are cached by hosted constant), so a random identity hash code is
+ * installed before the address is known, and any build-time code that later hashes the object
+ * observes that random value.
  */
 public final class ImageHeapValueIdentityHashCodes {
 
@@ -83,11 +98,49 @@ public final class ImageHeapValueIdentityHashCodes {
         JavaConstant uncompressed = CompressibleConstant.uncompress(constant);
         GuestAccess access = GuestAccess.get();
         if (access.getSnippetReflection().asObject(Object.class, uncompressed) instanceof String string) {
+            ConstantReflectionProvider constantReflection = access.getProviders().getConstantReflection();
             int valueHash = string.hashCode();
             if (valueHash != 0) {
-                access.getProviders().getConstantReflection().makeIdentityHashCode(uncompressed, IdentityHashCodeSupport.identityHashCodeFromValueHash(valueHash));
+                constantReflection.makeIdentityHashCode(uncompressed, IdentityHashCodeSupport.identityHashCodeFromValueHash(valueHash));
+            }
+            JavaConstant value = constantReflection.readFieldValue(stringValueField(access), uncompressed);
+            if (value != null && value.getJavaKind() == JavaKind.Object && !value.isNull() &&
+                            access.getSnippetReflection().asObject(Object.class, value) instanceof byte[] array) {
+                constantReflection.makeIdentityHashCode(value, byteArrayIdentityHashCode(array));
             }
         }
+    }
+
+    private static volatile ResolvedJavaField stringValueField;
+
+    private static ResolvedJavaField stringValueField(GuestAccess access) {
+        ResolvedJavaField field = stringValueField;
+        if (field == null) {
+            for (ResolvedJavaField f : access.lookupType(String.class).getInstanceFields(false)) {
+                if (f.getName().equals("value")) {
+                    field = f;
+                }
+            }
+            if (field == null) {
+                throw VMError.shouldNotReachHere("java.lang.String.value not found");
+            }
+            stringValueField = field;
+        }
+        return field;
+    }
+
+    /** The value-derived identity hash code of a byte array with the given contents. */
+    public static int byteArrayIdentityHashCode(byte[] array) {
+        return IdentityHashCodeSupport.identityHashCodeFromValueHash(IdentityHashCodeSupport.byteArrayValueHash(array));
+    }
+
+    /**
+     * Returns true if an immutable byte array (which is placed in a read-only partition) with the
+     * given contents and build-time identity hash code can be written without an identity hash code
+     * slot.
+     */
+    public static boolean canDeriveFromValue(byte[] immutableContents, int buildTimeIdentityHashCode) {
+        return buildTimeIdentityHashCode == byteArrayIdentityHashCode(immutableContents);
     }
 
     /**

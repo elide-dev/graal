@@ -31,8 +31,11 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -51,9 +54,10 @@ import com.oracle.svm.test.api.NativeImageBuildArgs;
 
 /**
  * Identity hash codes of image heap objects must be the same at run time as at build time, both for
- * objects with an identity hash code slot and for strings without one, whose identity hash code is
- * derived from their value (see {@code ImageHeapValueIdentityHashCodes}). Identity-hashed
- * collections that are built at build time must keep working at run time.
+ * objects with an identity hash code slot and for strings and immutable byte arrays without one,
+ * whose identity hash code is derived from their value (see
+ * {@code ImageHeapValueIdentityHashCodes}). Identity-hashed collections that are built at build
+ * time must keep working at run time.
  */
 @NativeImageBuildArgs({
                 "--features=com.oracle.svm.test.junit.nativeimage.ImageHeapIdentityHashCodeTest$TestFeature",
@@ -84,6 +88,24 @@ public class ImageHeapIdentityHashCodeTest {
         /** A string with hash code zero: its hash code cannot be used, so it keeps its slot. */
         static String empty;
 
+        /**
+         * The byte arrays that hold the characters of strings, hashed before the image builder sees
+         * them: they keep their slot.
+         */
+        static byte[][] earlyValues;
+        static int[] earlyValueHashes;
+        static Map<byte[], Integer> earlyValueIdentityMap;
+
+        /**
+         * The byte arrays that hold the characters of strings, hashed only after the image builder
+         * has seen the strings (during analysis): typically with a value-derived identity hash code.
+         * Some are longer than the part of the contents the hash is derived from.
+         */
+        static String[] lateValueStrings;
+        static byte[][] lateValues;
+        static int[] lateValueHashes;
+        static Map<byte[], Integer> lateValueIdentityMap;
+
         /** Objects with Object.hashCode(), hashed at build time. */
         static Object[] objects;
         static int[] objectHashes;
@@ -96,6 +118,18 @@ public class ImageHeapIdentityHashCodeTest {
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "org.graalvm.nativeimage.builder",
                             "com.oracle.svm.hosted", "com.oracle.svm.core.identityhashcode");
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "org.graalvm.nativeimage.pointsto", "com.oracle.graal.pointsto");
+            ModuleSupport.accessPackagesToClass(ModuleSupport.Access.OPEN, TestFeature.class, false, "java.base", "java.lang");
+        }
+
+        /** The byte array that holds the characters of a hosted string. */
+        static byte[] valueOf(String s) {
+            try {
+                Field value = String.class.getDeclaredField("value");
+                value.setAccessible(true);
+                return (byte[]) value.get(s);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
         }
 
         @Override
@@ -112,7 +146,20 @@ public class ImageHeapIdentityHashCodeTest {
             State.objectHashes = new int[COUNT];
             State.objectIdentityMap = new IdentityHashMap<>();
             State.objectHashMap = new HashMap<>();
+            State.earlyValues = new byte[COUNT][];
+            State.earlyValueHashes = new int[COUNT];
+            State.earlyValueIdentityMap = new IdentityHashMap<>();
+            State.lateValueStrings = new String[COUNT];
             for (int i = 0; i < COUNT; i++) {
+                String earlyValueString = "early-value-" + i;
+                byte[] earlyValue = valueOf(earlyValueString);
+                State.earlyValues[i] = earlyValue;
+                State.earlyValueHashes[i] = System.identityHashCode(earlyValue);
+                State.earlyValueIdentityMap.put(earlyValue, i);
+
+                /* Lengths from 12 to more than 200 bytes. */
+                State.lateValueStrings[i] = "late-value-" + i + "-" + "abcdefghij".repeat(i / 3);
+
                 String early = "early-" + i;
                 State.early[i] = early;
                 State.earlyHashes[i] = System.identityHashCode(early);
@@ -148,15 +195,43 @@ public class ImageHeapIdentityHashCodeTest {
             State.lateHashes = lateHashes;
             State.lateIdentityMap = lateIdentityMap;
 
+            /* By now, the image builder has also seen the byte arrays of these strings. */
+            byte[][] lateValues = new byte[COUNT][];
+            int[] lateValueHashes = new int[COUNT];
+            Map<byte[], Integer> lateValueIdentityMap = new IdentityHashMap<>();
+            for (int i = 0; i < COUNT; i++) {
+                lateValues[i] = valueOf(State.lateValueStrings[i]);
+                lateValueHashes[i] = System.identityHashCode(lateValues[i]);
+                lateValueIdentityMap.put(lateValues[i], i);
+            }
+            State.lateValues = lateValues;
+            State.lateValueHashes = lateValueHashes;
+            State.lateValueIdentityMap = lateValueIdentityMap;
+
             DuringAnalysisAccessImpl access = (DuringAnalysisAccessImpl) a;
             OtherReason reason = new OtherReason("ImageHeapIdentityHashCodeTest");
             try {
                 access.rescanRoot(State.class.getDeclaredField("lateHashes"), reason);
                 access.rescanRoot(State.class.getDeclaredField("lateIdentityMap"), reason);
+                access.rescanRoot(State.class.getDeclaredField("lateValues"), reason);
+                access.rescanRoot(State.class.getDeclaredField("lateValueHashes"), reason);
+                access.rescanRoot(State.class.getDeclaredField("lateValueIdentityMap"), reason);
             } catch (NoSuchFieldException e) {
                 throw new AssertionError(e);
             }
             access.requireAnalysisIteration();
+        }
+
+        @Override
+        public void beforeCompilation(BeforeCompilationAccess access) {
+            /*
+             * The byte arrays are also referenced from mutable arrays of this test, which must not
+             * decide their partition: only immutable byte arrays are read-only.
+             */
+            for (int i = 0; i < COUNT; i++) {
+                access.registerAsImmutable(State.earlyValues[i]);
+                access.registerAsImmutable(State.lateValues[i]);
+            }
         }
     }
 
@@ -240,6 +315,62 @@ public class ImageHeapIdentityHashCodeTest {
         }
         for (int i = 0; i < COUNT; i++) {
             assertEquals(Integer.valueOf(i), runtimeIdentityMap.get(State.plain[i]));
+        }
+    }
+
+    @Test
+    public void byteArraysHashedBeforeTheBuilderKeepTheirSlot() {
+        System.gc();
+        for (int i = 0; i < COUNT; i++) {
+            byte[] value = State.earlyValues[i];
+            assertFalse(IdentityHashCodeSupport.hasIdentityHashCodeFromValue(value));
+            assertStableIdentityHashCode(value, State.earlyValueHashes[i]);
+            assertEquals(Integer.valueOf(i), State.earlyValueIdentityMap.get(value));
+            assertEquals(null, State.earlyValueIdentityMap.get(value.clone()));
+        }
+    }
+
+    @Test
+    public void byteArraysHashedAfterTheBuilderMatchTheirBuildTimeHash() {
+        assertNotNull(State.lateValueHashes);
+        int valueDerived = 0;
+        for (int i = 0; i < COUNT; i++) {
+            byte[] value = State.lateValues[i];
+            /* Reading the strings at run time makes the image builder see them during analysis. */
+            assertTrue(Arrays.equals(State.lateValueStrings[i].getBytes(StandardCharsets.ISO_8859_1), value));
+            assertStableIdentityHashCode(value, State.lateValueHashes[i]);
+            assertEquals(Integer.valueOf(i), State.lateValueIdentityMap.get(value));
+            if (IdentityHashCodeSupport.hasIdentityHashCodeFromValue(value)) {
+                int expected = IdentityHashCodeSupport.identityHashCodeFromValueHash(IdentityHashCodeSupport.byteArrayValueHash(value));
+                assertEquals(expected, System.identityHashCode(value));
+                valueDerived++;
+            }
+        }
+        if (valueDerivedLayout()) {
+            /* The build-time identity map was filled using value-derived identity hash codes. */
+            assertTrue("no late byte array has a value-derived identity hash code", valueDerived > 0);
+        } else {
+            assertEquals(0, valueDerived);
+        }
+        System.gc();
+        Map<Object, Integer> runtimeIdentityMap = new IdentityHashMap<>();
+        for (int i = 0; i < COUNT; i++) {
+            byte[] value = State.lateValues[i];
+            assertStableIdentityHashCode(value, State.lateValueHashes[i]);
+            runtimeIdentityMap.put(value, i);
+
+            /* A copy is an ordinary object with the same contents. */
+            byte[] copy = value.clone();
+            assertTrue(Arrays.equals(value, copy));
+            assertFalse(IdentityHashCodeSupport.hasIdentityHashCodeFromValue(copy));
+            int copyHash = System.identityHashCode(copy);
+            runtimeIdentityMap.put(copy, -i - 1);
+            System.gc();
+            assertStableIdentityHashCode(copy, copyHash);
+            assertEquals(Integer.valueOf(-i - 1), runtimeIdentityMap.get(copy));
+        }
+        for (int i = 0; i < COUNT; i++) {
+            assertEquals(Integer.valueOf(i), runtimeIdentityMap.get(State.lateValues[i]));
         }
     }
 
