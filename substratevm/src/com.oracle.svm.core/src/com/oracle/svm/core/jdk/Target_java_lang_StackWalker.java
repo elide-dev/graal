@@ -60,6 +60,7 @@ import com.oracle.svm.core.code.CodeInfoQueryResult;
 import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.code.FrameInfoQueryResult;
 import com.oracle.svm.core.code.FrameSourceInfo;
+import com.oracle.svm.core.code.MethodDescriptors;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
@@ -588,7 +589,7 @@ final class Target_java_lang_StackWalker {
         @Override
         public String getDescriptor() {
             if (frameInfo instanceof FrameInfoQueryResult frameInfoQueryResult) {
-                String descriptor = frameInfoQueryResult.getSourceMethodSignature();
+                String descriptor = MethodDescriptors.getDescriptor(frameInfoQueryResult.getSourceMethodId());
                 if (descriptor == null) {
                     throw new UnsupportedOperationException("Method descriptor metadata is not available for this stack frame");
                 }

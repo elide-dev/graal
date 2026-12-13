@@ -598,14 +598,10 @@ public final class CodeInfoDecoder {
     }
 
     /**
-     * Resolves {@link FrameInfoQueryResult#sourceMethodId} through the owning source metadata table
-     * and fills the decoded source class, method name, signature, and flags.
-     *
-     * @see CodeInfoEncoder.Encoders#encodeMethodTable
+     * Returns the image code info whose method table holds the method with the given id.
      */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    static void fillSourceFields(FrameInfoQueryResult result) {
-        int methodId = result.sourceMethodId;
+    static CodeInfo findMethodTableCodeInfo(int methodId) {
         CodeInfo info;
         CodeInfo next = CodeInfoTable.getFirstImageCodeInfo();
         assert next.isNonNull() && methodId >= CodeInfoAccess.getMethodTableFirstId(next);
@@ -614,47 +610,141 @@ public final class CodeInfoDecoder {
             next = CodeInfoAccess.getNextImageCodeInfo(info);
             assert next.isNull() || CodeInfoAccess.getMethodTableFirstId(next) >= CodeInfoAccess.getMethodTableFirstId(info);
         } while (next.isNonNull() && methodId >= CodeInfoAccess.getMethodTableFirstId(next));
+        return info;
+    }
 
+    /**
+     * The start of the method signature section in a method table with signatures, which is stored
+     * in the second-to-last 4 bytes of the table.
+     *
+     * @see CodeInfoEncoder.Encoders#encodeMethodTable
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static int getMethodSignaturesStart(NonmovableArray<Byte> methodTable) {
+        assert CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers();
+        Pointer p = NonmovableArrays.addressOf(methodTable, NonmovableArrays.lengthOf(methodTable) - 2 * Integer.BYTES);
+        return p.readInt(0);
+    }
+
+    /**
+     * The start of the {@link SymbolPool} of a method table with signatures, which is stored in the
+     * last 4 bytes of the table.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static int getMethodSymbolPoolStart(NonmovableArray<Byte> methodTable) {
+        assert CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers();
+        Pointer p = NonmovableArrays.addressOf(methodTable, NonmovableArrays.lengthOf(methodTable) - Integer.BYTES);
+        return p.readInt(0);
+    }
+
+    /** Whether the signature offsets of a method table with signatures are stored in 2 bytes. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean hasShortSignatureOffsets(NonmovableArray<Byte> methodTable) {
+        return getMethodSymbolPoolStart(methodTable) - getMethodSignaturesStart(methodTable) <= 0xffff;
+    }
+
+    /**
+     * Returns the layout of the method table entries of {@code info} as bits that are set when a
+     * field is stored in 2 instead of 4 bytes: the class index (bit 0), the name index (bit 1) and
+     * the signature offset (bit 2).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int getMethodEntryLayout(CodeInfo info) {
+        NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
         boolean shortClass = NonmovableArrays.lengthOf(CodeInfoAccess.getClasses(info)) <= 0xffff;
         boolean shortName = NonmovableArrays.lengthOf(CodeInfoAccess.getMemberNames(info)) <= 0xffff;
-        boolean shortSignature = NonmovableArrays.lengthOf(CodeInfoAccess.getOtherStrings(info)) <= 0xffff;
-        int classBytes = shortClass ? Short.BYTES : Integer.BYTES;
-        int nameBytes = shortName ? Short.BYTES : Integer.BYTES;
-        int signatureBytes = shortSignature ? Short.BYTES : Integer.BYTES;
-        int flagsBytes = Short.BYTES;
+        boolean shortSignature = CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers() && hasShortSignatureOffsets(methodEncodings);
+        return (shortClass ? 1 : 0) | (shortName ? 2 : 0) | (shortSignature ? 4 : 0);
+    }
 
-        int classOffset = 0;
-        int nameOffset = classOffset + classBytes;
-        int signatureOffset = nameOffset + nameBytes;
-        int flagsOffset = signatureOffset + signatureBytes;
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int classIndexBytes(int layout) {
+        return (layout & 1) != 0 ? Short.BYTES : Integer.BYTES;
+    }
 
-        int entryBytes = classBytes + nameBytes;
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int nameIndexBytes(int layout) {
+        return (layout & 2) != 0 ? Short.BYTES : Integer.BYTES;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int signatureOffsetBytes(int layout) {
+        return (layout & 4) != 0 ? Short.BYTES : Integer.BYTES;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int methodEntryBytes(int layout) {
+        int entryBytes = classIndexBytes(layout) + nameIndexBytes(layout);
         if (CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers()) {
-            entryBytes += signatureBytes + flagsBytes;
+            entryBytes += signatureOffsetBytes(layout) + Short.BYTES;
         }
+        return entryBytes;
+    }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int getMethodIndex(CodeInfo info, int methodId) {
         int methodIndex = methodId - CodeInfoAccess.getMethodTableFirstId(info);
-        NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
         VMError.guarantee(methodIndex >= 0 && methodIndex < CodeInfoAccess.getMethodCount(info));
+        return methodIndex;
+    }
+
+    /**
+     * Returns the address of the signature record of method {@code methodId} in the method table of
+     * {@code info}, which must have signatures (see {@link MethodDescriptors}).
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static Pointer getMethodSignatureRecord(CodeInfo info, int methodId) {
+        assert CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers();
+        int layout = getMethodEntryLayout(info);
+        NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
+        Pointer p = NonmovableArrays.addressOf(methodEncodings, getMethodIndex(info, methodId) * methodEntryBytes(layout));
+        int signatureOffset = readIndex(p, signatureOffsetBytes(layout) == Short.BYTES, classIndexBytes(layout) + nameIndexBytes(layout));
+        return NonmovableArrays.addressOf(methodEncodings, getMethodSignaturesStart(methodEncodings) + signatureOffset);
+    }
+
+    /** Returns the {@link SymbolPool} of the method table of {@code info}. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static Pointer getMethodSymbolPool(CodeInfo info) {
+        NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
+        return NonmovableArrays.addressOf(methodEncodings, getMethodSymbolPoolStart(methodEncodings));
+    }
+
+    /**
+     * Resolves {@link FrameInfoQueryResult#sourceMethodId} through the owning source metadata table
+     * and fills the decoded source class, method name, and flags. The method signature is not
+     * materialized: see {@link MethodDescriptors}.
+     *
+     * @see CodeInfoEncoder.Encoders#encodeMethodTable
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static void fillSourceFields(FrameInfoQueryResult result) {
+        int methodId = result.sourceMethodId;
+        CodeInfo info = findMethodTableCodeInfo(methodId);
+
+        int layout = getMethodEntryLayout(info);
+        int classOffset = 0;
+        int nameOffset = classOffset + classIndexBytes(layout);
+        int signatureOffset = nameOffset + nameIndexBytes(layout);
+        int flagsOffset = signatureOffset + signatureOffsetBytes(layout);
+        int entryBytes = methodEntryBytes(layout);
+
+        int methodIndex = getMethodIndex(info, methodId);
+        NonmovableArray<Byte> methodEncodings = CodeInfoAccess.getMethodTable(info);
 
         Pointer p = NonmovableArrays.addressOf(methodEncodings, methodIndex * entryBytes);
-        int classIndex = readIndex(p, shortClass, classOffset);
+        int classIndex = readIndex(p, (layout & 1) != 0, classOffset);
         Class<?> sourceClass = NonmovableArrays.getObject(CodeInfoAccess.getClasses(info), classIndex);
-        int methodNameIndex = readIndex(p, shortName, nameOffset);
+        int methodNameIndex = readIndex(p, (layout & 2) != 0, nameOffset);
         String sourceMethodName = NonmovableArrays.getObject(CodeInfoAccess.getMemberNames(info), methodNameIndex);
 
-        String sourceMethodSignature;
         int sourceSignatureFlags;
         if (CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers()) {
-            int sourceSignatureIndex = readIndex(p, shortSignature, signatureOffset);
-            sourceMethodSignature = NonmovableArrays.getObject(CodeInfoAccess.getOtherStrings(info), sourceSignatureIndex);
             sourceSignatureFlags = readIndex(p, true, flagsOffset);
         } else {
-            sourceMethodSignature = CodeInfoEncoder.Encoders.INVALID_METHOD_SIGNATURE;
             int methodFlagsOffset = CodeInfoAccess.getMethodCount(info) * entryBytes;
             sourceSignatureFlags = CodeInfoEncoder.Encoders.INVALID_METHOD_MODIFIERS | getMethodFlags(methodEncodings, methodFlagsOffset, methodIndex);
         }
-        result.setSourceFields(sourceClass, sourceMethodName, sourceMethodSignature, sourceSignatureFlags);
+        result.setSourceFields(sourceClass, sourceMethodName, CodeInfoEncoder.Encoders.INVALID_METHOD_SIGNATURE, sourceSignatureFlags);
     }
 
     /**

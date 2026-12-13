@@ -342,7 +342,7 @@ public class CodeInfoEncoder {
                 this.methods.addObject(null);
                 this.classes.addObject(INVALID_CLASS);
                 this.memberNames.addObject(INVALID_METHOD_NAME);
-                if (forceEncodeAllMethodMetadata || shouldEncodeMethodSignatureAndModifiers()) {
+                if (forceEncodeAllMethodMetadata) {
                     this.otherStrings.addObject(INVALID_METHOD_SIGNATURE);
                 }
             }
@@ -355,9 +355,7 @@ public class CodeInfoEncoder {
             if (methods.addObject(member)) {
                 classes.addObject(clazz);
                 memberNames.addObject(name);
-                if (shouldEncodeMethodSignatureAndModifiers()) {
-                    otherStrings.addObject(signature);
-                }
+                /* Signatures are stored in the method table: see MethodDescriptors. */
             }
         }
 
@@ -431,18 +429,46 @@ public class CodeInfoEncoder {
             VMError.guarantee(encodedMethods == null, "encoded already");
             encodedMethods = encodeArray(methods, Member[]::new);
 
+            /*
+             * With signatures, the entries are followed by the signature records, the symbol pool
+             * of the records, and the start offsets of the records and of the pool (see
+             * MethodDescriptors).
+             */
+            int[] signatureOffsets = null;
+            byte[] signatureSection = null;
+            if (SubstrateUtil.HOSTED && shouldEncodeMethodSignatureAndModifiers()) {
+                String[] descriptors = new String[encodedMethods.length];
+                for (int id = 1; id < encodedMethods.length; id++) {
+                    descriptors[id] = encodedMethods[id].signature;
+                }
+                signatureOffsets = new int[encodedMethods.length + 1];
+                signatureSection = MethodDescriptors.encode(descriptors, signatureOffsets);
+            }
+            /* The last element is the length of the records, which precede the pool. */
+            final int signatureRecordsLength = (signatureOffsets != null) ? signatureOffsets[encodedMethods.length] : 0;
+
             final boolean shortClassIndexes = (classes.getLength() <= 0xffff);
             final boolean shortNameIndexes = (memberNames.getLength() <= 0xffff);
-            final boolean shortSignatureIndexes = (otherStrings.getLength() <= 0xffff);
+            final boolean shortSignatureOffsets = signatureOffsets != null && signatureRecordsLength <= 0xffff;
             UnsafeArrayTypeWriter writer = UnsafeArrayTypeWriter.create(ByteArrayReader.supportsUnalignedMemoryAccess());
             assert encodedMethods[0] == null : "id 0 must mean invalid";
-            encodeMethod(writer, INVALID_CLASS, INVALID_METHOD_NAME, INVALID_METHOD_SIGNATURE, INVALID_METHOD_MODIFIERS, shortClassIndexes, shortNameIndexes, shortSignatureIndexes);
+            encodeMethod(writer, INVALID_CLASS, INVALID_METHOD_NAME, 0, INVALID_METHOD_MODIFIERS, shortClassIndexes, shortNameIndexes, shortSignatureOffsets);
             for (int id = 1; id < encodedMethods.length; id++) {
-                encodeMethod(writer, encodedMethods[id].clazz, encodedMethods[id].name, encodedMethods[id].signature, encodedMethods[id].flags, shortClassIndexes, shortNameIndexes,
-                                shortSignatureIndexes);
+                encodeMethod(writer, encodedMethods[id].clazz, encodedMethods[id].name, (signatureOffsets != null) ? signatureOffsets[id] : 0, encodedMethods[id].flags, shortClassIndexes,
+                                shortNameIndexes, shortSignatureOffsets);
             }
             if (!shouldEncodeMethodSignatureAndModifiers()) {
                 encodeMethodFlags(writer);
+            } else {
+                VMError.guarantee(signatureSection != null, "method signatures are encoded only at image build time");
+                long signaturesStart = writer.getBytesWritten();
+                for (byte b : signatureSection) {
+                    writer.putS1(b);
+                }
+                long poolStart = signaturesStart + signatureRecordsLength;
+                writer.putS4(NumUtil.safeToInt(signaturesStart));
+                writer.putS4(NumUtil.safeToInt(poolStart));
+                assert (poolStart - signaturesStart <= 0xffff) == shortSignatureOffsets : "must match CodeInfoDecoder.hasShortSignatureOffsets";
             }
             NonmovableArray<Byte> bytes = NonmovableArrays.createByteArray(NumUtil.safeToInt(writer.getBytesWritten()), NmtCategory.Code);
             writer.toByteBuffer(NonmovableArrays.asByteBuffer(bytes));
@@ -473,8 +499,8 @@ public class CodeInfoEncoder {
             }
         }
 
-        private void encodeMethod(UnsafeArrayTypeWriter writer, Class<?> clazz, String name, String signature, int flags, boolean shortClassIndexes, boolean shortNameIndexes,
-                        boolean shortSignatureIndexes) {
+        private void encodeMethod(UnsafeArrayTypeWriter writer, Class<?> clazz, String name, int signatureOffset, int flags, boolean shortClassIndexes, boolean shortNameIndexes,
+                        boolean shortSignatureOffsets) {
             int classIndex = classes.getIndex(clazz);
             if (shortClassIndexes) {
                 writer.putU2(classIndex);
@@ -488,11 +514,10 @@ public class CodeInfoEncoder {
                 writer.putU4(memberNamesIndex);
             }
             if (shouldEncodeMethodSignatureAndModifiers()) {
-                int signatureNamesIndex = otherStrings.getIndex(signature);
-                if (shortSignatureIndexes) {
-                    writer.putU2(signatureNamesIndex);
+                if (shortSignatureOffsets) {
+                    writer.putU2(signatureOffset);
                 } else {
-                    writer.putU4(signatureNamesIndex);
+                    writer.putU4(signatureOffset);
                 }
                 assert TypeConversion.isU2(flags) || flags == INVALID_METHOD_MODIFIERS;
                 writer.putU2(flags & 0xffff);

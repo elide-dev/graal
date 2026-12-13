@@ -64,7 +64,7 @@ public class JfrMethodRepository implements JfrRepository {
     }
 
     @Uninterruptible(reason = "Locking without transition and result is only valid until epoch changes.", callerMustBe = true)
-    public long getMethodId(Class<?> clazz, String methodName, String methodSignature, int methodId, int methodFlags) {
+    public long getMethodId(Class<?> clazz, String methodName, int methodId, int methodFlags) {
         assert clazz != null;
         assert methodName != null;
         assert methodId > 0;
@@ -93,7 +93,7 @@ public class JfrMethodRepository implements JfrRepository {
             JfrNativeEventWriter.putLong(data, methodId);
             JfrNativeEventWriter.putLong(data, typeRepo.getClassId(clazz));
             JfrNativeEventWriter.putLong(data, symbolRepo.getSymbolId(methodName, false));
-            JfrNativeEventWriter.putLong(data, symbolRepo.getSymbolId(methodSignature, false));
+            JfrNativeEventWriter.putLong(data, symbolRepo.getMethodDescriptorSymbolId(methodId, false));
             JfrNativeEventWriter.putInt(data, FrameSourceInfo.MethodFlags.getMethodModifiers(methodFlags));
             JfrNativeEventWriter.putBoolean(data, !StackTraceUtils.shouldShowFrame(clazz, methodName, methodFlags));
             if (!JfrNativeEventWriter.commit(data)) {

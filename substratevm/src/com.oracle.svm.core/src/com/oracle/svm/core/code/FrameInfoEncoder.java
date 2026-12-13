@@ -229,8 +229,8 @@ public class FrameInfoEncoder {
             int sourceMethodFlags = computeSourceMethodFlags(method, isHidden, isLambdaFormCompiled);
             String methodSignature = method.getSignature().toMethodDescriptor();
             String sourceMethodName = stringTable.deduplicate(encoder.encodeMethod(source.getMethodName(), method.getDeclaringClass()), true);
-            String sourceMethodSignature = CodeInfoEncoder.shouldEncodeMethodSignatureAndModifiers() ? stringTable.deduplicate(methodSignature, true) : methodSignature;
-            resultFrameInfo.setSourceFields(sourceClass, sourceMethodName, sourceMethodSignature, sourceMethodFlags);
+            /* Not an image heap string: the method table stores the descriptor (MethodDescriptors). */
+            resultFrameInfo.setSourceFields(sourceClass, sourceMethodName, methodSignature, sourceMethodFlags);
         }
 
         /**
@@ -615,7 +615,7 @@ public class FrameInfoEncoder {
             assert cur == topFrame || !cur.isDeoptEntry : "Deoptimization entry information for caller frames is not persisted";
             boolean isSliceEnd = (cur.caller == null);
             CompressedFrameData expected = new CompressedFrameData(cur.sourceMethodId, cur.getSourceMethod(), cur.getSourceClass(), cur.getSourceMethodName(),
-                            cur.getSourceMethodSignature(), cur.getSourceMethodFlags(), cur.sourceLineNumber, cur.encodedBci, isSliceEnd);
+                            cur.getSourceMethodSignatureForEncoding(), cur.getSourceMethodFlags(), cur.sourceLineNumber, cur.encodedBci, isSliceEnd);
             assert curIdx < slice.size() && expected.equals(slice.get(curIdx)) : expected;
             curIdx++;
         }
@@ -659,7 +659,7 @@ public class FrameInfoEncoder {
 
             if (resultFrame.getSourceMethod() != null) {
                 assert resultFrame.sourceMethodId == 0;
-                encoders.addMethod(resultFrame.getSourceMethod(), resultFrame.getSourceClass(), resultFrame.getSourceMethodName(), resultFrame.getSourceMethodSignature(),
+                encoders.addMethod(resultFrame.getSourceMethod(), resultFrame.getSourceClass(), resultFrame.getSourceMethodName(), resultFrame.getSourceMethodSignatureForEncoding(),
                                 resultFrame.getSourceMethodFlags());
             }
 
@@ -667,7 +667,7 @@ public class FrameInfoEncoder {
             assert resultFrame.hasLocalValueInfo() == includeLocalValues : resultFrame;
             if (!includeLocalValues) {
                 CompressedFrameData frame = new CompressedFrameData(resultFrame.sourceMethodId, resultFrame.getSourceMethod(), resultFrame.getSourceClass(), resultFrame.getSourceMethodName(),
-                                resultFrame.getSourceMethodSignature(), resultFrame.getSourceMethodFlags(), resultFrame.sourceLineNumber, resultFrame.encodedBci, (resultFrame.caller == null));
+                                resultFrame.getSourceMethodSignatureForEncoding(), resultFrame.getSourceMethodFlags(), resultFrame.sourceLineNumber, resultFrame.encodedBci, (resultFrame.caller == null));
                 frameSlice.add(frame);
             }
 
@@ -688,13 +688,13 @@ public class FrameInfoEncoder {
 
         if (data.frame.getSourceMethod() != null) {
             assert data.frame.sourceMethodId == 0;
-            encoders.addMethod(data.frame.getSourceMethod(), data.frame.getSourceClass(), data.frame.getSourceMethodName(), data.frame.getSourceMethodSignature(),
+            encoders.addMethod(data.frame.getSourceMethod(), data.frame.getSourceClass(), data.frame.getSourceMethodName(), data.frame.getSourceMethodSignatureForEncoding(),
                             data.frame.getSourceMethodFlags());
         }
 
         // save encoding metadata
         CompressedFrameData frame = new CompressedFrameData(data.frame.sourceMethodId, data.frame.getSourceMethod(), data.frame.getSourceClass(), data.frame.getSourceMethodName(),
-                        data.frame.getSourceMethodSignature(), data.frame.getSourceMethodFlags(), data.frame.sourceLineNumber, data.frame.encodedBci, true);
+                        data.frame.getSourceMethodSignatureForEncoding(), data.frame.getSourceMethodFlags(), data.frame.sourceLineNumber, data.frame.encodedBci, true);
         CompactFrameData result = frameMetadata.addFrameSlice(data, List.of(frame));
 
         allDebugInfos.add(result);
@@ -1216,7 +1216,7 @@ public class FrameInfoEncoder {
 
             if (cur.getSourceMethod() != null) {
                 assert cur.sourceMethodId == 0;
-                cur.sourceMethodId = encoders.findMethodIndex(cur.getSourceMethod(), cur.getSourceClass(), cur.getSourceMethodName(), cur.getSourceMethodSignature(), cur.getSourceMethodFlags(),
+                cur.sourceMethodId = encoders.findMethodIndex(cur.getSourceMethod(), cur.getSourceClass(), cur.getSourceMethodName(), cur.getSourceMethodSignatureForEncoding(), cur.getSourceMethodFlags(),
                                 false);
             }
 
