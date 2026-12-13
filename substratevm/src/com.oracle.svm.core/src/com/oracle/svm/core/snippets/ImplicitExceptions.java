@@ -458,7 +458,9 @@ public class ImplicitExceptions {
     }
 
     private static final String IMPRECISE_STACK_MSG = "Stack trace is imprecise, the top frames are missing and/or have wrong line numbers. To get precise stack traces, build the image with option " +
-                    SubstrateOptionsParser.commandArgument(SubstrateOptions.ReduceImplicitExceptionStackTraceInformation, "-");
+                    SubstrateOptionsParser.commandArgument(SubstrateOptions.ReduceImplicitExceptionStackTraceInformation, "-") + " and the class of the compiled method not matched by " +
+                    SubstrateOptionsParser.commandArgument(SubstrateOptions.ReduceImplicitExceptionStackTraceInformationIncludes, "...") + ", or matched by " +
+                    SubstrateOptionsParser.commandArgument(SubstrateOptions.ReduceImplicitExceptionStackTraceInformationExcludes, "<class name prefix>") + ".";
 
     /** Foreign call: {@link #CREATE_OPT_NULL_POINTER_EXCEPTION}. */
     @SubstrateForeignCallTarget(stubCallingConvention = true)
