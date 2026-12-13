@@ -193,6 +193,12 @@ public final class NativeImageHeap implements ImageHeap {
     /** For diagnostic purpose only. */
     Map<ObjectInfo, ObjectReachabilityInfo> objectReachabilityInfo = null;
 
+    /**
+     * The {@code String.hash} field if strings can be written without an identity hash code slot,
+     * see {@link ImageHeapValueIdentityHashCodes}; null otherwise.
+     */
+    private final HostedField stringHashField;
+
     public NativeImageHeap(AnalysisUniverse aUniverse, HostedUniverse hUniverse, HostedMetaAccess hMetaAccess, HostedConstantReflectionProvider hConstantReflection, ImageHeapLayouter heapLayouter) {
         this.aUniverse = aUniverse;
         this.hUniverse = hUniverse;
@@ -212,6 +218,33 @@ public final class NativeImageHeap implements ImageHeap {
         if (ImageHeapConnectedComponentsFeature.Options.PrintImageHeapConnectedComponents.getValue()) {
             this.objectReachabilityInfo = new IdentityHashMap<>();
         }
+
+        this.stringHashField = ImageHeapValueIdentityHashCodes.isEnabled() ? lookupStringHashField(hMetaAccess) : null;
+    }
+
+    private static HostedField lookupStringHashField(HostedMetaAccess metaAccess) {
+        HostedType stringType = metaAccess.lookupJavaType(String.class);
+        if (stringType.isInstantiated()) {
+            for (HostedField field : stringType.getInstanceFields(true)) {
+                /* The value must be written to the image heap, and it is read at run time. */
+                if (field.getName().equals("hash") && field.getJavaKind() == JavaKind.Int && field.isRead() && field.hasLocation()) {
+                    return field;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns true if the string can be written without an identity hash code slot, see
+     * {@link ImageHeapValueIdentityHashCodes}.
+     */
+    private boolean hasIdentityHashCodeFromValue(JavaConstant constant, HostedClass clazz, int identityHashCode) {
+        if (stringHashField == null || !clazz.equals(stringHashField.getDeclaringClass())) {
+            return false;
+        }
+        int stringHash = hConstantReflection.readConstantField(stringHashField, constant).asInt();
+        return ImageHeapValueIdentityHashCodes.canDeriveFromValue(stringHash, identityHashCode);
     }
 
     @Override
@@ -743,6 +776,7 @@ public final class NativeImageHeap implements ImageHeap {
             Set<HostedField> ignoredFields;
             Object hybridArray;
             final long size;
+            boolean identityHashCodeFromValue = false;
 
             if (dynamicHubLayout.isDynamicHub(clazz)) {
                 /*
@@ -793,10 +827,18 @@ public final class NativeImageHeap implements ImageHeap {
             } else {
                 ignoredFields = Set.of();
                 hybridArray = null;
-                size = LayoutEncoding.getPureInstanceSize(hub, true).rawValue();
+                long sizeWithSlot = LayoutEncoding.getPureInstanceSize(hub, true).rawValue();
+                long sizeWithoutSlot = LayoutEncoding.getPureInstanceSize(hub, false).rawValue();
+                if (sizeWithoutSlot < sizeWithSlot && hasIdentityHashCodeFromValue(constant, clazz, identityHashCode)) {
+                    identityHashCodeFromValue = true;
+                    size = sizeWithoutSlot;
+                } else {
+                    size = sizeWithSlot;
+                }
             }
 
             info = addToImageHeap(constant, clazz, size, identityHashCode, reason);
+            info.identityHashCodeFromValue = identityHashCodeFromValue;
             Object addReason = reasonSupport.reasonForInfo(info);
             if (processBaseLayerConstant(constant, info)) {
                 return;
@@ -1142,6 +1184,8 @@ public final class NativeImageHeap implements ImageHeap {
         private final HostedClass clazz;
         private final long size;
         private final int identityHashCode;
+        /** See {@link ImageHeapObject#isIdentityHashCodeFromValue()}. */
+        private boolean identityHashCodeFromValue;
         private ImageHeapPartition partition;
         private long offsetInPartition;
         /**
@@ -1240,6 +1284,11 @@ public final class NativeImageHeap implements ImageHeap {
 
         public int getIdentityHashCode() {
             return identityHashCode;
+        }
+
+        @Override
+        public boolean isIdentityHashCodeFromValue() {
+            return identityHashCodeFromValue;
         }
 
         public Object getMainReason() {

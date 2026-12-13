@@ -42,6 +42,7 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
 import com.oracle.svm.hosted.ameta.FieldValueInterceptionSupport;
+import com.oracle.svm.hosted.image.ImageHeapValueIdentityHashCodes;
 import com.oracle.svm.hosted.reflect.ReflectionHostedSupport;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
@@ -62,6 +63,8 @@ public class SVMImageHeapScanner extends ImageHeapScanner {
     private final ResolvedJavaField economicMapImplDeletedEntriesField;
     private final ReflectionHostedSupport reflectionSupport;
     private final FieldValueInterceptionSupport fieldValueInterceptionSupport;
+    /** Whether {@link ImageHeapValueIdentityHashCodes} is enabled, null until first queried. */
+    private volatile Boolean valueIdentityHashCodes;
 
     @SuppressWarnings("this-escape")
     public SVMImageHeapScanner(BigBang bb, ImageHeap imageHeap, AnalysisMetaAccess metaAccess, SnippetReflectionProvider snippetReflection,
@@ -78,6 +81,16 @@ public class SVMImageHeapScanner extends ImageHeapScanner {
 
     @Override
     protected ImageHeapConstant getOrCreateImageHeapConstant(JavaConstant javaConstant, ScanReason reason) {
+        Boolean enabled = valueIdentityHashCodes;
+        if (enabled == null) {
+            /* The heap is not available yet when the scanner is created. */
+            enabled = ImageHeapValueIdentityHashCodes.isEnabled();
+            valueIdentityHashCodes = enabled;
+        }
+        if (enabled) {
+            /* Must happen before the lookup, which hashes the hosted object. */
+            ImageHeapValueIdentityHashCodes.beforeFirstLookup(javaConstant);
+        }
         return super.getOrCreateImageHeapConstant(javaConstant, reason);
     }
 

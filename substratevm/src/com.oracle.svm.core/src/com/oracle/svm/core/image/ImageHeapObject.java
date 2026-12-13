@@ -49,4 +49,13 @@ public interface ImageHeapObject {
     long getOffset();
 
     ImageHeapPartition getPartition();
+
+    /**
+     * Returns true if the object is written without an identity hash code slot because its
+     * identity hash code is derived from its immutable value at run time (see
+     * {@code ObjectHeader#hasIdentityHashFromValue}).
+     */
+    default boolean isIdentityHashCodeFromValue() {
+        return false;
+    }
 }

@@ -79,6 +79,13 @@ public final class ObjectHeaderImpl extends ObjectHeader {
     private static final UnsignedWord IDHASH_STATE_UNASSIGNED = Word.unsigned(0b00);
     private static final UnsignedWord IDHASH_STATE_FROM_ADDRESS = Word.unsigned(0b01);
     private static final UnsignedWord IDHASH_STATE_IN_FIELD = Word.unsigned(0b10);
+    /**
+     * Only for image heap objects: no identity hash code field, the identity hash code is derived
+     * from the object's immutable value (see {@link #hasIdentityHashFromValue}). The state is set
+     * by the image builder and never changes at run time: image heap objects are not moved, so no
+     * field is ever added.
+     */
+    private static final UnsignedWord IDHASH_STATE_FROM_VALUE = Word.unsigned(0b11);
 
     private final int numAlignmentBits;
     private final int numReservedHubBits;
@@ -240,6 +247,22 @@ public final class ObjectHeaderImpl extends ObjectHeader {
         return header.and(IDHASH_STATE_BITS).equal(fromAddressState);
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Override
+    public boolean hasIdentityHashFromValue(Word header) {
+        if (!isIdentityHashFieldOptional()) {
+            return false;
+        }
+        UnsignedWord fromValueState = IDHASH_STATE_FROM_VALUE.shiftLeft(IDHASH_STATE_SHIFT);
+        return header.and(IDHASH_STATE_BITS).equal(fromValueState);
+    }
+
+    @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public boolean supportsIdentityHashFromValue() {
+        return isIdentityHashFieldOptional();
+    }
+
     @AlwaysInline(value = "Helper method that needs to be optimized away.")
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static void dynamicAssert(boolean condition, String msg) {
@@ -327,7 +350,8 @@ public final class ObjectHeaderImpl extends ObjectHeader {
             header |= UNALIGNED_BIT.rawValue();
         }
         if (isIdentityHashFieldOptional()) {
-            header |= (IDHASH_STATE_IN_FIELD.rawValue() << IDHASH_STATE_SHIFT);
+            UnsignedWord state = ((ImageHeapObject) obj).isIdentityHashCodeFromValue() ? IDHASH_STATE_FROM_VALUE : IDHASH_STATE_IN_FIELD;
+            header |= (state.rawValue() << IDHASH_STATE_SHIFT);
         }
         return header;
     }

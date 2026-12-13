@@ -502,8 +502,13 @@ public final class NativeImageHeapWriter {
 
             /* Write the identity hashcode */
             assert idHashOffset >= 0;
-            HostedByteBufferPointer identityHashPtr = new HostedByteBufferPointer(bufferBytes, getIndexInBuffer(info, idHashOffset));
-            IdentityHashCodeSupport.writeIdentityHashCodeToImageHeap(identityHashPtr, info.getIdentityHashCode());
+            if (info.isIdentityHashCodeFromValue()) {
+                /* No slot: the identity hash code is derived from the value at run time. */
+                VMError.guarantee(idHashOffset >= info.getSize(), "Identity hash code slot must be outside of the object: %s", info);
+            } else {
+                HostedByteBufferPointer identityHashPtr = new HostedByteBufferPointer(bufferBytes, getIndexInBuffer(info, idHashOffset));
+                IdentityHashCodeSupport.writeIdentityHashCodeToImageHeap(identityHashPtr, info.getIdentityHashCode());
+            }
         } else if (clazz.isArray()) {
 
             JavaKind kind = clazz.getComponentType().getStorageKind();
