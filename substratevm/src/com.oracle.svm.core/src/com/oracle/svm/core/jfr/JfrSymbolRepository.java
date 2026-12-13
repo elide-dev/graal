@@ -40,6 +40,7 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.core.code.MethodDescriptors;
 import com.oracle.svm.core.collections.AbstractUninterruptibleHashtable;
 import com.oracle.svm.core.collections.UninterruptibleEntry;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -107,6 +108,30 @@ public class JfrSymbolRepository implements JfrRepository {
         UninterruptibleUtils.String.toUTF8(imageHeapString, imageHeapString.length(), buffer, buffer.add(encodedLength), replaceDotWithSlash ? dotWithSlash : null);
 
         return getSymbolId(buffer, Word.unsigned(encodedLength), previousEpoch);
+    }
+
+    /**
+     * Gets the symbol id for the descriptor of an image method, which is rendered from the
+     * {@linkplain MethodDescriptors method table} without allocating.
+     */
+    @Uninterruptible(reason = "Locking without transition and result is only valid until epoch changes.", callerMustBe = true)
+    public long getMethodDescriptorSymbolId(int methodId, boolean previousEpoch) {
+        int length = MethodDescriptors.getDescriptorLength(methodId);
+        if (length < 0) {
+            return 0;
+        }
+        if (length <= STACK_STRING_BUFFER_SIZE) {
+            Pointer buffer = StackValue.get(STACK_STRING_BUFFER_SIZE);
+            MethodDescriptors.writeDescriptor(methodId, buffer);
+            return getSymbolIdFromTemporaryBuffer(buffer, Word.unsigned(length), previousEpoch);
+        }
+
+        Pointer buffer = NullableNativeMemory.malloc(length, NmtCategory.JFR);
+        if (buffer.isNull()) {
+            return 0;
+        }
+        MethodDescriptors.writeDescriptor(methodId, buffer);
+        return getSymbolId(buffer, Word.unsigned(length), previousEpoch);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)

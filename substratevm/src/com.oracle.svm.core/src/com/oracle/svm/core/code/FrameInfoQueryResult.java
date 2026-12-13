@@ -222,6 +222,7 @@ public class FrameInfoQueryResult extends FrameSourceInfo {
     /* These are used only for constructing/encoding the code and frame info, or as cache. */
     private ResolvedJavaMethod sourceMethod;
 
+    /** Only for encoding: see {@link #getSourceMethodSignatureForEncoding()}. */
     private String sourceMethodSignature;
 
     public FrameInfoQueryResult() {
@@ -441,9 +442,12 @@ public class FrameInfoQueryResult extends FrameSourceInfo {
         return sourceMethodId;
     }
 
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public String getSourceMethodSignature() {
-        fillSourceFieldsIfMissing();
+    /**
+     * The method descriptor that frame information encoding stores for this frame. It is only set
+     * for frames that are being encoded, not for decoded frames: those use
+     * {@link MethodDescriptors} with the {@linkplain #getSourceMethodId() method id}.
+     */
+    String getSourceMethodSignatureForEncoding() {
         return sourceMethodSignature;
     }
 
