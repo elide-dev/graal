@@ -18,7 +18,8 @@
 # Any other event builds only. Deploying needs the CLOUDFLARE_API_TOKEN secret (Workers Scripts:
 # Edit and Workers Routes: Edit on the Elide account and the elide.help zone) and the
 # CLOUDFLARE_ACCOUNT_ID secret; without the token the job builds and uploads the site as an
-# artifact.
+# artifact, and a release tag (or a dispatch with `deploy`) then fails the run with an error that
+# names the stale site.
 #
 name: Elide API reference site
 
@@ -86,12 +87,21 @@ jobs:
             echo "::error::invalid release version '${version}'"
             exit 1
           fi
+          # A release that cannot deploy leaves the live site behind: say so loudly, keep the site
+          # as an artifact, and fail the run once it is uploaded (the "Report" step below).
+          stale=false
           if [ "${deploy}" = true ] && [ "${HAS_TOKEN}" != true ]; then
-            echo "::warning::CLOUDFLARE_API_TOKEN is not set; building only"
+            message="CLOUDFLARE_API_TOKEN is not set: ${SITE_URL} will not list ${version} and stays stale until the apidocs-site-${version} artifact is deployed (ci/elide/apidocs/README.md)"
+            echo "::error::${message}"
+            echo "**Not deployed.** ${message}" >> "${GITHUB_STEP_SUMMARY}"
             deploy=false
+            stale=true
           fi
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "deploy=${deploy}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "version=${version}"
+            echo "deploy=${deploy}"
+            echo "stale=${stale}"
+          } >> "${GITHUB_OUTPUT}"
           echo "API reference ${version} at ${GITHUB_SHA}, deploy=${deploy}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Checkout graal
@@ -225,6 +235,15 @@ jobs:
             sleep 10
           done
           echo "::error::${SITE_URL} does not serve ${VERSION}"
+          exit 1
+
+      - name: Report the stale API reference
+        if: steps.meta.outputs.stale == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          echo "::error::${SITE_URL} is stale: ${VERSION} was built (artifact apidocs-site-${VERSION}) but not deployed, because CLOUDFLARE_API_TOKEN is not set"
           exit 1
 
       # The runners are persistent.

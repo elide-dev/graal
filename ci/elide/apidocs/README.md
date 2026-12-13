@@ -14,7 +14,7 @@
 
 ## Secrets
 
-Deploying needs the `CLOUDFLARE_API_TOKEN` repository secret: an account API token with **Workers Scripts: Edit** on the Elide account and **Workers Routes: Edit** on the `elide.help` zone. It also uses the existing `CLOUDFLARE_ACCOUNT_ID` secret. Without the token, the workflow builds the site and uploads it as an artifact.
+Deploying needs the `CLOUDFLARE_API_TOKEN` repository secret: an account API token with **Workers Scripts: Edit** on the Elide account and **Workers Routes: Edit** on the `elide.help` zone. It also uses the existing `CLOUDFLARE_ACCOUNT_ID` secret. Without the token, the workflow builds the site and uploads it as an artifact (`apidocs-site-<version>`, kept 14 days); on a release tag it then fails with an error saying that graalvm.elide.help is stale. Deploy that artifact by hand (`wrangler deploy --assets <site>` from this directory) to catch up.
 
 ## By hand
 
