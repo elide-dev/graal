@@ -49,6 +49,8 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
+import com.oracle.svm.core.compress.OutlinedData;
+import com.oracle.svm.hosted.compress.OutlinedDataFeature;
 import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
@@ -723,7 +725,12 @@ public abstract class NativeImageCodeCache {
                     RuntimeMetadataEncoder runtimeMetadataEncoder, DeadlockWatchdog watchdog) {
         HostedImageCodeInfo imageCodeInfo = CodeInfoTable.getCurrentLayerImageCodeCache().getHostedImageCodeInfo();
         codeInfoEncoder.encodeAllAndInstall(imageCodeInfo, new HostedInstantReferenceAdjuster(snippetReflection), watchdog::recordActivity);
-        imageCodeInfo.compressFrameInfo(codeInfoEncoder.getFrameInfoEncoder().getMaxSliceBytes());
+        imageCodeInfo.compressFrameInfo(codeInfoEncoder.getFrameInfoEncoder().getMaxSliceBytes(), codeInfoEncoder.getFrameInfoEncoder().getDeoptOnlyStart());
+        int firstDeoptOnlyChunk = imageCodeInfo.getFirstDeoptOnlyFrameInfoChunk();
+        if (firstDeoptOnlyChunk >= 0) {
+            /* Deoptimization-entry frames are read only when deoptimizing to AOT code. */
+            imageCodeInfo.setFrameInfoBlob(OutlinedDataFeature.outline(imageCodeInfo.getFrameInfoBlob(), firstDeoptOnlyChunk, OutlinedData.ROLE_DEOPT, OutlinedData.KIND_DEOPT_FRAME_INFO));
+        }
         runtimeMetadataEncoder.encodeAllAndInstall();
         imageCodeInfo.setCodeStart(firstMethod);
         imageCodeInfo.setCodeSize(codeSize);
@@ -1028,6 +1035,17 @@ public abstract class NativeImageCodeCache {
             }
 
             return false;
+        }
+
+        @Override
+        protected boolean isReadOnlyWhenDeoptimizing(ResolvedJavaMethod method, boolean isDeoptEntry) {
+            /*
+             * Deoptimization entries exist only in deoptimization targets, whose code runs only
+             * after a deoptimization to them. Methods that deoptimize for testing deoptimize from
+             * AOT code, without runtime compilation that would make the frames available first.
+             */
+            HostedMethod hostedMethod = (HostedMethod) method;
+            return isDeoptEntry && hostedMethod.isDeoptTarget() && !hostedMethod.getMethodVariant(MethodVariant.ORIGINAL_METHOD).compilationInfo.canDeoptForTesting();
         }
 
         @Override

@@ -66,26 +66,34 @@ public final class OutlinedDataFeature implements InternalFeature {
      * Returns a copy of {@code blob} whose stored bytes are outlined into the given role, or
      * {@code blob} itself if outlining is disabled for this image.
      */
-    public static synchronized CompressedBlob outline(CompressedBlob blob, int role, int kind) {
+    public static CompressedBlob outline(CompressedBlob blob, int role, int kind) {
+        return outline(blob, 0, role, kind);
+    }
+
+    /**
+     * Outlines the stored bytes of the chunks from {@code firstChunk} on into the given role; the
+     * chunks before stay in the image heap. Returns the blob unchanged if outlined data is disabled.
+     */
+    public static synchronized CompressedBlob outline(CompressedBlob blob, int firstChunk, int role, int kind) {
         if (!OutlinedData.isEnabled()) {
             return blob;
         }
         VMError.guarantee(!written, "Outlined data was already written");
-        byte[] bytes = blob.getStoredBytes();
+        byte[] bytes = blob.getStoredBytes(firstChunk);
         int flags;
-        if (blob.isAllRaw()) {
+        if (blob.isAllRaw(firstChunk)) {
             flags = OutlinedData.FLAG_RAW;
         } else {
             flags = OutlinedData.FLAG_ZSTD | (blob.getDictionary() != null ? OutlinedData.FLAG_DICTIONARY : 0);
         }
         List<Entry> entries = ROLES.get(role);
         int index = entries.size();
-        int[] chunkEnds = new int[blob.getChunkCount()];
+        int[] chunkEnds = new int[blob.getChunkCount() - firstChunk];
         for (int chunk = 0; chunk < chunkEnds.length; chunk++) {
-            chunkEnds[chunk] = blob.getStoredChunkEnd(chunk);
+            chunkEnds[chunk] = blob.getStoredChunkEnd(firstChunk, firstChunk + chunk);
         }
-        entries.add(new Entry(kind, bytes, blob.getUncompressedLength(), flags, chunkEnds));
-        return blob.toOutlined(OutlinedData.makeReference(role, index));
+        entries.add(new Entry(kind, bytes, blob.getUncompressedLength() - blob.getChunkStart(firstChunk), flags, chunkEnds));
+        return blob.toOutlined(OutlinedData.makeReference(role, index), firstChunk);
     }
 
     @Override

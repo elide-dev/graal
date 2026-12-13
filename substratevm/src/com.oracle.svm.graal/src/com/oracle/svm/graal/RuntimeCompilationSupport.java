@@ -40,6 +40,7 @@ import org.graalvm.nativeimage.hosted.Feature.FeatureAccess;
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
+import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.compress.OutlinedData;
@@ -287,10 +288,23 @@ public class RuntimeCompilationSupport {
         return blob == null || blob.ensureMapped();
     }
 
-    /** Why {@link #isGraphEncodingAvailable()} returned false. */
-    public static String getGraphEncodingUnavailableReason() {
-        return "the encoded graphs for runtime compilation, which are stored outside the mapped image in the " + OutlinedData.getSectionName(OutlinedData.ROLE_JIT) +
-                        " section of the image file, are unavailable: " + OutlinedData.getUnavailableReason(OutlinedData.ROLE_JIT);
+    /**
+     * Whether everything that runtime-compiled code needs is available, mapping it if it is
+     * outlined: the encoded graphs, and the deoptimization-entry frames of the image code that
+     * runtime-compiled code deoptimizes to. Returns false if any is unavailable, in which case
+     * nothing must be compiled at run time. Must be called from interruptible code; cheap after the
+     * first call.
+     */
+    public static boolean isRuntimeCompilationDataAvailable() {
+        return isGraphEncodingAvailable() && ImageCodeInfo.ensureDeoptFrameInfoAvailable();
+    }
+
+    /** Why {@link #isRuntimeCompilationDataAvailable()} returned false. */
+    public static String getRuntimeCompilationDataUnavailableReason() {
+        int role = isGraphEncodingAvailable() ? ImageCodeInfo.getDeoptFrameInfoRole() : OutlinedData.ROLE_JIT;
+        String what = role == OutlinedData.ROLE_JIT ? "the encoded graphs for runtime compilation" : "the deoptimization entry points of the image code";
+        return what + ", which are stored outside the mapped image in the " + OutlinedData.getSectionName(role) + " section of the image file, are unavailable: " +
+                        OutlinedData.getUnavailableReason(role);
     }
 
     public static int getGraphEncodingSizeInImage() {
@@ -382,8 +396,8 @@ public class RuntimeCompilationSupport {
         }
         byte[] result = inflatedGraphChunks[chunk];
         if (result == null) {
-            if (!compressedGraphEncoding.ensureChunkAvailable(chunk)) {
-                throw new PermanentBailoutException("Runtime compilation is not possible: %s", getGraphEncodingUnavailableReason());
+            if (!compressedGraphEncoding.ensureChunkAvailable(chunk) || !ImageCodeInfo.ensureDeoptFrameInfoAvailable()) {
+                throw new PermanentBailoutException("Runtime compilation is not possible: %s", getRuntimeCompilationDataUnavailableReason());
             }
             result = compressedGraphEncoding.inflateChunk(chunk);
             inflatedGraphChunks[chunk] = result;

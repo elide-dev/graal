@@ -81,6 +81,13 @@ public class ImageCodeInfo {
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) byte[] frameInfoEncodings;
     /** Compressed frame information; when set, {@link #frameInfoEncodings} is null in the image. */
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) CompressedBlob frameInfoBlob;
+    /**
+     * Where the deoptimization-entry frames start in the frame information: everything before is
+     * read by ordinary stack walks, everything from here on only when deoptimizing to an AOT
+     * deoptimization target. The chunks that lie entirely in that tail may be outlined into the
+     * {@code deopt} role (see {@link HostedImageCodeInfo#getFirstDeoptOnlyFrameInfoChunk}).
+     */
+    @UnknownPrimitiveField(availability = AfterCompilation.class) int frameInfoDeoptStart;
     @UnknownObjectField(availability = AfterCompilation.class) Object[] objectConstants;
     @UnknownObjectField(availability = AfterCompilation.class) Class<?>[] classes;
     @UnknownObjectField(availability = AfterCompilation.class) String[] memberNames;
@@ -142,6 +149,48 @@ public class ImageCodeInfo {
             }
         }
         return null;
+    }
+
+    /**
+     * The end of the frame information that ordinary stack walks read (see
+     * {@link #frameInfoDeoptStart}), or {@link Integer#MAX_VALUE} if {@code info} is not image code.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    static int getFrameInfoDeoptStart(CodeInfo info) {
+        ImageCodeInfo[] imageCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class);
+        ImageCodeInfoStorage[] runtimeCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfoStorage.class);
+        for (int i = 0; i < imageCodeInfos.length; i++) {
+            if (runtimeCodeInfos[i].getCodeInfo().equal(info)) {
+                return imageCodeInfos[i].frameInfoDeoptStart;
+            }
+        }
+        return Integer.MAX_VALUE;
+    }
+
+    /**
+     * Makes the outlined deoptimization-entry frames of the image code available, if any: maps
+     * their role. Must be called from interruptible code before anything can deoptimize to an AOT
+     * deoptimization target, i.e., before runtime-compiled code is installed. Returns false if they
+     * are unavailable (and their role is optional), in which case nothing must be compiled at run
+     * time.
+     */
+    public static boolean ensureDeoptFrameInfoAvailable() {
+        for (ImageCodeInfo imageCodeInfo : MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class)) {
+            if (imageCodeInfo.frameInfoBlob != null && !imageCodeInfo.frameInfoBlob.ensureMapped()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The outlined-data role of the outlined deoptimization-entry frames; -1 if none are outlined. */
+    public static int getDeoptFrameInfoRole() {
+        for (ImageCodeInfo imageCodeInfo : MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class)) {
+            if (imageCodeInfo.frameInfoBlob != null && imageCodeInfo.frameInfoBlob.isOutlined()) {
+                return imageCodeInfo.frameInfoBlob.getOutlinedRole();
+            }
+        }
+        return -1;
     }
 
     /** Reports the chunks of compressed frame information that the current run inflated. */
@@ -405,7 +454,8 @@ public class ImageCodeInfo {
          * compression is only used when every slice fits into one chunk, because the decoder
          * inflates at most two chunks per read.
          */
-        public void compressFrameInfo(int maxSliceBytes) {
+        public void compressFrameInfo(int maxSliceBytes, int deoptStart) {
+            frameInfoDeoptStart = deoptStart;
             byte[] encodings = hostedFrameInfoEncodings;
             String kind = HeapBlobProfile.FRAME_INFORMATION;
             if (encodings == null || !HeapBlobCompression.isAvailable() || !ImageLayerBuildingSupport.lastImageBuild() || !HeapBlobCompression.singleton().shouldCompress(encodings.length, kind)) {
@@ -416,6 +466,31 @@ public class ImageCodeInfo {
                 frameInfoBlob = blob;
                 frameInfoEncodings = null;
             }
+        }
+
+        /**
+         * The first chunk of the compressed frame information that holds only
+         * deoptimization-entry frames, or -1 if there is none.
+         */
+        public int getFirstDeoptOnlyFrameInfoChunk() {
+            if (frameInfoBlob == null || frameInfoDeoptStart >= frameInfoBlob.getUncompressedLength()) {
+                return -1;
+            }
+            int chunk = frameInfoBlob.getChunkIndex(frameInfoDeoptStart);
+            if (frameInfoBlob.getChunkStart(chunk) < frameInfoDeoptStart) {
+                chunk++;
+            }
+            return chunk < frameInfoBlob.getChunkCount() ? chunk : -1;
+        }
+
+        public CompressedBlob getFrameInfoBlob() {
+            return frameInfoBlob;
+        }
+
+        /** Replaces the compressed frame information, e.g. with a partially outlined copy. */
+        public void setFrameInfoBlob(CompressedBlob blob) {
+            VMError.guarantee(frameInfoBlob != null && blob.getUncompressedLength() == frameInfoBlob.getUncompressedLength(), "Must replace compressed frame information");
+            frameInfoBlob = blob;
         }
 
         @Override

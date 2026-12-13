@@ -188,14 +188,15 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime {
     }
 
     /**
-     * Runtime compilation needs the encoded graphs, which may be outlined from the image (see
-     * {@link RuntimeCompilationSupport#isGraphEncodingAvailable()}). They are mapped when the first
-     * call target becomes hot. If they are unavailable, compilation shuts down permanently and
+     * Runtime compilation needs the encoded graphs and the deoptimization entry points of the image
+     * code, which may be outlined from the image (see
+     * {@link RuntimeCompilationSupport#isRuntimeCompilationDataAvailable()}). They are mapped when
+     * the first call target becomes hot. If they are unavailable, compilation shuts down permanently and
      * Truffle runs interpreter-only, with one warning per engine.
      */
     @Override
     protected CompilationActivityMode getCompilationActivityMode() {
-        if (!RuntimeCompilationSupport.isGraphEncodingAvailable()) {
+        if (!RuntimeCompilationSupport.isRuntimeCompilationDataAvailable()) {
             return CompilationActivityMode.SHUTDOWN_COMPILATION;
         }
         return super.getCompilationActivityMode();
@@ -203,8 +204,8 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime {
 
     @Override
     protected String getCompilationShutdownMessage() {
-        if (!RuntimeCompilationSupport.isGraphEncodingAvailable()) {
-            return "Truffle compilations are disabled and Truffle runs interpreter-only because " + RuntimeCompilationSupport.getGraphEncodingUnavailableReason() + ".";
+        if (!RuntimeCompilationSupport.isRuntimeCompilationDataAvailable()) {
+            return "Truffle compilations are disabled and Truffle runs interpreter-only because " + RuntimeCompilationSupport.getRuntimeCompilationDataUnavailableReason() + ".";
         }
         return super.getCompilationShutdownMessage();
     }

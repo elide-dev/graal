@@ -201,6 +201,19 @@ public class FrameInfoEncoder {
         protected abstract boolean isDeoptEntry(ResolvedJavaMethod method, CompilationResult compilation, Infopoint infopoint);
 
         /**
+         * Returns true if the frame information of the infopoint is read only when deoptimizing to
+         * it, never by ordinary stack walks: such frames are encoded after all other frames (see
+         * {@link FrameInfoEncoder#getDeoptOnlyStart}).
+         *
+         * @param method The method that contains the debugInfo.
+         * @param isDeoptEntry whether the infopoint is a deoptimization entry point
+         */
+        @SuppressWarnings("unused")
+        protected boolean isReadOnlyWhenDeoptimizing(ResolvedJavaMethod method, boolean isDeoptEntry) {
+            return false;
+        }
+
+        /**
          * Fills the FrameInfoQueryResult.source* fields.
          */
         protected abstract void fillSourceFields(ResolvedJavaMethod method, FrameInfoQueryResult resultFrameInfo);
@@ -302,6 +315,8 @@ public class FrameInfoEncoder {
         protected final int totalFrameSize;
         protected final ValueInfo[][] virtualObjects;
         protected final FrameInfoQueryResult frame;
+        /** See {@link Customization#isReadOnlyWhenDeoptimizing}. */
+        protected boolean deoptOnly;
 
         FullFrameData(DebugInfo debugInfo, int totalFrameSize, ValueInfo[][] virtualObjects, boolean isDefaultFrameData, boolean isDeoptEntry) {
             super(isDefaultFrameData, isDeoptEntry);
@@ -649,6 +664,7 @@ public class FrameInfoEncoder {
         DebugInfo debugInfo = infopoint.debugInfo;
         ValueInfo[][] virtualObjects = includeLocalValues ? new ValueInfo[countVirtualObjects(debugInfo)][] : null;
         FullFrameData data = new FullFrameData(debugInfo, totalFrameSize, virtualObjects, false, isDeoptEntry);
+        data.deoptOnly = includeLocalValues && customization.isReadOnlyWhenDeoptimizing(method, isDeoptEntry);
         initializeFrameInfo(data.frame, data, debugInfo.frame(), isDeoptEntry, includeLocalValues, customization.getValueRetentionPolicy(method, infopoint, isDeoptEntry));
 
         List<CompressedFrameData> frameSlice = includeLocalValues ? null : new ArrayList<>();
@@ -1156,23 +1172,53 @@ public class FrameInfoEncoder {
                                                         info))));
     }
 
+    /** See {@link #getDeoptOnlyStart}. */
+    private long deoptOnlyStart = -1;
+
+    /**
+     * The offset in the encoding from which on all frames are read only when deoptimizing (see
+     * {@link Customization#isReadOnlyWhenDeoptimizing}). Valid after encoding.
+     */
+    public int getDeoptOnlyStart() {
+        assert deoptOnlyStart >= 0 : "not encoded yet";
+        return NumUtil.safeToInt(deoptOnlyStart);
+    }
+
     private NonmovableArray<Byte> encodeFrameDatas(Runnable recordActivity) {
         UnsafeArrayTypeWriter encodingBuffer = UnsafeArrayTypeWriter.create(ByteArrayReader.supportsUnalignedMemoryAccess());
         frameMetadata.encodeCompressedData(recordActivity, encodingBuffer, encoders);
+        /*
+         * Frames that are read only when deoptimizing go last, so that the frames that ordinary
+         * stack walks read are contiguous and the tail can be stored separately.
+         */
+        List<FrameData> deoptOnly = new ArrayList<>();
         for (FrameData data : allDebugInfos) {
-            switch (data) {
-                case FullFrameData full -> {
-                    data.encodedFrameInfoIndex = encodingBuffer.getBytesWritten();
-                    encodeUncompressedFrameData(full.frame, encodingBuffer, encoders, constantAccess);
-                    maxSliceBytes = Math.max(maxSliceBytes, NumUtil.safeToInt(encodingBuffer.getBytesWritten() - data.encodedFrameInfoIndex));
-                }
-                case CompactFrameData compact -> data.encodedFrameInfoIndex = frameMetadata.getEncodingOffset(compact.frameSliceIndex);
+            if (data instanceof FullFrameData full && full.deoptOnly) {
+                deoptOnly.add(data);
+            } else {
+                encodeFrameData(data, encodingBuffer);
             }
+            recordActivity.run();
+        }
+        deoptOnlyStart = encodingBuffer.getBytesWritten();
+        for (FrameData data : deoptOnly) {
+            encodeFrameData(data, encodingBuffer);
             recordActivity.run();
         }
         NonmovableArray<Byte> frameInfoEncodings = NonmovableArrays.createByteArray(TypeConversion.asS4(encodingBuffer.getBytesWritten()), NmtCategory.Code);
         encodingBuffer.toByteBuffer(NonmovableArrays.asByteBuffer(frameInfoEncodings));
         return frameInfoEncodings;
+    }
+
+    private void encodeFrameData(FrameData data, UnsafeArrayTypeWriter encodingBuffer) {
+        switch (data) {
+            case FullFrameData full -> {
+                data.encodedFrameInfoIndex = encodingBuffer.getBytesWritten();
+                encodeUncompressedFrameData(full.frame, encodingBuffer, encoders, constantAccess);
+                maxSliceBytes = Math.max(maxSliceBytes, NumUtil.safeToInt(encodingBuffer.getBytesWritten() - data.encodedFrameInfoIndex));
+            }
+            case CompactFrameData compact -> data.encodedFrameInfoIndex = frameMetadata.getEncodingOffset(compact.frameSliceIndex);
+        }
     }
 
     /**

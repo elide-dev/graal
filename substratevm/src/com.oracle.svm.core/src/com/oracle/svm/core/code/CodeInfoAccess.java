@@ -491,6 +491,16 @@ public final class CodeInfoAccess {
         if (windowEnd > length) {
             windowEnd = length;
         }
+        if (blob.isOutlined() && index < blob.getOutlinedStart()) {
+            /*
+             * Slices read by ordinary stack walks end before the deoptimization-entry frames, so
+             * their window must not reach into outlined chunks, whose role may not be mapped.
+             */
+            int deoptStart = ImageCodeInfo.getFrameInfoDeoptStart(info);
+            if (index < deoptStart && windowEnd > deoptStart) {
+                windowEnd = deoptStart;
+            }
+        }
         windowEnd--;
         int last = blob.getChunkIndex((int) windowEnd);
         if (last != first) {
@@ -526,6 +536,8 @@ public final class CodeInfoAccess {
         if (state.compareAndSwapInt(0, FRAME_INFO_CHUNK_ABSENT, FRAME_INFO_CHUNK_INFLATING, LocationIdentity.ANY_LOCATION) == FRAME_INFO_CHUNK_ABSENT) {
             int newState = FRAME_INFO_CHUNK_ABSENT;
             try {
+                /* Outlined chunks (deoptimization entries) were mapped before anything could deoptimize. */
+                blob.ensureMappedChunkAvailable(chunk);
                 Pointer dst = NonmovableArrays.addressOf(impl.getFrameInfoEncodings(), blob.getChunkStart(chunk));
                 blob.inflateChunkTo(chunk, dst, Word.unsigned(blob.getChunkLength(chunk)));
                 newState = FRAME_INFO_CHUNK_READY;

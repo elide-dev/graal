@@ -27,6 +27,8 @@ package com.oracle.svm.core.compress;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.shared.Uninterruptible;
+
 /**
  * XXH64 (https://github.com/Cyan4973/xxHash, version 0.8 algorithm) over little-endian data, used
  * to verify outlined blobs. The {@code byte[]} variant is used by the image builder, the
@@ -43,6 +45,7 @@ public final class XXH64 {
     }
 
     /** Hashes {@code length} bytes at {@code data}; the memory must be readable little-endian. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static long hash(Pointer data, long length, long seed) {
         long position = 0;
         long h;
@@ -77,6 +80,12 @@ public final class XXH64 {
             position++;
         }
         return avalanche(h);
+    }
+
+    /** Like {@link Long#rotateLeft}, which is not annotated as uninterruptible. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private static long rotateLeft(long value, int distance) {
+        return (value << distance) | (value >>> -distance);
     }
 
     /** Hashes {@code length} bytes of {@code data} starting at {@code offset}. */
@@ -125,34 +134,41 @@ public final class XXH64 {
         return (data[position] & 0xFF) | (data[position + 1] & 0xFF) << 8 | (data[position + 2] & 0xFF) << 16 | (data[position + 3] & 0xFF) << 24;
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static long round(long acc, long input) {
-        return Long.rotateLeft(acc + input * PRIME2, 31) * PRIME1;
+        return rotateLeft(acc + input * PRIME2, 31) * PRIME1;
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static long mergeRound(long acc, long value) {
         return (acc ^ round(0, value)) * PRIME1 + PRIME4;
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static long mergeAccumulators(long v1, long v2, long v3, long v4) {
-        long h = Long.rotateLeft(v1, 1) + Long.rotateLeft(v2, 7) + Long.rotateLeft(v3, 12) + Long.rotateLeft(v4, 18);
+        long h = rotateLeft(v1, 1) + rotateLeft(v2, 7) + rotateLeft(v3, 12) + rotateLeft(v4, 18);
         h = mergeRound(h, v1);
         h = mergeRound(h, v2);
         h = mergeRound(h, v3);
         return mergeRound(h, v4);
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static long mix8(long h, long input) {
-        return Long.rotateLeft(h ^ round(0, input), 27) * PRIME1 + PRIME4;
+        return rotateLeft(h ^ round(0, input), 27) * PRIME1 + PRIME4;
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static long mix4(long h, int input) {
-        return Long.rotateLeft(h ^ (input & 0xFFFFFFFFL) * PRIME1, 23) * PRIME2 + PRIME3;
+        return rotateLeft(h ^ (input & 0xFFFFFFFFL) * PRIME1, 23) * PRIME2 + PRIME3;
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static long mix1(long h, byte input) {
-        return Long.rotateLeft(h ^ (input & 0xFFL) * PRIME5, 11) * PRIME1;
+        return rotateLeft(h ^ (input & 0xFFL) * PRIME5, 11) * PRIME1;
     }
 
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static long avalanche(long hash) {
         long h = hash;
         h ^= h >>> 33;
