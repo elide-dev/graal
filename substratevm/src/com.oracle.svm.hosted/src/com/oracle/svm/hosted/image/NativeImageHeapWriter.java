@@ -516,8 +516,13 @@ public final class NativeImageHeapWriter {
 
             int length = constantReflection.readArrayLength(constant);
             bufferBytes.putInt(getIndexInBuffer(info, objectLayout.getArrayLengthOffset()), length);
-            HostedByteBufferPointer identityHashPtr = getHashCodePtr(info, bufferBytes, objectLayout, kind, length);
-            IdentityHashCodeSupport.writeIdentityHashCodeToImageHeap(identityHashPtr, info.getIdentityHashCode());
+            if (info.isIdentityHashCodeFromValue()) {
+                /* No slot: the identity hash code is derived from the contents at run time. */
+                VMError.guarantee(ObjectLayoutCompilerSupport.getArrayIdentityHashOffset(objectLayout, kind, length) >= info.getSize(), "Identity hash code slot must be outside of the array: %s", info);
+            } else {
+                HostedByteBufferPointer identityHashPtr = getHashCodePtr(info, bufferBytes, objectLayout, kind, length);
+                IdentityHashCodeSupport.writeIdentityHashCodeToImageHeap(identityHashPtr, info.getIdentityHashCode());
+            }
 
             if (clazz.getComponentType().isPrimitive()) {
                 ImageHeapPrimitiveArray imageHeapArray = (ImageHeapPrimitiveArray) constant;

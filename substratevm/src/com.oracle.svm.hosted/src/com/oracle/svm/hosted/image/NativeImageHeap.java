@@ -55,6 +55,7 @@ import com.oracle.graal.pointsto.heap.HostedValuesProvider;
 import com.oracle.graal.pointsto.heap.ImageHeapArray;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapInstance;
+import com.oracle.graal.pointsto.heap.ImageHeapPrimitiveArray;
 import com.oracle.graal.pointsto.heap.ImageHeapRelocatableConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapScanner;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -199,6 +200,12 @@ public final class NativeImageHeap implements ImageHeap {
      */
     private final HostedField stringHashField;
 
+    /**
+     * True if immutable byte arrays can be written without an identity hash code slot, see
+     * {@link ImageHeapValueIdentityHashCodes}.
+     */
+    private final boolean valueIdentityHashCodes;
+
     public NativeImageHeap(AnalysisUniverse aUniverse, HostedUniverse hUniverse, HostedMetaAccess hMetaAccess, HostedConstantReflectionProvider hConstantReflection, ImageHeapLayouter heapLayouter) {
         this.aUniverse = aUniverse;
         this.hUniverse = hUniverse;
@@ -219,7 +226,8 @@ public final class NativeImageHeap implements ImageHeap {
             this.objectReachabilityInfo = new IdentityHashMap<>();
         }
 
-        this.stringHashField = ImageHeapValueIdentityHashCodes.isEnabled() ? lookupStringHashField(hMetaAccess) : null;
+        this.valueIdentityHashCodes = ImageHeapValueIdentityHashCodes.isEnabled();
+        this.stringHashField = valueIdentityHashCodes ? lookupStringHashField(hMetaAccess) : null;
     }
 
     private static HostedField lookupStringHashField(HostedMetaAccess metaAccess) {
@@ -245,6 +253,20 @@ public final class NativeImageHeap implements ImageHeap {
         }
         int stringHash = hConstantReflection.readConstantField(stringHashField, constant).asInt();
         return ImageHeapValueIdentityHashCodes.canDeriveFromValue(stringHash, identityHashCode);
+    }
+
+    /**
+     * Returns true if the array can be written without an identity hash code slot, see
+     * {@link ImageHeapValueIdentityHashCodes}. Only immutable byte arrays qualify: they are placed in
+     * a read-only partition, so the contents from which the identity hash code is derived never
+     * change at run time.
+     */
+    private boolean hasIdentityHashCodeFromValue(JavaConstant constant, HostedArrayClass clazz, boolean immutable, int identityHashCode) {
+        if (!valueIdentityHashCodes || !immutable || clazz.getComponentType().getStorageKind() != JavaKind.Byte || !(constant instanceof ImageHeapPrimitiveArray array)) {
+            return false;
+        }
+        byte[] contents = hUniverse.getSnippetReflection().asObject(byte[].class, array.getArray());
+        return contents != null && ImageHeapValueIdentityHashCodes.canDeriveFromValue(contents, identityHashCode);
     }
 
     @Override
@@ -905,8 +927,14 @@ public final class NativeImageHeap implements ImageHeap {
         } else if (type.isArray()) {
             HostedArrayClass clazz = (HostedArrayClass) type;
             int length = hConstantReflection.readArrayLength(constant);
-            final long size = ObjectLayoutCompilerSupport.getArraySize(objectLayout, type.getComponentType().getStorageKind(), length, true);
+            JavaKind storageKind = type.getComponentType().getStorageKind();
+            long sizeWithSlot = ObjectLayoutCompilerSupport.getArraySize(objectLayout, storageKind, length, true);
+            long sizeWithoutSlot = ObjectLayoutCompilerSupport.getArraySize(objectLayout, storageKind, length, false);
+            /* An immutable primitive array is never patched, so it is placed in a read-only partition. */
+            boolean identityHashCodeFromValue = sizeWithoutSlot < sizeWithSlot && hasIdentityHashCodeFromValue(constant, clazz, immutable, identityHashCode);
+            final long size = identityHashCodeFromValue ? sizeWithoutSlot : sizeWithSlot;
             info = addToImageHeap(constant, clazz, size, identityHashCode, reason);
+            info.identityHashCodeFromValue = identityHashCodeFromValue;
             Object addReason = reasonSupport.reasonForInfo(info);
             if (processBaseLayerConstant(constant, info)) {
                 return;
@@ -933,6 +961,10 @@ public final class NativeImageHeap implements ImageHeap {
             VMError.shouldNotReachHere("Object with relocatable pointers must be explicitly immutable: " + hUniverse.getSnippetReflection().asObject(Object.class, constant));
         }
         heapLayouter.assignObjectToPartition(info, !written || immutable, references, relocatable, patched);
+        if (info.identityHashCodeFromValue && type.isArray()) {
+            /* The identity hash code is derived from the contents, which must never change. */
+            VMError.guarantee(!info.getPartition().isWritable(), "Array with a value-derived identity hash code must be read-only: %s", info);
+        }
     }
 
     private boolean isRelocatableConstant(JavaConstant constant) {

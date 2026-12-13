@@ -134,8 +134,42 @@ public final class IdentityHashCodeSupport {
             int valueHash = SubstrateUtil.cast(obj, Target_java_lang_String.class).hash;
             return identityHashCodeFromValueHash(valueHash);
         }
+        if (obj instanceof byte[] array) {
+            /* The builder only uses this state for byte arrays in read-only image heap partitions. */
+            return identityHashCodeFromValueHash(byteArrayValueHash(array));
+        }
         throw VMError.shouldNotReachHere("Unexpected object with a value-derived identity hash code");
     }
+
+    /**
+     * Number of leading and of trailing elements that {@link #byteArrayValueHash} reads, so that
+     * the cost does not depend on the length of the array.
+     */
+    private static final int BYTE_ARRAY_VALUE_HASH_ELEMENTS = 32;
+
+    /**
+     * A hash of the length and of up to {@link #BYTE_ARRAY_VALUE_HASH_ELEMENTS} leading and trailing
+     * elements of a byte array. Used by the image builder and at run time for byte arrays in
+     * read-only image heap partitions, whose contents never change. Arrays that differ only in
+     * their middle elements collide, which is allowed for identity hash codes.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static int byteArrayValueHash(byte[] array) {
+        int length = array.length;
+        int head = length < BYTE_ARRAY_VALUE_HASH_ELEMENTS ? length : BYTE_ARRAY_VALUE_HASH_ELEMENTS;
+        int tailStart = length - BYTE_ARRAY_VALUE_HASH_ELEMENTS > head ? length - BYTE_ARRAY_VALUE_HASH_ELEMENTS : head;
+        int hash = length ^ BYTE_ARRAY_HASH_SEED;
+        for (int i = 0; i < head; i++) {
+            hash = 31 * hash + array[i];
+        }
+        for (int i = tailStart; i < length; i++) {
+            hash = 31 * hash + array[i];
+        }
+        return hash;
+    }
+
+    /** Separates byte array value hashes from string hashes of the same characters. */
+    private static final int BYTE_ARRAY_HASH_SEED = 0x6A09E667;
 
     /**
      * Returns true if the object is an image heap object without an identity hash code slot whose
