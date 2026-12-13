@@ -29,6 +29,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 
@@ -81,9 +82,12 @@ public final class ImageHeapValueIdentityHashCodes {
     }
 
     public static boolean isEnabled() {
-        return SubstrateOptions.ElideImageHeapIdentityHashSlots.getValue() &&
-                        Heap.getHeap().getObjectHeader().supportsIdentityHashFromValue() &&
-                        !ImageLayerBuildingSupport.buildingImageLayer();
+        if (!SubstrateOptions.ElideImageHeapIdentityHashSlots.getValue() || ImageLayerBuildingSupport.buildingImageLayer()) {
+            return false;
+        }
+        /* WebImageJSHeap (Web Image JS and WasmGC backends) has no object header. */
+        ObjectHeader objectHeader = Heap.getHeap().getObjectHeader();
+        return objectHeader != null && objectHeader.supportsIdentityHashFromValue();
     }
 
     /**
