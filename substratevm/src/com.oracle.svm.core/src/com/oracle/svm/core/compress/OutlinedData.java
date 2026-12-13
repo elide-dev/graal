@@ -164,6 +164,7 @@ public final class OutlinedData {
 
     /* Blob kinds, recorded in the directory for diagnostics. */
     public static final int KIND_HEAP_DUMP_METADATA = 1;
+    public static final int KIND_GRAPH_ENCODINGS = 2;
 
     /** Body alignment within a role file, so that bodies can be mapped or advised separately. */
     public static final int BODY_ALIGNMENT = 4096;

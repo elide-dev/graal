@@ -517,6 +517,9 @@ def truffle_unittest_task(extra_build_args=None):
     # Vector API loads and stores on shared-arena memory segments from runtime-compiled Truffle
     # code (elide-dev/graal#261). The test class carries its own @NativeImageBuildArgs.
     native_unittest(['com.oracle.svm.truffle.test.SharedArenaVectorRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
+    # The encoded graphs are outlined from the mapped image into the jit role (.svm_outlined.jit):
+    # mapped at the first compilation, and without them Truffle runs interpreter-only.
+    native_unittest(['com.oracle.svm.truffle.test.OutlinedJitDataRuntimeCompilationTest', '--build-args'] + extra_build_args + ['--run-args', '--verbose'])
 
     _truffle_runtime_compilation_test(extra_build_args)
     # Compilation isolates hand the installed code's metadata over to the client isolate, which

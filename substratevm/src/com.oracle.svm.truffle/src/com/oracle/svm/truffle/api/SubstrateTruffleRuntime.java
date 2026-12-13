@@ -44,6 +44,7 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.options.OptionDescriptors;
 
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.deopt.SubstrateSpeculationLog;
@@ -184,6 +185,28 @@ public final class SubstrateTruffleRuntime extends OptimizedTruffleRuntime {
          * not yet installed.
          */
         return null;
+    }
+
+    /**
+     * Runtime compilation needs the encoded graphs, which may be outlined from the image (see
+     * {@link RuntimeCompilationSupport#isGraphEncodingAvailable()}). They are mapped when the first
+     * call target becomes hot. If they are unavailable, compilation shuts down permanently and
+     * Truffle runs interpreter-only, with one warning per engine.
+     */
+    @Override
+    protected CompilationActivityMode getCompilationActivityMode() {
+        if (!RuntimeCompilationSupport.isGraphEncodingAvailable()) {
+            return CompilationActivityMode.SHUTDOWN_COMPILATION;
+        }
+        return super.getCompilationActivityMode();
+    }
+
+    @Override
+    protected String getCompilationShutdownMessage() {
+        if (!RuntimeCompilationSupport.isGraphEncodingAvailable()) {
+            return "Truffle compilations are disabled and Truffle runs interpreter-only because " + RuntimeCompilationSupport.getGraphEncodingUnavailableReason() + ".";
+        }
+        return super.getCompilationShutdownMessage();
     }
 
     private void teardownCompilerIsolate() {

@@ -166,6 +166,12 @@ public final class CompressedBlob {
         return true;
     }
 
+    /** The number of bytes this blob stores in the image heap: no stored bytes if outlined. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public int getImageHeapLength() {
+        return (compressed == null ? 0 : compressed.length) + getDictionaryLength();
+    }
+
     /** A copy of this blob whose stored bytes are outlined under the given reference. */
     @Platforms(Platform.HOSTED_ONLY.class)
     public CompressedBlob toOutlined(int reference) {

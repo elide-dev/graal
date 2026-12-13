@@ -1016,17 +1016,16 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
                 }
                 return CompilationActivityMode.STOP_COMPILATION;
             case SHUTDOWN_COMPILATION:
-                // Compilation was shut down permanently because the hosts code cache ran full and
-                // the host was configured without support for code cache sweeping.
+                // Compilation was shut down permanently, e.g. because the host's code cache ran full
+                // and the host was configured without support for code cache sweeping.
                 TruffleLogger logger = engine.getLogger("engine");
                 // The logger can be null if the engine is closed.
                 if (logger != null && engine.logShutdownCompilations().compareAndExchange(true, false)) {
-                    logger.log(Level.WARNING, "Truffle compilations permanently disabled because of full code cache. " +
-                                    "Increase the code cache size using '-XX:ReservedCodeCacheSize=' and/or run with '-XX:+UseCodeCacheFlushing -XX:+MethodFlushing'.");
+                    logger.log(Level.WARNING, runtime().getCompilationShutdownMessage());
                 }
                 // Flush the compilation queue and mark all methods as not compilable.
                 for (OptimizedCallTarget target : runtime().getCompileQueue().getAllTargets(null)) {
-                    target.cancelCompilation("Compilation permanently disabled due to full code cache.");
+                    target.cancelCompilation("Compilation permanently disabled.");
                     target.compilationFailed = true;
                 }
                 return CompilationActivityMode.SHUTDOWN_COMPILATION;
