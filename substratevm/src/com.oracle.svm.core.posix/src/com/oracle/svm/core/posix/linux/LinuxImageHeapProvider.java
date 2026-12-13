@@ -232,25 +232,7 @@ public class LinuxImageHeapProvider extends AbstractImageHeapProvider {
         assert ImageLayerBuildingSupport.buildingImageLayer() || heapRelocsSym.belowOrEqual(heapAnyRelocPointer) && heapAnyRelocPointer.belowThan(heapRelocsEndSym);
         assert heapRelocsSym.belowOrEqual(heapRelocsEndSym) && heapRelocsEndSym.belowOrEqual(heapWritablePatchedSym) && heapWritablePatchedSym.belowOrEqual(heapWritableEndSym);
 
-        SignedWord fd = cachedFd.read();
-
-        /*
-         * Find and open the image file. We cache the file descriptor and the determined offset in
-         * the file for subsequent isolate initializations. We intentionally allow racing in this
-         * step to avoid stalling threads.
-         */
-        if (fd.equal(UNASSIGNED_FD)) {
-            int opened = openImageFile(heapBeginSym, magicAddress, cachedOffsetInFile);
-            SignedWord previous = ((Pointer) cachedFd).compareAndSwapWord(0, fd, signed(opened), LocationIdentity.ANY_LOCATION);
-            if (previous.equal(fd)) {
-                fd = signed(opened);
-            } else {
-                if (opened >= 0) {
-                    Unistd.NoTransitions.close(opened);
-                }
-                fd = previous;
-            }
-        }
+        SignedWord fd = getOrOpenImageFile(cachedFd, cachedOffsetInFile, magicAddress, heapBeginSym);
 
         /*
          * If we cannot find or open the image file, fall back to copy it from memory (the image
@@ -284,6 +266,44 @@ public class LinuxImageHeapProvider extends AbstractImageHeapProvider {
         }
 
         return unprotectWritablePages(imageHeap, pageSize, heapBeginSym, heapWritableSym, heapWritableEndSym);
+    }
+
+    /**
+     * Find and open the image file. We cache the file descriptor and the determined offset in the
+     * file for subsequent isolate initializations. We intentionally allow racing in this step to
+     * avoid stalling threads.
+     */
+    @Uninterruptible(reason = "Called during isolate initialization.")
+    private static SignedWord getOrOpenImageFile(WordPointer cachedFd, WordPointer cachedOffsetInFile, Pointer magicAddress, Word heapBeginSym) {
+        SignedWord fd = cachedFd.read();
+        if (fd.equal(UNASSIGNED_FD)) {
+            int opened = openImageFile(heapBeginSym, magicAddress, cachedOffsetInFile);
+            SignedWord previous = ((Pointer) cachedFd).compareAndSwapWord(0, fd, signed(opened), LocationIdentity.ANY_LOCATION);
+            if (previous.equal(fd)) {
+                fd = signed(opened);
+            } else {
+                if (opened >= 0) {
+                    Unistd.NoTransitions.close(opened);
+                }
+                fd = previous;
+            }
+        }
+        return fd;
+    }
+
+    /**
+     * Returns a read-only file descriptor of the image file (executable or shared library) of a
+     * non-layered image, opening and caching it if the image heap was not mapped from it, or a
+     * negative value if the image file cannot be found or opened. The descriptor stays open until
+     * the process exits and must not be closed; use positional reads only.
+     */
+    @Uninterruptible(reason = "Accesses the process-wide image file descriptor.")
+    public static int getImageFileDescriptor() {
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            return -1;
+        }
+        SignedWord fd = getOrOpenImageFile(CACHED_IMAGE_FD.get(), CACHED_IMAGE_HEAP_OFFSET.get(), MAGIC.get(), IMAGE_HEAP_BEGIN.get());
+        return fd.lessThan(0) ? -1 : (int) fd.rawValue();
     }
 
     @Uninterruptible(reason = "Called during isolate initialization.")

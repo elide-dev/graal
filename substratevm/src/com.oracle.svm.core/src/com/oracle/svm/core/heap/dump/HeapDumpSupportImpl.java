@@ -44,6 +44,7 @@ import com.oracle.svm.guest.staging.core.heap.GCCause;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.core.heap.VMOperationInfos;
+import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.heap.dump.HeapDumpWriter.HeapDumpError;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.locks.VMMutex;
@@ -67,6 +68,9 @@ import com.oracle.svm.shared.util.VMError;
 public class HeapDumpSupportImpl extends HeapDumping {
     private final HeapDumpWriter writer;
     private final HeapDumpOperation heapDumpOperation;
+    private static final String METADATA_UNAVAILABLE_MESSAGE = "Heap dumps are not supported because the heap-dump metadata, which is stored outside the mapped image in the " +
+                    OutlinedData.getSectionName(OutlinedData.ROLE_DIAGNOSTICS) + " section of the image file, is unavailable (it may have been removed by a tool that post-processed the image): ";
+
     private final VMMutex outOfMemoryHeapDumpMutex = new VMMutex("outOfMemoryHeapDump");
 
     private RawFilePath outOfMemoryHeapDumpPath;
@@ -82,6 +86,8 @@ public class HeapDumpSupportImpl extends HeapDumping {
     @Override
     public void initializeDumpHeapOnOutOfMemoryError() {
         assert outOfMemoryHeapDumpPath.isNull();
+        /* Map outlined metadata now: the out-of-memory path must not do more than necessary. */
+        HeapDumpMetadata.ensureEncodedDataAvailable();
         String defaultFilename = getDefaultHeapDumpFilename("OOME");
         String heapDumpPath = getHeapDumpPath(defaultFilename);
         outOfMemoryHeapDumpPathText = heapDumpPath;
@@ -150,6 +156,9 @@ public class HeapDumpSupportImpl extends HeapDumping {
         if (!RawFileOperationSupport.isPresent() || (ImageLayerBuildingSupport.buildingImageLayer() && !HeapDumpMetadata.isLayeredMetadataAvailable())) {
             throw new UnsupportedOperationException(VMInspectionOptions.getHeapDumpNotSupportedMessage());
         }
+        if (!HeapDumpMetadata.ensureEncodedDataAvailable()) {
+            throw new UnsupportedOperationException(METADATA_UNAVAILABLE_MESSAGE + OutlinedData.getUnavailableReason(OutlinedData.ROLE_DIAGNOSTICS) + ".");
+        }
 
         FileCreationMode creationMode = overwrite ? FileCreationMode.CREATE_OR_REPLACE : FileCreationMode.CREATE;
         RawFileDescriptor fd = getFileSupport().create(filename, creationMode, RawFileOperationSupport.FileAccessMode.READ_WRITE);
@@ -165,6 +174,9 @@ public class HeapDumpSupportImpl extends HeapDumping {
     }
 
     private HeapDumpError dumpHeap(RawFileDescriptor fd, boolean gcBefore) {
+        if (!HeapDumpMetadata.ensureEncodedDataAvailable()) {
+            return HeapDumpError.MetadataUnavailable;
+        }
         int size = SizeOf.get(HeapDumpVMOperationData.class);
         HeapDumpVMOperationData data = StackValue.get(size);
         UnmanagedMemoryUtil.fill((Pointer) data, Word.unsigned(size), (byte) 0);

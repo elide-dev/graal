@@ -38,6 +38,7 @@ import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
+import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.shared.Uninterruptible;
@@ -56,6 +57,11 @@ import com.oracle.svm.shared.util.VMError;
  * in {@link #compressed}, and "inflating" them is a plain copy. A raw chunk is marked by
  * {@link #RAW_CHUNK} in its {@link #chunkCompressedEnds} entry, so blobs without raw chunks have
  * the same layout as before.
+ * <p>
+ * A blob can also be <em>outlined</em> (see {@link OutlinedData}): its chunk tables stay in the
+ * image heap, but its stored bytes live in a role file outside the mapped image. Such a blob has no
+ * {@link #compressed} array but an {@link #outlinedReference}; callers must make it available with
+ * {@link #ensureAvailable} from interruptible code before inflating any of its chunks.
  */
 public final class CompressedBlob {
     /*
@@ -64,8 +70,8 @@ public final class CompressedBlob {
      * to the end of compilation.
      */
 
-    /** All compressed chunk frames, concatenated. */
-    @UnknownObjectField(availability = AfterCompilation.class) private byte[] compressed;
+    /** All compressed chunk frames, concatenated; null if the blob is outlined. */
+    @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) private byte[] compressed;
     /** Uncompressed start offset of each chunk; one extra entry holds the total uncompressed length. */
     @UnknownObjectField(availability = AfterCompilation.class) private int[] chunkStarts;
     /**
@@ -76,6 +82,11 @@ public final class CompressedBlob {
     /** Optional zstd dictionary shared by all chunks, possibly also by other blobs. */
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) private ZstdDictionary dictionary;
 
+    /** The {@link OutlinedData} reference of the stored bytes, or {@link #NOT_OUTLINED}. */
+    @UnknownPrimitiveField(availability = AfterCompilation.class) private int outlinedReference;
+
+    private static final int NOT_OUTLINED = -1;
+
     /** Marks a chunk whose bytes are stored uncompressed. Offsets never use the sign bit. */
     private static final int RAW_CHUNK = 0x80000000;
 
@@ -85,6 +96,7 @@ public final class CompressedBlob {
         this.chunkStarts = chunkStarts;
         this.chunkCompressedEnds = chunkCompressedEnds;
         this.dictionary = dictionary;
+        this.outlinedReference = NOT_OUTLINED;
     }
 
     /**
@@ -121,17 +133,63 @@ public final class CompressedBlob {
         return new CompressedBlob(compressed, chunkStarts, ends, dictionary);
     }
 
+    /**
+     * Creates a blob whose bytes are stored raw as a single chunk, for data that is not worth
+     * compressing but is outlined.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static CompressedBlob createRaw(byte[] data) {
+        return create(data, new int[]{0, data.length}, new int[]{data.length}, new boolean[]{true}, null);
+    }
+
+    /** The stored bytes of a blob that is not outlined, for writing them to an outlined file. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public byte[] getStoredBytes() {
+        VMError.guarantee(compressed != null, "Blob is already outlined");
+        return compressed;
+    }
+
+    /** The end of the chunk's stored frame within the stored bytes. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public int getStoredChunkEnd(int chunk) {
+        return getFrameEnd(chunk);
+    }
+
+    /** Whether every chunk of this blob is stored raw. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public boolean isAllRaw() {
+        for (int chunk = 0; chunk < getChunkCount(); chunk++) {
+            if (!isRawChunk(chunk)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** A copy of this blob whose stored bytes are outlined under the given reference. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public CompressedBlob toOutlined(int reference) {
+        VMError.guarantee(compressed != null && reference >= 0, "Blob is already outlined");
+        CompressedBlob result = new CompressedBlob(null, chunkStarts, chunkCompressedEnds, dictionary);
+        result.outlinedReference = reference;
+        return result;
+    }
+
     /** The byte arrays this blob stores in the image heap, for build-time size reporting. */
     @Platforms(Platform.HOSTED_ONLY.class)
     public void forEachImageHeapArray(Consumer<byte[]> consumer) {
-        consumer.accept(compressed);
+        if (compressed != null) {
+            consumer.accept(compressed);
+        }
     }
 
     /** Registers the blob and its arrays as immutable, e.g. with {@code access::registerAsImmutable}. */
     @Platforms(Platform.HOSTED_ONLY.class)
     public void registerAsImmutable(Consumer<Object> registerAsImmutable) {
         registerAsImmutable.accept(this);
-        registerAsImmutable.accept(compressed);
+        if (compressed != null) {
+            registerAsImmutable.accept(compressed);
+        }
         registerAsImmutable.accept(chunkStarts);
         registerAsImmutable.accept(chunkCompressedEnds);
         if (dictionary != null) {
@@ -144,8 +202,75 @@ public final class CompressedBlob {
         return chunkStarts[chunkStarts.length - 1];
     }
 
+    /** The number of stored bytes (compressed frames and raw chunks), wherever they are stored. */
     public int getCompressedLength() {
-        return compressed.length;
+        int chunkCount = getChunkCount();
+        return chunkCount == 0 ? 0 : getFrameEnd(chunkCount - 1);
+    }
+
+    /** Whether the stored bytes of this blob live outside the image heap. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public boolean isOutlined() {
+        return OutlinedData.isEnabled() && outlinedReference != NOT_OUTLINED;
+    }
+
+    /**
+     * Makes all stored bytes accessible, for consumers that inflate the whole blob: a no-op for
+     * blobs in the image heap; maps an outlined blob and verifies all of its chunks. Must be called
+     * from interruptible code before chunks of an outlined blob are inflated. Returns false if
+     * outlined bytes are unavailable and their role is optional. Does not allocate Java objects.
+     */
+    public boolean ensureAvailable() {
+        if (!ensureMapped()) {
+            return false;
+        }
+        for (int chunk = 0; isOutlined() && chunk < getChunkCount(); chunk++) {
+            if (!ensureChunkAvailable(chunk)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Maps an outlined blob without verifying its bytes, e.g. to find out cheaply whether it is
+     * available at all. See {@link #ensureAvailable}.
+     */
+    public boolean ensureMapped() {
+        if (!isOutlined()) {
+            return true;
+        }
+        return OutlinedData.ensureBlob(outlinedReference, getCompressedLength(), getUncompressedLength(), getChunkCount());
+    }
+
+    /**
+     * Makes one chunk accessible, for consumers that inflate chunks on demand: maps an outlined
+     * blob and verifies the chunk on first use. See {@link #ensureAvailable}.
+     */
+    public boolean ensureChunkAvailable(int chunk) {
+        if (!isOutlined()) {
+            return true;
+        }
+        if (!ensureMapped()) {
+            return false;
+        }
+        int start = getFrameStart(chunk);
+        return OutlinedData.ensureChunk(outlinedReference, chunk, start, getFrameEnd(chunk) - start);
+    }
+
+    /** The outlined-data role of an outlined blob. */
+    public int getOutlinedRole() {
+        assert isOutlined();
+        return OutlinedData.getRole(outlinedReference);
+    }
+
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private Pointer getStoredStart() {
+        if (isOutlined()) {
+            return OutlinedData.getBlobStart(outlinedReference);
+        }
+        assert Heap.getHeap().isInImageHeap(compressed) : "Compressed blobs must live in the image heap";
+        return arrayData(compressed);
     }
 
     public int getDictionaryLength() {
@@ -209,10 +334,9 @@ public final class CompressedBlob {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public void inflateChunkTo(int chunk, Pointer dst, UnsignedWord dstCapacity) {
-        assert Heap.getHeap().isInImageHeap(compressed) : "Compressed blobs must live in the image heap";
         int srcStart = getFrameStart(chunk);
         int srcLength = getFrameEnd(chunk) - srcStart;
-        Pointer src = arrayData(compressed).add(srcStart);
+        Pointer src = getStoredStart().add(srcStart);
         if (isRawChunk(chunk)) {
             assert dstCapacity.aboveOrEqual(srcLength) : "Destination too small for a raw chunk";
             UnmanagedMemoryUtil.copy(src, dst, Word.unsigned(srcLength));
@@ -248,7 +372,7 @@ public final class CompressedBlob {
         throw VMError.shouldNotReachHere("zstd: inflating an image-heap blob chunk failed");
     }
 
-    /** Inflates one chunk into a new Java array. */
+    /** Inflates one chunk into a new Java array. Outlined blobs must be {@link #ensureAvailable available}. */
     public byte[] inflateChunk(int chunk) {
         byte[] result = new byte[getChunkLength(chunk)];
         try (PinnedObject pin = PinnedObject.create(result)) {
@@ -257,7 +381,7 @@ public final class CompressedBlob {
         return result;
     }
 
-    /** Inflates the whole blob into a new Java array. */
+    /** Inflates the whole blob into a new Java array. Outlined blobs must be {@link #ensureAvailable available}. */
     public byte[] inflateAll() {
         byte[] result = new byte[getUncompressedLength()];
         try (PinnedObject pin = PinnedObject.create(result)) {

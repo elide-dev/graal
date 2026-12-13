@@ -1553,7 +1553,8 @@ public class HeapDumpWriter {
         GetFilePositionFailed("I/O error while getting position in heap dump file"),
         SetFilePositionFailed("I/O error while setting position in heap dump file"),
         AssertionError("An AssertionError occurred"),
-        UnexpectedError("An unexpected error occurred");
+        UnexpectedError("An unexpected error occurred"),
+        MetadataUnavailable("The heap-dump metadata outlined from the image is unavailable");
 
         private final String message;
 

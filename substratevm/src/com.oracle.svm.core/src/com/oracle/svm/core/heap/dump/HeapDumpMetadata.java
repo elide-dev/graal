@@ -144,6 +144,21 @@ public class HeapDumpMetadata {
         return true;
     }
 
+    /**
+     * Makes the encoded metadata of all layers accessible, mapping outlined metadata if needed.
+     * Must be called from interruptible code before {@link #initialize}, i.e., before the heap
+     * dump operation starts. Returns false if outlined metadata is unavailable. Does not allocate
+     * Java objects.
+     */
+    public static boolean ensureEncodedDataAvailable() {
+        for (HeapDumpEncodedData encodedData : HeapDumpEncodedData.layeredSingletons()) {
+            if (!encodedData.ensureAvailable()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public void initialize() {
         assert classInfos.isNull() && fieldInfoTable.isNull() && fieldNameTable.isNull();
 
@@ -538,6 +553,11 @@ public class HeapDumpMetadata {
 
         boolean hasData() {
             return data != null || compressedData != null;
+        }
+
+        /** See {@link HeapDumpMetadata#ensureEncodedDataAvailable}. */
+        boolean ensureAvailable() {
+            return compressedData == null || compressedData.ensureAvailable();
         }
 
         int getDataLength() {
