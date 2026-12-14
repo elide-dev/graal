@@ -792,7 +792,8 @@ public abstract class JavaMonitorQueuedSynchronizer {
                     unlinkCancelledWaiters(node);
                     throw new InterruptedException();
                 }
-                Thread.currentThread().interrupt();
+                // The waiter owns the monitor again. Restore the flag without calling a Thread override.
+                JavaThreads.restoreCurrentThreadInterrupt();
             }
         }
 
@@ -834,7 +835,8 @@ public abstract class JavaMonitorQueuedSynchronizer {
                     throw new InterruptedException();
                 }
             } else if (interrupted) {
-                Thread.currentThread().interrupt();
+                // The waiter owns the monitor again. Restore the flag without calling a Thread override.
+                JavaThreads.restoreCurrentThreadInterrupt();
             }
             return !cancelled;
         }
