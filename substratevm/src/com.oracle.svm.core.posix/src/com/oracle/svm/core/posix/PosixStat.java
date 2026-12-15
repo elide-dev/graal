@@ -52,7 +52,7 @@ import com.oracle.svm.shared.util.VMError;
 import jdk.graal.compiler.api.replacements.Fold;
 
 // Checkstyle: stop
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public final class PosixStat {
     @CConstant
     public static native int S_IFLNK();

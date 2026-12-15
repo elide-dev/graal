@@ -207,6 +207,8 @@ int svm_attach_wait_for_request(int listener) {
       close(s);
       continue;
     }
+#elif defined(__COSMOPOLITAN__)
+    return -1;
 #else
 #error "attach peer-credential check not implemented for this platform"
 #endif

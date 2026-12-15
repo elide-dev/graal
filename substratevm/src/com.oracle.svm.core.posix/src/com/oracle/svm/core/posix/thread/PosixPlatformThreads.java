@@ -44,6 +44,7 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.posix.cosmo.NotCosmoLibCSupplier;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.annotate.Inject;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
@@ -88,7 +89,7 @@ import com.oracle.svm.shared.util.VMError;
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
 import jdk.internal.misc.Unsafe;
 
-@AutomaticallyRegisteredImageSingleton(PlatformThreads.class)
+@AutomaticallyRegisteredImageSingleton(value = PlatformThreads.class, onlyWith = NotCosmoLibCSupplier.class)
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
 public final class PosixPlatformThreads extends PlatformThreads {
 
@@ -337,7 +338,7 @@ public final class PosixPlatformThreads extends PlatformThreads {
     }
 }
 
-@TargetClass(Thread.class)
+@TargetClass(value = Thread.class, onlyWith = NotCosmoLibCSupplier.class)
 final class Target_java_lang_Thread {
     @Inject //
     @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset)//
@@ -491,7 +492,7 @@ final class PosixParker extends Parker {
 }
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
-@AutomaticallyRegisteredImageSingleton(ParkerFactory.class)
+@AutomaticallyRegisteredImageSingleton(value = ParkerFactory.class, onlyWith = NotCosmoLibCSupplier.class)
 class PosixParkerFactory implements Parker.ParkerFactory {
     @Override
     public Parker acquire() {

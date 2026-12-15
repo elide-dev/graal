@@ -31,6 +31,7 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.PointerBase;
 
 import com.oracle.svm.core.RegisterDumper;
+import com.oracle.svm.core.posix.cosmo.NotCosmoLibCSupplier;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.core.graal.amd64.AMD64ReservedRegisters;
@@ -48,7 +49,7 @@ import com.oracle.svm.shared.util.VMError;
 import jdk.vm.ci.amd64.AMD64;
 import org.graalvm.word.impl.Word;
 
-@AutomaticallyRegisteredImageSingleton(RegisterDumper.class)
+@AutomaticallyRegisteredImageSingleton(value = RegisterDumper.class, onlyWith = NotCosmoLibCSupplier.class)
 @Platforms(Platform.LINUX_AMD64.class)
 @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 class AMD64LinuxUContextRegisterDumper implements UContextRegisterDumper {

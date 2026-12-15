@@ -25,6 +25,7 @@
 package com.oracle.svm.guest.staging.core.posix.headers.linux;
 
 import com.oracle.svm.shared.c.libc.BionicLibC;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.GLibC;
 import com.oracle.svm.shared.c.libc.LibCSpecific;
 import com.oracle.svm.shared.c.libc.MuslLibC;
@@ -35,7 +36,7 @@ import org.graalvm.nativeimage.c.type.CIntPointer;
 
 public class LinuxErrno {
 
-    @LibCSpecific({GLibC.class, MuslLibC.class})
+    @LibCSpecific({GLibC.class, MuslLibC.class, CosmoLibC.class})
     @CFunction(transition = CFunction.Transition.NO_TRANSITION)
     public static native CIntPointer __errno_location();
 

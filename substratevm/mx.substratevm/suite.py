@@ -1048,7 +1048,7 @@ suite = {
             "subDir": "src",
             "native": "static_lib",
             "multitarget": {
-                "libc": ["glibc", "musl", "default"],
+                "libc": ["glibc", "musl", "default", "cosmo"],
                 # "svm-lto" exists only when SVM_LTO_CC is set, see mx_substratevm.py.
                 "compiler": ["svm-lto", "host", "*"],
             },
@@ -1104,7 +1104,7 @@ suite = {
             ],
             "includeDirs": [".", "common", "decompress"],
             "multitarget": {
-                "libc": ["glibc", "musl", "default"],
+                "libc": ["glibc", "musl", "default", "cosmo"],
                 "compiler": ["svm-lto", "host", "*"],
             },
             "os_arch": {
@@ -1184,7 +1184,7 @@ suite = {
             "deliverable" : "jvm",
             "use_jdk_headers" : True,
             "multitarget": {
-                "libc": ["glibc", "musl", "default"],
+                "libc": ["glibc", "musl", "default", "cosmo"],
                 # "svm-lto" exists only when SVM_LTO_CC is set, see mx_substratevm.py.
                 "compiler": ["svm-lto", "host", "*"],
             },
@@ -1242,7 +1242,7 @@ suite = {
             "subDir": "src",
             "native": "static_lib",
             "multitarget": {
-                "libc": ["glibc", "musl", "default"],
+                "libc": ["glibc", "musl", "default", "cosmo"],
                 # "svm-lto" exists only when SVM_LTO_CC is set, see mx_substratevm.py.
                 "compiler": ["svm-lto", "host", "*"],
             },

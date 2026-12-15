@@ -50,6 +50,7 @@ import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.shared.ImageLayerBuildingSupportProvider;
 import com.oracle.svm.shared.c.libc.BionicLibC;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.GLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
@@ -125,6 +126,8 @@ final class GuestImageGeneratorSupport {
             return MuslLibC.class;
         } else if (selectedLibC instanceof BionicLibC) {
             return BionicLibC.class;
+        } else if (selectedLibC instanceof CosmoLibC) {
+            return CosmoLibC.class;
         } else if (selectedLibC instanceof NoLibC) {
             return NoLibC.class;
         }
@@ -164,7 +167,7 @@ final class GuestImageGeneratorSupport {
         if (Platform.includedIn(Platform.LINUX.class)) {
             if (selectedLibC instanceof BionicLibC) {
                 implementationClassName = BIONIC_LIBC_SUPPORT_CLASS_NAME;
-            } else if (selectedLibC instanceof GLibC || selectedLibC instanceof MuslLibC) {
+            } else if (selectedLibC instanceof GLibC || selectedLibC instanceof MuslLibC || selectedLibC instanceof CosmoLibC) {
                 implementationClassName = LINUX_LIBC_SUPPORT_CLASS_NAME;
             } else {
                 throw VMError.shouldNotReachHere("No libc selected for a Linux target");

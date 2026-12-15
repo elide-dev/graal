@@ -32,7 +32,7 @@ import org.graalvm.nativeimage.c.function.CFunction;
 /**
  * Definitions manually translated from the C header file sched.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Sched {
 
     @CFunction

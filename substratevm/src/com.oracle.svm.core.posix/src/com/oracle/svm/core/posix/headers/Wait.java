@@ -33,7 +33,7 @@ import org.graalvm.nativeimage.c.type.CIntPointer;
 /**
  * Definitions manually translated from the C header sys/wait.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Wait {
 
     @CFunction
