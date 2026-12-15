@@ -47,7 +47,6 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.core.CGlobalDataPointerSingleton;
 import com.oracle.svm.core.CalleeSavedRegisters;
 import com.oracle.svm.core.FrameAccess;
-import com.oracle.svm.core.code.ImageCodeInfoProvider;
 import com.oracle.svm.core.InterpreterJNIUpcallStubGuestValue;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
@@ -56,26 +55,22 @@ import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.aarch64.SubstrateAArch64MacroAssembler;
 import com.oracle.svm.core.c.BoxedRelocatedPointer;
 import com.oracle.svm.core.c.CGlobalDataLoadPolicy;
-import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.code.ImageCodeInfoProvider;
 import com.oracle.svm.core.deopt.DeoptimizationRuntime;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
-import com.oracle.svm.jvmci.shared.meta.DeoptStub;
-import com.oracle.svm.jvmci.shared.code.AssignedLocation;
+import com.oracle.svm.core.graal.code.MethodRefCodeConstantPLTLoadUtil;
 import com.oracle.svm.core.graal.code.PatchConsumerFactory;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
 import com.oracle.svm.core.graal.code.SubstrateCallingConvention;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
-import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
 import com.oracle.svm.core.graal.code.SubstrateCompiledCode;
 import com.oracle.svm.core.graal.code.SubstrateDataBuilder;
 import com.oracle.svm.core.graal.code.SubstrateDebugInfoBuilder;
-import com.oracle.svm.core.graal.code.SubstrateLIRGenerator;
-import com.oracle.svm.core.graal.code.SubstrateNodeLIRBuilder;
 import com.oracle.svm.core.graal.code.SubstrateFrameContextSupport;
 import com.oracle.svm.core.graal.code.SubstrateFrameContextSupport.FrameContextWithTailCallTrampolines;
-import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
+import com.oracle.svm.core.graal.code.SubstrateLIRGenerator;
+import com.oracle.svm.core.graal.code.SubstrateNodeLIRBuilder;
 import com.oracle.svm.core.graal.lir.VerificationMarkerOp;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.meta.SharedConstantReflectionProvider;
@@ -84,6 +79,7 @@ import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
 import com.oracle.svm.core.graal.nodes.CGlobalDataLoadAddressNode;
 import com.oracle.svm.core.graal.nodes.ComputedIndirectCallTargetNode;
+import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.heap.SubstrateReferenceMapBuilder;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
@@ -92,10 +88,9 @@ import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.meta.CompressedNullConstant;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.jvmci.shared.meta.SharedField;
-import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
+import com.oracle.svm.core.meta.SubstrateMethodRefConstant;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.nodes.SafepointCheckNode;
 import com.oracle.svm.core.nodes.SubstrateIndirectCallTargetNode;
@@ -105,6 +100,13 @@ import com.oracle.svm.core.pltgot.PLTGOTConfiguration;
 import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
+import com.oracle.svm.jvmci.shared.code.AssignedLocation;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
+import com.oracle.svm.jvmci.shared.meta.DeoptStub;
+import com.oracle.svm.jvmci.shared.meta.SharedField;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
@@ -117,6 +119,7 @@ import jdk.graal.compiler.asm.aarch64.AArch64Assembler.ConditionFlag;
 import jdk.graal.compiler.asm.aarch64.AArch64Assembler.PrefetchMode;
 import jdk.graal.compiler.asm.aarch64.AArch64Assembler.ShiftType;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler;
+import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.JumpTableOutOfBoundsException;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.ScratchRegister;
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.aarch64.AArch64AddressLoweringByUse;
@@ -480,7 +483,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         /*
          * We record the instruction to load the current instruction pointer as a Call infopoint, so
          * that the same metadata is emitted in the machine code as for a normal call instruction.
-         * The adr loads the offset 8 relative to the begin of the adr instruction, which is the
+         * The adr loads the offset 4 relative to the begin of the adr instruction, which is the
          * same as for a blr instruction. So the usual AArch64 specific semantics that all the
          * metadata is registered for the end of the instruction just works.
          */
@@ -723,8 +726,11 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         }
 
         private Variable getGOTEntryAddress(SharedMethod callee) {
+            if (!SubstrateUtil.HOSTED) {
+                throw VMError.shouldNotReachHere("PLT/GOT allocation is only supported during image generation.");
+            }
             assert pltGOTConfiguration != null : "Foreign call through the GOT table is only possible if the PLT/GOT is enabled.";
-            return getGOTEntryAddress(pltGOTConfiguration.getMethodGOTEntry(callee));
+            return getGOTEntryAddress(pltGOTConfiguration.getOrAddMethodGOTEntry(callee));
         }
 
         private Variable getGOTEntryAddress(int gotEntry) {
@@ -865,7 +871,9 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
         @Override
         public void emitExitMethodAddressResolution(Value ip) {
-            VMError.guarantee(SubstrateUtil.HOSTED, "PLT/GOT method address resolution is only emitted for AOT-compiled code.");
+            if (!SubstrateUtil.HOSTED) {
+                throw VMError.shouldNotReachHere("Method address resolution exits are only supported during image generation.");
+            }
             PLTGOTConfiguration configuration = PLTGOTConfiguration.singleton();
             RegisterValue exitThroughRegisterValue = configuration.getExitMethodAddressResolutionRegister(getRegisterConfig()).asValue(ip.getValueKind());
             emitMove(exitThroughRegisterValue, ip);
@@ -1122,10 +1130,10 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         @Override
         @Platforms(Platform.HOSTED_ONLY.class)
         public void emitCGlobalDataLoadAddress(CGlobalDataLoadAddressNode node) {
-            SharedMethod method = (SharedMethod) node.graph().method();
+            SharedMethod compilationRoot = (SharedMethod) node.graph().method();
             LIRKind wordKind = gen.getLIRKindTool().getWordKind();
             Variable result = gen.newVariable(wordKind);
-            if (CGlobalDataLoadPolicy.singleton().shouldAccessViaImageHeap(method)) {
+            if (CGlobalDataLoadPolicy.singleton().shouldAccessViaImageHeap(compilationRoot)) {
                 Variable baseAddress = readCGlobalDataBaseAddressFromImageHeap(wordKind);
                 Variable offset = gen.newVariable(wordKind);
                 append(new AArch64CGlobalDataIndirectLoadAddressOp(node.getDataInfo(), result, baseAddress, offset));
@@ -1334,7 +1342,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private static void tailCallViaGOT(CompilationResultBuilder crb, AArch64MacroAssembler masm, SharedMethod callTarget, Register targetRegister) {
-        int gotEntry = PLTGOTConfiguration.singleton().getMethodGOTEntry(callTarget);
+        int gotEntry = PLTGOTConfiguration.singleton().getOrAddMethodGOTEntry(callTarget);
         int gotEntryOffset = GOTAccess.getGOTEntryOffsetFromHeapRegister(gotEntry);
 
         int before = masm.position();
@@ -1350,8 +1358,8 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    private static boolean shouldCallViaPLTGOT(SharedMethod caller, SharedMethod callee) {
-        return PLTGOTConfiguration.isEnabled() && PLTGOTConfiguration.singleton().shouldCallViaPLTGOT(caller, callee);
+    private static boolean shouldCallViaPLTGOT(SharedMethod compilationRoot, SharedMethod callee) {
+        return PLTGOTConfiguration.isEnabled() && PLTGOTConfiguration.singleton().shouldCallViaPLTGOT(compilationRoot, callee);
     }
 
     protected class TailCallSubstrateAArch64FrameContext extends SubstrateAArch64FrameContext implements FrameContextWithTailCallTrampolines {
@@ -1696,17 +1704,17 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
     }
 
     private static class SubstrateAArch64MoveFactory extends AArch64MoveFactory {
-        private final SharedMethod method;
+        private final SharedMethod compilationRoot;
         private final LIRKindTool lirKindTool;
 
-        SubstrateAArch64MoveFactory(SharedMethod method, LIRKindTool lirKindTool) {
-            this.method = method;
+        SubstrateAArch64MoveFactory(SharedMethod compilationRoot, LIRKindTool lirKindTool) {
+            this.compilationRoot = compilationRoot;
             this.lirKindTool = lirKindTool;
         }
 
         @Override
         public boolean allowConstantToStackMove(Constant constant) {
-            if (constant instanceof SubstrateObjectConstant && method.isDeoptTarget()) {
+            if (constant instanceof SubstrateObjectConstant && compilationRoot.isDeoptTarget()) {
                 return false;
             }
             return super.allowConstantToStackMove(constant);
@@ -1724,41 +1732,30 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             }
         }
 
-        private static AArch64LIRInstruction createLoadMethodPointerConstant(AllocatableValue dst, SubstrateMethodPointerConstant constant) {
+        private static AArch64LIRInstruction createLoadMethodRefConstant(AllocatableValue dst, SharedMethod compilationRoot, SubstrateMethodRefConstant targetMethodConstant) {
             if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
-                if (constant.getMethod() instanceof SharedMethod sharedMethod && sharedMethod.forceIndirectCall()) {
+                var target = MethodRefSupport.getMethod(targetMethodConstant.getMethodRef());
+                if (target instanceof SharedMethod targetMethod && targetMethod.forceIndirectCall()) {
                     DynamicImageLayerInfo dynamicImageLayerInfo = DynamicImageLayerInfo.singleton();
-                    if (dynamicImageLayerInfo.isMethodCompilationDelayed(sharedMethod)) {
-                        return new AArch64CGlobalDataDirectLoadAddressOp(dynamicImageLayerInfo.getSymbolForDelayedMethod(sharedMethod), dst);
+                    boolean isOffset = targetMethodConstant instanceof SubstrateMethodOffsetConstant;
+                    if (dynamicImageLayerInfo.isMethodCompilationDelayed(targetMethod)) {
+                        var symbol = dynamicImageLayerInfo.getSymbolForDelayedMethod(targetMethod);
+                        return isOffset ? new AArch64LoadLayeredMethodOffsetConstantOp(symbol, dst, 0)
+                                        : new AArch64CGlobalDataDirectLoadAddressOp(symbol, dst);
                     } else {
                         /*
-                         * AArch64LoadMethodRefConstantOp retrieves the address via a PC-relative
-                         * load. This is not possible in extension layers when referring to methods
-                         * defined in prior layers.
+                         * The inline-relocation fallback uses a PC-relative load, which cannot
+                         * refer to methods defined in prior layers.
                          */
-                        var methodLocation = dynamicImageLayerInfo.getPriorLayerMethodLocation(sharedMethod);
-                        return new AArch64CGlobalDataDirectLoadAddressOp(methodLocation.base(), dst, methodLocation.offset());
+                        var methodLocation = dynamicImageLayerInfo.getPriorLayerMethodLocation(targetMethod);
+                        return isOffset ? new AArch64LoadLayeredMethodOffsetConstantOp(methodLocation.base(), dst, methodLocation.offset())
+                                        : new AArch64CGlobalDataDirectLoadAddressOp(methodLocation.base(), dst, methodLocation.offset());
                     }
                 }
             }
 
-            return new AArch64LoadMethodRefConstantOp(dst, constant);
-        }
-
-        private static AArch64LIRInstruction createLoadMethodOffsetConstant(AllocatableValue dst, SubstrateMethodOffsetConstant constant) {
-            if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
-                if (MethodRefSupport.getMethod(constant.offset()) instanceof SharedMethod sharedMethod && sharedMethod.forceIndirectCall()) {
-                    DynamicImageLayerInfo dynamicImageLayerInfo = DynamicImageLayerInfo.singleton();
-                    if (dynamicImageLayerInfo.isMethodCompilationDelayed(sharedMethod)) {
-                        return new AArch64LoadLayeredMethodOffsetConstantOp(dynamicImageLayerInfo.getSymbolForDelayedMethod(sharedMethod), dst, 0);
-                    } else {
-                        var methodLocation = dynamicImageLayerInfo.getPriorLayerMethodLocation(sharedMethod);
-                        return new AArch64LoadLayeredMethodOffsetConstantOp(methodLocation.base(), dst, methodLocation.offset());
-                    }
-                }
-            }
-
-            return new AArch64LoadMethodRefConstantOp(dst, constant);
+            boolean loadPLTStub = MethodRefCodeConstantPLTLoadUtil.shouldLoadPLTStubRelativeToCodeBase(compilationRoot, targetMethodConstant);
+            return new AArch64LoadMethodRefConstantOp(dst, targetMethodConstant, loadPLTStub);
         }
 
         @Override
@@ -1767,10 +1764,8 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 return super.createLoad(dst, getZeroConstant(dst));
             } else if (src instanceof CompressibleConstant constant) {
                 return loadObjectConstant(dst, constant);
-            } else if (src instanceof SubstrateMethodPointerConstant constant) {
-                return createLoadMethodPointerConstant(dst, constant);
-            } else if (src instanceof SubstrateMethodOffsetConstant constant) {
-                return createLoadMethodOffsetConstant(dst, constant);
+            } else if (src instanceof SubstrateMethodRefConstant targetMethodConstant) {
+                return createLoadMethodRefConstant(dst, compilationRoot, targetMethodConstant);
             }
             return super.createLoad(dst, src);
         }
@@ -1781,10 +1776,8 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 return super.createStackLoad(dst, getZeroConstant(dst));
             } else if (src instanceof CompressibleConstant constant) {
                 return loadObjectConstant(dst, constant);
-            } else if (src instanceof SubstrateMethodOffsetConstant constant) {
-                return createLoadMethodOffsetConstant(dst, constant);
-            } else if (src instanceof SubstrateMethodPointerConstant constant) {
-                return createLoadMethodPointerConstant(dst, constant);
+            } else if (src instanceof SubstrateMethodRefConstant targetMethodConstant) {
+                return createLoadMethodRefConstant(dst, compilationRoot, targetMethodConstant);
             }
             return super.createStackLoad(dst, src);
         }
@@ -2155,18 +2148,35 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
     @Override
     public void emitCode(CompilationResultBuilder crb, ResolvedJavaMethod installedCodeOwner, EntryPointDecorator entryPointDecorator) {
-        try {
-            crb.buildLabelOffsets();
-            crb.emitLIR();
-            finalizeCode(crb);
-        } catch (BranchTargetOutOfBoundsException e) {
-            // A branch estimation was wrong, now retry with conservative label ranges, this
-            // should always work
+        AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+        boolean conservativeBranches = crb.usesConservativeLabelRanges();
+        boolean farJumpTables = false;
+        while (true) { // TERMINATION ARGUMENT: Two fallbacks, each enabled at most once: at most three attempts.
+            if (conservativeBranches) {
+                crb.setConservativeLabelRanges();
+            } else {
+                crb.buildLabelOffsets();
+            }
+            if (farJumpTables) {
+                masm.setUseFarJumpTableAddresses();
+            }
+            try {
+                crb.emitLIR();
+                finalizeCode(crb);
+                return;
+            } catch (BranchTargetOutOfBoundsException e) {
+                if (conservativeBranches) {
+                    throw e;
+                }
+                conservativeBranches = true;
+            } catch (JumpTableOutOfBoundsException e) {
+                if (farJumpTables) {
+                    throw e;
+                }
+                farJumpTables = true;
+            }
             resetForEmittingCode(crb);
             crb.resetForEmittingCode();
-            crb.setConservativeLabelRanges();
-            crb.emitLIR();
-            finalizeCode(crb);
         }
     }
 

@@ -76,6 +76,7 @@ import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.reflect.serialize.SerializationSupport;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
+import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
 import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.hosted.ImageClassLoader;
@@ -182,6 +183,8 @@ public class SVMImageLayerSnapshotUtil {
      * the SVM core classes.
      */
     private void addSVMExternalValueFields() {
+        // Shared graphs refer to these slots by field, but guest staging is outside the builder scan.
+        externalValueFields.addAll(getStaticFinalObjectFields(OSThreadLocals.class));
         for (URI svmURI : getBuilderLocations()) {
             for (String className : imageClassLoader.guestTypes.getDiscoveredClassNames(svmURI)) {
                 try {
@@ -817,15 +820,7 @@ public class SVMImageLayerSnapshotUtil {
             } else {
                 throw VMError.shouldNotReachHere("Unsupported method reference target: " + method.getClass().getName());
             }
-            boolean permitsRewriteToPLT;
-            if (methodRef instanceof MethodPointer pointer) {
-                permitsRewriteToPLT = pointer.permitsRewriteToPLT();
-            } else if (methodRef instanceof MethodOffset offset) {
-                permitsRewriteToPLT = offset.permitsRewriteToPLT();
-            } else {
-                throw VMError.shouldNotReachHere("Unsupported method reference type: " + methodRef.getClass().getName());
-            }
-            stream.writeByteValue((byte) (permitsRewriteToPLT ? 1 : 0));
+            stream.writeByteValue((byte) (methodRef.permitsRewriteToPLT() ? 1 : 0));
         }
 
         @Override

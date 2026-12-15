@@ -724,6 +724,7 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.hosted",
+                "SVM_GUEST_STAGING",
             ],
             "requiresConcealed" : {
                 "jdk.internal.vm.ci" : [
@@ -1374,6 +1375,7 @@ suite = {
                 "SVM",
                 "SVM_DRIVER",
                 "SVM_CONFIGURE",
+                "SVM_FOREIGN",
                 "compiler:GRAAL_TEST",
             ],
             "requiresConcealed" : {
@@ -1748,7 +1750,7 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "SVM",
+                "SVM_SHARED",
             ],
             "requiresConcealed": {
                 "java.base": [
@@ -2012,7 +2014,6 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.truffle.nfi",
-                "com.oracle.svm.core.posix",
             ],
             "checkstyle": "com.oracle.svm.hosted",
             "javaCompliance" : "24+",
@@ -2030,7 +2031,6 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.truffle.nfi",
-                "com.oracle.svm.core.windows",
             ],
             "checkstyle": "com.oracle.svm.hosted",
             "javaCompliance" : "24+",
@@ -2436,7 +2436,6 @@ suite = {
                     "com.oracle.svm.jdwp.bridge.jniutils               to com.oracle.svm.jdwp.server",
                     "com.oracle.svm.interpreter.metadata               to com.oracle.svm.jdwp.server",
                     "com.oracle.svm.interpreter.metadata.serialization to com.oracle.svm.jdwp.server",
-                    "com.oracle.svm.core.graalos to svm.graalos.support",
                 ],
                 "opens" : [
                     "com.oracle.svm.core                          to jdk.graal.compiler",
@@ -2522,7 +2521,7 @@ suite = {
                 "com.oracle.svm.graalos",
             ],
             "distDependencies": [
-                "SVM",
+                "SVM_SHARED",
             ],
             "maven": False,
         },
@@ -3383,6 +3382,7 @@ suite = {
             "SVM",
             "SVM_DRIVER",
             "SVM_CONFIGURE",
+            "SVM_FOREIGN",
             "SVM_TEST_API",
             "compiler:GRAAL_TEST",
           ],

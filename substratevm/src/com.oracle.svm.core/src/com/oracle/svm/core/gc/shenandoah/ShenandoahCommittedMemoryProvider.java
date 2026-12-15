@@ -46,8 +46,8 @@ import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahStructs.ShenandoahH
 import com.oracle.svm.core.graal.snippets.CEntryPointSnippets;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.ReferenceAccess;
-import com.oracle.svm.core.nmt.NativeMemoryTracking;
-import com.oracle.svm.core.nmt.NmtCategory;
+import com.oracle.svm.guest.staging.core.nmt.NativeMemoryTracking;
+import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
 import com.oracle.svm.core.os.AbstractCommittedMemoryProvider;
 import com.oracle.svm.core.os.AbstractImageHeapProvider;
 import com.oracle.svm.core.os.CommittedMemoryProvider;

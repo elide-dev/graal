@@ -215,6 +215,16 @@ public interface GuestStagingDependencyBridge {
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     boolean shouldParseRuntimeOptions(boolean isCompilationIsolate);
 
+    /**
+     * Returns whether the POSIX math library declarations are required by JFR or the execution
+     * sampler.
+     * <p>
+     * GR-81616: Remove this method after GR-78934 enables guest-context directive execution and
+     * guest staging owns immutable JFR and execution-sampler capability state.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    boolean isPosixLibMInConfiguration();
+
     /// Returns whether strict runtime Java option handling is enabled.
     ///
     /// Remove this method when `StrictRuntimeJavaOptions` moves to guest/staging.
@@ -323,14 +333,6 @@ public interface GuestStagingDependencyBridge {
      * before the receiver type. Remove when this tracing path and its dependencies are guest-accessible.
      */
     void traceReflectionMethodLookup(Class<?> receiverClass, String methodName, Class<?>[] parameterTypes, Executable executable, boolean publicOnly, boolean negative);
-
-    /**
-     * Checks predefined-class membership during builder-context hub construction.
-     * This same-context build-time operation is removed when membership is directly accessible
-     * from the moved hub at that execution layer.
-     */
-    @Platforms(Platform.HOSTED_ONLY.class)
-    boolean isPredefinedClass(Class<?> hostedJavaClass);
 
     /**
      * Computes the compressed offset for a reference map during hosted initialization.

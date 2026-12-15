@@ -861,25 +861,16 @@ def svm_gate_body(args, tasks):
 # THIS IS THE EXPECTED FAILURE STACK TRACE FOR TERMINUS HELLO WORLD MVP (GR-72797).
 # Whitespaces are stripped and line numbers are replaced with a placeholder to account for line changes.
 TERMINUS_HELLO_WORLD_EXPECTED_FAILURE = """
-    jdk.graal.compiler.vmaccess.InvocationException: java.lang.Error: ImageSingletons do not contain key com.oracle.svm.guest.staging.GuestStagingDependencyBridge
-    at jdk.graal.compiler.espresso.vmaccess/com.oracle.truffle.espresso.vmaccess.EspressoExternalResolvedJavaMethod.invoke(EspressoExternalResolvedJavaMethod.java:395)
-    at jdk.graal.compiler.espresso.vmaccess/com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccess.invoke(EspressoExternalVMAccess.java:519)
-    at org.graalvm.nativeimage.base/com.oracle.svm.util.GuestAccess.invoke(GuestAccess.java:740)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.SVMHost.invokeDynamicHubConstructor(SVMHost.java:697)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.SVMHost.createHub(SVMHost.java:687)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.SVMHost.registerType(SVMHost.java:477)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.meta.AnalysisUniverse.createType(AnalysisUniverse.java:314)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.meta.AnalysisUniverse.lookupAllowUnresolved(AnalysisUniverse.java:218)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.meta.AnalysisUniverse.lookup(AnalysisUniverse.java:195)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.meta.AnalysisUniverse.lookup(AnalysisUniverse.java:86)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess$1.apply(UniverseMetaAccess.java:51)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess$1.apply(UniverseMetaAccess.java:48)
-    at java.base/java.util.concurrent.ConcurrentHashMap.computeIfAbsent(ConcurrentHashMap.java:1724)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess.lookupJavaType(UniverseMetaAccess.java:75)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.meta.AnalysisMetaAccess.lookupJavaType(AnalysisMetaAccess.java:56)
-    at org.graalvm.nativeimage.pointsto/com.oracle.graal.pointsto.meta.AnalysisMetaAccess.<init>(AnalysisMetaAccess.java:49)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.analysis.SVMAnalysisMetaAccess.<init>(SVMAnalysisMetaAccess.java:38)
-    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.setupNativeImage(NativeImageGenerator.java:1199)
+    Internal exception: com.oracle.svm.core.util.UserError$UserException: Class parameter com.oracle.svm.guest.staging.core.code.CodeInfoImpl of call to SizeOf is not an annotated C interface type
+    at org.graalvm.nativeimage.builder/com.oracle.svm.core.util.UserError.abort(UserError.java:55)
+    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.c.SizeOfSupportImpl.sizeof(SizeOfSupportImpl.java:63)
+    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.c.SizeOfSupportImpl.sizeof(SizeOfSupportImpl.java:52)
+    at org.graalvm.nativeimage/org.graalvm.nativeimage.c.struct.SizeOf.get(SizeOf.java:68)
+    at org.graalvm.nativeimage.builder/com.oracle.svm.core.code.ImageCodeInfoStorage.<init>(ImageCodeInfoStorage.java:63)
+    at org.graalvm.nativeimage.builder/com.oracle.svm.core.code.ImageCodeInfoStorageFeature.duringSetup(ImageCodeInfoStorage.java:87)
+    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.lambda$setupNativeImage$2(NativeImageGenerator.java:1273)
+    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.FeatureHandler.forEachFeature(FeatureHandler.java:94)
+    at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.setupNativeImage(NativeImageGenerator.java:1273)
     at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.doRun(NativeImageGenerator.java:668)
     at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGenerator.run(NativeImageGenerator.java:621)
     at org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner.buildImage(NativeImageGeneratorRunner.java:657)
@@ -1615,7 +1606,9 @@ def _native_junit(
             group_image_args = ['-ea', '-esa'] + feature_args + build_args + list(group_build_args) + extra_image_args + ['--macro:junit=' + group_unittest_file] + svm_experimental_options(['-H:Path=' + group_dir])
             unittest_image = native_image(group_image_args)
             image_pattern_replacement = unittest_image + ".exe" if mx.is_windows() else unittest_image
-            group_run_args = [arg.replace('${unittest.image}', image_pattern_replacement) for arg in run_args]
+            # Keep failed recordings outside the temporary image directory and within CI log collection.
+            failure_directory = join(mx.primary_suite().dir, 'graal_dumps', 'jfr')
+            group_run_args = ['-Dtest.jfr.failureDirectory=' + failure_directory] + [arg.replace('${unittest.image}', image_pattern_replacement) for arg in run_args]
             mx.log('Running: ' + ' '.join(map(shlex.quote, [unittest_image] + group_run_args)))
 
             effective_test_classes_per_run = test_classes_per_run if test_classes_per_run else sys.maxsize
@@ -5044,6 +5037,7 @@ class SVMHostedUnittestsConfig(mx_compiler.GraalUnittestConfig):
         mainClassArgs.extend(['-JUnitOpenPackages', 'org.graalvm.espresso.shared.svm/*=ALL-UNNAMED'])
         mainClassArgs.extend(['-JUnitOpenPackages', 'jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=jdk.graal.compiler.vmaccess'])
         mainClassArgs.extend(['-JUnitOpenPackages', 'java.base/jdk.internal.module=jdk.graal.compiler.vmaccess'])
+        mainClassArgs.extend(['-JUnitOpenPackages', 'java.base/jdk.internal.foreign=ALL-UNNAMED'])
         vmArgs.append('-Dsvm.test.CheckSVMInvariants.jars=' + os.pathsep.join([d.path for d in self._check_svm_invariants_jars()]))
         return (vmArgs, mainClass, mainClassArgs)
 

@@ -71,6 +71,8 @@ import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.hub.registry.AbstractRuntimeClassRegistry;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
+import com.oracle.svm.core.jfr.HasJfrSupport;
+import com.oracle.svm.core.jfr.JfrExecutionSamplerSupported;
 import com.oracle.svm.core.log.CoreLogSupport;
 import com.oracle.svm.core.log.FunctionPointerLogHandler;
 import com.oracle.svm.core.metadata.MetadataTracer;
@@ -238,6 +240,12 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
     }
 
     @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public boolean isPosixLibMInConfiguration() {
+        return HasJfrSupport.get() || JfrExecutionSamplerSupported.isSupported();
+    }
+
+    @Override
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public boolean strictRuntimeJavaOptions() {
         return SubstrateOptions.StrictRuntimeJavaOptions.getValue();
@@ -393,12 +401,6 @@ final class GuestStagingDependencyBridgeImpl implements GuestStagingDependencyBr
         } else {
             MetadataTracer.singleton().traceMethodAccess(receiverClass, methodName, SignatureUtil.toInternalSignature(parameterTypes), declaration);
         }
-    }
-
-    @Override
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public boolean isPredefinedClass(Class<?> hostedJavaClass) {
-        return PredefinedClassesSupport.isPredefined(hostedJavaClass);
     }
 
     @Override

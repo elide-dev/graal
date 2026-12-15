@@ -216,7 +216,6 @@ final class AuxiliaryImagePersistence {
                         replacer.prologue(replacersAccess);
                     }
                     for (Object obj : metaObj.image.map.values()) {
-                        control.poll();
                         traverseReference(heap.getRootObject(), obj, true);
                     }
                     traversal.traverse((from, to) -> traverseReference(from, to, true));
@@ -232,7 +231,6 @@ final class AuxiliaryImagePersistence {
                 try (Timer _ = AuxiliaryImageTracing.persistTimers.traverseMetaObj.start()) {
                     control.poll();
                     traverseReference(heap.getRootObject(), metaObj, false);
-                    control.poll();
                     traversal.traverse((from, to) -> traverseReference(from, to, false));
                     assert traversal.isFinished();
                 }
@@ -274,7 +272,7 @@ final class AuxiliaryImagePersistence {
                      */
                     int pageSize = SubstrateOptions.getPageSize();
                     auxImageHeapOffset = NumUtil.roundUp(AuxiliaryImageFileHeader.getAllHeadersSize(), pageSize);
-                    layout = layouter.layout(heap, pageSize, new BasicImageHeapObjectSorter(), () -> control.getCallback().shouldCancel());
+                    layout = layouter.layout(heap, pageSize, new BasicImageHeapObjectSorter(), control::shouldCancelHeapLayout);
                 }
 
                 if (layout.getSize() > maximumAllowedImageSize) {
@@ -337,6 +335,8 @@ final class AuxiliaryImagePersistence {
         }
 
         private void traverseReference(Object from, Object to, boolean callReplacers) {
+            control.maybePoll();
+
             assert from != null;
             assert to != null && to != CLEAR_REFERENCE_SENTINEL && to != NULL_SENTINEL;
             if (isDiscovered(to)) {
@@ -403,6 +403,11 @@ final class AuxiliaryImagePersistence {
                 Object previousFrom = discoveredImageHeapObjects.put(obj, from);
                 assert previousFrom == null;
             } else {
+                if (obj instanceof String s) {
+                    // Precompute hash for fast access and to avoid unnecessarily dirtying pages.
+                    // We don't do this in a replacer to cover cases where replacers are not called.
+                    s.hashCode();
+                }
                 heap.addObject(obj, from);
                 traversal.addObject(obj);
             }

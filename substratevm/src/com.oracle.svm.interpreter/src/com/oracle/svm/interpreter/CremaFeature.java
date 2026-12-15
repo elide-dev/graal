@@ -48,6 +48,7 @@ import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
@@ -120,7 +121,9 @@ public class CremaFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         ImageSingletons.add(CremaSupport.class, new CremaSupportImpl());
         VMError.guarantee(!RuntimeClassLoading.isSupported() || ClassRegistries.respectClassLoader());
-        ImageSingletons.add(InterpreterForeignFunctionsSupport.class, new InterpreterForeignFunctionsSupportImpl());
+        if (SubstrateOptions.isForeignAPIEnabled()) {
+            ImageSingletons.add(InterpreterForeignFunctionsSupport.class, new InterpreterForeignFunctionsSupportImpl());
+        }
     }
 
     @Override
@@ -138,11 +141,13 @@ public class CremaFeature implements InternalFeature {
                             "enterDirectInterpreterStub", InterpreterResolvedJavaMethod.class, Pointer.class);
             accessImpl.registerAsRoot(enterDirectInterpreterStub, true, "stub for interpreter");
 
-            AnalysisMethod enterInterpreterForFFMUpcallTarget = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, declaringClass,
-                            "enterInterpreterForFFMUpcall", Pointer.class, Isolate.class, Pointer.class);
-            CEntryPointData entryPointData = CEntryPointData.create(enterInterpreterForFFMUpcallTarget);
-            enterInterpreterForFFMUpcall = CEntryPointCallStubSupport.singleton().registerStubForMethod(enterInterpreterForFFMUpcallTarget, () -> entryPointData, List.of(
-                            newAnnotationValue(DeoptStub.class, "stubType", DeoptStub.StubType.InterpreterFFMUpcallStub)));
+            if (InterpreterForeignFunctionsSupport.isAvailable()) {
+                AnalysisMethod enterInterpreterForFFMUpcallTarget = (AnalysisMethod) JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess, declaringClass,
+                                "enterInterpreterForFFMUpcall", Pointer.class, Isolate.class, Pointer.class);
+                CEntryPointData entryPointData = CEntryPointData.create(enterInterpreterForFFMUpcallTarget);
+                enterInterpreterForFFMUpcall = CEntryPointCallStubSupport.singleton().registerStubForMethod(enterInterpreterForFFMUpcallTarget, () -> entryPointData, List.of(
+                                newAnnotationValue(DeoptStub.class, "stubType", DeoptStub.StubType.InterpreterFFMUpcallStub)));
+            }
 
             access.registerAsInHeap(InterpreterJNIFieldIds.InterpreterJNIStaticFieldId.class);
             access.registerAsInHeap(InterpreterJNIMethodIds.InterpreterJNIMethodId.class);
@@ -343,14 +348,9 @@ public class CremaFeature implements InternalFeature {
 
         accessImpl.registerAsImmutable(CremaSupport.singleton());
         CremaSupport.singleton().setEnterDirectInterpreterStubEntryPoint(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterDirectInterpreterStub)));
-        /*
-         * Only foreign function support (com.oracle.svm.core.foreign) uses this singleton. Without
-         * it, the analysis never reached the singleton's type, and it is not in the image.
-         */
-        InterpreterForeignFunctionsSupport ffmSupport = InterpreterForeignFunctionsSupport.singleton();
-        if (hUniverse.getBigBang().getMetaAccess().optionalLookupJavaType(ffmSupport.getClass()).filter(AnalysisType::isReachable).isPresent()) {
-            accessImpl.registerAsImmutable(ffmSupport);
-            ffmSupport.setUpcallStubPointer(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterForFFMUpcall)));
+        if (InterpreterForeignFunctionsSupport.isAvailable()) {
+            accessImpl.registerAsImmutable(InterpreterForeignFunctionsSupport.singleton());
+            InterpreterForeignFunctionsSupport.singleton().setUpcallStubPointer(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterForFFMUpcall)));
         }
         InterpreterSupport.singleton().setInterpreterJNIUpcallWrapperEntryPoints(MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallVarargsVirtualWrapper)),
                         MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallArrayVirtualWrapper)),
