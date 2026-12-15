@@ -29,6 +29,7 @@ import static java.lang.invoke.MethodHandles.exactInvoker;
 import static java.lang.invoke.MethodHandles.insertArguments;
 
 import java.io.FileDescriptor;
+import java.io.IOException;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DirectMethodHandleDesc.Kind;
 import java.lang.foreign.FunctionDescriptor;
@@ -44,6 +45,8 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
@@ -85,6 +88,8 @@ import com.oracle.svm.core.ForeignSupport;
 import com.oracle.svm.core.JavaMemoryUtil;
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.ParsingReason;
+import com.oracle.svm.core.IsolateListenerSupport;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
 import com.oracle.svm.core.code.FactoryMethodHolder;
@@ -94,6 +99,7 @@ import com.oracle.svm.core.foreign.AbiUtils;
 import com.oracle.svm.core.foreign.DowncallHandleLinker;
 import com.oracle.svm.core.foreign.ForeignFunctionsRuntime;
 import com.oracle.svm.core.foreign.JavaEntryPointInfo;
+import com.oracle.svm.core.foreign.LinkedUpcallPool;
 import com.oracle.svm.core.foreign.NativeEntryPointHelper;
 import com.oracle.svm.core.foreign.NativeEntryPointInfo;
 import com.oracle.svm.core.foreign.RuntimeSystemLookup;
@@ -113,6 +119,7 @@ import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.core.sboutlining.OutlinedSBMethodHolder;
 import com.oracle.svm.core.thread.JavaThreads;
+import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
 import com.oracle.svm.hosted.ConditionalConfigurationRegistry;
@@ -122,6 +129,8 @@ import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.ProgressReporter;
 import com.oracle.svm.hosted.SharedArenaSupport;
+import com.oracle.svm.hosted.c.codegen.CCompilerInvoker;
+import com.oracle.svm.hosted.c.util.FileUtils;
 import com.oracle.svm.hosted.code.CEntryPointData;
 import com.oracle.svm.hosted.config.ConfigurationParserUtils;
 import com.oracle.svm.hosted.jdk.VarHandleFeature;
@@ -568,6 +577,12 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
 
     @Override
     public void duringSetup(DuringSetupAccess a) {
+        if (foreignFunctionsRuntime.getLinkedPool() != null) {
+            if (!ForeignFunctionsRuntime.areFunctionCallsSupported() || ImageLayerBuildingSupport.buildingImageLayer() || SubstrateControlFlowIntegrity.useSoftwareCFI()) {
+                throw UserError.abort("ForeignUpcallSlots requires a native, non-layered FFM image without software CFI.");
+            }
+            IsolateListenerSupport.singleton().register(foreignFunctionsRuntime.getLinkedPool());
+        }
         var access = (FeatureImpl.DuringSetupAccessImpl) a;
         accessSupport.duringSetup(access.getMetaAccess(), access.getUniverse());
         stubRenamingSubstitutionProcessor = new ForeignStubRenamingSubstitutionProcessor();
@@ -582,8 +597,46 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     }
 
     @Override
+    public void beforeImageWrite(BeforeImageWriteAccess access) {
+        if (foreignFunctionsRuntime.getLinkedPool() != null) {
+            ((FeatureImpl.BeforeImageWriteAccessImpl) access).registerLinkerInvocationTransformer(invocation -> {
+                invocation.addInputFile(compileUpcalls(invocation.getTempDirectory()));
+                return invocation;
+            });
+        }
+    }
+
+    private static Path compileUpcalls(Path directory) {
+        int count = SubstrateOptions.ForeignUpcallSlots.getValue();
+        boolean windows = Platform.includedIn(Platform.WINDOWS.class);
+        Path source = directory.resolve(windows ? "ffi_upcalls.asm" : "ffi_upcalls.s");
+        Path object = directory.resolve(windows ? "ffi_upcalls.obj" : "ffi_upcalls.o");
+        String records = LinkedUpcallPool.RECORDS;
+        String offsets = LinkedUpcallPool.OFFSETS;
+        int stride = LinkedUpcallPool.RECORD_SIZE;
+        try {
+            if (windows) {
+                Files.writeString(source, LinkedUpcallAssembly.windows(count, records, offsets, stride));
+                if (FileUtils.executeCommand("ml64.exe", "/nologo", "/c", "/Fo" + object, source.toString()) != 0) {
+                    throw UserError.abort("Could not assemble %s with ml64.exe", source);
+                }
+            } else {
+                Files.writeString(source, LinkedUpcallAssembly.unix(count, records, offsets, stride, Platform.includedIn(Platform.AARCH64.class), Platform.includedIn(Platform.DARWIN.class)));
+                ImageSingletons.lookup(CCompilerInvoker.class).compileAndParseError(false, List.of("-c"), source, object, (command, file, line) -> {
+                    throw UserError.abort("Could not assemble %s with %s: %s", file, command.command(), line);
+                });
+            }
+        } catch (IOException e) {
+            throw UserError.abort(e, "Could not build linked FFM upcalls from %s", source);
+        } catch (InterruptedException e) {
+            throw new InterruptImageBuilding("Interrupted while assembling linked FFM upcalls");
+        }
+        return object;
+    }
+
+    @Override
     public void beforeCompilation(BeforeCompilationAccess access) {
-        if (ForeignFunctionsRuntime.areFunctionCallsSupported()) {
+        if (ForeignFunctionsRuntime.areFunctionCallsSupported() && foreignFunctionsRuntime.getLinkedPool() == null) {
             FeatureImpl.BeforeCompilationAccessImpl a = (FeatureImpl.BeforeCompilationAccessImpl) access;
             SubstrateBackend b = a.getRuntimeConfiguration().getBackendForNormalMethod();
             if (b instanceof SubstrateBackendWithAssembler<?> bAsm) {

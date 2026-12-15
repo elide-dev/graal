@@ -774,6 +774,29 @@ PaddingLayout ::= 'padding' '(' Int ')'
 Int ::= a positive (decimal) integer
 ```
 
+### Linking Upcall Entries at Build Time
+
+In the Elide fork, you can reserve a fixed number of Foreign Function and Memory (FFM) upcall entries when you build a native image.
+For example, add `-H:+UnlockExperimentalVMOptions -H:ForeignUpcallSlots=1024 -H:-UnlockExperimentalVMOptions` to your `native-image` command.
+The default value of zero keeps the standard run-time allocator.
+
+Choose the capacity based on the largest number of concurrently live callbacks across all isolates in the image.
+All signatures share the same capacity.
+Close an arena when native code has stopped using its callbacks.
+This releases the associated slots for reuse.
+A global arena retains its slots until the isolate shuts down.
+If all slots are occupied, `Linker.upcallStub` throws `OutOfMemoryError`.
+The runtime never allocates executable memory to extend a linked pool.
+
+Each linked entry has its own function symbol and unwind information.
+Only the isolate, argument, and target addresses change at run time, in a separate writable table.
+This option affects FFM upcalls only.
+It requires the native backend and does not support layered images or software control-flow integrity.
+
+For Linux profiling, keep local symbols with `-H:-DeleteLocalSymbols` and retain link relocations with `-H:NativeLinkerOption=-Wl,--emit-relocs`.
+To move only the upcall entries with LLVM BOLT, select `--funcs=__svm_ffi_upcall_.*`.
+Moving compiled Java methods independently of their Native Image metadata can invalidate stack walks.
+
 ### Initializing Downcalls and Upcalls During Image Build
 
 In general, it is not possible to initialize classes at build time if they are creating downcall handles or upcall stubs in the static initializer.
