@@ -34,6 +34,7 @@
 .pydevproject
 .settings/
 bin/
+!/ci/elide/bin/
 build.xml
 clibraries/
 svmbuild/
@@ -59,3 +60,8 @@ visualizer/C1Visualizer/*/target/
 *.interp
 *.tokens
 /vm/tests/gh_workflows/CDTInspectorTest/target/
+
+# Local Bazel credentials and remote execution diagnostics
+/user.bazelrc
+bazel-remote-grpc.log
+execution_log.binpb.zst

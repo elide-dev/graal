@@ -134,7 +134,7 @@ jobs:
           path: tooling
           sparse-checkout: |
             .github/actions/setup-bazel
-            ci/elide/bin
+            ci/elide
           persist-credentials: false
 
       - uses: ./tooling/.github/actions/setup-bazel
@@ -144,13 +144,14 @@ jobs:
         shell: bash
         working-directory: tooling
         env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY || secrets.BUILDBUDDY_APIKEY }}
+          GRAAL_BUILDBUDDY_API_KEY: ${{ secrets.GRAAL_BUILDBUDDY_API_KEY }}
           GRAAL_SOURCE: ${{ github.workspace }}/graal
-          VERSION: ${{ steps.meta.outputs.version }}
+          GRAAL_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           source_sha=$(git -C "${GRAAL_SOURCE}" rev-parse HEAD)
-          bazelisk build --config=apidocs \
-            "--//graal/apidocs:version=${VERSION}" \
+          bazelisk build --config=apidocs --config=download \
+            "--build_metadata=COMMIT_STATUS_LABEL=GraalVM API references" \
+            "--//graal/apidocs:version=${GRAAL_VERSION}" \
             "--//graal/apidocs:source_ref=${source_sha}" \
             //graal/apidocs:sdk //graal/apidocs:truffle
           bin=$(bazelisk info --config=apidocs bazel-bin)

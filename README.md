@@ -30,17 +30,42 @@ mise exec -- bazel test @graal//truffle:sl.test.Fibonacci
 You can also run `bazelisk` directly with the same arguments.
 Both commands select native [Banda 9.3.3 with TruffleStar Preview 4](https://github.com/elide-dev/banda/releases/tag/v9.3.3-trufflestar.4).
 The launcher downloads a pinned [rules_mx](https://github.com/elide-dev/rules_mx) workspace and generates Bazel targets from your working tree, including local edits.
-Use `bazelisk info bazel-bin` to locate the outputs.
 Set `BAZEL_OUTPUT_USER_ROOT` to choose a cache directory with room for the toolchains and generated files.
-
-Set `BUILDBUDDY_API_KEY` in your environment to enable BuildBuddy.
-On Linux x86-64, builds and tests use remote execution and the shared remote build cache.
-On Linux ARM64 and macOS ARM64, they use the cache with local execution.
-Without a key, builds run locally.
-Set `GRAAL_BAZEL_REMOTE` to `rbe`, `cache`, or `off` to override automatic selection.
-Both explicit remote modes require a key.
-The 25.7 branch and API reference workflows require `rbe`.
 Use `mx` for the full distribution and suite-specific gates.
+
+### BuildBuddy
+
+**All [GraalVM BuildBuddy](https://graalvm.buildbuddy.io) invocations are public.**
+Anyone with the link can see build output, source metadata, timing profiles, and compact execution logs.
+Keep private values out of action arguments and environments.
+Use `GRAAL_BAZEL_REMOTE=off` for private work.
+
+To enable BuildBuddy, set `GRAAL_BUILDBUDDY_API_KEY` or point this Git clone at your project credentials.
+
+```shell
+git config --local graal.buildbuddyConfig /path/to/your/bazelrc
+```
+
+The launcher reads the BuildBuddy remote header from that file or, by default, from the ignored _user.bazelrc_ in the repository root.
+It uses the key for both the build event service and remote execution.
+Keep the file private.
+
+```bazelrc
+common --remote_header=x-buildbuddy-api-key=<project-key>
+```
+
+On Linux x86-64, the launcher uses up to 32 concurrent actions on BuildBuddy's shared executors.
+Linux ARM64 and macOS ARM64 use the remote cache with local execution.
+Without a project key, builds run locally.
+You can override automatic selection with `GRAAL_BAZEL_REMOTE=rbe`, `cache`, or `off`.
+Both remote modes require a project key.
+The 25.7 branch and API reference workflows require `rbe`.
+
+Remote builds download test reports and files needed by local actions.
+To download top-level outputs, run `bazelisk build --config=download //graal:build`.
+Use `bazelisk info bazel-bin` to locate the outputs.
+The latest build writes _bazel-remote-grpc.log_ and _execution_log.binpb.zst_ in the cached workspace shown by `bazelisk info workspace`.
+Treat these files as sensitive and keep them out of Git.
 
 ## Get Support
 

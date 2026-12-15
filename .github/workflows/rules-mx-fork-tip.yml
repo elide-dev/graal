@@ -24,7 +24,7 @@ jobs:
       - name: Build Graal and test the Truffle sample language
         shell: bash
         env:
-          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY || secrets.BUILDBUDDY_APIKEY }}
+          GRAAL_BUILDBUDDY_API_KEY: ${{ secrets.GRAAL_BUILDBUDDY_API_KEY }}
         run: |
-          bazelisk build //graal:build
-          bazelisk test @graal//truffle:sl.test.Fibonacci
+          bazelisk build "--build_metadata=COMMIT_STATUS_LABEL=GraalVM components" //graal:build
+          bazelisk test "--build_metadata=COMMIT_STATUS_LABEL=Truffle Fibonacci" @graal//truffle:sl.test.Fibonacci
