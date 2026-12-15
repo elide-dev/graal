@@ -136,7 +136,7 @@ final class GuestImageGeneratorSupport {
      */
     static void installPlatformRuntimeSupport() {
         if (Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class)) {
-            boolean cosmo = LibCBase.targetLibCIs(CosmoLibC.class);
+            boolean cosmo = CosmoLibC.NAME.equals(SubstrateOptions.UseLibC.getValue());
             if (cosmo) {
                 installPlatformSingleton(StackOverflowCheck.PlatformSupport.class, "com.oracle.svm.core.posix.cosmo.CosmoStackOverflowSupport");
                 installPlatformSingleton(ThreadCpuTimeSupport.class, "com.oracle.svm.core.posix.cosmo.CosmoThreadCpuTimeSupport");
