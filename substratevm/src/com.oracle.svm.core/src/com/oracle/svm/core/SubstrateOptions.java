@@ -1944,6 +1944,16 @@ public class SubstrateOptions {
     @Option(help = "Include JNI metadata for preserved types.")//
     public static final HostedOptionKey<Boolean> PreserveIncludesJNI = new HostedOptionKey<>(true);
 
+    @Option(help = "Number of FFM upcall entries to link into the image. Zero uses runtime trampolines.", type = Expert) //
+    public static final HostedOptionKey<Integer> ForeignUpcallSlots = new HostedOptionKey<>(0, key -> {
+        if (key.getValue() < 0 || key.getValue() > 1_048_576) {
+            throw UserError.invalidOptionValue(key, key.getValue(), "Expected a slot count between 0 and 1048576.");
+        }
+        if (key.getValue() > 0 && !isForeignAPIEnabled()) {
+            throw UserError.invalidOptionValue(key, key.getValue(), "Linked upcalls require the Foreign Function and Memory API.");
+        }
+    });
+
     @Fold
     public static boolean isForeignAPIEnabled() {
         Boolean value = ConcealedOptions.ForeignAPISupport.getValue();

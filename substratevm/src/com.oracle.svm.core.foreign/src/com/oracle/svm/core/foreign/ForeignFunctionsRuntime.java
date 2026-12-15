@@ -150,6 +150,12 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
 
     private final Map<Long, TrampolineSet> trampolines = new HashMap<>();
     private TrampolineSet currentTrampolineSet;
+    private final LinkedUpcallPool linkedPool = SubstrateOptions.ForeignUpcallSlots.getValue() == 0 ? null : new LinkedUpcallPool();
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public LinkedUpcallPool getLinkedPool() {
+        return linkedPool;
+    }
 
     // for testing: callback if direct upcall lookup succeeded
     private BiConsumer<Long, DirectMethodHandleDesc> usingSpecializedUpcallListener;
@@ -338,6 +344,9 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
         } else {
             throw reportMissingUpcall(jep);
         }
+        if (linkedPool != null) {
+            return linkedPool.allocate(runtimeArgument, upcallStubPointer);
+        }
         synchronized (trampolines) {
             if (currentTrampolineSet == null || !currentTrampolineSet.hasFreeTrampolines()) {
                 currentTrampolineSet = new TrampolineSet(trampolineTemplate);
@@ -393,19 +402,23 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
             return;
         }
 
-        Pointer trampolinePointer = Word.pointer(trampolineAddress);
-        Pointer trampolineSetBase = TrampolineSet.getAllocationBase(trampolinePointer);
-        TrampolineSet trampolineSet = trampolines.get(trampolineSetBase.rawValue());
-        if (trampolineSet == null) {
-            return;
+        if (linkedPool != null) {
+            linkedPool.specialize(trampolineAddress, functionPointerHolder.functionPointer, boundArgument);
+        } else {
+            Pointer trampolinePointer = Word.pointer(trampolineAddress);
+            Pointer trampolineSetBase = TrampolineSet.getAllocationBase(trampolinePointer);
+            TrampolineSet trampolineSet = trampolines.get(trampolineSetBase.rawValue());
+            if (trampolineSet == null) {
+                return;
+            }
+            /*
+             * Synchronizing on 'trampolineSet' is not necessary at this point since we are still in the
+             * call context of 'Linker.upcallStub' and the allocated trampoline is owned by the
+             * allocating thread until it returns from the call. Also, the trampoline cannot be free'd
+             * between allocation and patching because the associated arena is still on the stack.
+             */
+            trampolineSet.prepareTrampolineForDirectUpcall(trampolinePointer, functionPointerHolder.functionPointer, boundArgument);
         }
-        /*
-         * Synchronizing on 'trampolineSet' is not necessary at this point since we are still in the
-         * call context of 'Linker.upcallStub' and the allocated trampoline is owned by the
-         * allocating thread until it returns from the call. Also, the trampoline cannot be free'd
-         * between allocation and patching because the associated arena is still on the stack.
-         */
-        trampolineSet.prepareTrampolineForDirectUpcall(trampolinePointer, functionPointerHolder.functionPointer, boundArgument);
         /*
          * If we reach this point, everything went fine and the trampoline was patched with the
          * specialized upcall stub's address. For testing, now report that the lookup and patching
@@ -433,6 +446,10 @@ public class ForeignFunctionsRuntime implements ForeignSupport, OptimizeSharedAr
     }
 
     void freeTrampoline(long addr) {
+        if (linkedPool != null) {
+            linkedPool.free(addr);
+            return;
+        }
         synchronized (trampolines) {
             long base = TrampolineSet.getAllocationBase(Word.pointer(addr)).rawValue();
             TrampolineSet trampolineSet = trampolines.get(base);

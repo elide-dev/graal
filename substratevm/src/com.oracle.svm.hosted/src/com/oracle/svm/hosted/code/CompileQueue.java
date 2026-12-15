@@ -1522,6 +1522,21 @@ public class CompileQueue {
     }
 
     class HostedCompilationResultBuilderFactory implements CompilationResultBuilderFactory {
+        private final BOLTLayout layout = BOLTLayout.current();
+        private final HostedMethod owner;
+        private LIR emittedLIR;
+        private String blockShape;
+
+        HostedCompilationResultBuilderFactory(HostedMethod owner) {
+            this.owner = owner;
+        }
+
+        void recordLayout(CompilationResult result) {
+            if (layout != null && emittedLIR != null) {
+                layout.record(result, emittedLIR, blockShape);
+            }
+        }
+
         @Override
         public CompilationResultBuilder createBuilder(CoreProviders providers,
                         FrameMap frameMap,
@@ -1533,6 +1548,10 @@ public class CompileQueue {
                         CompilationResult compilationResult,
                         Register uncompressedNullRegister,
                         LIR lir) {
+            if (layout != null) {
+                blockShape = layout.prepare(owner, lir);
+                emittedLIR = lir;
+            }
             return new CompilationResultBuilder(providers,
                             frameMap,
                             asm,
@@ -1725,6 +1744,7 @@ public class CompileQueue {
                 try (Indent _ = debug.logAndIndent("compile %s", method)) {
                     Providers providers = selectCompilationProviders(method, config);
                     OptimisticOptimizations optimisticOpts = getOptimisticOpts();
+                    var factory = new HostedCompilationResultBuilderFactory(method);
                     GraalCompiler.compile(new GraalCompiler.Request<>(graph,
                                     method,
                                     providers,
@@ -1735,8 +1755,9 @@ public class CompileQueue {
                                     suites,
                                     lirSuites,
                                     result,
-                                    new HostedCompilationResultBuilderFactory(),
+                                    factory,
                                     false));
+                    factory.recordLayout(result);
                 }
                 graph.getOptimizationLog().emit();
                 method.compilationInfo.numNodesAfterCompilation = graph.getNodeCount();

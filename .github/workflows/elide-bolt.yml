@@ -1,0 +1,61 @@
+name: Native Image BOLT layout
+
+on:
+  pull_request:
+    branches: [elide-25.7.x]
+    paths:
+      - .github/workflows/elide-bolt.yml
+      - ci/elide/*bolt-layout.py
+      - substratevm/**/BOLTLayout.java
+      - compiler/**/lir/gen/LIRGenerator.java
+      - compiler/**/lir/*/*ControlFlow.java
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "elide-bolt-${{ github.event.pull_request.number || github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  layout:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      JAVA_HOME: ${{ github.workspace }}/labsjdk
+      MX_PYTHON: python3
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: graal
+      - name: Determine mx version
+        run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: graalvm/mx
+          ref: ${{ env.MX_VERSION }}
+          path: mx
+      - name: Install LLVM 23
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o llvm.asc
+          echo '8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  llvm.asc' | sha256sum -c -
+          sudo install -m 0644 llvm.asc /usr/share/keyrings/llvm.asc
+          echo 'deb [signed-by=/usr/share/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' | sudo tee /etc/apt/sources.list.d/llvm23.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bolt-23 llvm-23
+      - name: Fetch LabsJDK
+        working-directory: graal
+        run: |
+          mkdir ../jdks
+          ../mx/mx --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to "${GITHUB_WORKSPACE}/jdks" --alias "${JAVA_HOME}"
+      - name: Rebuild and run with BOLT feedback
+        working-directory: graal/substratevm
+        run: |
+          ../../mx/mx --java-home="${JAVA_HOME}" build --build-logs=silent
+          home=$(../../mx/mx --java-home="${JAVA_HOME}" graalvm-home)
+          python3 ../ci/elide/test-bolt-layout.py "$home" --llvm-bin /usr/lib/llvm-23/bin --whole-image --no-jump-tables

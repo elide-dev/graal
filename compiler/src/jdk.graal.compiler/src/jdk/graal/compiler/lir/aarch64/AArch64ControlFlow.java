@@ -46,6 +46,7 @@ import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.ScratchRegister;
 import jdk.graal.compiler.code.CompilationResult.JumpTable;
 import jdk.graal.compiler.code.CompilationResult.JumpTable.EntryFormat;
 import jdk.graal.compiler.core.aarch64.AArch64LIRGenerator;
+import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.calc.Condition;
 import jdk.graal.compiler.debug.Assertions;
@@ -515,6 +516,16 @@ public class AArch64ControlFlow {
         }
 
         public static void emitJumpTable(CompilationResultBuilder crb, AArch64MacroAssembler masm, Register scratch, Register keyScratch, int lowKey, int highKey, Stream<Label> targets) {
+            // Array intrinsics dispatch on a normalized stride index without going through switch lowering.
+            if (!GraalOptions.UseSwitchJumpTables.getValue(crb.getOptions())) {
+                Label[] labels = targets.toArray(Label[]::new);
+                for (int i = 0; i < labels.length - 1; i++) {
+                    masm.subs(32, scratch, keyScratch, i);
+                    masm.branchConditionally(ConditionFlag.EQ, labels[i]);
+                }
+                masm.jmp(labels[labels.length - 1]);
+                return;
+            }
             emitJumpTable(crb, masm, keyScratch, scratch, keyScratch, lowKey, highKey, targets);
         }
 
