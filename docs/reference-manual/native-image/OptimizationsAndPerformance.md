@@ -45,28 +45,31 @@ The Graal compiler emits the final instructions in that order before Native Imag
 Use the Graal compiler backend and LLVM 23 on Linux.
 The following steps use a compiled class named `Main` and the fork's _ci/elide/bolt-layout.py_ script.
 
-Build a profiling executable with local symbols, relocations, and a map of block offsets.
+Build a profiling executable with file and local symbols, relocations, and a map of block offsets.
 
 ```shell
-native-image -H:+UnlockExperimentalVMOptions -H:-DeleteLocalSymbols \
+native-image -H:+UnlockExperimentalVMOptions -H:-DeleteLocalSymbols -H:-StripDebugInfo \
   -H:NativeLinkerOption=-Wl,--emit-relocs -H:BOLTLayoutOutput=original.layout \
   -H:-UnlockExperimentalVMOptions -o original Main
 ```
 
 Run a representative workload under `perf` and convert the samples to a BOLT profile.
-If your processor cannot record branch stacks, omit `-j any,u` and add `-nl` to the `perf2bolt` command.
+If your processor cannot record branch stacks, omit `-j any,u` and add `--basic-events` to the `perf2bolt` command.
 
 ```shell
 perf record -e cycles:u -j any,u -o perf.data -- ./original
 perf2bolt original -p perf.data -o profile.fdata
 ```
 
+If your executable contains linked foreign upcalls, LLVM 23 can report unclaimed PC-relative data relocations for their offset table.
+Add `--strict=false` to `perf2bolt` for this case and verify that the profile contains the expected callback symbols.
+
 Generate a temporary executable for layout analysis.
 **Do not run or distribute _planning.elf_.**
 BOLT can move instructions without updating Native Image runtime metadata.
 
 ```shell
-llvm-bolt original --data=profile.fdata --lite=0 --reorder-functions=cdsort \
+llvm-bolt original --data=profile.fdata --lite=1 --reorder-functions=cdsort \
   --reorder-blocks=ext-tsp --enable-bat --generate-function-order=functions -o planning.elf
 python3 ci/elide/bolt-layout.py original.layout planning.elf layout.plan --function-order functions
 ```

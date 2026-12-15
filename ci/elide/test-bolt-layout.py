@@ -42,7 +42,10 @@ def probe(path):
     result = {}
     for line in path.read_text().splitlines():
         if line.startswith("LayoutProbe_"):
-            symbol, shape, blocks = line.split("\t")
+            fields = line.split("\t")
+            if len(fields) != 3:
+                raise RuntimeError(f"Missing block map for {fields[0]} in {path}")
+            symbol, shape, blocks = fields
             result[symbol] = (shape, [block.partition(":")[0] for block in blocks.split(",")])
     if len(result) < 2:
         raise RuntimeError(f"Missing probe methods in {path}")
@@ -52,7 +55,7 @@ def probe(path):
 def check(work, home, llvm, whole, no_tables):
     def build(name, hints=None):
         args = [home / "bin/native-image", "-H:+UnlockExperimentalVMOptions",
-                "-H:-DeleteLocalSymbols", "-H:NativeLinkerOption=-Wl,--emit-relocs",
+                "-H:-DeleteLocalSymbols", "-H:-StripDebugInfo", "-H:NativeLinkerOption=-Wl,--emit-relocs",
                 f"-H:BOLTLayoutOutput={work}/{name}.layout"]
         if no_tables:
             args.append("-H:-UseSwitchJumpTables")
