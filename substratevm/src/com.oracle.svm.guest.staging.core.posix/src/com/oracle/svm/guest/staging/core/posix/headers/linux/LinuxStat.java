@@ -39,7 +39,7 @@ import com.oracle.svm.guest.staging.core.posix.headers.PosixDirectives;
 /**
  * Definitions manually translated from the C header file sys/stat.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class LinuxStat {
 
     public static class NoTransitions {

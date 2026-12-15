@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.core.posix;
 
+import com.oracle.svm.core.posix.cosmo.CosmoLibCSupplier;
 import static com.oracle.svm.core.jdk.Target_jdk_internal_misc_Signal.Constants.DEFAULT_HANDLER;
 import static com.oracle.svm.core.jdk.Target_jdk_internal_misc_Signal.Constants.DISPATCH_HANDLER;
 import static com.oracle.svm.core.jdk.Target_jdk_internal_misc_Signal.Constants.ERROR_HANDLER;
@@ -50,6 +51,7 @@ import com.oracle.svm.guest.staging.core.posix.PosixUtils;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.ConcealedOptions;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.posix.cosmo.NotCosmoLibCSupplier;
 import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
@@ -97,7 +99,7 @@ import jdk.graal.compiler.api.replacements.Fold;
  * NOTE: when installing or querying native signal handlers, we use a process-wide lock to avoid
  * races between isolates.
  */
-@AutomaticallyRegisteredImageSingleton({SignalHandlerSupport.class, PosixSignalHandlerSupport.class})
+@AutomaticallyRegisteredImageSingleton(value = {SignalHandlerSupport.class, PosixSignalHandlerSupport.class}, onlyWith = NotCosmoLibCSupplier.class)
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public final class PosixSignalHandlerSupport implements SignalHandlerSupport {
     private static final CGlobalData<Pointer> NOOP_HANDLERS_INSTALLED = CGlobalDataFactory.createWord();
@@ -484,11 +486,17 @@ class PosixSignalHandlerFeature implements InternalFeature {
 
     @Override
     public void duringSetup(DuringSetupAccess access) {
+        if (CosmoLibCSupplier.isSelected()) {
+            return;
+        }
         setSignalData();
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (CosmoLibCSupplier.isSelected()) {
+            return;
+        }
         if (!SubstrateGuestOptions.installSignalHandlersEarly()) {
             RuntimeSupport.getRuntimeSupport().addStartupHook(new IgnoreSignalsStartupHook());
         }

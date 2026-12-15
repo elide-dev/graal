@@ -104,6 +104,7 @@ import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.NativeImageSystemClassLoader;
 import com.oracle.svm.hosted.imagelayer.LayerArchiveSupport;
 import com.oracle.svm.hosted.util.JDKArgsUtils;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.option.BundleMember;
 import com.oracle.svm.shared.option.CommonOptionNames;
 import com.oracle.svm.shared.option.OptionOrigin;
@@ -1235,7 +1236,7 @@ public class NativeImage {
         Optional<ArgumentEntry> lastMainClass = getHostedOptionArgument(imageBuilderArgs, oHClass);
         mainClass = lastMainClass.map(ArgumentEntry::value).orElse(null);
         buildExecutable = imageBuilderArgs.stream().noneMatch(arg -> arg.startsWith(oHEnableSharedLibraryFlagPrefix) || arg.startsWith(oHEnableImageLayerFlagPrefix));
-        boolean staticExecutable = imageBuilderArgs.stream().anyMatch(arg -> arg.contains(oHEnableStaticExecutable));
+        boolean staticExecutable = CosmoLibC.NAME.equals(targetLibC) || imageBuilderArgs.stream().anyMatch(arg -> arg.contains(oHEnableStaticExecutable));
         if (useBundle() && bundleSupport.useContainer && staticExecutable) {
             showMessage(BundleSupport.BUNDLE_INFO_MESSAGE_PREFIX + "Skipping containerized build, not supported for --static.");
             bundleSupport.useContainer = false;

@@ -37,7 +37,7 @@ import org.graalvm.word.UnsignedWord;
 /**
  * Manually translated definitions from the C header file semaphore.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Semaphore {
 
     @CStruct

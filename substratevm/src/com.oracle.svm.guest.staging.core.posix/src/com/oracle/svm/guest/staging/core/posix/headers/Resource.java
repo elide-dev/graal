@@ -37,7 +37,7 @@ import org.graalvm.word.UnsignedWord;
 /**
  * Definitions manually translated from the C header file sys/resource.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Resource {
 
     @CConstant

@@ -62,6 +62,7 @@ import org.graalvm.nativeimage.Platform.HOSTED_ONLY;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
 import com.oracle.svm.core.graal.RuntimeCompilation;
@@ -163,6 +164,11 @@ public class SubstrateOptions {
     @Option(help = "Build shared library")//
     public static final HostedOptionKey<Boolean> SharedLibrary = new HostedOptionKey<>(false);
 
+    /** The driver needs the explicit target before platform singletons are registered. */
+    public static boolean useCosmoLibC(OptionValues values) {
+        return UseLibC.hasBeenSet(values) && CosmoLibC.NAME.equals(UseLibC.getValue(values));
+    }
+
     @APIOption(name = "static")//
     @Option(help = "Build statically linked executable (requires static libc and zlib)")//
     public static final HostedOptionKey<Boolean> StaticExecutable = new HostedOptionKey<>(false, key -> {
@@ -174,14 +180,23 @@ public class SubstrateOptions {
             throw UserError.invalidOptionValue(key, key.getValue(),
                             "Building static executable images is currently only supported on Linux. Remove the '--static' option or build on a Linux machine");
         }
-        if (!LibCBase.targetLibCIs(MuslLibC.class)) {
+        if (!LibCBase.targetLibCIs(MuslLibC.class) && !LibCBase.targetLibCIs(CosmoLibC.class)) {
             throw UserError.invalidOptionValue(key, key.getValue(),
-                            "Building static executable images is only supported with musl libc. Remove the '--static' option or add the '--libc=musl' option.");
+                            "Building static executable images is only supported with '--libc=musl' or '--libc=cosmo'.");
         }
-    });
+    }) {
+        @Override
+        public Boolean getValue(OptionValues values) {
+            // Cosmopolitan only provides static executables. Respect explicit option conflicts.
+            if (!hasBeenSet(values) && useCosmoLibC(values)) {
+                return true;
+            }
+            return super.getValue(values);
+        }
+    };
 
     @APIOption(name = "libc")//
-    @Option(help = "Selects the libc implementation to use. Available implementations: glibc, musl, bionic")//
+    @Option(help = "Selects the libc implementation to use. Available implementations: glibc, musl, bionic, cosmo")//
     public static final HostedOptionKey<String> UseLibC = new HostedOptionKey<>(null) {
         @Override
         public String getValue(OptionValues values) {
@@ -191,6 +206,16 @@ public class SubstrateOptions {
                                 : System.getProperty("substratevm.HostLibC", "glibc");
             }
             return super.getValue(values);
+        }
+
+        @Override
+        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
+            if (CosmoLibC.NAME.equals(newValue)) {
+                PreserveFramePointer.update(values, true);
+                StripDebugInfo.update(values, false);
+                DeleteLocalSymbols.update(values, false);
+            }
+            super.onValueUpdate(values, oldValue, newValue);
         }
     };
 
@@ -1790,6 +1815,9 @@ public class SubstrateOptions {
     public static int getPageSize() {
         int value = ConcealedOptions.PageSize.getValue();
         if (value == 0) {
+            if (CosmoLibC.NAME.equals(UseLibC.getValue())) {
+                return 4096;
+            }
             /*
              * Assume at least a 64k page size if none was specified. This maximizes compatibility
              * because images can be executed as long as run-time page size <= build-time page size.

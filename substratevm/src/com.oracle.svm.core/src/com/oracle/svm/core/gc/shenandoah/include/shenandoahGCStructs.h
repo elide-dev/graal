@@ -61,14 +61,14 @@ struct ShenandoahInitState {
 };
 
 struct ShenandoahRegionBoundaries {
-  u_char *bottom;
-  u_char *top;
+  unsigned char *bottom;
+  unsigned char *top;
 };
 
 struct ShenandoahRegionInfo {
-  u_char *bottom;
-  u_char *top;
-  u_char *end;
+  unsigned char *bottom;
+  unsigned char *top;
+  unsigned char *end;
   int region_type;
 };
 

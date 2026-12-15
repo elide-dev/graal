@@ -26,6 +26,8 @@ package com.oracle.svm.truffle.nfi.posix;
 
 import static com.oracle.svm.guest.staging.core.posix.headers.Dlfcn.GNUExtensions.LM_ID_NEWLM;
 
+import java.util.function.BooleanSupplier;
+
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -35,6 +37,7 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.posix.cosmo.CosmoLibCSupplier;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.core.jdk.PlatformNativeLibrarySupport;
 import com.oracle.svm.guest.staging.core.posix.PosixUtils;
@@ -58,9 +61,17 @@ import com.oracle.truffle.api.exception.AbstractTruffleException;
 
 public final class PosixTruffleNFIFeature implements InternalFeature {
 
+    public static class IsEnabled implements BooleanSupplier {
+        @Override
+        public boolean getAsBoolean() {
+            return ImageSingletons.contains(TruffleNFIFeature.class) && !CosmoLibCSupplier.isSelected();
+        }
+    }
+
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return ImageSingletons.contains(TruffleNFIFeature.class) && (Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class));
+        boolean notcosmo = !CosmoLibCSupplier.isSelected() && (Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class));
+        return ImageSingletons.contains(TruffleNFIFeature.class) && notcosmo;
     }
 
     @Override

@@ -568,6 +568,10 @@ public class NativeImageGeneratorRunner {
             if (imageName.isEmpty()) {
                 throw UserError.abort("No output file name specified. Use '%s'", SubstrateOptionsParser.commandArgument(SubstrateOptions.Name, "<output-file>"));
             }
+            if (SubstrateOptions.useCosmoLibC(parsedHostedOptions) && !imageName.endsWith(".com") && !imageName.endsWith(".exe")) {
+                // The single-architecture cosmocc driver emits an APE only for these exact suffixes.
+                imageName += ".com";
+            }
             Path imageNamePath = Path.of(imageName);
             assert imageNamePath.equals(imageNamePath.getFileName()) : "Expected a simple filename for -H:Name, got: " + imageName;
             try {

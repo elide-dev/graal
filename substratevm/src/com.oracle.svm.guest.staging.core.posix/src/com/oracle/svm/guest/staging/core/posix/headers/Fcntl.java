@@ -39,7 +39,7 @@ import org.graalvm.nativeimage.c.type.CConst;
 /**
  * Definitions manually translated from the C header file fcntl.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Fcntl {
 
     @CConstant

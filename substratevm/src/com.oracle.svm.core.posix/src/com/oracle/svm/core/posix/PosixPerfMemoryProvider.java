@@ -62,6 +62,7 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.guest.staging.core.posix.PosixUtils;
 import com.oracle.svm.guest.staging.core.posix.PosixStat;
 import com.oracle.svm.core.VMInspectionOptions;
+import com.oracle.svm.core.posix.cosmo.CosmoLibCSupplier;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.guest.staging.core.headers.LibC;
@@ -842,6 +843,9 @@ class PosixPerfMemoryProvider implements PerfMemoryProvider, ExternalPerfDataPro
 class PosixPerfMemoryFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
+        if (CosmoLibCSupplier.isSelected()) {
+            return false;
+        }
         if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
             return false;
         }

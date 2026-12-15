@@ -32,9 +32,29 @@ import java.util.List;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.c.CContext;
 
+import com.oracle.svm.shared.c.libc.CosmoLibC;
+import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.util.VMError;
 
 public class PosixDirectives implements CContext.Directives {
+    /** POSIX bindings also provided by Cosmopolitan, without the Linux-specific headers. */
+    public static class Common extends PosixDirectives {
+        @Override
+        public boolean isInConfiguration() {
+            return Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class);
+        }
+
+        @Override
+        public List<String> getHeaderFiles() {
+            return super.isInConfiguration() ? super.getHeaderFiles() : Arrays.asList(commonLibs);
+        }
+
+        @Override
+        public List<String> getMacroDefinitions() {
+            return super.isInConfiguration() ? super.getMacroDefinitions() : List.of("_LARGEFILE64_SOURCE", "_COSMO_SOURCE");
+        }
+    }
+
     private static final String[] commonLibs = new String[]{
                     "<dlfcn.h>",
                     "<dirent.h>",
@@ -74,6 +94,9 @@ public class PosixDirectives implements CContext.Directives {
 
     @Override
     public boolean isInConfiguration() {
+        if (LibCBase.targetLibCIs(CosmoLibC.class)) {
+            return false;
+        }
         return Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class);
     }
 
