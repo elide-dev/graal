@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: ee5030ed39c32e8a418da9590cedc28867b4c90e # elide-25.7.x (elide-dev/labs-openjdk#22 merged, shadow stack marking): #315 explicit GC fix on jvmci-25.7-b28, interface 250700
+          ref: 23757c16d6825aea40a3e52106db33778f4a4513 # elide-25.7.x, jvmci-25.7-b28, ABI 250700, SATB and generational explicit GC
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
