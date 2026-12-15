@@ -344,12 +344,15 @@ public final class ClassInitializationInfo {
 
             /* Don't execute this code again once the whole hierarchy was marked as reached. */
             typeReachedTracked = false;
+        }
 
-            /* Exit early if the slow-path was only entered because of markReached(...). */
-            if (buildTimeInitialized) {
-                slowPathRequired = false;
-                return;
-            }
+        /*
+         * Another thread may have cleared typeReachedTracked after our slow-path check. A
+         * build-time initialized class has no initLock, even in that window.
+         */
+        if (buildTimeInitialized) {
+            slowPathRequired = false;
+            return;
         }
 
         /*

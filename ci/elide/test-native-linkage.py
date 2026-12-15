@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Run native regression tests with a built GraalVM home as the first argument."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def check_missing_field(java, work):
+    """A runtime-loaded class can catch a missing field and retry (elide-dev/graal#362)."""
+    (work / "Probe.java").write_text("""
+import java.nio.file.*;
+
+public class Probe extends ClassLoader {
+    public static class A {
+        public static Object dropped = new Object();
+        public static String retained = "ok";
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println(A.retained);
+        byte[] bytes = Files.readAllBytes(Path.of(args[0]));
+        Runnable task = (Runnable) new Probe().defineClass("Payload", bytes, 0, bytes.length).getConstructor().newInstance();
+        for (int i = 0; i < 2; i++) {
+            try {
+                task.run();
+                throw new AssertionError("Expected a missing field");
+            } catch (NoSuchFieldError expected) {
+                if (!expected.getMessage().contains("Probe$A.dropped")) {
+                    throw expected;
+                }
+            }
+        }
+    }
+}
+""")
+    (work / "Payload.java").write_text("""
+public class Payload implements Runnable {
+    public void run() {
+        if (Probe.A.dropped == null) {
+            throw new AssertionError();
+        }
+    }
+}
+""")
+    subprocess.run([java / "javac", "-d", "app", "Probe.java"], cwd=work, check=True)
+    subprocess.run([java / "javac", "-cp", "app", "-d", "payload", "Payload.java"], cwd=work, check=True)
+    subprocess.run([java / "native-image", "-Ob", "-cp", "app", "-H:+UnlockExperimentalVMOptions",
+                    "-H:+RuntimeClassLoading", "-H:-UnlockExperimentalVMOptions", "Probe"], cwd=work, check=True)
+    subprocess.run([work / "probe", "payload/Payload.class"], cwd=work, check=True, timeout=30)
+
+
+def check_initialization(java, work, runs):
+    """Race first use of classes tracked by typeReached conditions (elide-dev/graal#341)."""
+    metadata = work / "classes/META-INF/native-image/race"
+    metadata.mkdir(parents=True)
+    source = ["""
+package race;
+import java.util.concurrent.*;
+
+public class Race {
+    static final CyclicBarrier barrier = new CyclicBarrier(2);
+    static volatile Object sink;
+
+    public static void main(String[] args) throws Exception {
+        FutureTask<Void> task = new FutureTask<>(() -> { use0(); return null; });
+        new Thread(task).start();
+        use0();
+        task.get();
+    }
+"""]
+    # Keep the generated methods below the JVM bytecode limit.
+    for start in range(0, 4000, 500):
+        source.append(f"    static void use{start}() throws Exception {{")
+        for i in range(start, start + 500):
+            source.append(f"        barrier.await(); sink = new T{i}();")
+        if start + 500 < 4000:
+            source.append(f"        use{start + 500}();")
+        source.append("    }")
+    source.append("}")
+    conditions = []
+    for i in range(4000):
+        source.append(f"class T{i} {{}} class R{i} {{}}")
+        conditions.append({"condition": {"typeReached": f"race.T{i}"}, "type": f"race.R{i}", "allDeclaredConstructors": True})
+    (work / "Race.java").write_text("\n".join(source))
+    (metadata / "reachability-metadata.json").write_text(json.dumps({"reflection": conditions}))
+    subprocess.run([java / "javac", "-d", "classes", "Race.java"], cwd=work, check=True)
+    subprocess.run([java / "native-image", "-Ob", "-esa", "-cp", "classes", "--initialize-at-build-time=race",
+                    "race.Race", "race-test"], cwd=work, check=True)
+    for _ in range(runs):
+        subprocess.run([work / "race-test"], cwd=work, timeout=30, check=True)
+
+
+if __name__ == "__main__":
+    java_bin = Path(sys.argv[1]).resolve() / "bin"
+    with tempfile.TemporaryDirectory() as directory:
+        check_missing_field(java_bin, Path(directory))
+        check_initialization(java_bin, Path(directory), 200)

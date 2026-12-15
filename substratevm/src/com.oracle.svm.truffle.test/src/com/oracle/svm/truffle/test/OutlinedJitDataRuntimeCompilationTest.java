@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.FutureTask;
 
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ProcessProperties;
@@ -167,7 +168,7 @@ public class OutlinedJitDataRuntimeCompilationTest {
     }
 
     @Test
-    public void testCompilationMapsJitRole() {
+    public void testCompilationMapsJitRole() throws Exception {
         String mode = childMode();
         if (mode != null && !mode.equals(MODE_FRESH)) {
             return;
@@ -175,8 +176,12 @@ public class OutlinedJitDataRuntimeCompilationTest {
         if (MODE_FRESH.equals(mode)) {
             Assert.assertFalse("jit role mapped before the first compilation", OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
             Assert.assertFalse("deopt role mapped before the first compilation", OutlinedData.isRoleMapped(OutlinedData.ROLE_DEOPT));
+            FutureTask<Boolean> compilation = new FutureTask<>(OutlinedJitDataRuntimeCompilationTest::callUntilCompiled);
+            Thread.startVirtualThread(compilation);
+            Assert.assertTrue("virtual thread did not run compiled code", compilation.get());
+        } else {
+            Assert.assertTrue("root did not run in compiled code", callUntilCompiled());
         }
-        Assert.assertTrue("root did not run in compiled code", callUntilCompiled());
         Assert.assertTrue(RuntimeCompilationSupport.isRuntimeCompilationDataAvailable());
         Assert.assertTrue(OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
         Assert.assertTrue("deopt role not mapped by the first compilation", OutlinedData.isRoleMapped(OutlinedData.ROLE_DEOPT));
