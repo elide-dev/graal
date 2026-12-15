@@ -18,6 +18,11 @@ on:
     paths-ignore:
       - '**.md'
   workflow_dispatch:
+    inputs:
+      linked_upcalls:
+        description: Run the linked FFM upcall matrix only
+        type: boolean
+        default: false
 
 concurrency:
   group: "elide-gate-${{ github.event.pull_request.number || github.ref }}"
@@ -28,6 +33,7 @@ permissions:
 
 jobs:
   gate:
+    if: ${{ !inputs.linked_upcalls }}
     name: ${{ matrix.name }}
     runs-on: linux-amd64-cipool
     container: docker.io/library/ubuntu:22.04
@@ -118,6 +124,7 @@ jobs:
           ../../mx/mx --java-home="${JAVA_HOME}" build
           ../../mx/mx --java-home="${JAVA_HOME}" unittest ${{ matrix.unittest }}
   build-graalvm-windows:
+    if: ${{ !inputs.linked_upcalls }}
     name: Windows intermediate Native Image layers
     runs-on: windows-2022
     timeout-minutes: 120
@@ -165,3 +172,57 @@ jobs:
       run: |
         call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
         python vm/tests/gh_workflows/NILayerTests/intermediate_layer.py
+
+  linked-upcalls:
+    if: inputs.linked_upcalls
+    name: Linked FFM upcalls (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
+    env:
+      JAVA_HOME: ${{ github.workspace }}/labsjdk
+      MX_PYTHON: python3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: graal
+      - name: Determine mx version
+        run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: graalvm/mx
+          ref: ${{ env.MX_VERSION }}
+          path: mx
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Fetch LabsJDK
+        working-directory: graal
+        run: |
+          mkdir ../jdks
+          ../mx/mx --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to ../jdks --alias "${JAVA_HOME}"
+      - name: Test linked upcalls on Unix
+        if: runner.os != 'Windows'
+        working-directory: graal/substratevm
+        run: |
+          ../../mx/mx --java-home="${JAVA_HOME}" build --build-logs=silent
+          home=$(../../mx/mx --java-home="${JAVA_HOME}" graalvm-home)
+          python3 ../ci/elide/check-linked-upcalls.py "$home"
+      - name: Test linked upcalls on Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: graal
+        env:
+          MX_PYTHON: python
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" build --build-logs=silent || exit /b 1
+          call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" graalvm-home > home.txt || exit /b 1
+          set /p HOME_DIR=<home.txt
+          python ci\elide\check-linked-upcalls.py "%HOME_DIR%"
