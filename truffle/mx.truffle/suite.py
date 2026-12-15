@@ -1145,7 +1145,7 @@ suite = {
     "libffi" : {
       "class" : "LibffiBuilderProject",
       "multitarget": {
-         "libc": ["glibc", "musl", "default"],
+         "libc": ["glibc", "musl", "default", "cosmo"],
       },
       "dependencies" : [
         "LIBFFI_SOURCES",

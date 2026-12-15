@@ -41,7 +41,7 @@ import com.oracle.svm.shared.c.libc.LibCSpecific;
 /**
  * Definitions manually translated from the C header file sys/errno.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Errno {
 
     @CConstant
@@ -106,7 +106,7 @@ public class Errno {
         }
     }
 
-    @CContext(PosixDirectives.class)
+    @CContext(PosixDirectives.Common.class)
     private static final class ConcealedMethods {
         /*
          * Darwin, musl, and Bionic export strerror_r with the POSIX ABI, which returns a status and

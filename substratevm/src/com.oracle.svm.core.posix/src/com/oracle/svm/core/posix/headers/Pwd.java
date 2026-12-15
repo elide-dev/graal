@@ -38,7 +38,7 @@ import org.graalvm.word.UnsignedWord;
 /**
  * Definitions manually translated from the C header file pwd.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Pwd {
 
     @CStruct(addStructKeyword = true)

@@ -30,6 +30,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
@@ -49,6 +50,10 @@ public class HostedLibCFeature implements InternalFeature {
         if (MuslLibC.NAME.equals(targetLibC)) {
             UserError.guarantee(Platform.includedIn(Platform.AMD64.class),
                             "The musl libc is not supported for target architecture '%s'. Currently, only AMD64 is supported.", ImageSingletons.lookup(Platform.class).getArchitecture());
+        }
+        if (CosmoLibC.NAME.equals(targetLibC)) {
+            UserError.guarantee(Platform.includedIn(Platform.LINUX_AMD64.class), "Cosmopolitan libc currently requires a Linux AMD64 target.");
+            UserError.guarantee(SubstrateOptions.StaticExecutable.getValue(), "Cosmopolitan libc requires '--static'.");
         }
         ServiceLoader<HostedLibCBase> loader = ServiceLoader.load(HostedLibCBase.class);
         for (HostedLibCBase libc : loader) {

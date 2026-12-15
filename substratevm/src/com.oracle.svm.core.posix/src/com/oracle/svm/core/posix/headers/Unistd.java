@@ -43,7 +43,7 @@ import com.oracle.svm.core.posix.PosixLibCHelper;
 /**
  * Definitions manually translated from the C header file unistd.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Unistd {
 
     @CConstant

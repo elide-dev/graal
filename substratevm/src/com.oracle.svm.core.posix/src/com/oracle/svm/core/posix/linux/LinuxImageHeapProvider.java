@@ -84,6 +84,7 @@ import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
@@ -600,7 +601,7 @@ public class LinuxImageHeapProvider extends AbstractImageHeapProvider {
 class LinuxImageHeapProviderFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return ImageLayerBuildingSupport.firstImageBuild();
+        return ImageLayerBuildingSupport.firstImageBuild() && !CosmoLibC.NAME.equals(SubstrateOptions.UseLibC.getValue());
     }
 
     @Override

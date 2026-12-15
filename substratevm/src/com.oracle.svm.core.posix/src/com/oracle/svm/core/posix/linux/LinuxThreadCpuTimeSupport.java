@@ -30,6 +30,7 @@ import org.graalvm.nativeimage.StackValue;
 import org.graalvm.nativeimage.c.type.CIntPointer;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.posix.cosmo.NotCosmoLibCSupplier;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
@@ -46,7 +47,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.TimeUtils;
 
-@AutomaticallyRegisteredImageSingleton(ThreadCpuTimeSupport.class)
+@AutomaticallyRegisteredImageSingleton(value = ThreadCpuTimeSupport.class, onlyWith = NotCosmoLibCSupplier.class)
 @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public class LinuxThreadCpuTimeSupport implements ThreadCpuTimeSupport {
 

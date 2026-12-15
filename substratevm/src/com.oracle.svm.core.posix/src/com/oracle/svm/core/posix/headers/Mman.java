@@ -42,7 +42,7 @@ import org.graalvm.word.UnsignedWord;
 /**
  * Definitions manually translated from the C header file sys/mman.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Mman {
 
     @CConstant

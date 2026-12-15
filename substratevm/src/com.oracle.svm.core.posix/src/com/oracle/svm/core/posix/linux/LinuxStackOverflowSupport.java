@@ -32,6 +32,7 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.posix.PosixUtils;
+import com.oracle.svm.core.posix.cosmo.NotCosmoLibCSupplier;
 import com.oracle.svm.core.posix.headers.Pthread;
 import com.oracle.svm.core.posix.thread.PosixPlatformThreads;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
@@ -44,7 +45,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
-@AutomaticallyRegisteredImageSingleton(StackOverflowCheck.PlatformSupport.class)
+@AutomaticallyRegisteredImageSingleton(value = StackOverflowCheck.PlatformSupport.class, onlyWith = NotCosmoLibCSupplier.class)
 final class LinuxStackOverflowSupport implements StackOverflowCheck.PlatformSupport {
     @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)

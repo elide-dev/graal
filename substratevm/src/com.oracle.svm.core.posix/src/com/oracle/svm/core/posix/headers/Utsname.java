@@ -36,7 +36,7 @@ import org.graalvm.word.PointerBase;
 /**
  * Definitions manually translated from the C header file sys/utsname.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Utsname {
 
     @CStruct(addStructKeyword = true)

@@ -35,6 +35,7 @@ import org.graalvm.word.ComparableWord;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.posix.cosmo.NotCosmoLibCSupplier;
 import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.core.posix.PosixUtils;
@@ -57,7 +58,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
-@AutomaticallyRegisteredImageSingleton(VMThreads.class)
+@AutomaticallyRegisteredImageSingleton(value = VMThreads.class, onlyWith = NotCosmoLibCSupplier.class)
 @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
 public final class PosixVMThreads extends VMThreads {
 
@@ -135,7 +136,7 @@ public final class PosixVMThreads extends VMThreads {
         LibC.exit(code);
     }
 
-    @AutomaticallyRegisteredImageSingleton(ThreadLookup.class)
+    @AutomaticallyRegisteredImageSingleton(value = ThreadLookup.class, onlyWith = NotCosmoLibCSupplier.class)
     @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
     public static class PosixThreadLookup extends ThreadLookup {
         @Override

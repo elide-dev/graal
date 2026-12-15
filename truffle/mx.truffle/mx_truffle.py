@@ -44,6 +44,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import tempfile
 import difflib
 import zipfile
@@ -2388,7 +2389,10 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                 os.path.join(self.out_dir, toolchain.spec.target.subdir, "libffi-3.4.8"),
                 self.include_dirs,
             )
-            configure_args = ["--disable-dependency-tracking", "--disable-shared", "--with-pic"]
+            cosmo = toolchain.spec.target.libc == "cosmo"
+            configure_args = ["--disable-dependency-tracking", "--disable-shared", "--without-pic" if cosmo else "--with-pic"]
+            if cosmo:
+                configure_args += ["--disable-exec-static-tramp"]
 
             if mx.get_os() == "darwin":
                 configure_args += ["--disable-multi-os-directory"]
@@ -2400,7 +2404,7 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                     toolchain.spec.target.arch
                 )
 
-                configure_libc = {"glibc": "gnu", "musl": "musl"}.get(toolchain.spec.target.libc)
+                configure_libc = {"glibc": "gnu", "musl": "musl", "cosmo": "gnu"}.get(toolchain.spec.target.libc)
                 assert configure_libc, "translation to configure style libc is not supported yet for" + str(
                     toolchain.spec.target.libc
                 )
@@ -2413,6 +2417,13 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                 # -H:CFI=HW images require from every linked object. libffi's assembly adds the note when __CET__ is
                 # defined, which this flag does.
                 cflags_list += ["-fcf-protection=return"]
+                if cosmo:
+                    # cosmocc omits cet.h. Use the bundled Clang resource headers only as a fallback.
+                    toolchain_home = mx.get_env("ELIDE_TOOLCHAIN_HOME")
+                    if toolchain_home:
+                        clang = os.path.join(toolchain_home, "bin", "clang")
+                        resource_dir = subprocess.check_output([clang, "-print-resource-dir"], text=True).strip()
+                        cflags_list += ["-idirafter", os.path.join(resource_dir, "include")]
             cflags = " ".join(cflags_list)
             configure_args += [f' CFLAGS="{cflags}"', 'CPPFLAGS="-DNO_JAVA_RAW_API"']
 

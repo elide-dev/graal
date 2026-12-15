@@ -31,6 +31,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.c.CContext;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
@@ -49,7 +50,7 @@ public class ShenandoahLibraryDependencies implements CContext.Directives {
     public List<String> getLibraries() {
         boolean useCompressedReferences = ReferenceAccess.singleton().getCompressionShift() > 0;
         String compressedReferenceSuffix = useCompressedReferences ? "-cr" : "-ur";
-        String toolchainSuffix = LibCBase.targetLibCIs(MuslLibC.class) ? "-" + LibCBase.singleton().getName() : "";
+        String toolchainSuffix = LibCBase.targetLibCIs(MuslLibC.class) || LibCBase.targetLibCIs(CosmoLibC.class) ? "-" + LibCBase.singleton().getName() : "";
 
         ArrayList<String> libraries = new ArrayList<>();
         libraries.add("shenandoahgc" + ShenandoahOptions.getDebugLevel().getLibSuffix() + toolchainSuffix + compressedReferenceSuffix);
@@ -60,6 +61,9 @@ public class ShenandoahLibraryDependencies implements CContext.Directives {
     }
 
     private static List<String> getCppLibs() {
+        if (LibCBase.targetLibCIs(CosmoLibC.class)) {
+            return List.of("cxx");
+        }
         return List.of(Platform.includedIn(Platform.DARWIN.class) ? "c++" : "stdc++");
     }
 }
