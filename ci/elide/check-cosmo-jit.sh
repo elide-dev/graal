@@ -155,4 +155,6 @@ mkdir classes
 "$home/bin/native-image" -Ob --static --libc=cosmo -march=compatibility "$@" --macro:truffle-svm \
     --initialize-at-build-time=cosmo -cp "classes:$classpath" -o jit.com cosmo.CosmoJitProbe
 test "$(head -c 2 jit.com)" = MZ
+# Standalone APEs must work when shipped without their ELF debug companion.
+rm -f jit.com.dbg
 TMPDIR="$work" timeout 90 "$tools/ape-x86_64.elf" ./jit.com

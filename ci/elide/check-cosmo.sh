@@ -94,7 +94,9 @@ C
 cc -fPIC -shared -I"$home/include" -I"$home/include/linux" probe.c -o libprobe.so
 touch libprobe.so.bad
 "$home/bin/javac" CosmoProbe.java
-"$home/bin/native-image" -Ob --static --libc=cosmo -march=compatibility --enable-native-access=ALL-UNNAMED \
-    "$@" -o probe.com CosmoProbe
+"$home/bin/native-image" -Ob --libc=cosmo -march=compatibility --enable-native-access=ALL-UNNAMED \
+    "$@" -o probe CosmoProbe
 test "$(head -c 2 probe.com)" = MZ
+# Standalone APEs must work when shipped without their ELF debug companion.
+rm -f probe.com.dbg
 TMPDIR="$work" timeout 60 "$tools/ape-x86_64.elf" ./probe.com -Xmx128m "$(date +%s%3N)" "$PWD/libprobe.so"

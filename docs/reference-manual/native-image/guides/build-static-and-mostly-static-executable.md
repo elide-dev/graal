@@ -90,10 +90,42 @@ The Elide build supports Cosmopolitan 5.1.0 on Linux x64.
 This target uses headless JDK static libraries and produces a single-architecture Actually Portable Executable (APE).
 This build omits the desktop modules and does not implement Linux `epoll`, `eventfd`, `inotify`, or multicast socket operations.
 Use the Elide toolchain 2026.12.3 with its Cosmo add-on.
-The Native Image builder uses the single-architecture `x86_64-unknown-cosmo-cc` driver from that add-on.
+Set `ELIDE_TOOLCHAIN_HOME` to the installed toolchain.
+If you have the Elide Linux x64 distribution with Cosmo support, you can skip the source build.
+Set `GRAALVM_HOME` to the extracted distribution and put the add-on's compiler on your path.
+
+```shell
+export PATH="$ELIDE_TOOLCHAIN_HOME/libexec/cosmocc/bin:$PATH"
+```
+
+Use the _EnvMap.java_ example above.
+The `--libc=cosmo` option selects static linking automatically.
+The builder appends `.com` to the output name unless it already ends in `.com` or `.exe`.
+The companion _.com.dbg_ file contains ELF debugging information.
+You can run the executable through the supplied loader on systems that do not execute APE files directly.
+
+```shell
+"$GRAALVM_HOME/bin/javac" EnvMap.java
+"$GRAALVM_HOME/bin/native-image" --libc=cosmo -march=compatibility EnvMap
+ape-x86_64.elf ./envmap.com PATH
+```
+
+The default collector is Serial GC.
+Add `--gc=shenandoah` to select Shenandoah when the distribution includes the Cosmo collector archives.
+Truffle JIT compilation keeps compiler and deoptimization data in the executable because the APE linker places separate ELF sections in the debug file.
+
+On Linux, `System.load` uses `cosmo_dlopen` for host shared libraries.
+The first load requires a host `cc` on `PATH` and a writable temporary directory to prepare the host loader.
+A host library must resolve its dependencies independently of the statically linked executable.
+Truffle NFI can call host functions and pass callbacks.
+Native Image prepares each Cosmo callback in its own writable mapping, then switches the mapping to read-only and executable before exposing it to the host.
+The host C library maintains its own `errno`.
+Applications that use this feature depend on the host libraries they load.
+
+### Build Native Image with Cosmopolitan Support from Source
 
 If you build GraalVM from source, use the matching LabsJDK 25.7, the full JDK source tree with the Cosmo patches, and the matching collector source tree named _substratevm-gcs_ next to _graal_.
-Set `JAVA_HOME` to the boot JDK, `ELIDE_TOOLCHAIN_HOME` to the installed toolchain, `JDK_SRC` to the full JDK source tree, and `BUILD_DIR` to an absolute path outside the source trees.
+Set `JAVA_HOME` to the boot JDK, `JDK_SRC` to the full JDK source tree, and `BUILD_DIR` to an absolute path outside the source trees.
 Use a separate build directory for each toolchain.
 Run these commands from the root of _graal_.
 
@@ -110,29 +142,6 @@ mx --env ni-ce --dynamicimports=substratevm-gcs build --build-logs=silent
 export GRAALVM_HOME="$(mx --env ni-ce --dynamicimports=substratevm-gcs graalvm-home)"
 cd ..
 ```
-
-Use the _EnvMap.java_ example above.
-The `.com` suffix selects APE output.
-The companion _.com.dbg_ file contains ELF debugging information.
-You can run the executable through the supplied loader on systems that do not execute APE files directly.
-
-```shell
-"$GRAALVM_HOME/bin/javac" EnvMap.java
-"$GRAALVM_HOME/bin/native-image" --static --libc=cosmo -march=compatibility -o envmap.com EnvMap
-ape-x86_64.elf ./envmap.com PATH
-```
-
-The default collector is Serial GC.
-Add `--gc=shenandoah` to select Shenandoah when the distribution includes the Cosmo collector archives.
-Truffle JIT compilation keeps compiler and deoptimization data in the executable because the APE linker places separate ELF sections in the debug file.
-
-On Linux, `System.load` uses `cosmo_dlopen` for host shared libraries.
-The first load requires a host `cc` on `PATH` and a writable temporary directory to prepare the host loader.
-A host library must resolve its dependencies independently of the statically linked executable.
-Truffle NFI can call host functions and pass callbacks.
-Native Image prepares each Cosmo callback in its own writable mapping, then switches the mapping to read-only and executable before exposing it to the host.
-The host C library maintains its own `errno`.
-Applications that use this feature depend on the host libraries they load.
 
 To check the build, run both probes from the root of _graal_.
 Repeat without `--gc=shenandoah` to check Serial GC.

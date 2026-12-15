@@ -53,7 +53,9 @@ public class HostedLibCFeature implements InternalFeature {
         }
         if (CosmoLibC.NAME.equals(targetLibC)) {
             UserError.guarantee(Platform.includedIn(Platform.LINUX_AMD64.class), "Cosmopolitan libc currently requires a Linux AMD64 target.");
-            UserError.guarantee(SubstrateOptions.StaticExecutable.getValue(), "Cosmopolitan libc requires '--static'.");
+            UserError.guarantee(SubstrateOptions.StaticExecutable.getValue() && !SubstrateOptions.StaticExecutableWithDynamicLibC.getValue(),
+                            "Cosmopolitan libc requires a fully static executable. Remove '--static-nolibc' or '-H:-StaticExecutable'.");
+            UserError.guarantee(!SubstrateOptions.useG1GC(), "Cosmopolitan libc does not provide G1. Use '--gc=serial' or '--gc=shenandoah'.");
         }
         ServiceLoader<HostedLibCBase> loader = ServiceLoader.load(HostedLibCBase.class);
         for (HostedLibCBase libc : loader) {
