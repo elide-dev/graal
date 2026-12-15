@@ -208,9 +208,9 @@ public final class JavaRegexParser implements RegexParser {
                     astBuilder.addCharClass((Token.CharacterClass) token);
                     break;
                 case classSet:
-                    astBuilder.addClassSet((Token.ClassSet) token,
-                                    getFlags().isCaseInsensitive() ? JavaFlavor.getCaseFoldingAlgorithm(lexer.source.getOptions(), getFlags().isUnicodeCase() || getFlags().isUnicodeCharacterClass())
-                                                    : null);
+                    // Each class operand already has its Java case predicate. Folding the result
+                    // again expands POSIX properties and changes negations and intersections.
+                    astBuilder.addClassSet((Token.ClassSet) token, null);
                     break;
                 case literalString:
                     literalString((Token.LiteralString) token);

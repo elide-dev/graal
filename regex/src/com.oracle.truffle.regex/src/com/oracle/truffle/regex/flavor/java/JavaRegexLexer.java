@@ -127,14 +127,23 @@ public final class JavaRegexLexer extends RegexLexer {
 
     @Override
     protected Token literalChar(int codePoint) {
-        if (featureEnabledIgnoreCase()) {
-            curCharClass.clear();
-            curCharClass.addCodePoint(codePoint);
-            caseFoldUnfold(curCharClass);
-            return Token.createCharClass(curCharClass.toCodePointSet());
-        } else {
-            return Token.createCharClass(CodePointSet.create(codePoint));
+        return Token.createCharClass(singleCharacter(codePoint));
+    }
+
+    private CodePointSet singleCharacter(int codePoint) {
+        CodePointSet single = CodePointSet.create(codePoint);
+        if (!featureEnabledIgnoreCase()) {
+            return single;
         }
+        if (getLocalFlags().isUnicodeCase() || getLocalFlags().isUnicodeCharacterClass()) {
+            // Pattern.single uses an exact predicate when the uppercase form has no lowercase
+            // counterpart. In particular, sharp s and capital sharp s are asymmetric.
+            int upper = Character.toUpperCase(codePoint);
+            if (upper == Character.toLowerCase(upper)) {
+                return single;
+            }
+        }
+        return caseFoldUnfold(single);
     }
 
     private static final TBitSet WHITESPACE = TBitSet.valueOf('\t', '\n', '\f', '\r', ' ');
@@ -700,12 +709,6 @@ public final class JavaRegexLexer extends RegexLexer {
                     } else if (hasBits) {
                         prev = prev.union(bits);
                     }
-                    curCharClass.clear();
-                    curCharClass.addSet(prev);
-                    if (featureEnabledIgnoreCase()) {
-                        caseFoldUnfold(curCharClass);
-                    }
-                    prev = curCharClass.toCodePointSet();
                     if (invert) {
                         return prev.createInverse(Encoding.UTF_16);
                     }
@@ -753,7 +756,7 @@ public final class JavaRegexLexer extends RegexLexer {
             if (curChar() == ']' || curChar() == '[') {
                 // unmatched '-' is treated as literal
                 retreat();
-                return CodePointSet.create(ch);
+                return singleCharacter(ch);
             }
             char c2 = consumeChar();
             if (c2 == '\\' && (atEnd() || isEscapeCharClass(curChar()))) {
@@ -763,10 +766,35 @@ public final class JavaRegexLexer extends RegexLexer {
             if (upper < ch) {
                 throw syntaxError(JavaErrorMessages.ILLEGAL_CHARACTER_RANGE, ErrorCode.InvalidCharacterClass);
             }
-            return CodePointSet.create(ch, upper);
+            return characterRange(ch, upper);
         } else {
-            return CodePointSet.create(ch);
+            return singleCharacter(ch);
         }
+    }
+
+    private CodePointSet characterRange(int lower, int upper) {
+        CodePointSet range = CodePointSet.create(lower, upper);
+        if (!featureEnabledIgnoreCase()) {
+            return range;
+        }
+        CodePointSet candidates = caseFoldUnfold(range);
+        if (!(getLocalFlags().isUnicodeCase() || getLocalFlags().isUnicodeCharacterClass())) {
+            return candidates;
+        }
+        // Pattern.CIRangeU tests the input and its two mappings against the original range.
+        // Only examine additions from the folding table, even for very large ranges.
+        CodePointSet additions = candidates.subtract(range, compilationBuffer);
+        curCharClass.clear();
+        curCharClass.addSet(range);
+        for (int i = 0; i < additions.size(); i++) {
+            for (int cp = additions.getLo(i); cp <= additions.getHi(i); cp++) {
+                int up = Character.toUpperCase(cp);
+                if (range.contains(up) || range.contains(Character.toLowerCase(up))) {
+                    curCharClass.addCodePoint(cp);
+                }
+            }
+        }
+        return curCharClass.toCodePointSet();
     }
 
     @Override
