@@ -164,6 +164,11 @@ public class SubstrateOptions {
     @Option(help = "Build shared library")//
     public static final HostedOptionKey<Boolean> SharedLibrary = new HostedOptionKey<>(false);
 
+    /** The driver needs the explicit target before platform singletons are registered. */
+    public static boolean useCosmoLibC(OptionValues values) {
+        return UseLibC.hasBeenSet(values) && CosmoLibC.NAME.equals(UseLibC.getValue(values));
+    }
+
     @APIOption(name = "static")//
     @Option(help = "Build statically linked executable (requires static libc and zlib)")//
     public static final HostedOptionKey<Boolean> StaticExecutable = new HostedOptionKey<>(false, key -> {
@@ -179,7 +184,16 @@ public class SubstrateOptions {
             throw UserError.invalidOptionValue(key, key.getValue(),
                             "Building static executable images is only supported with '--libc=musl' or '--libc=cosmo'.");
         }
-    });
+    }) {
+        @Override
+        public Boolean getValue(OptionValues values) {
+            // Cosmopolitan only provides static executables. Respect explicit option conflicts.
+            if (!hasBeenSet(values) && useCosmoLibC(values)) {
+                return true;
+            }
+            return super.getValue(values);
+        }
+    };
 
     @APIOption(name = "libc")//
     @Option(help = "Selects the libc implementation to use. Available implementations: glibc, musl, bionic, cosmo")//
