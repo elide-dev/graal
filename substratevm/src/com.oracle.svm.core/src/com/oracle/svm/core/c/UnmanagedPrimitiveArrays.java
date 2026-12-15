@@ -56,6 +56,12 @@ public final class UnmanagedPrimitiveArrays {
     private static final UninterruptibleUtils.AtomicLong runtimeArraysInExistence = new UninterruptibleUtils.AtomicLong(0);
     private static final OutOfMemoryError OUT_OF_MEMORY_ERROR = PreallocatedExceptions.createOutOfMemoryError("Could not allocate native array");
 
+    /** Allocation signature used by EA.03's copied primitive array support. */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public static <T extends UnmanagedPrimitiveArray<?>> T createArray(int length, Class<?> arrayType, com.oracle.svm.core.nmt.NmtCategory category) {
+        return createArray(length, arrayType, category.category);
+    }
+
     @SuppressWarnings("unchecked")
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static <T extends UnmanagedPrimitiveArray<?>> T createArray(int length, Class<?> arrayType, NmtCategory nmtCategory) {
