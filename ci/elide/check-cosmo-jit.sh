@@ -14,12 +14,19 @@ if [[ -n ${MX_ALT_OUTPUT_ROOT:-} ]]; then
     truffle=$output/truffle/dists
     sdk=$output/sdk/dists
 else
-    truffle=$root/truffle/mxbuild/jdk25/dists
-    sdk=$root/sdk/mxbuild/jdk25/dists
+    # mx stages flat links under mxbuild/dists. The JDK-specific tree nests each jar by its compliance level.
+    truffle=$root/truffle/mxbuild/dists
+    sdk=$root/sdk/mxbuild/dists
 fi
-classpath="$truffle/truffle-runtime.jar:$truffle/truffle-api.jar:$truffle/truffle-compiler.jar"
-classpath+=":$truffle/truffle-nfi.jar:$truffle/truffle-nfi-libffi.jar"
-classpath+=":$sdk/polyglot.jar:$sdk/collections.jar:$sdk/nativeimage.jar:$sdk/word.jar:$sdk/jniutils.jar"
+jars=(
+    "$truffle"/truffle-{runtime,api,compiler,nfi,nfi-libffi}.jar
+    "$sdk"/{polyglot,collections,nativeimage,word,jniutils}.jar
+)
+processor=$truffle/truffle-dsl-processor.jar
+for jar in "${jars[@]}" "$processor"; do
+    [[ -s "$jar" ]] || { echo "Missing mx distribution: $jar" >&2; exit 1; }
+done
+classpath=$(IFS=:; echo "${jars[*]}")
 
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
@@ -151,7 +158,7 @@ public final class CosmoJitProbe {
 }
 JAVA
 mkdir classes
-"$home/bin/javac" -cp "$classpath" -processorpath "$truffle/truffle-dsl-processor.jar" -d classes CosmoJitProbe.java
+"$home/bin/javac" -cp "$classpath" -processorpath "$processor" -d classes CosmoJitProbe.java
 "$home/bin/native-image" -Ob --static --libc=cosmo -march=compatibility "$@" --macro:truffle-svm \
     --initialize-at-build-time=cosmo -cp "classes:$classpath" -o jit.com cosmo.CosmoJitProbe
 test "$(head -c 2 jit.com)" = MZ
