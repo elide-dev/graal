@@ -4425,8 +4425,9 @@ public final class Interpreter {
             // Apply the opcode-specific field rules after symbolic resolution.
             CremaLinkResolver.checkFieldAccessOrThrow(CremaRuntimeAccess.getInstance(), field, opcode, method.getDeclaringClass(), method);
 
-            if (opcode == GETFIELD || opcode == GETSTATIC) {
-                InterpreterUtil.guarantee(!field.isUndefined(), "Cannot load undefined field: %s", field);
+            if ((opcode == GETFIELD || opcode == GETSTATIC) && field.isUndefined()) {
+                // An image can retain the field metadata without retaining the field storage.
+                throw SemanticJavaException.raiseInlined(new NoSuchFieldError(field.format("%H.%n")));
             }
             if (opcode == PUTFIELD || opcode == PUTSTATIC) {
                 InterpreterToVM.ensureMaterialized(field);
