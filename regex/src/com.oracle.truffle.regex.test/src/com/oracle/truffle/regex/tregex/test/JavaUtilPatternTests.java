@@ -79,6 +79,16 @@ public class JavaUtilPatternTests extends RegexTestBase {
     }
 
     @Test
+    public void unicodeCaseClasses() {
+        for (String pattern : new String[]{"\u00df", "[\u00df]", "[^\u00df]", "\u1e9e", "[\u1e9e-\u1e9e]", "[A-Z]", "[a-z]", "[I-I]", "[\u00b5-\u00b5]", "[\u03a9-\u03a9]", "[a-z&&[^k]]",
+                        "\\p{Lower}", "\\p{Upper}", "\\p{Alpha}", "\\p{Lu}", "\\p{Ll}", "[\\p{Lower}]"}) {
+            for (String input : new String[]{"\u00df", "\u1e9e", "I", "i", "\u0131", "\u0130", "\u212a", "\u017f", "\u00b5", "\u03bc", "\u2126", "\u03a9", "\u03c9", "k", "K"}) {
+                testFullMatch("(?iu)" + pattern, 0, input);
+            }
+        }
+    }
+
+    @Test
     public void characterClassNestingLimit() {
         int depth = 10_000;
         String pattern = "[".repeat(depth) + "a" + "]".repeat(depth);
