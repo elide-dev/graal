@@ -26,6 +26,7 @@ package jdk.graal.compiler.lir.gen;
 
 import static jdk.graal.compiler.core.common.GraalOptions.AlignJumpTableEntry;
 import static jdk.graal.compiler.core.common.GraalOptions.LoopHeaderAlignment;
+import static jdk.graal.compiler.core.common.GraalOptions.UseSwitchJumpTables;
 import static jdk.vm.ci.code.ValueUtil.asAllocatableValue;
 import static jdk.vm.ci.code.ValueUtil.asStackSlot;
 import static jdk.vm.ci.code.ValueUtil.isAllocatableValue;
@@ -530,7 +531,7 @@ public abstract class LIRGenerator extends CoreProvidersDelegate implements LIRG
                     boolean inputMayBeOutOfRange, boolean mayEmitThreadedCode) {
         SwitchStrategy strategy = SwitchStrategy.getBestStrategy(keyProbabilities, keyConstants, keyTargets);
 
-        if (strategy.getAverageEffort() < JUMP_TABLE_THRESHOLD) {
+        if (strategy.getAverageEffort() < JUMP_TABLE_THRESHOLD || !UseSwitchJumpTables.getValue(getResult().getLIR().getOptions())) {
             emitStrategySwitch(strategy, value, keyTargets, defaultTarget);
             return;
         }

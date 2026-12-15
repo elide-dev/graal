@@ -46,6 +46,7 @@ import jdk.graal.compiler.asm.amd64.AMD64BaseAssembler.OperandSize;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
 import jdk.graal.compiler.code.CompilationResult.JumpTable;
 import jdk.graal.compiler.code.CompilationResult.JumpTable.EntryFormat;
+import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.Stride;
 import jdk.graal.compiler.core.common.calc.Condition;
@@ -772,6 +773,15 @@ public class AMD64ControlFlow {
         public static void emitJumpTable(CompilationResultBuilder crb, AMD64MacroAssembler masm, Register scratchReg, Register keyReg, int lowKey, int highKey,
                         Stream<Label> targets) {
             GraalError.guarantee(!keyReg.equals(scratchReg), "must not alias");
+            // Array intrinsics dispatch on a normalized stride index without going through switch lowering.
+            if (!GraalOptions.UseSwitchJumpTables.getValue(crb.getOptions())) {
+                Label[] labels = targets.toArray(Label[]::new);
+                for (int i = 0; i < labels.length - 1; i++) {
+                    masm.cmplAndJcc(keyReg, i, ConditionFlag.Equal, labels[i], false);
+                }
+                masm.jmp(labels[labels.length - 1]);
+                return;
+            }
             // Set scratch to address of jump table
             // Use 0xFFFFFFFF as pseudo-opcode for jump table
             // See AMD64Assembler.patchJumpTarget
