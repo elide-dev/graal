@@ -45,9 +45,9 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: 7033a710a702cd0511785f9bec2220f3e207433e  # elide-25.7.x: the 25.6 line plus upstream e3f47cc2f4f, graal dd75dcff902's import (elide-dev/graaljs#20)
+  GRAALJS_REF: d974d27747c3231e96d806998895fe21ab4342ad  # Temporal fix and upstream 9d3df3bf885
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 3f5740cbcf84c04af1b523a6acc5e5242d1aff46  # elide-25.7.x: the 25.6 line plus upstream 31768513ed7, graal dd75dcff902's import (elide-dev/graalpython#44), the empty TruffleString array fix (#45)
+  GRAALPYTHON_REF: b8575bb7c43d1d328f62071042c06d5aa03891cc  # pip, imports, pipes, fcntl and upstream 5677ca4154
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
