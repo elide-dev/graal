@@ -23,9 +23,14 @@ on:
         description: Run the linked FFM upcall matrix only
         type: boolean
         default: false
+      upcall_runner:
+        description: Platform for a targeted linked-upcall rerun
+        type: choice
+        options: [all, ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
+        default: all
 
 concurrency:
-  group: "elide-gate-${{ github.event.pull_request.number || github.ref }}"
+  group: "elide-gate-${{ github.event.pull_request.number || github.ref }}-${{ inputs.upcall_runner }}"
   cancel-in-progress: true
 
 permissions:
@@ -181,7 +186,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2022]
+        runner: ${{ fromJSON((inputs.upcall_runner == 'all' || !inputs.upcall_runner) && '["ubuntu-24.04","ubuntu-24.04-arm","macos-15","windows-2022"]' || format('["{0}"]', inputs.upcall_runner)) }}
     env:
       JAVA_HOME: ${{ github.workspace }}/labsjdk
       MX_PYTHON: python3
@@ -208,6 +213,9 @@ jobs:
         run: |
           mkdir ../jdks
           ../mx/mx --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to "${GITHUB_WORKSPACE}/jdks" --alias "${JAVA_HOME}"
+          if [ -d "${JAVA_HOME}/Contents/Home" ]; then
+            echo "JAVA_HOME=${JAVA_HOME}/Contents/Home" >> "${GITHUB_ENV}"
+          fi
       - name: Test linked upcalls on Unix
         if: runner.os != 'Windows'
         working-directory: graal/substratevm
