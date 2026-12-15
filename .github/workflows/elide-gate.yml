@@ -185,6 +185,7 @@ jobs:
     env:
       JAVA_HOME: ${{ github.workspace }}/labsjdk
       MX_PYTHON: python3
+      PYTHONIOENCODING: utf-8
     defaults:
       run:
         shell: bash
@@ -206,7 +207,7 @@ jobs:
         working-directory: graal
         run: |
           mkdir ../jdks
-          ../mx/mx --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to ../jdks --alias "${JAVA_HOME}"
+          ../mx/mx --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to "${GITHUB_WORKSPACE}/jdks" --alias "${JAVA_HOME}"
       - name: Test linked upcalls on Unix
         if: runner.os != 'Windows'
         working-directory: graal/substratevm
