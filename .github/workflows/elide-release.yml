@@ -118,7 +118,7 @@ env:
   LABS_OPENJDK_REF: dcde5fdd18e1dbb022a754306b9388cfc4fe515a  # 25.7-b28, G1 and Shenandoah ABI 250700, static Cosmo Shenandoah
   # The full JDK source checkout builds only the headless static libraries for Native Image.
   # It must match the LabsJDK used by mx. Keep it separate from the reduced GC tree.
-  COSMO_JDK_REF: 515f521e57c4c75d7330ef51dcc05ec03169fc03  # jvmci-25.7-b28 with Cosmopolitan static libraries
+  COSMO_JDK_REF: 29ce7799a7eca2d44d4e432550ea48d8b5cc4d25  # jvmci-25.7-b28 with Cosmopolitan static libraries
   SVMGC_IMPORTS: substratevm-gcs
   SVMGC_COMPONENTS: svmgc
   # The doclet that renders the -javadoc.jar files (the javadoc job): the released elide-dev/doclet
