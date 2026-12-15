@@ -4,6 +4,7 @@
 # platform under dist/. graalvm-ce-* is the fork built from source. graalvm-ee-* is Oracle GraalVM
 # (the early-access build from the fork's upstream base, ORACLE_EE_TAG) with the fork's code in place
 # of Oracle's open-source code, for the enterprise features: G1, PGO, code compression, ...
+# On linux-amd64, Native Image can also target Cosmopolitan with --libc=cosmo.
 # On Linux and macOS, both carry the Shenandoah GC (svmgc, built from labs-openjdk's substratevm-gcs).
 # Linux (amd64 and aarch64) also publishes the LLVM backend add-on (graalvm-llvm-backend-*, with the
 # LLVM and bitcode backends), and
@@ -114,7 +115,10 @@ env:
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
-  LABS_OPENJDK_REF: ee5030ed39c32e8a418da9590cedc28867b4c90e  # elide-25.7.x (jvmci-25.7-b28): GR-81334 native side (#20), the 25.6 line (#23), CET shadow stack marking of the linux-amd64 GC libraries (#22); G1 and Shenandoah interface 250700
+  LABS_OPENJDK_REF: dcde5fdd18e1dbb022a754306b9388cfc4fe515a  # 25.7-b28, G1 and Shenandoah ABI 250700, static Cosmo Shenandoah
+  # The full JDK source checkout builds only the headless static libraries for Native Image.
+  # It must match the LabsJDK used by mx. Keep it separate from the reduced GC tree.
+  COSMO_JDK_REF: 515f521e57c4c75d7330ef51dcc05ec03169fc03  # jvmci-25.7-b28 with Cosmopolitan static libraries
   SVMGC_IMPORTS: substratevm-gcs
   SVMGC_COMPONENTS: svmgc
   # The doclet that renders the -javadoc.jar files (the javadoc job): the released elide-dev/doclet
@@ -197,7 +201,7 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q
           apt-get install -y -q --no-install-recommends build-essential zlib1g-dev git curl ca-certificates \
-            python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config gnupg lsb-release
+            python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config gnupg lsb-release autoconf
           # The workspace belongs to the runner's user, not root.
           git config --global --add safe.directory '*'
           getconf GNU_LIBC_VERSION
@@ -206,6 +210,7 @@ jobs:
         uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
         with:
           version: ${{ env.ELIDE_TOOLCHAIN_VERSION }}
+          addon: ${{ matrix.platform == 'linux-amd64' && 'cosmo' || '' }}
       - name: Allow long paths (Windows)
         if: runner.os == 'Windows'
         run: git config --global core.longpaths true
@@ -270,9 +275,16 @@ jobs:
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
         with:
           python-version: "3.12"
+      - name: Check out Cosmo JDK sources (linux-amd64)
+        if: matrix.platform == 'linux-amd64'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: ${{ env.LABS_OPENJDK_REPOSITORY }}
+          ref: ${{ env.COSMO_JDK_REF }}
+          path: cosmo-jdk-src
       - name: Record source revisions
         run: |
-          for r in graal graaljs graalpython labs-openjdk; do
+          for r in graal graaljs graalpython labs-openjdk cosmo-jdk-src; do
             [ -d "${r}" ] || continue
             echo "${r}: $(git -C "${r}" rev-parse HEAD)" | tee -a "${GITHUB_STEP_SUMMARY}"
           done
@@ -391,9 +403,15 @@ jobs:
           python3 ./graal/ci/elide/cet-static-libs.py check cet-static-libs
           echo "CET_STATIC_LIBS_DIR=${WS}/cet-static-libs" >> "${GITHUB_ENV}"
 
+      - name: Build static JDK libraries for Native Image --libc=cosmo (linux-amd64)
+        if: matrix.platform == 'linux-amd64'
+        run: |
+          ./cosmo-jdk-src/make/scripts/build-cosmo-static-libs.sh "${JAVA_HOME}" "${ELIDE_TOOLCHAIN_HOME}" "${WS}/cosmo-work" "${WS}/cosmo-static-libs"
+          echo "${ELIDE_TOOLCHAIN_HOME}/libexec/cosmocc/bin" >> "${GITHUB_PATH}"
       - name: Build GraalVM (Unix)
         if: runner.os != 'Windows'
         env:
+          COSMO_STATIC_JDK_LIBS: ${{ matrix.platform == 'linux-amd64' && format('{0}/cosmo-static-libs', env.WS) || '' }}
           DIST_IMPORTS: ${{ env.DIST_IMPORTS }},${{ env.SVMGC_IMPORTS }}
           DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }}${{ runner.os == 'Linux' && format(',{0}', env.LLVM_BACKEND_COMPONENTS) || '' }}
         run: ./graal/ci/elide/build-dist.sh "${VERSION}" "${PLATFORM}" "${WS}/out/dist" | tee build-dist.out
@@ -438,11 +456,14 @@ jobs:
           "${MX_PYTHON}" "${WS}/graal/ci/elide/test-blocked-certs.py"
           "${WS}/graal/ci/elide/check-blocked-certs.sh" "${home}" blocked-certs
           ls -la "${WS}/out/dist"
+      - name: Check Native Image --libc=cosmo in the CE archive (linux-amd64)
+        if: matrix.platform == 'linux-amd64'
+        run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-dist.out | cut -d= -f2-)"
       - name: Smoke test -H:CFI=HW (linux-amd64)
         if: matrix.platform == 'linux-amd64' && env.CET_STATIC_LIBS == 'true'
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
-          # Every member of every JDK static library in the distribution is marked for shadow stacks.
+          # Every member of every glibc JDK static library in the distribution is marked for shadow stacks.
           python3 ./graal/ci/elide/cet-static-libs.py check "${home}"
           cd smoke
           # The image builder fails the build if the linked image lacks the property; check it anyway.
@@ -492,6 +513,9 @@ jobs:
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee
+      - name: Check Native Image --libc=cosmo in the EE archive (linux-amd64)
+        if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
+        run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-ee.out | cut -d= -f2-)"
       - name: Check Native Image JDWP EE (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
         run: |
@@ -701,7 +725,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:

@@ -386,7 +386,14 @@ def overlay_jars(ce_home, ee_home):
 
 # Directories where the fork ships files that Oracle's build does not have, e.g. the static zstd
 # decoder that every image links and the zstd-jni jar the image builder compresses heap blobs with.
-ADDITION_DIRS = ("lib/svm/builder/lib", "lib/svm/clibraries")
+ADDITION_DIRS = (
+    "lib/svm/builder/lib",
+    "lib/svm/clibraries",
+    # Cosmo-enabled CE builds also supply the static JDK libraries and Truffle NFI's libffi.
+    # Only add this target, keeping Oracle's JDK and Truffle libraries for other targets.
+    "lib/static/linux-amd64/cosmo",
+    "lib/svm/macros/truffle-svm/builder/linux-amd64/cosmo",
+)
 
 # Native Image's own static libraries (libjvm, libchelper, svm_container and their symbol
 # manifests), built from substratevm's C sources. The fork's Java code is built against the fork's
