@@ -6,9 +6,8 @@
 #   graalvm/javadoc/<sdk|truffle>/<sdk|truffle>-<version>.tar.zst  the site as one archive
 #   graalvm/javadoc/<sdk|truffle>/latest/index.html          a redirect to the newest version
 #
-# The references are Bazel targets in elide-dev/rules_mx (//graal/apidocs, see rules_mx#22). The
-# workflow checks out rules_mx at RULES_MX_REF, regenerates its Graal BUILD overlays for this
-# commit's tree, and builds them with Labs JDK 25.
+# Graal's Bazel wrapper generates the rules_mx overlays for the selected source revision.
+# The //graal/apidocs targets build the references with Labs JDK 25.
 #
 # Triggers:
 #   - Push a tag `gvm-elide-<version>`, e.g. `gvm-elide-25.6.0-elide.1`, to build and publish.
@@ -51,11 +50,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # elide-dev/rules_mx with the //graal/apidocs targets (elide-dev/rules_mx#22).
-  RULES_MX_REPOSITORY: elide-dev/rules_mx
-  RULES_MX_REF: 2ce852c89db5abb7699736417ab2f91ad3448db1  # Elide doclet 0.7.0
-  BAZELISK_VERSION: v1.30.0
-  BAZELISK_SHA256: a248ae2b2b62b5baebb748f6fba7203bff1a27e5d01b55399a8406744cb539e8
   R2_BUCKET: elide-userdata-public
   R2_ROOT: graalvm/javadoc
   PUBLIC_BASE: https://static.elideusercontent.com/graalvm/javadoc
@@ -132,64 +126,48 @@ jobs:
           path: graal
           persist-credentials: false
 
-      - name: Checkout rules_mx
+      # Historical releases can predate the Bazel wrapper. Always run the workflow revision's tools.
+      - name: Checkout the Bazel tooling
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
-          repository: ${{ env.RULES_MX_REPOSITORY }}
-          ref: ${{ env.RULES_MX_REF }}
-          path: rules_mx
+          ref: ${{ github.sha }}
+          path: tooling
+          sparse-checkout: |
+            .github/actions/setup-bazel
+            ci/elide/bin
           persist-credentials: false
 
-      - name: Install Bazelisk
-        shell: bash
-        run: |
-          mkdir -p "${RUNNER_TEMP}/bin"
-          curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
-            -o "${RUNNER_TEMP}/bin/bazelisk" \
-            "https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64"
-          echo "${BAZELISK_SHA256}  ${RUNNER_TEMP}/bin/bazelisk" | sha256sum --check --strict
-          chmod +x "${RUNNER_TEMP}/bin/bazelisk"
-          ln -sf bazelisk "${RUNNER_TEMP}/bin/bazel"
-          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
-
-      - name: Generate the Graal overlays for this tree
-        shell: bash
-        working-directory: rules_mx
-        run: |
-          # rules_mx's BUILD overlays list each suite's sources, so regenerate them, and the source
-          # pin, for exactly this commit.
-          source_sha=$(git -C "${GITHUB_WORKSPACE}/graal" rev-parse HEAD)
-          echo "GRAAL_SOURCE_SHA=${source_sha}" >> "${GITHUB_ENV}"
-          archive="${RUNNER_TEMP}/graal-${source_sha}.tar.gz"
-          git -C "${GITHUB_WORKSPACE}/graal" archive --format=tar.gz --prefix="graal-${source_sha}/" -o "${archive}" HEAD
-          sha256=$(sha256sum "${archive}" | cut -d' ' -f1)
-          tools/generate-graal --archive "file://${archive}" --sha256 "${sha256}" --strip-prefix "graal-${source_sha}" --pin
-          git status --short
+      - uses: ./tooling/.github/actions/setup-bazel
 
       - name: Build the API references
+        id: build
         shell: bash
-        working-directory: rules_mx
+        working-directory: tooling
         env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY || secrets.BUILDBUDDY_APIKEY }}
+          GRAAL_SOURCE: ${{ github.workspace }}/graal
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          source_sha=$(git -C "${GRAAL_SOURCE}" rev-parse HEAD)
           bazelisk build --config=apidocs \
             "--//graal/apidocs:version=${VERSION}" \
-            "--//graal/apidocs:source_ref=${GRAAL_SOURCE_SHA}" \
+            "--//graal/apidocs:source_ref=${source_sha}" \
             //graal/apidocs:sdk //graal/apidocs:truffle
+          bin=$(bazelisk info --config=apidocs bazel-bin)
+          echo "apidocs_dir=${bin}/graal/apidocs" >> "${GITHUB_OUTPUT}"
 
       - name: Stage the API references
         shell: bash
-        working-directory: rules_mx
         env:
+          APIDOCS_DIR: ${{ steps.build.outputs.apidocs_dir }}
           VERSION: ${{ steps.meta.outputs.version }}
           LATEST: ${{ steps.meta.outputs.latest }}
         run: |
           stage="${GITHUB_WORKSPACE}/stage"
           rm -rf "${stage}" "${GITHUB_WORKSPACE}/archives"
           mkdir -p "${GITHUB_WORKSPACE}/archives"
-          bin=$(bazelisk info --config=apidocs bazel-bin)/graal/apidocs
           for ref in ${REFERENCES}; do
-            site="${bin}/${ref}_site"
+            site="${APIDOCS_DIR}/${ref}_site"
             for f in index.html api.json element-list; do
               [ -s "${site}/${f}" ] || { echo "::error::${ref}: ${f} is missing"; exit 1; }
             done
@@ -198,7 +176,7 @@ jobs:
             cp -R "${site}/." "${stage}/${ref}/${VERSION}/"
             chmod -R u+w "${stage}/${ref}"
             archive="${ref}-${VERSION}.tar.zst"
-            gzip -dc "${bin}/${ref}.tar.gz" | zstd -q -T0 -o "${stage}/${ref}/${archive}"
+            gzip -dc "${APIDOCS_DIR}/${ref}.tar.gz" | zstd -q -T0 -o "${stage}/${ref}/${archive}"
             zstd -tq "${stage}/${ref}/${archive}"
             cp "${stage}/${ref}/${archive}" "${GITHUB_WORKSPACE}/archives/${archive}"
             if [ "${LATEST}" = true ]; then

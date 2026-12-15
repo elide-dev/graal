@@ -16,6 +16,32 @@ The documentation for the Truffle framework, for example, is in [_truffle/docs/_
 This also applies to languages, tools, and other components maintained in [related repositories](#related-repositories).
 Instructions for building GraalVM from source are in [`vm/README.md`](vm/README.md).
 
+## Build With Bazel on the Elide 25.7 Branch
+
+Use [mise](https://mise.jdx.dev/) or Bazelisk 1.30.0 with Python 3.12 or later and Git.
+From the repository root, build the SDK, Truffle, the Graal compiler, WebAssembly, and Sulong, then run a Truffle test.
+
+```shell
+mise install
+mise exec -- bazel build //graal:build
+mise exec -- bazel test @graal//truffle:sl.test.Fibonacci
+```
+
+You can also run `bazelisk` directly with the same arguments.
+Both commands select native [Banda 9.3.3 with TruffleStar Preview 4](https://github.com/elide-dev/banda/releases/tag/v9.3.3-trufflestar.4).
+The launcher downloads a pinned [rules_mx](https://github.com/elide-dev/rules_mx) workspace and generates Bazel targets from your working tree, including local edits.
+Use `bazelisk info bazel-bin` to locate the outputs.
+Set `BAZEL_OUTPUT_USER_ROOT` to choose a cache directory with room for the toolchains and generated files.
+
+Set `BUILDBUDDY_API_KEY` in your environment to enable BuildBuddy.
+On Linux x86-64, builds and tests use remote execution and the shared remote build cache.
+On Linux ARM64 and macOS ARM64, they use the cache with local execution.
+Without a key, builds run locally.
+Set `GRAAL_BAZEL_REMOTE` to `rbe`, `cache`, or `off` to override automatic selection.
+Both explicit remote modes require a key.
+The 25.7 branch and API reference workflows require `rbe`.
+Use `mx` for the full distribution and suite-specific gates.
+
 ## Get Support
 
 * Open a [GitHub issue][issues] for reproducible bugs and concrete feature requests.

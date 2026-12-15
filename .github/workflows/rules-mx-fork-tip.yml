@@ -1,15 +1,30 @@
 name: Qualify Graal with rules_mx
 on:
   push:
-    branches: [elide-25.6.x]
+    branches: [elide-25.7.x]
   workflow_dispatch:
 
 permissions:
   contents: read
-  issues: write
+
+concurrency:
+  group: rules-mx-fork-tip-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   bazel:
-    uses: elide-dev/rules_mx/.github/workflows/fork-tip.yml@a8c7adfe842d392493ebb733cf0afc9391d126e5
-    with:
-      graal_revision: ${{ github.sha }}
+    runs-on: linux-amd64-cipool
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check the Bazel launcher
+        run: python3 ci/elide/test-bazel-launcher.py
+      - uses: ./.github/actions/setup-bazel
+      - name: Build Graal and test the Truffle sample language
+        shell: bash
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY || secrets.BUILDBUDDY_APIKEY }}
+        run: |
+          bazelisk build //graal:build
+          bazelisk test @graal//truffle:sl.test.Fibonacci
