@@ -38,6 +38,60 @@ For this, perform the following steps:
 
 Find more information on this topic in [Basic Usage of Profile-Guided Optimization](PGO-Basic-Usage.md).
 
+### Experimental LLVM BOLT Layout Feedback
+
+The Elide fork can use LLVM BOLT to plan the order of compiled Java methods and the basic blocks within each method.
+The Graal compiler emits the final instructions in that order before Native Image records addresses for stack walking, garbage collection, exception handling, and deoptimization.
+Use the Graal compiler backend and LLVM 23 on Linux.
+The following steps use a compiled class named `Main` and the fork's _ci/elide/bolt-layout.py_ script.
+
+Build a profiling executable with local symbols, relocations, and a map of block offsets.
+
+```shell
+native-image -H:+UnlockExperimentalVMOptions -H:-DeleteLocalSymbols \
+  -H:NativeLinkerOption=-Wl,--emit-relocs -H:BOLTLayoutOutput=original.layout \
+  -H:-UnlockExperimentalVMOptions -o original Main
+```
+
+Run a representative workload under `perf` and convert the samples to a BOLT profile.
+If your processor cannot record branch stacks, omit `-j any,u` and add `-nl` to the `perf2bolt` command.
+
+```shell
+perf record -e cycles:u -j any,u -o perf.data -- ./original
+perf2bolt original -p perf.data -o profile.fdata
+```
+
+Generate a temporary executable for layout analysis.
+**Do not run or distribute _planning.elf_.**
+BOLT can move instructions without updating Native Image runtime metadata.
+
+```shell
+llvm-bolt original --data=profile.fdata --lite=0 --reorder-functions=cdsort \
+  --reorder-blocks=ext-tsp --enable-bat --generate-function-order=functions -o planning.elf
+python3 ci/elide/bolt-layout.py original.layout planning.elf layout.plan --function-order functions
+```
+
+Rebuild the application with the same sources, compiler, target, and optimization options.
+Run your tests and measure the rebuilt executable with the same workload.
+
+```shell
+native-image -H:+UnlockExperimentalVMOptions -H:BOLTLayoutInput=layout.plan \
+  -H:-UnlockExperimentalVMOptions -o optimized Main
+./optimized
+```
+
+To apply only method ordering, pass `-H:BOLTLayoutInput=functions` directly.
+The builder keeps unranked methods in their original relative order.
+It applies block hints only when the control flow fingerprint matches and the order is a permutation of live blocks with the entry block first.
+Each compiler block stays intact, and hot and cold fragments stay in the same method.
+The builder reports how many methods matched, how many changed block order, and how many stale orders it skipped.
+
+BOLT can mistake embedded switch tables for instructions.
+For methods it cannot decode, the function order file still provides method ranks.
+To let BOLT analyze more methods on AMD64 and AArch64, try `-H:-UseSwitchJumpTables` in **both** builds, inside the experimental options.
+This changes switch and array intrinsic dispatch to use direct branches.
+Measure the effect on your workload before adopting it.
+
 ### ML-Powered Profile Inference for Enhanced Performance
 
 Native Image supports machine learning-driven static profiling, as a built-in capability.
