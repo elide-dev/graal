@@ -87,7 +87,22 @@ case "${PLATFORM}" in
   linux-*)
     build_and_run smoke-g1 --gc=G1
     grep -q 'Garbage collector: G1 GC' smoke-g1.log || { echo "the image does not use G1" >&2; exit 1; }
-    build_and_run smoke-compressed -H:+UnlockExperimentalVMOptions -H:+EnableCodeCompression
+    # EE partitions compressed methods before ordering the regular text section. Verify that
+    # this path both exports and replays method ranks without disturbing compressed clusters.
+    build_and_run smoke-compressed -H:+UnlockExperimentalVMOptions -H:+EnableCodeCompression \
+      -H:BOLTLayoutOutput=compressed.layout -H:-UnlockExperimentalVMOptions
+    cut -f1 compressed.layout | tac > reversed.order
+    build_and_run smoke-reordered -H:+UnlockExperimentalVMOptions -H:+EnableCodeCompression \
+      -H:BOLTLayoutInput=reversed.order -H:BOLTLayoutOutput=reordered.layout -H:-UnlockExperimentalVMOptions
+    awk -F '\t' '
+      NR == FNR { rank[$1] = NR; next }
+      $1 in rank {
+        if (rank[$1] <= last) exit 1
+        last = rank[$1]
+        matched++
+      }
+      END { if (matched < 2) exit 1 }
+    ' reversed.order reordered.layout || { echo "EE compressed image ignored BOLT method order" >&2; exit 1; }
     ;;
 esac
 case "${PLATFORM}" in
