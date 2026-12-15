@@ -243,12 +243,7 @@ public abstract class NativeImageCodeCache {
 
     protected List<Pair<HostedMethod, CompilationResult>> layoutCompilations() {
         HostedMethod invalid = getInvalidCodeAddressHandler(imageHeap.hMetaAccess);
-        var result = doLayoutCompilations(compilationsMap, ImageSingletons.lookup(CodeSectionLayouter.class), invalid);
-        BOLTLayout layout = BOLTLayout.current();
-        if (layout != null) {
-            layout.apply(result.subList(invalid == null ? 0 : 1, result.size()));
-        }
-        return result;
+        return doLayoutCompilations(compilationsMap, ImageSingletons.lookup(CodeSectionLayouter.class), invalid);
     }
 
     /**
@@ -256,6 +251,20 @@ public abstract class NativeImageCodeCache {
      * If {@code invalidMethod} is not null it will be at index 0 in the returned ordered list.
      */
     protected static List<Pair<HostedMethod, CompilationResult>> doLayoutCompilations(Map<HostedMethod, CompilationResult> compilationMap, CodeSectionLayouter layouter, HostedMethod invalidMethod) {
+        /*
+         * Code compression calls this helper for its regular methods before building a separate
+         * list of compressed clusters. Apply the plan here so the emitted order and the manifest
+         * both describe the regular code section.
+         */
+        var ordered = orderCompilations(compilationMap, layouter, invalidMethod);
+        BOLTLayout layout = BOLTLayout.current();
+        if (layout != null) {
+            layout.apply(ordered.subList(invalidMethod == null ? 0 : 1, ordered.size()));
+        }
+        return ordered;
+    }
+
+    private static List<Pair<HostedMethod, CompilationResult>> orderCompilations(Map<HostedMethod, CompilationResult> compilationMap, CodeSectionLayouter layouter, HostedMethod invalidMethod) {
         List<Pair<HostedMethod, CompilationResult>> orderedCompilations = new ArrayList<>(compilationMap.size());
 
         if (invalidMethod != null) {
@@ -276,7 +285,8 @@ public abstract class NativeImageCodeCache {
     }
 
     protected static List<Pair<HostedMethod, CompilationResult>> doLayoutCompilations(Map<HostedMethod, CompilationResult> compilationMap, CodeSectionLayouter layouter) {
-        return doLayoutCompilations(compilationMap, layouter, null);
+        /* Keep constant layout deterministic and independent of profile feedback. */
+        return orderCompilations(compilationMap, layouter, null);
     }
 
     protected static HostedMethod getInvalidCodeAddressHandler(HostedMetaAccess metaAccess) {

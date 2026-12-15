@@ -85,6 +85,8 @@ native-image -H:+UnlockExperimentalVMOptions -H:BOLTLayoutInput=layout.plan \
 
 To apply only method ordering, pass `-H:BOLTLayoutInput=functions` directly.
 The builder keeps unranked methods in their original relative order.
+With code compression enabled, the manifest and method ranks apply to the uncompressed code section.
+The builder groups compressed methods separately.
 It applies block hints only when the control flow fingerprint matches and the order is a permutation of live blocks with the entry block first.
 Each compiler block stays intact, and hot and cold fragments stay in the same method.
 The builder reports how many methods matched, how many changed block order, and how many stale orders it skipped.
