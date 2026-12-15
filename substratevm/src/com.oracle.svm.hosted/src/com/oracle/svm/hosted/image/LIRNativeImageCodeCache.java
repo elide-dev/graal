@@ -34,6 +34,7 @@ import java.util.stream.StreamSupport;
 
 import com.oracle.svm.core.code.DynamicMethodAddressResolutionHeapSupport;
 import org.graalvm.collections.Pair;
+import org.graalvm.nativeimage.Platform;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.objectfile.ObjectFile;
@@ -43,6 +44,7 @@ import com.oracle.svm.core.graal.code.MethodRefPLTOffsetCodeAnnotation;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.hosted.DeadlockWatchdog;
+import com.oracle.svm.hosted.code.BOLTLayout;
 import com.oracle.svm.hosted.code.HostedDirectCallTrampolineSupport;
 import com.oracle.svm.hosted.code.HostedImageHeapConstantPatch;
 import com.oracle.svm.hosted.code.HostedPatcher;
@@ -70,11 +72,17 @@ public class LIRNativeImageCodeCache extends NativeImageCodeCache {
     private final Map<HostedMethod, Integer> compilationPosition;
 
     private final TargetDescription target;
+    private final byte codeFiller;
 
     @SuppressWarnings("this-escape")
     public LIRNativeImageCodeCache(Map<HostedMethod, CompilationResult> compilations, NativeImageHeap imageHeap) {
         super(compilations, imageHeap);
         target = SubstrateTarget.singleton();
+        /*
+         * BOLT accepts zero padding on AArch64. A zero word encodes UDF #0, preserving a trap
+         * between methods just as INT3 does on AMD64.
+         */
+        codeFiller = Platform.includedIn(Platform.AARCH64.class) && BOLTLayout.current() != null ? 0 : CODE_FILLER_BYTE;
         trampolineMap = new HashMap<>();
         orderedTrampolineMap = new HashMap<>();
 
@@ -505,7 +513,7 @@ public class LIRNativeImageCodeCache extends NativeImageCodeCache {
             for (Pair<HostedMethod, Integer> trampoline : trampolines) {
                 // align to start of trampoline
                 for (int i = curPos; i < NumUtil.roundUp(curPos, trampolineSupport.getTrampolineAlignment()); i++) {
-                    bufferBytes.put(CODE_FILLER_BYTE);
+                    bufferBytes.put(codeFiller);
                 }
                 curPos = bufferBytes.position();
                 assert curPos == trampoline.getRight();
@@ -519,7 +527,7 @@ public class LIRNativeImageCodeCache extends NativeImageCodeCache {
         }
 
         for (int i = curPos; i < NumUtil.roundUp(curPos, SubstrateOptions.buildTimeCodeAlignment()); i++) {
-            bufferBytes.put(CODE_FILLER_BYTE);
+            bufferBytes.put(codeFiller);
         }
     }
 

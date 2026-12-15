@@ -97,6 +97,7 @@ import com.oracle.svm.core.sampler.CallStackFrameMethodInfo;
 import com.oracle.svm.core.util.Counter;
 import com.oracle.svm.hosted.DeadlockWatchdog;
 import com.oracle.svm.hosted.NativeImageOptions;
+import com.oracle.svm.hosted.code.BOLTLayout;
 import com.oracle.svm.hosted.code.CodeSectionLayouter;
 import com.oracle.svm.hosted.code.DeoptimizationUtils;
 import com.oracle.svm.hosted.code.HostedImageHeapConstantPatch;
@@ -241,7 +242,13 @@ public abstract class NativeImageCodeCache {
     }
 
     protected List<Pair<HostedMethod, CompilationResult>> layoutCompilations() {
-        return doLayoutCompilations(compilationsMap, ImageSingletons.lookup(CodeSectionLayouter.class), getInvalidCodeAddressHandler(imageHeap.hMetaAccess));
+        HostedMethod invalid = getInvalidCodeAddressHandler(imageHeap.hMetaAccess);
+        var result = doLayoutCompilations(compilationsMap, ImageSingletons.lookup(CodeSectionLayouter.class), invalid);
+        BOLTLayout layout = BOLTLayout.current();
+        if (layout != null) {
+            layout.apply(result.subList(invalid == null ? 0 : 1, result.size()));
+        }
+        return result;
     }
 
     /**

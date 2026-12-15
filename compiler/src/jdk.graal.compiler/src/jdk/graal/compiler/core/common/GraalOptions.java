@@ -335,6 +335,9 @@ public final class GraalOptions {
     @Option(help = "Alignment in bytes for loop header blocks that have no fall through paths.", type = OptionType.Debug)
     public static final OptionKey<Integer> IsolatedLoopHeaderAlignment = new OptionKey<>(32);
 
+    @Option(help = "Allow switch lowering to use jump tables. Disable to keep inline switch data out of code for binary analysis.", type = OptionType.Expert)
+    public static final OptionKey<Boolean> UseSwitchJumpTables = new OptionKey<>(true);
+
     @Option(help = "Aligns jump table entries as if they were loop headers.", type = OptionType.Debug)
     public static final OptionKey<Boolean> AlignJumpTableEntry = new OptionKey<>(true);
 
