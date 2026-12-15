@@ -89,7 +89,7 @@ env:
   # read bitcode from a newer major, so this must not be newer than theirs. The Linux legs use
   # the pinned Elide toolchain for reproducible compiler and linker versions.
   LTO_LLVM_MAJOR: "23"
-  ELIDE_TOOLCHAIN_VERSION: "2026.12.0"
+  ELIDE_TOOLCHAIN_VERSION: "2026.12.3"
   # Hardware CFI (-H:CFI=HW, CET shadow stacks, linux-amd64; elide-dev/graal#337, 25.7 line and
   # later): an image is marked for shadow stacks only if every object it links is, and LabsJDK's
   # static libraries (lib/static/linux-amd64/glibc) are built without -fcf-protection. When "true",
@@ -203,7 +203,7 @@ jobs:
           getconf GNU_LIBC_VERSION
       - name: Install Elide toolchain (Linux)
         if: runner.os == 'Linux'
-        uses: elide-dev/toolchain/action@2104caedd4c28f58a5b8d8af74f33d7bf019c710  # v2026.12.0
+        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
         with:
           version: ${{ env.ELIDE_TOOLCHAIN_VERSION }}
       - name: Allow long paths (Windows)

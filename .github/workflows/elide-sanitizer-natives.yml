@@ -26,7 +26,7 @@ on:
         type: string
       toolchain-version:
         description: Elide toolchain version (including the sanitizer add-ons)
-        default: "2026.11.8"
+        default: "2026.12.3"
         required: true
         type: string
 
@@ -59,7 +59,7 @@ jobs:
             python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config
           git config --global --add safe.directory '*'
       - name: Install Elide toolchain and sanitizer add-on
-        uses: elide-dev/toolchain/action@5034210862a519564a1c3a61d5c7f8d6b3338c5f  # v2026.11.8
+        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
         with:
           version: ${{ inputs.toolchain-version }}
           target: x86_64-unknown-linux-gnu

@@ -100,9 +100,9 @@ suite = {
             # elide-dev/toolchain's seam/llvm-c/llvm_c.seam. Used by the bitcode backend.
             "digest" : "sha512:11864c9780195b50d039e3bc7c477c0eeac3db597d7ddd521f4af46e1d28ef31e5271a92fa9eaa4e659695398e711e5b2f387119822cb2ac85d8886203b9aaff",
             "sourceDigest" : "sha512:0e271ff78cdfccc2816b19ae9269a766d920ac8fc360d429e1c2b09db45aea0ccab905c86f24c65226c83196beaa310bd01cf73183b78733aec587250e5346d5",
-            "urlbase" : "https://github.com/elide-dev/toolchain/releases/download/v2026.12.0",
-            "urls" : ["{urlbase}/llvm-c-ffm-2026.12.0.jar"],
-            "sourceUrls" : ["{urlbase}/llvm-c-ffm-2026.12.0-sources.jar"],
+            "urlbase" : "https://github.com/elide-dev/toolchain/releases/download/v2026.12.3",
+            "urls" : ["{urlbase}/llvm-c-ffm-2026.12.3.jar"],
+            "sourceUrls" : ["{urlbase}/llvm-c-ffm-2026.12.3-sources.jar"],
             "license" : "Apache-2.0",
         },
         "LLVM_PLATFORM_SPECIFIC_SHADOWED": {
