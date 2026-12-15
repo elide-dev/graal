@@ -115,7 +115,7 @@ env:
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
-  LABS_OPENJDK_REF: dcde5fdd18e1dbb022a754306b9388cfc4fe515a  # 25.7-b28, G1 and Shenandoah ABI 250700, static Cosmo Shenandoah
+  LABS_OPENJDK_REF: dce5953a4b17f6e96e43a31b0996ef49495e152a  # 25.7-b28, G1 and Shenandoah ABI 250700, Cosmo and SATB explicit GC
   # The full JDK source checkout builds only the headless static libraries for Native Image.
   # It must match the LabsJDK used by mx. Keep it separate from the reduced GC tree.
   COSMO_JDK_REF: 29ce7799a7eca2d44d4e432550ea48d8b5cc4d25  # jvmci-25.7-b28 with Cosmopolitan static libraries
