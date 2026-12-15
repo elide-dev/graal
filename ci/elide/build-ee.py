@@ -7,19 +7,13 @@ taken from the CE distribution built in the same job. The enterprise parts stay:
 (PGO, code compression, ...), the G1 libraries, the enterprise compiler and Truffle modules. The
 fork's Shenandoah libraries (the CE build's svmgc component) are added next to Oracle's G1 ones.
 
-Oracle's build has the Graal compiler inside lib/modules. Its jdk.graal.compiler module is the
-open-source build of the same sources (byte for byte); the enterprise compiler is a separate module
-(com.oracle.graal.graal_enterprise). The fork's compiler modules (jdk.graal.compiler and
-jdk.graal.compiler.management), taken from the CE build, go in lib/jvmci as graal.jar and
-graal-management.jar. When lib/jvmci exists, the native-image driver puts those on the image
-builder's --upgrade-module-path, so every image build uses the fork's compiler with the enterprise
-compiler on top. The JIT of the java launcher (libgraal) stays Oracle's. A change to another module
-that Oracle's build has inside lib/modules fails the build if it changes the module's classes: those
-cannot be upgraded. Changes to comments or formatting, which only move line numbers, pass.
+Oracle's build has the compiler and several of its dependencies in lib/modules. Use the CE
+classes to rebuild the corresponding JMODs and relink Oracle's module image. This leaves the
+enterprise modules and native JVM libraries in place, with one copy of the compiler at runtime.
+The java launcher's JIT (libgraal) stays Oracle's. Other linked modules must remain compatible.
 
-LinkCheck.java then checks that the enterprise code (the jars only Oracle's build has, and the
-enterprise modules) still links against the fork's classes, the overlaid jars and the upgraded
-modules. Last, the native-image launcher is rebuilt so that it accepts the fork's hosted options.
+LinkCheck.java checks the enterprise code against the replacement jars and modules before linking.
+Last, rebuild the native-image launcher so that it accepts the fork's hosted options.
 
 Oracle's build also gets the blocked-certificate list with the fix for CVE-2026-91403
 (install-blocked-certs.py), which its JDK 25.0.4 does not have.
@@ -33,6 +27,7 @@ import filecmp
 import hashlib
 import http.client
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -65,13 +60,15 @@ LINKED_SOURCES = {
     "sdk/src/org.graalvm.word/": "org.graalvm.word",
     "truffle/src/com.oracle.truffle.compiler/": "org.graalvm.truffle.compiler",
 }
-# The subset that may change: modules the native-image driver upgrades from lib/jvmci (source
-# directory -> module, jar).
-UPGRADEABLE_SOURCES = {
-    "compiler/src/jdk.graal.compiler/": ("jdk.graal.compiler", "graal.jar"),
-    "compiler/src/jdk.graal.compiler.management/": ("jdk.graal.compiler.management", "graal-management.jar"),
+# Rebuild only the linked modules needed by the fork. LinkCheck verifies their descriptors
+# and the enterprise references against the original image before jlink replaces it.
+RELINK_MODULES = {
+    "jdk.graal.compiler",
+    "jdk.graal.compiler.management",
+    "jdk.graal.compiler.options",
+    "org.graalvm.collections",
+    "org.graalvm.truffle.compiler",
 }
-UPGRADE_DIR = "lib/jvmci"
 
 
 def fail(message):
@@ -158,18 +155,15 @@ def jvmci_tag(release):
 
 
 def changed_linked_modules(graal, ee_commit, ce_home, ee_home):
-    """The upgradeable modules (module, jar) whose sources the fork changes, relative to the sources
-    of Oracle's build. A module that cannot be upgraded may only have source changes that leave its
-    classes as they are (comments, formatting): its classes in the CE build must be byte-identical to
-    Oracle's, which the same sources give. Fails otherwise."""
+    """Select the changed modules to relink and verify all other linked classes against Oracle's."""
     repository = "https://github.com/oracle/graal"
     run("git", "fetch", "--quiet", "--depth=1", repository, ee_commit, cwd=graal)
     names = run("git", "diff", "--name-only", "--no-renames", ee_commit, "HEAD", "--", *LINKED_SOURCES, cwd=graal)
     modules, fixed = set(), {}
     for path in names.splitlines():
         source = next((s for s in LINKED_SOURCES if path.startswith(s)), None)
-        if source in UPGRADEABLE_SOURCES:
-            modules.add(UPGRADEABLE_SOURCES[source])
+        if source and LINKED_SOURCES[source] in RELINK_MODULES:
+            modules.add(LINKED_SOURCES[source])
         elif source:
             fixed.setdefault(LINKED_SOURCES[source], []).append(path)
     for module, paths in sorted(fixed.items()):
@@ -198,18 +192,19 @@ def differing_classes(graal, ce_home, ee_home, module):
     return differing
 
 
-def write_upgrade_jars(ce_home, ee_home, modules):
-    """Puts the CE build's copy of each module into lib/jvmci, as a modular jar. Returns the jars."""
+def write_upgrade_jars(ce_home, staging, modules):
+    """Stage modular jars for the link check and JMOD generation."""
     jimage = os.path.join(ce_home, "bin", "jimage.exe" if os.name == "nt" else "jimage")
-    os.makedirs(os.path.join(ee_home, UPGRADE_DIR), exist_ok=True)
+    directory = os.path.join(staging, "jvmci")
+    os.makedirs(directory)
     jars = []
-    for module, jar_name in modules:
+    for module in modules:
         classes_dir = tempfile.mkdtemp()
         run(jimage, "extract", "--dir", classes_dir, "--include", f"regex:/{module}/.*", os.path.join(ce_home, "lib", "modules"))
         module_dir = os.path.join(classes_dir, module)
         if not os.path.isfile(os.path.join(module_dir, "module-info.class")):
             fail(f"no module {module} in the CE distribution")
-        jar_path = os.path.join(ee_home, UPGRADE_DIR, jar_name)
+        jar_path = os.path.join(directory, module + ".jar")
         count = 0
         with zipfile.ZipFile(jar_path, "w", zipfile.ZIP_DEFLATED) as jar:
             for dirpath, _, files in os.walk(module_dir):
@@ -221,9 +216,44 @@ def write_upgrade_jars(ce_home, ee_home, modules):
                     jar.write(path, entry)
                     count += name.endswith(".class")
         shutil.rmtree(classes_dir)
-        print(f"upgraded {module}: {UPGRADE_DIR}/{jar_name} ({count} classes)")
+        print(f"staged {module} ({count} classes)")
         jars.append(jar_path)
     return jars
+
+
+def relink_modules(ee_home, jars, staging):
+    """Update the JMODs and runtime together. Keep Oracle's legal notices and native files."""
+    if not jars:
+        return
+    home = Path(ee_home)
+    work = Path(staging)
+    suffix = ".exe" if os.name == "nt" else ""
+    java = home / "bin" / ("java" + suffix)
+    jmod = home / "bin" / ("jmod" + suffix)
+    jmods = home / "jmods"
+    before = run(java, "--list-modules")
+    for jar in jars:
+        module = Path(jar).stem
+        original = jmods / (module + ".jmod")
+        extracted = work / module
+        run(jmod, "extract", "--dir", extracted, original)
+        extra = {p.name for p in extracted.iterdir()} - {"classes", "legal"}
+        if extra:
+            fail(f"unexpected JMOD sections in {module}: {sorted(extra)}")
+        legal = extracted / "legal"
+        notices = ["--legal-notices", legal] if legal.exists() else []
+        replacement = work / original.name
+        run(jmod, "create", "--class-path", jar, *notices, replacement)
+        shutil.copyfile(replacement, original)
+
+    linked = work / "linked"
+    run(home / "bin" / ("jlink" + suffix), "--module-path", jmods, "--add-modules", "ALL-MODULE-PATH", "--output", linked)
+    if run(linked / "bin" / ("java" + suffix), "--list-modules") != before:
+        fail("relinking changed Oracle's module list")
+    shutil.copyfile(linked / "lib" / "modules", home / "lib" / "modules")
+    # The original shared class archive refers to the old module image.
+    run(java, "-Xshare:dump")
+    run(java, "-Xshare:on", "-version")
 
 
 def link_check(graal, ee_home, fork_jars, enterprise_jars):
@@ -502,8 +532,10 @@ def main():
     replaced, enterprise_jars = overlay_jars(ce_home, ee_home)
     add_fork_files(ce_home, ee_home)
     merge_driver_flags(ee_home, oracle_driver_flags)
-    upgraded = write_upgrade_jars(ce_home, ee_home, changed_linked_modules(graal, ee_commit.group(1), ce_home, ee_home))
-    link_check(graal, ee_home, replaced + upgraded, enterprise_jars)
+    with tempfile.TemporaryDirectory(prefix="ee-modules-") as staging:
+        upgraded = write_upgrade_jars(ce_home, staging, changed_linked_modules(graal, ee_commit.group(1), ce_home, ee_home))
+        link_check(graal, ee_home, replaced + upgraded, enterprise_jars)
+        relink_modules(ee_home, upgraded, staging)
     rebuild_launcher(ee_home)
 
     revision = run("git", "rev-parse", "HEAD", cwd=graal).strip()

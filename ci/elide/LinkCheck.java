@@ -3,9 +3,9 @@
  *
  *   java LinkCheck.java <ee-home> <fork-jar>... -- <enterprise-jar>...
  *
- * The fork jars are the jars build-ee.py put into the home: the overlaid jars and the upgraded
- * compiler modules in lib/jvmci. The enterprise jars are the jars only Oracle's build has. The
- * enterprise modules inside lib/modules are found by name.
+ * The fork jars include the overlaid jars and the replacement modules staged in a temporary
+ * jvmci directory before jlink runs. The enterprise jars come from Oracle's build. The enterprise
+ * modules inside lib/modules are found by name.
  *
  * For every class of the enterprise code, it checks each class, field and method that the class
  * refers to and that resolves in, or through, a fork class: the class exists, the member exists with
