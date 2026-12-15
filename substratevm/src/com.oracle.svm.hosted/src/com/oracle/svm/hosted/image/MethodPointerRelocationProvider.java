@@ -41,16 +41,12 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.shared.util.VMError;
 
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
-public class MethodRefTargetProvider {
+public class MethodPointerRelocationProvider {
 
     private final boolean imageLayer = ImageLayerBuildingSupport.buildingImageLayer();
 
-    public static MethodRefTargetProvider singleton() {
-        return ImageSingletons.lookup(MethodRefTargetProvider.class);
-    }
-
-    public int getMethodCodeAddressOffset(HostedMethod target, @SuppressWarnings("unused") boolean permitsRewriteToPLT) {
-        return target.getCodeAddressOffset();
+    public static MethodPointerRelocationProvider singleton() {
+        return ImageSingletons.lookup(MethodPointerRelocationProvider.class);
     }
 
     public void markMethodPointerRelocation(ObjectFile.ProgbitsSectionImpl section, int offset, ObjectFile.RelocationKind relocationKind, HostedMethod target,
@@ -92,12 +88,12 @@ public class MethodRefTargetProvider {
 }
 
 @AutomaticallyRegisteredFeature
-class MethodRefTargetProviderFeature implements InternalFeature {
+class MethodPointerRelocationProviderFeature implements InternalFeature {
 
     @Override
     public void afterHeapLayout(AfterHeapLayoutAccess access) {
-        if (!ImageSingletons.contains(MethodRefTargetProvider.class)) {
-            ImageSingletons.add(MethodRefTargetProvider.class, new MethodRefTargetProvider());
+        if (!ImageSingletons.contains(MethodPointerRelocationProvider.class)) {
+            ImageSingletons.add(MethodPointerRelocationProvider.class, new MethodPointerRelocationProvider());
         }
     }
 
