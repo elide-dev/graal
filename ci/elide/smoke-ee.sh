@@ -94,6 +94,14 @@ case "${PLATFORM}" in
     cut -f1 compressed.layout | tac > reversed.order
     build_and_run smoke-reordered -H:+UnlockExperimentalVMOptions -H:+EnableCodeCompression \
       -H:BOLTLayoutInput=reversed.order -H:BOLTLayoutOutput=reordered.layout -H:-UnlockExperimentalVMOptions
+    for image in smoke-compressed smoke-reordered; do
+      readelf -SW "${image}" | awk '
+        /[.]svm_zcode / {
+          for (i = 1; i <= NF; i++) if ($i == ".svm_zcode" && $(i+4) ~ /[1-9a-fA-F]/) found = 1
+        }
+        END { if (!found) exit 1 }
+      ' || { echo "${image} has no compressed code" >&2; exit 1; }
+    done
     awk -F '\t' '
       NR == FNR { rank[$1] = NR; next }
       $1 in rank {
