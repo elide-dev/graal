@@ -30,7 +30,7 @@ import java.security.SecureRandom;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.StackValue;
+import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.nativeimage.c.type.WordPointer;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
@@ -451,9 +451,20 @@ public final class OutlinedData {
     }
 
     private static Word mapRole(int role) {
-        WordPointer lengthOut = StackValue.get(WordPointer.class);
-        WordPointer mappingStartOut = StackValue.get(WordPointer.class);
-        WordPointer mappingLengthOut = StackValue.get(WordPointer.class);
+        // A virtual thread can change carriers while the provider is mapping the image file.
+        WordPointer outputs = UntrackedNullableNativeMemory.malloc(3 * SizeOf.get(WordPointer.class));
+        if (outputs.isNull()) {
+            setReason(role, REASON_NO_MEMORY);
+            return Word.unsigned(UNAVAILABLE);
+        }
+        try {
+            return mapRole(role, outputs, outputs.addressOf(1), outputs.addressOf(2));
+        } finally {
+            UntrackedNullableNativeMemory.free(outputs);
+        }
+    }
+
+    private static Word mapRole(int role, WordPointer lengthOut, WordPointer mappingStartOut, WordPointer mappingLengthOut) {
         Pointer base = OutlinedDataProvider.singleton().map(role, lengthOut, mappingStartOut, mappingLengthOut);
         if (base.isNull()) {
             setReason(role, REASON_NO_FILE);

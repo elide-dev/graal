@@ -27,7 +27,6 @@ package com.oracle.svm.core.posix.linux;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.StackValue;
 import org.graalvm.nativeimage.c.type.WordPointer;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
@@ -38,6 +37,7 @@ import com.oracle.svm.core.compress.OutlinedDataProvider;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.os.VirtualMemoryProvider;
 import com.oracle.svm.core.os.VirtualMemoryProvider.Access;
+import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
 import com.oracle.svm.guest.staging.core.posix.PosixStat;
 import com.oracle.svm.guest.staging.core.posix.headers.Unistd;
 import com.oracle.svm.core.util.PointerUtils;
@@ -96,8 +96,20 @@ public final class LinuxOutlinedDataProvider implements OutlinedDataProvider {
         if (fd < 0) {
             return Word.nullPointer();
         }
+        // Keep ELF buffers valid across carrier changes on the first access from a virtual thread.
+        Pointer scratch = UntrackedNullableNativeMemory.malloc(EHDR_SIZE + SHDR_SIZE + MAX_NAME_LENGTH);
+        if (scratch.isNull()) {
+            return Word.nullPointer();
+        }
+        try {
+            return findAndMapSection(role, fd, scratch, lengthOut, mappingStartOut, mappingLengthOut);
+        } finally {
+            UntrackedNullableNativeMemory.free(scratch);
+        }
+    }
+
+    private static Pointer findAndMapSection(int role, int fd, Pointer header, WordPointer lengthOut, WordPointer mappingStartOut, WordPointer mappingLengthOut) {
         long fileSize = PosixStat.getSize(fd);
-        Pointer header = StackValue.get(EHDR_SIZE);
         if (fileSize < EHDR_SIZE || !readFully(fd, header, EHDR_SIZE, 0)) {
             return Word.nullPointer();
         }
@@ -114,7 +126,7 @@ public final class LinuxOutlinedDataProvider implements OutlinedDataProvider {
             return Word.nullPointer();
         }
 
-        Pointer section = StackValue.get(SHDR_SIZE);
+        Pointer section = header.add(EHDR_SIZE);
         if (!readFully(fd, section, SHDR_SIZE, sectionHeaders + (long) stringTableIndex * entrySize)) {
             return Word.nullPointer();
         }
@@ -126,7 +138,7 @@ public final class LinuxOutlinedDataProvider implements OutlinedDataProvider {
         while (expected.readByte(nameLength) != 0) {
             nameLength++;
         }
-        Pointer name = StackValue.get(MAX_NAME_LENGTH);
+        Pointer name = section.add(SHDR_SIZE);
         for (int i = 0; i < count; i++) {
             if (!readFully(fd, section, SHDR_SIZE, sectionHeaders + (long) i * entrySize)) {
                 return Word.nullPointer();
