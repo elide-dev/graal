@@ -7,6 +7,8 @@ on:
       - .github/workflows/elide-bolt.yml
       - ci/elide/*bolt-layout.py
       - substratevm/**/BOLTLayout.java
+      - substratevm/**/code/CompileQueue.java
+      - substratevm/**/image/*NativeImageCodeCache.java
       - compiler/**/lir/gen/LIRGenerator.java
       - compiler/**/lir/*/*ControlFlow.java
   workflow_dispatch:
