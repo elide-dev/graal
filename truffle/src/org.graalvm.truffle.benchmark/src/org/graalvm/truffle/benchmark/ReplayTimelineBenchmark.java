@@ -67,12 +67,16 @@ public class ReplayTimelineBenchmark extends TruffleBenchmark {
     private static final int ITERATIONS = 1024;
     private static final int WINDOW = 256;
     private static final Source LOOP = Source.newBuilder("sl", """
-                    function main() {
+                    function main(seed) {
                       i = 0;
                       while (i < %d) {
+                        seed = seed * 3 + i;
+                        if (seed >= 65536) {
+                          seed = seed / 7;
+                        }
                         i = i + 1;
                       }
-                      return i;
+                      return seed;
                     }
                     """.formatted(ITERATIONS), "loop.sl").buildLiteral();
 
@@ -85,6 +89,7 @@ public class ReplayTimelineBenchmark extends TruffleBenchmark {
         @Param({"disabled", "count", "indexed"}) public String mode;
         private Context context;
         private Value program;
+        private int seed = 1;
 
         @Setup
         public void setup() {
@@ -109,7 +114,9 @@ public class ReplayTimelineBenchmark extends TruffleBenchmark {
     @OutputTimeUnit(TimeUnit.NANOSECONDS)
     @OperationsPerInvocation(ITERATIONS)
     public int loop(LoopState state) {
-        return state.program.execute().asInt();
+        // Feed the result into the next invocation so Graal cannot fold the loop to a constant.
+        state.seed = state.program.execute(state.seed).asInt();
+        return state.seed;
     }
 
     @State(Scope.Thread)
@@ -129,7 +136,7 @@ public class ReplayTimelineBenchmark extends TruffleBenchmark {
                 try {
                     Timeline timeline = instrument.current();
                     timeline.start(0);
-                    context.eval(LOOP);
+                    context.parse(LOOP).execute(1);
                     target = timeline.position();
                 } finally {
                     context.leave();
@@ -160,7 +167,7 @@ public class ReplayTimelineBenchmark extends TruffleBenchmark {
                 Timeline timeline = state.instrument.current();
                 timeline.start(WINDOW);
                 timeline.suspendAt(state.target, state.session);
-                context.eval(LOOP);
+                context.parse(LOOP).execute(1);
             } finally {
                 context.leave();
             }

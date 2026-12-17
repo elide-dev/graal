@@ -59,6 +59,7 @@ public final class Timeline {
     private long position;
     private SourceSection sourceSection;
     private int[] depths;
+    private int nextSlot;
     private SourceSection[] sections;
     private long target;
     private DebuggerSession session;
@@ -77,6 +78,7 @@ public final class Timeline {
             sections = new SourceSection[capacity];
         }
         position = 0;
+        nextSlot = 0;
         depth = 0;
         active = true;
     }
@@ -126,9 +128,12 @@ public final class Timeline {
         sourceSection = context.getInstrumentedSourceSection();
         position++;
         if (depths != null) {
-            int index = slot(position);
-            depths[index] = depth;
-            sections[index] = sourceSection;
+            // Keep division off the statement path. Only historical lookups need slot(ordinal).
+            depths[nextSlot] = depth;
+            sections[nextSlot] = sourceSection;
+            if (++nextSlot == depths.length) {
+                nextSlot = 0;
+            }
         }
         if (position == target) {
             suspend();
