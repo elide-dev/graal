@@ -1,12 +1,17 @@
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.SplittableRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.Source;
+import org.graalvm.polyglot.proxy.ProxyExecutable;
 
 import com.oracle.graal.python.runtime.PythonClock;
 import com.oracle.truffle.api.debug.Breakpoint;
@@ -100,8 +105,101 @@ public final class GuestReplay {
         System.out.println(language + " stops=" + stops + " samples=" + samples + " bytes=" + bytes.length);
     }
 
-    public static void main(String[] args) {
+    private static void durable(Engine engine, String[] args) throws IOException {
+        if (args.length < 3 || args.length > 4 || !List.of("save", "resume").contains(args[0]) || !List.of("js", "python").contains(args[1])) {
+            throw new IllegalArgumentException("Usage: GuestReplay [save|resume js|python path [input]]");
+        }
+        boolean save = args[0].equals("save");
+        String language = args[1];
+        boolean js = language.equals("js");
+        Path file = Path.of(args[2]);
+        int input = args.length == 4 ? Integer.parseInt(args[3]) : 2;
+        String program = js ? """
+                        const state = {};
+                        state.self = state;
+                        function outer(pause, sleep) {
+                            const alias = state;
+                            alias.value = pause(1);
+                            function inner() {
+                                sleep(1);
+                                const before = Date.now(), sample = Math.random();
+                                print("prefix");
+                                const fresh = pause(2);
+                                if (alias !== state || alias.self !== state) throw Error("broken alias");
+                                alias.self.value += fresh;
+                                sleep(2);
+                                return [before, Date.now(), sample, Math.random()];
+                            }
+                            const result = inner();
+                            print("suffix " + state.value);
+                            return result;
+                        }
+                        """ : """
+                        import random, time
+                        state = {}
+                        state['self'] = state
+                        def outer(pause, sleep):
+                            alias = state
+                            alias['value'] = pause(1)
+                            def inner():
+                                sleep(1)
+                                before, sample = time.time_ns() // 1_000_000, random.random()
+                                print('prefix', flush=True)
+                                fresh = pause(2)
+                                assert alias is state and alias['self'] is state
+                                alias['self']['value'] += fresh
+                                sleep(2)
+                                return [before, time.time_ns() // 1_000_000, sample, random.random()]
+                            result = inner()
+                            print('suffix', state['value'], flush=True)
+                            return result
+                        """;
+        var identity = new Recording.Identity("durable." + language, program, engine.getVersion());
+        int limit = 1024 * 1024;
+        var effects = save ? HostEffects.record(new Recording.Writer(identity, limit)) : HostEffects.restore(file, identity, limit);
+        var live = new ArrayList<Long>();
+        ProxyExecutable pause = values -> {
+            long id = values[0].asLong();
+            try {
+                return effects.checkpoint(id, file, () -> {
+                    live.add(id);
+                    return id == 1 ? 40 : input;
+                });
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        };
+        // Poison live clock and seed reads on restore. Both must come from the recorded prefix.
+        var seeds = new AtomicInteger(save ? 0 : 99);
+        var output = new ByteArrayOutputStream();
+        try (Context context = create(engine, effects, seeds, output)) {
+            context.eval(language, program);
+            var sleep = context.eval("python", "__import__('time').sleep");
+            var result = context.getBindings(language).getMember("outer").execute(pause, sleep);
+            var expectedJS = new SplittableRandom(1);
+            var expectedPython = js ? null : context.eval("python", "random.Random(2).random");
+            for (int i = 0; i < 2; i++) {
+                double sample = js ? expectedJS.nextDouble() : expectedPython.execute().asDouble();
+                if (result.getArrayElement(i).asLong() != EPOCH / 1_000_000 + 1000 + i * 2000 || result.getArrayElement(i + 2).asDouble() != sample) {
+                    throw new AssertionError("Clock or random sequence diverged at sample " + i + ": " + result);
+                }
+            }
+        }
+        effects.verifyComplete();
+        String suffix = "suffix " + (40L + input);
+        if (!live.equals(save ? List.of(1L, 2L) : List.of(2L)) || seeds.get() != (save ? (js ? 1 : 2) : 99) ||
+                        !output.toString().lines().toList().equals(save ? List.of("prefix", suffix) : List.of(suffix))) {
+            throw new AssertionError(language + " live=" + live + " seeds=" + seeds + " output=" + output);
+        }
+        System.out.println(args[0] + " " + language + " " + suffix + " live=" + live);
+    }
+
+    public static void main(String[] args) throws IOException {
         try (Engine engine = Engine.newBuilder().allowExperimentalOptions(true).build()) {
+            if (args.length != 0) {
+                durable(engine, args);
+                return;
+            }
             exercise(engine, "js", """
                             function main() {
                                 let stamp = Date.now();
