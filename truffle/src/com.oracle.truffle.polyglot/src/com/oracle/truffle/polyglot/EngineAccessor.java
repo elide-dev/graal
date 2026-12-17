@@ -49,6 +49,7 @@ import java.io.OutputStream;
 import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.net.URI;
+import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -365,14 +366,21 @@ final class EngineAccessor extends Accessor {
 
         @Override
         public TruffleFile getTruffleFile(TruffleContext truffleContext, String path) {
-            PolyglotContextImpl context = getPolyglotContext(truffleContext);
-            return EngineAccessor.LANGUAGE.getTruffleFile(path, context.getHostContext().getPublicFileSystemContext());
+            return EngineAccessor.LANGUAGE.getTruffleFile(path, requireFileSystemContext(truffleContext));
         }
 
         @Override
         public TruffleFile getTruffleFile(TruffleContext truffleContext, URI uri) {
-            PolyglotContextImpl context = getPolyglotContext(truffleContext);
-            return EngineAccessor.LANGUAGE.getTruffleFile(uri, context.getHostContext().getPublicFileSystemContext());
+            return EngineAccessor.LANGUAGE.getTruffleFile(uri, requireFileSystemContext(truffleContext));
+        }
+
+        private static Object requireFileSystemContext(TruffleContext truffleContext) {
+            // A system thread resolving a source may still hold a disposed context.
+            Object fileSystem = getPolyglotContext(truffleContext).getHostContext().getPublicFileSystemContext();
+            if (fileSystem == null) {
+                throw new FileSystemNotFoundException("The context file system is no longer available.");
+            }
+            return fileSystem;
         }
 
         private static PolyglotContextImpl getPolyglotContext(TruffleContext truffleContext) {
