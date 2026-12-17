@@ -43,9 +43,11 @@ package com.oracle.truffle.tools.replay.test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
@@ -56,8 +58,11 @@ import com.oracle.truffle.api.debug.Breakpoint;
 import com.oracle.truffle.api.debug.Debugger;
 import com.oracle.truffle.api.debug.DebuggerSession;
 import com.oracle.truffle.api.instrumentation.test.InstrumentationTestLanguage;
+import com.oracle.truffle.tools.replay.ReplayExecution;
 import com.oracle.truffle.tools.replay.Timeline;
 import com.oracle.truffle.tools.replay.TimelineInstrument;
+import com.oracle.truffle.tools.replay.recording.HostEffects;
+import com.oracle.truffle.tools.replay.recording.Recording;
 
 public class TimelineTest {
 
@@ -152,6 +157,60 @@ public class TimelineTest {
             first.eval(LOOP);
             assertNull(recording.sourceSection());
             assertEquals(4, index.position());
+        }
+    }
+
+    @Test
+    public void replayIncludesContextInitialization() {
+        replayIncludesContextInitialization(false);
+    }
+
+    @Test
+    public void replayDirectCallTarget() {
+        replayIncludesContextInitialization(true);
+    }
+
+    private static void replayIncludesContextInitialization(boolean direct) {
+        try (Engine engine = Engine.create()) {
+            ReplayExecution execution = new ReplayExecution(engine, 8);
+            Recording.Identity identity = new Recording.Identity("loop", "1", engine.getVersion());
+            HostEffects effects = HostEffects.record(new Recording.Writer(identity, 4096));
+            AtomicInteger calls = new AtomicInteger();
+            List<Long> stops = new ArrayList<>();
+            List<Long> seeds = new ArrayList<>();
+            Debugger debugger = engine.getInstruments().get("debugger").lookup(Debugger.class);
+            try (DebuggerSession session = debugger.startSession(event -> {
+                if (execution.shouldStop(event)) {
+                    stops.add(execution.position());
+                    if (stops.size() == 1) {
+                        assertTrue(execution.stepBack(event));
+                    }
+                }
+            })) {
+                session.install(Breakpoint.newBuilder(LOOP.getURI()).lineIs(3).build());
+                execution.runWithContextFactory(effects, shared -> {
+                    assertEquals(0, execution.position());
+                    seeds.add(effects.scalar(0, calls::incrementAndGet));
+                    Context context = Context.newBuilder(LOOP.getLanguage()).engine(shared).build();
+                    context.initialize(LOOP.getLanguage());
+                    return context;
+                }, context -> {
+                    if (direct) {
+                        context.enter();
+                        try {
+                            context.parse(LOOP);
+                            InstrumentationTestLanguage.getLastParsedCalltarget().call();
+                        } finally {
+                            context.leave();
+                        }
+                    } else {
+                        context.eval(LOOP);
+                    }
+                });
+            }
+            assertEquals(List.of(4L, 3L, 4L), stops);
+            assertEquals(List.of(1L, 1L), seeds);
+            assertEquals(1, calls.get());
         }
     }
 

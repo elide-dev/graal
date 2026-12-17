@@ -256,3 +256,22 @@ Route other inputs, external writes, and asynchronous completion delivery throug
 Guest-native clocks, random values, and direct host calls can change the replay or repeat effects.
 For offline playback, save `writer.finish().toByteArray()` after execution and use `Recording.read(bytes, identity).cursor()` with `HostEffects.replay(cursor)`.
 Call `cursor.verifyComplete()` when playback finishes.
+
+### Replay Language Initialization
+
+If an embedder supplies guest clocks or random seeds, the language can consume them while building the context.
+Use `ReplayExecution.runWithContextFactory` with an active recording to rewind those inputs before each context is created.
+The factory receives the shared engine and must return a fresh context using it.
+The guest action can evaluate the source and drain scheduled callbacks on the guest thread.
+Replay closes the context after each attempt and verifies that successful execution consumed the recorded prefix.
+
+For a virtual clock, record the initial epoch once with `effects.scalar(0, clock::epochNanos)`.
+Start each attempt with the recorded epoch and a fresh elapsed-time counter.
+Advance that counter on guest sleep and timer delivery.
+For ordinary pseudorandom generators, record the initial seed and each implicit reseed with distinct operation IDs for each language.
+Keep generator creation and callback delivery in the same order on every attempt.
+Leave host deadlines and secure randomness independent.
+
+The [GraalJS and GraalPy replay test](../../ci/elide/GuestReplay.java) uses both language initializers on one engine.
+It checks local values across backward steps, reverse continue, and playback of a serialized recording.
+Run it with the matching Truffle runtime, replay instrument, and Elide language builds on the class path.
