@@ -45,9 +45,9 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: d974d27747c3231e96d806998895fe21ab4342ad  # Temporal fix and upstream 9d3df3bf885
+  GRAALJS_REF: ad341ff61c687a2190985e8543d1e472add1f7f4  # checkpointable JS realms
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: b8575bb7c43d1d328f62071042c06d5aa03891cc  # pip, imports, pipes, fcntl and upstream 5677ca4154
+  GRAALPYTHON_REF: 60ae2227bcd205d1db2c8d820914d7b5cdd19734  # Python clocks, asyncio and seeded random
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -703,6 +703,12 @@ jobs:
           # Truffle runtime compilation on the EE distribution, with the release's own Maven jars.
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee-js "${WS}/out/maven" "${VERSION}"
+
+      - name: Check durable guest execution and reverse debugging on both languages
+        if: matrix.maven && env.BUILD_EE == 'true'
+        run: |
+          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
+          ./graal/ci/elide/check-guest-release.sh "${home}" "${WS}/out/maven" "${VERSION}"
 
       - name: Upload distribution
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1

@@ -20,6 +20,9 @@ SVM_DISTS=SVM,POINTSTO,OBJECTFILE,SVM_DRIVER,NATIVE_IMAGE_BASE,LIBRARY_SUPPORT,S
 mkdir -p "${REPO}"
 REPO=$(cd "${REPO}" && pwd)
 (cd "${WORKSPACE}/graal/vm" && "${MX}" "${MX_ARGS[@]}" maven-deploy --all-suites --version-string "${VERSION}" --licenses "${LICENSES}" local "file://${REPO}")
+if [[ ! -s "${REPO}/org/graalvm/nativeimage/truffle-checkpoint/${VERSION}/truffle-checkpoint-${VERSION}.pom" ]]; then
+    SVM_DISTS+=,SVM_TRUFFLE_CHECKPOINT
+fi
 (cd "${WORKSPACE}/graal/substratevm" && "${MX}" --java-home "${JAVA_HOME}" maven-deploy --only "${SVM_DISTS}" --version-string "${VERSION}" --licenses "${LICENSES}" local "file://${REPO}")
 
 echo "deployed $(find "${REPO}" -name '*.pom' | wc -l) artifacts to ${REPO}"
