@@ -30,6 +30,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -60,7 +61,12 @@ import org.graalvm.shadowed.org.json.JSONArray;
 import org.graalvm.shadowed.org.json.JSONObject;
 import org.junit.Test;
 
+import com.oracle.truffle.api.debug.SuspendedEvent;
 import com.oracle.truffle.api.instrumentation.test.InstrumentationTestLanguage;
+import com.oracle.truffle.tools.dap.replay.ReplayController;
+import com.oracle.truffle.tools.replay.ReplayExecution;
+import com.oracle.truffle.tools.replay.recording.HostEffects;
+import com.oracle.truffle.tools.replay.recording.Recording;
 
 /**
  * Serving DAP sessions over an engine's {@link MessageTransport}.
@@ -70,6 +76,102 @@ public class DAPMessageTransportTest {
     private static final String SOURCE_PATH = "/runtime/transport.itl";
     private static final Source SOURCE = Source.newBuilder(InstrumentationTestLanguage.ID, "ROOT(\nSTATEMENT(CONSTANT(42))\n)", "transport.itl").uri(URI.create(
                     "file:///runtime/transport.itl")).buildLiteral();
+
+    @Test(timeout = 30000)
+    public void stepBackAcrossLoopMutation() throws Exception {
+        replayLoop(false);
+    }
+
+    @Test(timeout = 30000)
+    public void reverseContinueAfterStepOntoBreakpoint() throws Exception {
+        replayLoop(true);
+    }
+
+    private static void replayLoop(boolean clientBreakpoint) throws Exception {
+        Source source = Source.newBuilder("sl", """
+                        function main() {
+                            println(readln());
+                            i = 0;
+                            while (i < 2) {
+                                i = i + 1;
+                                %s
+                            }
+                            return i;
+                        }
+                        """.formatted(clientBreakpoint ? "previous = i;" : "debugger;"), "loop.sl").uri(URI.create("file:///runtime/loop.sl")).build();
+        TestTransport transport = new TestTransport();
+        try (Engine engine = Engine.newBuilder().serverTransport(transport).build()) {
+            ReplayExecution execution = new ReplayExecution(engine, 64);
+            ReplayController.Launcher launcher = engine.getInstruments().get("dap").lookup(ReplayController.Launcher.class);
+            ReplayController controller = new ReplayController() {
+                @Override
+                public boolean prepareSeek(Command command, int threadId, SuspendedEvent event) {
+                    return switch (command) {
+                        case STEP_BACK -> execution.stepBack(event);
+                        case REVERSE_CONTINUE -> execution.reverseContinue(event);
+                    };
+                }
+
+                @Override
+                public boolean shouldStop(SuspendedEvent event) {
+                    return execution.shouldStop(event);
+                }
+            };
+            launcher.start("127.0.0.1:4711", controller);
+            Client client = transport.next();
+            assertTrue(client.request("initialize", 1).getJSONObject("body").getBoolean("supportsStepBack"));
+            assertThrows(IllegalStateException.class, () -> launcher.start("127.0.0.1:4711", controller));
+            client.request("attach", 2);
+            client.request("configurationDone", 3);
+            Recording.Identity identity = new Recording.Identity(source.getName(), source.getCharacters().toString(), engine.getVersion());
+            Recording.Writer writer = new Recording.Writer(identity, 4096);
+            HostEffects effects = HostEffects.record(writer);
+            ByteArrayInputStream input = new ByteArrayInputStream("once\n".getBytes(StandardCharsets.UTF_8));
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            CompletableFuture<Void> run = CompletableFuture.runAsync(() -> execution.run(source, builder -> {
+                effects.rewind(execution::position);
+                builder.in(effects.inputStream(input)).out(effects.outputStream((byte) 1, output));
+            }));
+            try {
+                JSONObject entry = client.event("stopped").getJSONObject("body");
+                if (clientBreakpoint) {
+                    JSONObject result = client.request("setBreakpoints", 4, breakpointArguments("/runtime/loop.sl", 6));
+                    assertTrue(result.getJSONObject("body").getJSONArray("breakpoints").getJSONObject(0).getBoolean("verified"));
+                }
+                client.request("continue", 5, new JSONObject().put("threadId", entry.getInt("threadId")));
+                checkLocalAndResume(client, 6, 6, "1", "continue");
+                checkLocalAndResume(client, 9, 6, "2", "stepBack");
+                checkLocalAndResume(client, 12, 5, "1", "next");
+                checkLocalAndResume(client, 15, 6, "2", "reverseContinue");
+                checkLocalAndResume(client, 18, 6, "1", "continue");
+                checkLocalAndResume(client, 21, 6, "2", "continue");
+                run.get(5, TimeUnit.SECONDS);
+                effects.verifyComplete();
+                assertEquals("once" + System.lineSeparator(), output.toString(StandardCharsets.UTF_8));
+            } finally {
+                client.request("disconnect", 24);
+                client.assertClosed();
+            }
+            Recording.Cursor cursor = Recording.read(writer.finish().toByteArray(), identity).cursor();
+            HostEffects playback = HostEffects.replay(cursor);
+            ByteArrayOutputStream replayOutput = new ByteArrayOutputStream();
+            try (Context context = Context.newBuilder("sl").in(playback.inputStream(input)).out(playback.outputStream((byte) 1, replayOutput)).build()) {
+                assertEquals(2, context.eval(source).asInt());
+                cursor.verifyComplete();
+                assertEquals(0, replayOutput.size());
+            }
+        }
+    }
+
+    private static void checkLocalAndResume(Client client, int sequence, int line, String value, String command) throws Exception {
+        int threadId = client.event("stopped").getJSONObject("body").getInt("threadId");
+        JSONObject thread = new JSONObject().put("threadId", threadId);
+        JSONObject frame = client.request("stackTrace", sequence, thread).getJSONObject("body").getJSONArray("stackFrames").getJSONObject(0);
+        assertEquals(line, frame.getInt("line"));
+        JSONObject args = new JSONObject().put("frameId", frame.getInt("id")).put("expression", "i");
+        assertEquals(value, client.request("evaluate", sequence + 1, args).getJSONObject("body").getString("result"));
+        client.request(command, sequence + 2, thread);
+    }
 
     @Test
     public void testReattachAfterDisconnect() throws Exception {

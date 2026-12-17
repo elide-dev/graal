@@ -34,6 +34,7 @@ import com.oracle.truffle.api.instrumentation.SourceFilter;
 import com.oracle.truffle.api.instrumentation.ThreadsListener;
 import com.oracle.truffle.api.instrumentation.TruffleInstrument;
 import com.oracle.truffle.api.nodes.LanguageInfo;
+import com.oracle.truffle.tools.dap.replay.ReplayController;
 import com.oracle.truffle.tools.dap.types.DebugProtocolClient;
 import java.io.PrintWriter;
 import org.graalvm.collections.EconomicSet;
@@ -49,6 +50,7 @@ public final class ExecutionContext {
     private final boolean inspectInternal;
     private final boolean inspectInitialization;
     private final TruffleLogger logger;
+    private final ReplayController replayController;
     private final boolean[] runPermission = new boolean[]{false};
 
     private volatile DebugProtocolClient client;
@@ -67,12 +69,21 @@ public final class ExecutionContext {
     private final EconomicSet<TruffleContext> contexts = EconomicSet.create();
 
     public ExecutionContext(TruffleInstrument.Env env, PrintWriter info, PrintWriter err, boolean inspectInternal, boolean inspectInitialization) {
+        this(env, info, err, inspectInternal, inspectInitialization, null);
+    }
+
+    public ExecutionContext(TruffleInstrument.Env env, PrintWriter info, PrintWriter err, boolean inspectInternal, boolean inspectInitialization, ReplayController replayController) {
+        this.replayController = replayController;
         this.env = env;
         this.err = err;
         this.info = info;
         this.inspectInternal = inspectInternal;
         this.inspectInitialization = inspectInitialization;
         this.logger = env.getLogger("");
+    }
+
+    ReplayController getReplayController() {
+        return replayController;
     }
 
     public void initSession(DebuggerSession debuggerSession) {

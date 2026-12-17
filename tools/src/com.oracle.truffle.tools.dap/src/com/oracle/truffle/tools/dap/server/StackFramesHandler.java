@@ -181,7 +181,11 @@ public final class StackFramesHandler {
         FrameWrapper frameWrapper = info.getById(FrameWrapper.class, frameId);
         DebugStackFrame frame = frameWrapper != null ? frameWrapper.getFrame() : null;
         if (frame != null) {
-            DebugValue value = VariablesHandler.getDebugValue(frame, expression);
+            // Evaluating guest code could mutate the history being inspected.
+            DebugValue value = info.isReplay() ? VariablesHandler.lookupVariable(frame, expression) : VariablesHandler.getDebugValue(frame, expression);
+            if (info.isReplay() && value == null) {
+                throw Errors.replayReadOnly();
+            }
             if (value != null) {
                 return VariablesHandler.createVariable(info, value, "");
             }

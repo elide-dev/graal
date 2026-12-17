@@ -42,6 +42,7 @@ import org.graalvm.polyglot.io.MessageEndpoint;
 import org.graalvm.polyglot.io.MessageTransport;
 
 import com.oracle.truffle.api.instrumentation.TruffleInstrument;
+import com.oracle.truffle.tools.dap.replay.ReplayController;
 import com.oracle.truffle.tools.dap.types.DebugProtocolServer;
 import com.oracle.truffle.tools.dap.types.DebugProtocolServer.Session;
 
@@ -70,6 +71,7 @@ public final class DebugProtocolServerListener {
     private final PrintWriter err;
     private final boolean inspectInternal;
     private final boolean inspectInitialization;
+    private final ReplayController replayController;
     private final List<URI> sourcePath;
     private final Map<Socket, Thread> refusals = new HashMap<>();
     private DebugProtocolServerImpl session;
@@ -99,6 +101,7 @@ public final class DebugProtocolServerListener {
         this.err = context.getErr();
         this.inspectInternal = context.isInspectInternal();
         this.inspectInitialization = context.isInspectInitialization();
+        this.replayController = context.getReplayController();
         this.sourcePath = sourcePath;
         // Startup suspension must be installed before the first client is accepted.
         this.session = DebugProtocolServerImpl.create(context, debugBreak, waitAttached, inspectInitialization, sourcePath);
@@ -171,7 +174,7 @@ public final class DebugProtocolServerListener {
                         break;
                     }
                     if (session == null) {
-                        ExecutionContext context = new ExecutionContext(env, info, err, inspectInternal, inspectInitialization);
+                        ExecutionContext context = new ExecutionContext(env, info, err, inspectInternal, inspectInitialization, replayController);
                         // Suspend/WaitAttached are startup options, not reconnect options.
                         session = DebugProtocolServerImpl.create(context, false, false, context.isInspectInitialization(), sourcePath);
                     }
@@ -323,7 +326,7 @@ public final class DebugProtocolServerListener {
             }
             clientSocket = socket;
             if (session == null) {
-                ExecutionContext context = new ExecutionContext(env, info, err, inspectInternal, inspectInitialization);
+                ExecutionContext context = new ExecutionContext(env, info, err, inspectInternal, inspectInitialization, replayController);
                 // Suspend/WaitAttached are startup options, not reconnect options.
                 session = DebugProtocolServerImpl.create(context, false, false, context.isInspectInitialization(), sourcePath);
             }

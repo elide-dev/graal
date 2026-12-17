@@ -218,6 +218,7 @@ suite = {
             "requires" : ["java.logging"],
             "exports" : [
               "<package-info>", # exports all packages containing package-info.java
+              "com.oracle.truffle.tools.dap.replay",
               "com.oracle.truffle.tools.dap.instrument to org.graalvm.truffle"
             ],
             "annotationProcessors" : ["truffle:TRUFFLE_DSL_PROCESSOR"],
@@ -234,6 +235,7 @@ suite = {
             "sourceDirs" : ["src"],
             "dependencies" : [
                 "com.oracle.truffle.tools.dap",
+                "truffle:TRUFFLE_REPLAY",
                 "truffle:TRUFFLE_TEST",
                 "mx:JUNIT"
             ],
@@ -764,6 +766,7 @@ suite = {
                 "com.oracle.truffle.tools.dap.test",
             ],
             "distDependencies" : [
+                "truffle:TRUFFLE_REPLAY",
                 "truffle:TRUFFLE_TEST",
                 "DAP",
             ],
