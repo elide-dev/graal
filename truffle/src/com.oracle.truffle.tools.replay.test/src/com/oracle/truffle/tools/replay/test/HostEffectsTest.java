@@ -44,6 +44,7 @@ package com.oracle.truffle.tools.replay.test;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -57,6 +58,7 @@ import org.junit.Test;
 
 import com.oracle.truffle.tools.replay.recording.HostEffects;
 import com.oracle.truffle.tools.replay.recording.HostEffects.Completion;
+import com.oracle.truffle.tools.replay.recording.HostEffects.Marker;
 import com.oracle.truffle.tools.replay.recording.Recording;
 import com.oracle.truffle.tools.replay.recording.Recording.Cursor;
 import com.oracle.truffle.tools.replay.recording.Recording.Identity;
@@ -101,6 +103,179 @@ public class HostEffectsTest {
         assertEquals("full", failure.getMessage());
         cursor.verifyComplete();
         assertThrows(IllegalStateException.class, () -> replay.scalar(0, HostEffectsTest::forbidden));
+    }
+
+    @Test
+    public void restoreOutstandingRequestsAcrossMultipleBackwardSeeks() throws IOException {
+        Writer writer = new Writer(IDENTITY, 1024);
+        HostEffects effects = HostEffects.record(writer);
+        AtomicLong statement = new AtomicLong();
+        effects.rewind(statement::get);
+        effects.scalar(0, () -> 17);
+        Marker initial = effects.mark(statement.incrementAndGet());
+        effects.submit(new byte[]{1}, () -> 100L);
+        effects.submit(new byte[]{2}, () -> 101L);
+        Marker both = effects.mark(statement.incrementAndGet());
+        assertEquals(5, both.position());
+        assertTrue(both.retainedBytes() >= initial.retainedBytes() + 2 * Long.BYTES);
+        effects.completion(() -> new Completion(101, new byte[]{42}, null));
+        Marker one = effects.mark(statement.incrementAndGet());
+        effects.completion(() -> new Completion(100, null, "timeout"));
+        statement.set(10);
+        assertThrows(IllegalStateException.class, () -> effects.restore(one));
+
+        for (Marker marker : new Marker[]{one, both, one, both}) {
+            effects.rewind(statement::get);
+            statement.set(0);
+            assertEquals(17, effects.scalar(0, HostEffectsTest::forbidden));
+            assertThrows(IllegalStateException.class, () -> effects.verifyPosition(marker));
+            effects.restore(marker);
+            statement.set(marker.statement());
+            effects.verifyPosition(marker);
+            assertThrows(IllegalStateException.class, () -> effects.restore(initial));
+            if (marker == both) {
+                assertArrayEquals(new byte[]{42}, effects.completion(HostEffectsTest::forbidden).result());
+                statement.set(one.statement());
+                effects.verifyPosition(one);
+            }
+        }
+        assertEquals("timeout", effects.completion(HostEffectsTest::forbidden).error());
+        assertThrows(IllegalStateException.class, () -> effects.scalar(1, HostEffectsTest::forbidden));
+        statement.set(10);
+        assertEquals(22, effects.scalar(1, () -> 22));
+        effects.verifyComplete();
+        HostEffects strict = HostEffects.replay(writer.finish().cursor());
+        assertThrows(IllegalArgumentException.class, () -> strict.restore(both));
+    }
+
+    @Test
+    public void strictRewindsNeverGoLiveAndPreserveHistory() throws IOException {
+        Writer writer = new Writer(IDENTITY, 1024);
+        HostEffects capture = HostEffects.record(writer);
+        capture.scalar(0, () -> 17);
+        capture.submit(new byte[]{1}, () -> 100L);
+        capture.completion(() -> new Completion(100, new byte[]{9}, null));
+        capture.write(new byte[]{3}, () -> 4L);
+        Recording history = writer.finish();
+        byte[] bytes = history.toByteArray();
+        Cursor source = history.cursor();
+        HostEffects strict = HostEffects.replay(source);
+        AtomicLong statement = new AtomicLong();
+        strict.rewind(statement::get);
+        strict.scalar(0, HostEffectsTest::forbidden);
+        strict.submit(new byte[]{1}, HostEffectsTest::forbidden);
+        Marker paused = strict.mark(statement.incrementAndGet());
+        for (int i = 0; i < 2; i++) {
+            strict.rewind(statement::get);
+            statement.set(0);
+            assertEquals(17, strict.scalar(0, HostEffectsTest::forbidden));
+            strict.restore(paused);
+            statement.set(1);
+            strict.verifyPosition(paused);
+            assertThrows(IllegalStateException.class, strict::verifyComplete);
+            assertEquals(100, strict.completion(HostEffectsTest::forbidden).requestId());
+            statement.set(2);
+            assertEquals(4, strict.write(new byte[]{3}, HostEffectsTest::forbidden));
+            strict.verifyComplete();
+            assertThrows(IllegalStateException.class, () -> strict.scalar(0, HostEffectsTest::forbidden));
+            assertEquals(8, strict.position());
+        }
+        assertEquals(0, source.position());
+        assertArrayEquals(bytes, history.toByteArray());
+    }
+
+    @Test
+    public void trackedCompletionsRequireOneOutstandingSubmission() throws IOException {
+        Writer writer = new Writer(IDENTITY, 1024);
+        HostEffects effects = HostEffects.record(writer);
+        effects.submit(new byte[]{1}, () -> 91L);
+        assertThrows(IllegalStateException.class, effects::verifyComplete);
+        assertThrows(IllegalStateException.class, () -> effects.completion(() -> new Completion(92, new byte[0], null)));
+        assertThrows(IllegalStateException.class, writer::finish);
+
+        Writer duplicate = new Writer(IDENTITY, 1024);
+        HostEffects invalid = HostEffects.record(duplicate);
+        invalid.submit(new byte[]{2}, () -> 91L);
+        assertThrows(IllegalStateException.class, () -> invalid.submit(new byte[]{3}, () -> 91L));
+        assertThrows(IllegalStateException.class, duplicate::finish);
+
+        Writer missing = new Writer(IDENTITY, 1024);
+        HostEffects.record(missing).submit(new byte[]{3}, () -> 11L);
+        HostEffects strict = HostEffects.replay(missing.finish().cursor());
+        strict.submit(new byte[]{3}, HostEffectsTest::forbidden);
+        assertThrows(IllegalStateException.class, strict::verifyComplete);
+    }
+
+    @Test
+    public void malformedDeliveryDoesNotConsumeOutstandingRequest() throws IOException {
+        Writer writer = new Writer(IDENTITY, 256);
+        HostEffects.record(writer).submit(new byte[]{1}, () -> 100L);
+        // A legacy host can produce a delivery for an unrelated request.
+        HostEffects.record(writer).completion(() -> new Completion(101, new byte[]{7}, null));
+        HostEffects strict = HostEffects.replay(writer.finish().cursor());
+        strict.submit(new byte[]{1}, HostEffectsTest::forbidden);
+        Marker awaiting = strict.mark(2);
+        strict.rewind();
+        strict.restore(awaiting);
+        assertThrows(IllegalStateException.class, () -> strict.completion(HostEffectsTest::forbidden));
+        strict.verifyPosition(awaiting);
+        assertThrows(IllegalStateException.class, strict::verifyComplete);
+    }
+
+    @Test
+    public void malformedCompoundEventsLeaveTheRequestUnread() {
+        Writer writer = new Writer(IDENTITY, 256);
+        writer.appendPayload(65, new byte[]{1}); // WRITE without a result
+        HostEffects replay = HostEffects.replay(writer.finish().cursor());
+        assertThrows(IllegalStateException.class, () -> replay.write(new byte[]{1}, HostEffectsTest::forbidden));
+        assertEquals(0, replay.position());
+        assertThrows(IllegalStateException.class, replay::verifyComplete);
+
+        Writer invalid = new Writer(IDENTITY, 256);
+        invalid.append(70, 1); // INPUT requests a single byte
+        invalid.appendPayload(67, new byte[]{1, 2});
+        HostEffects input = HostEffects.replay(invalid.finish().cursor());
+        assertThrows(IllegalStateException.class, () -> input.inputStream(InputStream.nullInputStream()).read());
+        assertEquals(0, input.position());
+        assertThrows(IllegalStateException.class, input::verifyComplete);
+    }
+
+    @Test
+    public void liveCallbacksCannotReenterTheRecorder() {
+        Writer writer = new Writer(IDENTITY, 256);
+        HostEffects effects = HostEffects.record(writer);
+        assertThrows(IllegalStateException.class, () -> effects.write(new byte[]{1}, () -> effects.scalar(0, HostEffectsTest::forbidden)));
+        assertThrows(IllegalStateException.class, effects::verifyComplete);
+        assertThrows(IllegalStateException.class, writer::finish);
+    }
+
+    @Test
+    public void flushErrorsReplayWithoutTouchingTheSink() throws IOException {
+        Writer writer = new Writer(IDENTITY, 512);
+        HostEffects effects = HostEffects.record(writer);
+        AtomicLong flushes = new AtomicLong();
+        ByteArrayOutputStream sink = new ByteArrayOutputStream() {
+            @Override
+            public void flush() throws IOException {
+                if (flushes.getAndIncrement() == 0) {
+                    throw new IOException("sink failed");
+                }
+            }
+        };
+        OutputStream output = effects.outputStream((byte) 1, sink);
+        output.write(41);
+        assertThrows(IOException.class, output::flush);
+        output.flush();
+        output.write(42);
+        effects.rewind();
+        output.write(41);
+        assertEquals("sink failed", assertThrows(IOException.class, output::flush).getMessage());
+        output.flush();
+        output.write(42);
+        output.flush();
+        effects.verifyComplete();
+        assertEquals(2, flushes.get());
+        assertArrayEquals(new byte[]{41, 42}, sink.toByteArray());
     }
 
     @Test

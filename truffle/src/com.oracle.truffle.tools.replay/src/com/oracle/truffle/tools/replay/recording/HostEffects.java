@@ -47,7 +47,9 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.LongSupplier;
 
 import com.oracle.truffle.tools.replay.recording.Recording.Cursor;
@@ -69,15 +71,65 @@ public final class HostEffects {
     private static final int INPUT = 70;
     private static final int OUTPUT = 71;
     private static final int CHECKPOINT = 72;
+    private static final int SUBMIT = 73;
+    private static final int FLUSH = 74;
+    private static final LongSupplier NO_STATEMENT = () -> 0L;
 
     private final Writer writer;
+    private final Cursor start;
+    private final Object session = new Object();
     private Cursor cursor;
-    private LongSupplier position;
+    private Set<Long> pending;
+    private LongSupplier statementPosition = NO_STATEMENT;
     private long frontier;
+    private long attempt;
+    private boolean invoking;
 
     @FunctionalInterface
     public interface HostCall<T> {
         T invoke() throws IOException;
+    }
+
+    /**
+     * Session-local, immutable position between host calls. Contains no guest or recording buffers.
+     *
+     * @since 25.7
+     */
+    public static final class Marker {
+        private final Object session;
+        private final long statement;
+        private final int position;
+        private final long[] requests;
+
+        private Marker(HostEffects effects, long statement) {
+            this.session = effects.session;
+            this.statement = statement;
+            this.position = effects.position();
+            if (effects.pending == null) {
+                this.requests = null;
+            } else {
+                this.requests = new long[effects.pending.size()];
+                int index = 0;
+                for (long request : effects.pending) {
+                    requests[index++] = request;
+                }
+            }
+        }
+
+        /** The guest statement ordinal when the marker was captured. */
+        public long statement() {
+            return statement;
+        }
+
+        /** The next unread event. */
+        public int position() {
+            return position;
+        }
+
+        /** Conservative cache charge including the outstanding request IDs. */
+        public int retainedBytes() {
+            return requests == null ? 48 : 72 + requests.length * Long.BYTES;
+        }
     }
 
     /** Exactly one of result and error is present. */
@@ -91,6 +143,7 @@ public final class HostEffects {
 
     private HostEffects(Writer writer, Cursor cursor) {
         this.writer = writer;
+        this.start = writer == null && cursor != null ? cursor.fork() : null;
         this.cursor = cursor;
     }
 
@@ -125,12 +178,18 @@ public final class HostEffects {
      * callbacks. The embedder owns any effects after the boundary, including retries.
      */
     public long checkpoint(long id, Path path, LongSupplier onResume) throws IOException {
+        verifyNoPending();
         if (replaying()) {
-            cursor.expectScalar(CHECKPOINT, id);
-            if (cursor.hasNext() || writer == null) {
-                return cursor.next(RESULT);
+            int first = cursor.position();
+            try {
+                cursor.expectScalar(CHECKPOINT, id);
+                if (cursor.hasNext() || writer == null) {
+                    return cursor.next(RESULT);
+                }
+                checkFrontier();
+            } catch (IllegalStateException e) {
+                throw rollback(first, e);
             }
-            checkFrontier();
             cursor = null;
         } else {
             if (writer == null) {
@@ -145,15 +204,7 @@ public final class HostEffects {
                 throw e;
             }
         }
-        writer.requireCapacity(1, 0);
-        try {
-            long value = onResume.getAsLong();
-            writer.append(RESULT, value);
-            return value;
-        } catch (RuntimeException | Error e) {
-            writer.abort();
-            throw e;
-        }
+        return recordScalar(RESULT, onResume);
     }
 
     /**
@@ -161,50 +212,156 @@ public final class HostEffects {
      * recording at its end. Use {@link #replay} for strict playback that forbids new effects.
      */
     public void rewind() {
-        rewind(() -> 0L);
+        rewind(NO_STATEMENT);
     }
 
     /**
      * Sample the last attempted statement before restarting. Keep the furthest stop across
      * successive backward seeks, even if the guest has already consumed all recorded effects.
+     * Immutable playback restarts with a private cursor and never transitions to live recording.
      */
     public void rewind(LongSupplier statementPosition) {
-        if (writer == null) {
-            throw new IllegalStateException("Rewind requires an active recording");
+        checkBoundary();
+        if (writer == null && start == null) {
+            throw new IllegalStateException("Rewind requires a recording");
         }
-        position = Objects.requireNonNull(statementPosition);
+        this.statementPosition = Objects.requireNonNull(statementPosition);
         // During restore the saved input history can extend beyond every stop seen so far.
         // The terminal marker guards the transition to live input until we reach it.
-        if (!writer.endsWith(CHECKPOINT)) {
-            frontier = Math.max(frontier, position.getAsLong());
+        if (writer == null || !writer.endsWith(CHECKPOINT)) {
+            frontier = Math.max(frontier, statementPosition.getAsLong());
         }
-        cursor = writer.prefix();
+        cursor = writer == null ? start.fork() : writer.prefix();
+        pending = null;
+        attempt++;
     }
 
-    /** Check after normal guest completion, while the final statement position is available. */
+    /**
+     * Return the next unread event, or the append position during recording.
+     *
+     * @since 25.7
+     */
+    public int position() {
+        return cursor != null ? cursor.position() : writer != null ? writer.position() : 0;
+    }
+
+    /**
+     * Capture the position and outstanding asynchronous requests without copying recording data.
+     *
+     * @since 25.7
+     */
+    public Marker mark(long statement) {
+        checkBoundary();
+        if (statement < 0) {
+            throw new IllegalArgumentException("Invalid statement ordinal " + statement);
+        }
+        if (writer == null && cursor == null) {
+            throw new IllegalStateException("A marker requires a recording");
+        }
+        return new Marker(this, statement);
+    }
+
+    /**
+     * Restore a matching guest snapshot's host state after rewinding and initializing a new
+     * context. Only advance past events already represented by the snapshot. Keep the complete
+     * recorded history available for subsequent rewinds.
+     *
+     * @since 25.7
+     */
+    public void restore(Marker marker) {
+        checkSession(marker);
+        if (cursor == null || cursor.position() > marker.position) {
+            throw new IllegalStateException("Cannot restore event " + marker.position + " from event " + position());
+        }
+        cursor.moveTo(marker.position);
+        attempt++;
+        pending = null;
+        if (marker.requests != null) {
+            pending = new HashSet<>();
+            for (long request : marker.requests) {
+                pending.add(request);
+            }
+        }
+    }
+
+    /**
+     * Check that the replay reached the expected stop with exactly its recorded input prefix.
+     *
+     * @since 25.7
+     */
+    public void verifyPosition(Marker marker) {
+        checkSession(marker);
+        if (position() != marker.position || (statementPosition != NO_STATEMENT && statementPosition.getAsLong() != marker.statement)) {
+            throw new IllegalStateException("Replay diverged at event " + position() + ", expected event " + marker.position + " at statement " + marker.statement);
+        }
+        if (marker.requests == null ? pending != null : pending == null || pending.size() != marker.requests.length) {
+            throw new IllegalStateException("Pending requests diverged at event " + position());
+        }
+        if (marker.requests != null) {
+            for (long request : marker.requests) {
+                if (!pending.contains(request)) {
+                    throw new IllegalStateException("Missing pending request " + request);
+                }
+            }
+        }
+    }
+
+    private void checkSession(Marker marker) {
+        checkBoundary();
+        if (marker.session != session) {
+            throw new IllegalArgumentException("Marker belongs to another host session");
+        }
+    }
+
+    /** Check on guest return or exception, while the final statement position is available. */
     public void verifyComplete() {
+        checkBoundary();
+        if (writer != null) {
+            writer.verifyComplete();
+        }
         if (cursor != null) {
             cursor.verifyComplete();
-            checkFrontier();
+        }
+        checkFrontier();
+        verifyNoPending();
+    }
+
+    private void verifyNoPending() {
+        if (pending != null && !pending.isEmpty()) {
+            throw new IllegalStateException("Unfinished asynchronous requests: " + pending.size());
         }
     }
 
     private void checkFrontier() {
-        if (position != null && position.getAsLong() < frontier) {
+        if (frontier > 0 && statementPosition.getAsLong() < frontier) {
             throw new IllegalStateException("Replay diverged before the previous stop at statement " + frontier);
         }
     }
 
     private boolean replaying() {
+        checkBoundary();
         if (cursor != null && writer != null) {
             if (!cursor.hasNext()) {
                 checkFrontier();
                 cursor = null;
-            } else if (frontier > 0 && position.getAsLong() >= frontier) {
+            } else if (frontier > 0 && statementPosition.getAsLong() >= frontier) {
                 cursor.verifyComplete();
             }
         }
         return cursor != null;
+    }
+
+    private void checkBoundary() {
+        if (invoking) {
+            throw new IllegalStateException("A live host operation cannot reenter the recording");
+        }
+    }
+
+    // Compound effects are indivisible. Leave the request unread on mismatches, including a
+    // missing or malformed response. A recorded IOException consumes both events normally.
+    private IllegalStateException rollback(int first, IllegalStateException failure) {
+        cursor.moveTo(first);
+        return failure;
     }
 
     /** Reserve a distinct stable operation ID in [0, 63] per scalar input, such as a clock. */
@@ -218,7 +375,12 @@ public final class HostEffects {
         if (writer == null) {
             return live.getAsLong();
         }
+        return recordScalar(operation, live);
+    }
+
+    private long recordScalar(int operation, LongSupplier live) {
         writer.requireCapacity(1, 0);
+        invoking = true;
         try {
             long value = live.getAsLong();
             writer.append(operation, value);
@@ -226,14 +388,21 @@ public final class HostEffects {
         } catch (RuntimeException | Error e) {
             writer.abort();
             throw e;
+        } finally {
+            invoking = false;
         }
     }
 
     public byte[] read(byte[] request, HostCall<byte[]> live) throws IOException {
         if (replaying()) {
-            cursor.expectPayload(READ, request);
-            checkError();
-            return cursor.nextPayload(RESULT);
+            int first = cursor.position();
+            try {
+                cursor.expectPayload(READ, request);
+                checkError();
+                return cursor.nextPayload(RESULT);
+            } catch (IllegalStateException e) {
+                throw rollback(first, e);
+            }
         }
         if (writer == null) {
             return live.invoke();
@@ -247,26 +416,88 @@ public final class HostEffects {
 
     /** Return the write result, for example a byte count or an asynchronous request ID. */
     public long write(byte[] request, HostCall<Long> live) throws IOException {
+        return write(WRITE, request, live);
+    }
+
+    /**
+     * Record asynchronous submission and its host-assigned request ID. Once used, every
+     * {@link #completion} must match one outstanding submission. Drain them before a durable
+     * checkpoint or guest completion. Use ordinary {@link #write} for untracked legacy hosts.
+     *
+     * @since 25.7
+     */
+    public long submit(byte[] request, HostCall<Long> live) throws IOException {
+        long id = write(SUBMIT, request, live);
+        if (pending == null) {
+            pending = new HashSet<>();
+        }
+        pending.add(id);
+        return id;
+    }
+
+    private long write(int kind, byte[] request, HostCall<Long> live) throws IOException {
         if (replaying()) {
-            cursor.expectPayload(WRITE, request);
-            checkError();
-            return cursor.next(RESULT);
+            int first = cursor.position();
+            try {
+                cursor.expectPayload(kind, request);
+                checkError();
+                long result = cursor.next(RESULT);
+                checkRequestId(kind, result);
+                return result;
+            } catch (IllegalStateException e) {
+                throw rollback(first, e);
+            }
         }
         if (writer == null) {
-            return live.invoke();
+            long result = live.invoke();
+            checkRequestId(kind, result);
+            return result;
         }
         // Ensure the request and the write result both fit before invoking the external sink.
         writer.requireCapacity(2, request.length);
-        writer.appendPayload(WRITE, request);
+        writer.appendPayload(kind, request);
         long result = invoke(live);
+        checkRequestId(kind, result);
         writer.append(RESULT, result);
         return result;
     }
 
+    private void checkRequestId(int kind, long id) {
+        if (kind == SUBMIT && pending != null && pending.contains(id)) {
+            throw invalidRequest("Duplicate asynchronous request ", id);
+        }
+    }
+
     /** Dequeue the next completed request in delivery order on the guest thread. */
     public Completion completion(HostCall<Completion> live) throws IOException {
+        if (pending != null && pending.isEmpty()) {
+            throw new IllegalStateException("No outstanding asynchronous requests");
+        }
+        int first = position();
+        try {
+            Completion result = dequeue(live);
+            if (pending != null && !pending.remove(result.requestId())) {
+                throw invalidRequest("Unexpected asynchronous completion ", result.requestId());
+            }
+            return result;
+        } catch (IllegalStateException e) {
+            if (cursor != null) {
+                throw rollback(first, e);
+            }
+            throw e;
+        }
+    }
+
+    private IllegalStateException invalidRequest(String message, long id) {
+        if (writer != null && cursor == null) {
+            writer.abort();
+        }
+        return new IllegalStateException(message + id);
+    }
+
+    private Completion dequeue(HostCall<Completion> live) throws IOException {
         if (replaying()) {
-            cursor.next(COMPLETION);
+            cursor.expectScalar(COMPLETION, 0);
             checkError();
             long requestId = cursor.next(RESULT);
             if (cursor.hasPayload(COMPLETION_ERROR)) {
@@ -306,9 +537,14 @@ public final class HostEffects {
                     return 0;
                 }
                 if (replaying()) {
-                    cursor.expectScalar(INPUT, length);
-                    checkError();
-                    return cursor.copyInput(RESULT, buffer, offset, length);
+                    int first = cursor.position();
+                    try {
+                        cursor.expectScalar(INPUT, length);
+                        checkError();
+                        return cursor.copyInput(RESULT, buffer, offset, length);
+                    } catch (IllegalStateException e) {
+                        throw rollback(first, e);
+                    }
                 }
                 if (writer == null) {
                     return input.read(buffer, offset, length);
@@ -332,7 +568,7 @@ public final class HostEffects {
     public OutputStream outputStream(byte channel, OutputStream output) {
         return new OutputStream() {
             private final byte[] single = new byte[1];
-            private boolean pendingFlush;
+            private long pendingFlush = -1;
 
             @Override
             public void write(int value) throws IOException {
@@ -347,12 +583,16 @@ public final class HostEffects {
                     return;
                 }
                 if (replaying()) {
-                    cursor.expectOutput(OUTPUT, channel, buffer, offset, length);
-                    checkError();
-                    cursor.expectScalar(RESULT, length);
+                    int first = cursor.position();
+                    try {
+                        cursor.expectOutput(OUTPUT, channel, buffer, offset, length);
+                        checkError();
+                        cursor.expectScalar(RESULT, length);
+                    } catch (IllegalStateException e) {
+                        throw rollback(first, e);
+                    }
                     return;
                 }
-                pendingFlush = true;
                 if (writer == null) {
                     output.write(buffer, offset, length);
                     return;
@@ -367,19 +607,43 @@ public final class HostEffects {
                     return Boolean.TRUE;
                 });
                 writer.append(RESULT, length);
+                pendingFlush = attempt;
             }
 
             @Override
             public void flush() throws IOException {
-                if (pendingFlush || (writer == null && cursor == null)) {
+                checkBoundary();
+                if (cursor != null) {
+                    // Older recordings do not contain flush events. Ignore redundant flushes,
+                    // including cleanup of abandoned contexts, without going to the live sink.
+                    if (cursor.hasScalar(FLUSH)) {
+                        int first = cursor.position();
+                        try {
+                            cursor.expectScalar(FLUSH, channel);
+                            checkError();
+                            cursor.expectScalar(RESULT, 0);
+                        } catch (IllegalStateException e) {
+                            throw rollback(first, e);
+                        }
+                    }
+                } else if (writer == null) {
                     output.flush();
-                    pendingFlush = false;
+                } else if (pendingFlush == attempt) {
+                    writer.requireCapacity(2, 0);
+                    writer.append(FLUSH, channel);
+                    invoke(() -> {
+                        output.flush();
+                        return Boolean.TRUE;
+                    });
+                    writer.append(RESULT, 0);
+                    pendingFlush = -1;
                 }
             }
         };
     }
 
     private <T> T invoke(HostCall<T> live) throws IOException {
+        invoking = true;
         try {
             return Objects.requireNonNull(live.invoke(), "Missing host result");
         } catch (IOException e) {
@@ -388,6 +652,8 @@ public final class HostEffects {
         } catch (RuntimeException | Error e) {
             writer.abort();
             throw e;
+        } finally {
+            invoking = false;
         }
     }
 

@@ -90,6 +90,26 @@ public class RecordingTest {
     }
 
     @Test
+    public void forkAtChunkBoundaryDoesNotSharePosition() {
+        Writer writer = new Writer(IDENTITY, 16_384);
+        for (int i = 0; i < 1024; i++) {
+            writer.append(0, i);
+        }
+        writer.appendPayload(1, new byte[]{42});
+        Cursor original = writer.finish().cursor();
+        for (int i = 0; i < 1024; i++) {
+            assertEquals(i, original.next(0));
+        }
+        Cursor branch = original.fork();
+        branch.nextPayload(1)[0] = 12;
+        branch.verifyComplete();
+        branch.fork().verifyComplete();
+        assertEquals(1024, original.position());
+        assertArrayEquals(new byte[]{42}, original.nextPayload(1));
+        original.verifyComplete();
+    }
+
+    @Test
     public void reportDivergenceWithoutAdvancing() {
         Writer writer = new Writer(IDENTITY, 128);
         writer.append(1, 23);
