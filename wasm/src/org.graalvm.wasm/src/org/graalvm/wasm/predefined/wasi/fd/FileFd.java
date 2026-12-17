@@ -157,6 +157,27 @@ class FileFd extends SeekableByteChannelFd {
     }
 
     @Override
+    protected PollResult pollReady(boolean read) {
+        if (!getChannel().isOpen() || (read && isSet(fdFlags, Fdflags.Append))) {
+            return new PollResult(Errno.Badf, 0);
+        }
+        try {
+            if (!file.isRegularFile(FdUtils.NOFOLLOW_LINKS)) {
+                return new PollResult(Errno.Notsup, 0);
+            }
+            // Preview 1 always signals regular files, including EOF. There is no write queue.
+            long available = read ? Math.max(0L, getChannel().size() - getChannel().position()) : 0;
+            return new PollResult(Errno.Success, available);
+        } catch (IOException e) {
+            return new PollResult(FdUtils.errnoForIoException(e), 0);
+        } catch (SecurityException e) {
+            return new PollResult(Errno.Acces, 0);
+        } catch (UnsupportedOperationException e) {
+            return new PollResult(Errno.Notsup, 0);
+        }
+    }
+
+    @Override
     public Errno filestatGet(Node node, WasmMemory memory, int resultAddress) {
         if (!isSet(fsRightsBase, Rights.FdFilestatGet)) {
             return Errno.Notcapable;

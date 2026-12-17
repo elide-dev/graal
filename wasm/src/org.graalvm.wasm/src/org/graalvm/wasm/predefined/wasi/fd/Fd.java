@@ -147,6 +147,20 @@ public abstract class Fd implements Closeable {
         this.fdFlags = fdFlags;
     }
 
+    public record PollResult(Errno error, long nbytes) {
+    }
+
+    public final PollResult poll(boolean read) {
+        if (!isSet(fsRightsBase, Rights.PollFdReadwrite) || !isSet(fsRightsBase, read ? Rights.FdRead : Rights.FdWrite)) {
+            return new PollResult(Errno.Notcapable, 0);
+        }
+        return pollReady(read);
+    }
+
+    protected PollResult pollReady(boolean read) {
+        return new PollResult(Errno.Notsup, 0);
+    }
+
     /**
      * Implementation of WASI <a href=
      * "https://github.com/WebAssembly/WASI/blob/a206794fea66118945a520f6e0af3754cc51860b/phases/snapshot/docs.md#path_open"><code>path_open</code></a>:
