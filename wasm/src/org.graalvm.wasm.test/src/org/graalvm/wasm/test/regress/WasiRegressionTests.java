@@ -40,6 +40,7 @@
  */
 package org.graalvm.wasm.test.regress;
 
+import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static org.graalvm.wasm.predefined.wasi.FlagUtils.flags;
 import static org.graalvm.wasm.predefined.wasi.FlagUtils.flagsShort;
 import static org.graalvm.wasm.utils.WasmBinaryTools.compileWat;
@@ -67,7 +68,9 @@ import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.ByteSequence;
 import org.graalvm.polyglot.io.IOAccess;
 import org.graalvm.wasm.WasmLanguage;
+import org.graalvm.wasm.predefined.wasi.types.Clockid;
 import org.graalvm.wasm.predefined.wasi.types.Errno;
+import org.graalvm.wasm.predefined.wasi.types.Eventtype;
 import org.graalvm.wasm.predefined.wasi.types.Filetype;
 import org.graalvm.wasm.predefined.wasi.types.Fstflags;
 import org.graalvm.wasm.predefined.wasi.types.Oflags;
@@ -76,6 +79,132 @@ import org.junit.Assume;
 import org.junit.Test;
 
 public class WasiRegressionTests {
+    private static Value pollModule(Context context) throws IOException, InterruptedException {
+        ByteSequence binary = ByteSequence.create(compileWat("poll", """
+                        (module
+                          (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll (param i32 i32 i32 i32) (result i32)))
+                          (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+                          (import "wasi_snapshot_preview1" "path_filestat_get" (func $stat (param i32 i32 i32 i32 i32) (result i32)))
+                          (memory (export "memory") 1)
+                          (data (i32.const 1024) "file.txtmissing.txt")
+                          (func (export "poll") (param i32 i32 i32 i32) (result i32)
+                            (call $poll (local.get 0) (local.get 1) (local.get 2) (local.get 3)))
+                          (func (export "open") (param i64) (result i32)
+                            (call $open (i32.const 3) (i32.const 1) (i32.const 1024) (i32.const 8) (i32.const 0)
+                                        (local.get 0) (i64.const 0) (i32.const 0) (i32.const 1100)))
+                          (func (export "missing") (param i32) (result i32)
+                            (call $stat (i32.const 3) (local.get 0) (i32.const 1032) (i32.const 11) (i32.const 1200))))
+                        """));
+        return context.eval(Source.newBuilder(WasmLanguage.ID, binary, "poll").build()).newInstance().getMember("exports");
+    }
+
+    @Test
+    public void testPathFilestatGetMissingFile() throws IOException, InterruptedException {
+        Path directory = Files.createTempDirectory("wasi-stat-");
+        try (Context context = contextForPreopenedDirectory(directory)) {
+            Value missing = pollModule(context).getMember("missing");
+            assertEquals(Errno.Noent.ordinal(), missing.execute(0).asInt());
+            assertEquals(Errno.Noent.ordinal(), missing.execute(1).asInt());
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    @Test(timeout = 15000)
+    public void testPollClocks() throws IOException, InterruptedException {
+        try (Context context = Context.newBuilder(WasmLanguage.ID).option("wasm.Builtins", "wasi_snapshot_preview1").build()) {
+            Value exports = pollModule(context);
+            Value memory = exports.getMember("memory");
+            Value poll = exports.getMember("poll");
+            // A very large unsigned timeout must not mask a shorter deadline or fire early.
+            memory.writeBufferLong(LITTLE_ENDIAN, 24, -1L);
+            memory.writeBufferLong(LITTLE_ENDIAN, 48, 42);
+            memory.writeBufferInt(LITTLE_ENDIAN, 64, Clockid.Monotonic.ordinal());
+            memory.writeBufferLong(LITTLE_ENDIAN, 72, 1_000_000);
+            long start = System.nanoTime();
+            assertEquals(0, poll.execute(0, 256, 2, 512).asInt());
+            assertTrue(System.nanoTime() - start >= 1_000_000);
+            assertEquals(1, memory.readBufferInt(LITTLE_ENDIAN, 512));
+            assertEvent(memory, 256, 42, Eventtype.Clock, Errno.Success, 0);
+
+            // Both absolute deadlines have expired. Return both events in subscription order.
+            memory.writeBufferLong(LITTLE_ENDIAN, 24, 1);
+            memory.writeBufferShort(LITTLE_ENDIAN, 40, (short) 1);
+            memory.writeBufferLong(LITTLE_ENDIAN, 72, start);
+            memory.writeBufferShort(LITTLE_ENDIAN, 88, (short) 1);
+            assertEquals(0, poll.execute(0, 0, 2, 512).asInt());
+            assertEquals(2, memory.readBufferInt(LITTLE_ENDIAN, 512));
+            assertEvent(memory, 0, 0, Eventtype.Clock, Errno.Success, 0);
+            assertEvent(memory, 32, 42, Eventtype.Clock, Errno.Success, 0);
+        }
+    }
+
+    @Test
+    public void testPollInputValidation() throws IOException, InterruptedException {
+        try (Context context = Context.newBuilder(WasmLanguage.ID).option("wasm.Builtins", "wasi_snapshot_preview1").build()) {
+            Value exports = pollModule(context);
+            Value memory = exports.getMember("memory");
+            Value poll = exports.getMember("poll");
+            assertEquals(Errno.Inval.ordinal(), poll.execute(0, 256, 0, 512).asInt());
+            assertEquals(Errno.Fault.ordinal(), poll.execute(0, 256, -1, 512).asInt());
+            assertEquals(Errno.Fault.ordinal(), poll.execute(-1, 256, 1, 512).asInt());
+            assertEquals(Errno.Fault.ordinal(), poll.execute(0, 65505, 1, 512).asInt());
+            assertEquals(Errno.Fault.ordinal(), poll.execute(0, 256, 1, 65533).asInt());
+            memory.writeBufferShort(LITTLE_ENDIAN, 40, (short) 2);
+            assertEquals(Errno.Inval.ordinal(), poll.execute(0, 256, 1, 512).asInt());
+            memory.writeBufferShort(LITTLE_ENDIAN, 40, (short) 0);
+            memory.writeBufferInt(LITTLE_ENDIAN, 16, -1);
+            assertEquals(Errno.Inval.ordinal(), poll.execute(0, 256, 1, 512).asInt());
+            memory.writeBufferByte(8, (byte) -1);
+            assertEquals(Errno.Inval.ordinal(), poll.execute(0, 256, 1, 512).asInt());
+        }
+    }
+
+    @Test
+    public void testPollFileDescriptors() throws IOException, InterruptedException {
+        Path directory = createDirectoryWithFileAndSubdirectory();
+        try (Context context = contextForPreopenedDirectory(directory)) {
+            Value exports = pollModule(context);
+            Value memory = exports.getMember("memory");
+            assertEquals(0, exports.getMember("open").execute(flags(Rights.PollFdReadwrite, Rights.FdRead, Rights.FdWrite)).asInt());
+            int fd = memory.readBufferInt(LITTLE_ENDIAN, 1100);
+            int[] descriptors = {fd, fd, -1, 0, 3};
+            for (int i = 0; i < descriptors.length; i++) {
+                memory.writeBufferLong(LITTLE_ENDIAN, i * 48, i);
+                memory.writeBufferByte(i * 48 + 8, (i == 1 ? Eventtype.FdWrite : Eventtype.FdRead).toValue());
+                memory.writeBufferInt(LITTLE_ENDIAN, i * 48 + 16, descriptors[i]);
+            }
+            assertEquals(0, exports.getMember("poll").execute(0, 256, descriptors.length, 512).asInt());
+            assertEquals(descriptors.length, memory.readBufferInt(LITTLE_ENDIAN, 512));
+            assertEvent(memory, 256, 0, Eventtype.FdRead, Errno.Success, 7);
+            assertEvent(memory, 288, 1, Eventtype.FdWrite, Errno.Success, 0);
+            assertEvent(memory, 320, 2, Eventtype.FdRead, Errno.Badf, 0);
+            assertEvent(memory, 352, 3, Eventtype.FdRead, Errno.Notcapable, 0);
+            assertEvent(memory, 384, 4, Eventtype.FdRead, Errno.Notsup, 0);
+
+            // Poll permission alone cannot grant read access. A pending clock must not delay
+            // delivery of the descriptor error.
+            assertEquals(0, exports.getMember("open").execute(flags(Rights.PollFdReadwrite)).asInt());
+            memory.writeBufferInt(LITTLE_ENDIAN, 16, memory.readBufferInt(LITTLE_ENDIAN, 1100));
+            memory.writeBufferByte(56, Eventtype.Clock.toValue());
+            memory.writeBufferInt(LITTLE_ENDIAN, 64, Clockid.Monotonic.ordinal());
+            memory.writeBufferLong(LITTLE_ENDIAN, 72, 1_000_000_000L);
+            assertEquals(0, exports.getMember("poll").execute(0, 256, 2, 512).asInt());
+            assertEquals(1, memory.readBufferInt(LITTLE_ENDIAN, 512));
+            assertEvent(memory, 256, 0, Eventtype.FdRead, Errno.Notcapable, 0);
+        } finally {
+            deleteTree(directory);
+        }
+    }
+
+    private static void assertEvent(Value memory, int address, long userdata, Eventtype type, Errno error, long nbytes) {
+        assertEquals(userdata, memory.readBufferLong(LITTLE_ENDIAN, address));
+        assertEquals(error.toValue(), memory.readBufferShort(LITTLE_ENDIAN, address + 8));
+        assertEquals(type.toValue(), memory.readBufferByte(address + 10));
+        assertEquals(nbytes, memory.readBufferLong(LITTLE_ENDIAN, address + 16));
+        assertEquals(0, memory.readBufferShort(LITTLE_ENDIAN, address + 24));
+    }
+
     // Verifies that path_open rejects intermediate symlink traversal outside the preopen root.
     @Test
     public void testPathOpenCannotEscapePreopenedDirectoryThroughSymlink() throws IOException, InterruptedException {

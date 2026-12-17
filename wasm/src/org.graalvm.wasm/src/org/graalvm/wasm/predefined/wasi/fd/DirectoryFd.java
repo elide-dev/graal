@@ -43,11 +43,10 @@ package org.graalvm.wasm.predefined.wasi.fd;
 
 import static org.graalvm.wasm.predefined.wasi.FlagUtils.isSet;
 import static org.graalvm.wasm.predefined.wasi.FlagUtils.isSubsetOf;
+import static org.graalvm.wasm.predefined.wasi.fd.FdUtils.errnoForIoException;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.DirectoryNotEmptyException;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystemLoopException;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -230,25 +229,6 @@ class DirectoryFd extends Fd {
             return resolveHostFile(virtualChildFile, FinalSymlinkPolicy.NoFollow);
         }
         return resolveHostFile(virtualChildFile, FinalSymlinkPolicy.Follow);
-    }
-
-    private static Errno errnoForIoException(IOException e) {
-        if (e instanceof NoSuchFileException) {
-            return Errno.Noent;
-        }
-        if (e instanceof FileSystemLoopException) {
-            return Errno.Loop;
-        }
-        if (e instanceof FileAlreadyExistsException) {
-            return Errno.Exist;
-        }
-        if (e instanceof NotLinkException) {
-            return Errno.Nolink;
-        }
-        if (e instanceof DirectoryNotEmptyException) {
-            return Errno.Notempty;
-        }
-        return Errno.Io;
     }
 
     @Override

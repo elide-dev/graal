@@ -195,7 +195,7 @@ public final class WasiModule extends BuiltinModule {
                         new WasiPathSymlinkNode(language, module));
         defineFunction(context, module, "path_unlink_file", types(FD_TYPE, STRING_ADDRESS_TYPE, STRING_LENGTH_TYPE), types(ERRNO_TYPE), new WasiPathUnlinkFileNode(language, module));
         defineFunction(context, module, "poll_oneoff", types(CONST_POINTER_TYPE, POINTER_TYPE, SIZE_TYPE, RETURN_VALUE_ADDRESS_TYPE), types(ERRNO_TYPE),
-                        new WasiUnsupportedFunctionNode(language, module, "__wasi_poll_oneoff"));
+                        new WasiPollOneoffNode(language, module));
         defineFunction(context, module, "proc_exit", types(EXITCODE_TYPE), types(), new WasiProcExitNode(language, module));
         defineFunction(context, module, "proc_raise", types(SIGNAL_TYPE), types(ERRNO_TYPE), new WasiUnsupportedFunctionNode(language, module, "__wasi_proc_raise"));
         defineFunction(context, module, "sched_yield", types(), types(ERRNO_TYPE), new WasiSchedYieldNode(language, module));
