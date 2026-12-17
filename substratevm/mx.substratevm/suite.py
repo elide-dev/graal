@@ -1946,6 +1946,20 @@ suite = {
             "jacoco" : "exclude",
         },
 
+        "com.oracle.svm.truffle.checkpoint": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "com.oracle.svm.core.auximage",
+                "sdk:POLYGLOT",
+                "truffle:TRUFFLE_REPLAY",
+            ],
+            "requiresConcealed": {"java.base": ["jdk.internal.vm"]},
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance": "24+",
+            "workingSets": "SVM",
+        },
+
         "com.oracle.svm.truffle": {
             "subDir": "src",
             "sourceDirs": ["src"],
@@ -2890,6 +2904,18 @@ suite = {
             },
             "description": "SVM Runtime for Truffle version.",
             "maven": False,
+        },
+
+        "SVM_TRUFFLE_CHECKPOINT": {
+            "subDir": "src",
+            "description": "Cooperative guest checkpoints for Native Image development sessions.",
+            "dependencies": ["com.oracle.svm.truffle.checkpoint"],
+            "distDependencies": ["SVM", "sdk:POLYGLOT", "truffle:TRUFFLE_REPLAY"],
+            "optionalDependencies": ["SVM"],
+            "maven": {
+                "artifactId": "truffle-checkpoint",
+                "tag": ["default", "public"],
+            },
         },
 
         "TRUFFLE_RUNTIME_SVM": {

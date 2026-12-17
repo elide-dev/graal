@@ -45,6 +45,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Paths;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -109,6 +110,17 @@ public class RequireContextTest extends AbstractPolyglotTest {
         } finally {
             context.leave();
         }
+    }
+
+    @Test
+    public void testDisposedContextFile() {
+        setupEnv(Context.create());
+        context.enter();
+        TruffleContext previous = instrumentEnv.getEnteredContext();
+        context.leave();
+        context.close();
+        assertFails(() -> instrumentEnv.getTruffleFile(previous, "file"), FileSystemNotFoundException.class);
+        assertFails(() -> instrumentEnv.getTruffleFile(previous, Paths.get(".").toAbsolutePath().toUri()), FileSystemNotFoundException.class);
     }
 
     @Test

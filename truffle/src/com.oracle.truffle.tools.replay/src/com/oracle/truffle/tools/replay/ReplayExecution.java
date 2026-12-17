@@ -40,8 +40,10 @@
  */
 package com.oracle.truffle.tools.replay;
 
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
@@ -50,6 +52,7 @@ import org.graalvm.polyglot.Source;
 
 import com.oracle.truffle.api.debug.DebuggerSession;
 import com.oracle.truffle.api.debug.SuspendedEvent;
+import com.oracle.truffle.tools.replay.recording.HostEffects;
 
 /**
  * Re-executes a deterministic guest from entry on a single guest thread. Create before opening
@@ -92,6 +95,26 @@ public final class ReplayExecution {
 
     /** Configure guest I/O on every attempt, rewinding any recorded inputs before guest entry. */
     public void run(Source source, Consumer<Context.Builder> configure) {
+        execute(null, sharedEngine -> {
+            Context.Builder builder = Context.newBuilder(source.getLanguage()).engine(sharedEngine);
+            configure.accept(builder);
+            return builder.build();
+        }, context -> context.eval(source));
+    }
+
+    /**
+     * Rewind an active recording before each attempt, including effects consumed by language
+     * initialization. The factory must return a fresh context on the supplied engine. It may
+     * initialize languages and install guest clocks or seed providers. Evaluate the program and
+     * drain guest callbacks in the guest action. This execution closes each returned context and
+     * verifies the recording after normal completion.
+     */
+    public void runWithContextFactory(HostEffects effects, Function<Engine, Context> factory, Consumer<Context> guest) {
+        execute(Objects.requireNonNull(effects), factory, guest);
+    }
+
+    @SuppressWarnings("removal")
+    private void execute(HostEffects effects, Function<Engine, Context> factory, Consumer<Context> guest) {
         if (!running.compareAndSet(false, true)) {
             throw new IllegalStateException("Replay is already running");
         }
@@ -100,9 +123,15 @@ public final class ReplayExecution {
             do {
                 restarting = false;
                 hitCount = 0;
-                Context.Builder builder = Context.newBuilder(source.getLanguage()).engine(engine);
-                configure.accept(builder);
-                try (Context context = builder.build()) {
+                if (effects != null) {
+                    // Snapshot the old stop before the new context consumes its first input.
+                    effects.rewind(this::position);
+                    timeline = null;
+                }
+                try (Context context = factory.apply(engine)) {
+                    if (context.getEngine() != engine) {
+                        throw new IllegalArgumentException("Replay contexts must use the supplied engine");
+                    }
                     context.enter();
                     try {
                         timeline = instrument.current();
@@ -113,7 +142,7 @@ public final class ReplayExecution {
                     } finally {
                         context.leave();
                     }
-                    context.eval(source);
+                    guest.accept(context);
                     if (target != 0) {
                         throw new IllegalStateException("Replay ended before statement " + target);
                     }
@@ -121,8 +150,17 @@ public final class ReplayExecution {
                     if (!restarting || !ex.isCancelled()) {
                         throw ex;
                     }
+                } catch (ThreadDeath ex) {
+                    // An event loop may dispatch directly through Truffle. In that case close()
+                    // is the first Polyglot API boundary to report the debugger cancellation.
+                    if (!restarting || !cancelledOnClose(ex)) {
+                        throw ex;
+                    }
                 }
             } while (restarting);
+            if (effects != null) {
+                effects.verifyComplete();
+            }
         } finally {
             session = null;
             lastPosition = position();
@@ -130,6 +168,15 @@ public final class ReplayExecution {
             target = 0;
             running.set(false);
         }
+    }
+
+    private static boolean cancelledOnClose(Throwable failure) {
+        for (Throwable suppressed : failure.getSuppressed()) {
+            if (suppressed instanceof PolyglotException polyglot && polyglot.isCancelled()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Filter intermediate stops and remember observed breakpoint hits for reverse continue. */

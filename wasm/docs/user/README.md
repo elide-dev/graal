@@ -149,6 +149,12 @@ The following stable options are provided:
      Using it enables the execution of the [core WebAssembly specification tests](https://github.com/WebAssembly/spec/tree/main/test/core).
    * `wasi_snapshot_preview1`: GraalWasm's implementation of the [WebAssembly System Interface Snapshot Preview 1](https://github.com/WebAssembly/WASI/blob/main/legacy/preview1/docs.md).
      Covers most of the documented API, except socket and signal support.
+     Use `poll_oneoff` for relative timeouts or absolute deadlines on the monotonic and realtime clocks.
+     The call waits for the earliest deadline and returns all ready events in subscription order.
+     Regular files are always ready for permitted operations, including reads at end of file.
+     Each descriptor needs `POLL_FD_READWRITE` and the corresponding read or write right.
+     Check each event for errors such as `BADF` for an unknown descriptor, `NOTCAPABLE` for missing rights, or `NOTSUP` for unsupported polling.
+     When a file is missing under a preopened directory, `path_filestat_get` returns `NOENT`.
 
 * `--wasm.WasiMapDirs`: A list of pre-opened directories that should be accessible through the WebAssembly System Interface API.
   The syntax for the value is `[<virtualDir>::]<hostDir>,[<virtualDir>::]<hostDir>,...`.

@@ -193,6 +193,8 @@ It also loads the serialized input log into a fresh context and checks that play
 ### Embed the Replay Controller
 
 Include the `DAP` and `TRUFFLE_REPLAY` distributions alongside your guest language.
+The Elide Maven coordinates are `org.graalvm.tools:dap-tool` and `org.graalvm.truffle:truffle-replay`.
+Use the same version for the tools, runtime, and guest languages.
 Create the replay execution before starting the DAP server so its statement probe runs first.
 Use the programmatic launcher below on an engine with no existing DAP server.
 The launcher uses the engine's message transport if one claims the endpoint, or listens on the specified socket.
@@ -256,3 +258,77 @@ Route other inputs, external writes, and asynchronous completion delivery throug
 Guest-native clocks, random values, and direct host calls can change the replay or repeat effects.
 For offline playback, save `writer.finish().toByteArray()` after execution and use `Recording.read(bytes, identity).cursor()` with `HostEffects.replay(cursor)`.
 Call `cursor.verifyComplete()` when playback finishes.
+
+### Replay Language Initialization
+
+If an embedder supplies guest clocks or random seeds, the language can consume them while building the context.
+Use `ReplayExecution.runWithContextFactory` with an active recording to rewind those inputs before each context is created.
+The factory receives the shared engine and must return a fresh context using it.
+The guest action can evaluate the source and drain scheduled callbacks on the guest thread.
+Replay closes the context after each attempt and verifies that successful execution consumed the recorded prefix.
+
+For a virtual clock, record the initial epoch once with `effects.scalar(0, clock::epochNanos)`.
+Start each attempt with the recorded epoch and a fresh elapsed-time counter.
+Advance that counter on guest sleep and timer delivery.
+For ordinary pseudorandom generators, record the initial seed and each implicit reseed with distinct operation IDs for each language.
+Keep generator creation and callback delivery in the same order on every attempt.
+Leave host deadlines and secure randomness independent.
+
+The [GraalJS and GraalPy replay test](../../ci/elide/GuestReplay.java) uses both language initializers on one engine.
+It checks local values across backward steps, reverse continue, and playback of a serialized recording.
+Run it with the matching Truffle runtime, replay instrument, and Elide language builds on the class path.
+
+### Save a Replay Prefix
+
+For a deterministic, single-threaded guest, call `HostEffects.checkpoint(id, file, input)` at an explicit boundary.
+Choose a stable ID for each operation and include the source revision, runtime build, and host configuration in `Recording.Identity`.
+The call saves the recording before requesting new input.
+To restore it, call `HostEffects.restore(file, identity, maxBytes)` before creating the context, then run the same program from entry.
+Earlier checkpoints return their recorded results and suppress earlier writes routed through the adapter.
+At the final matching marker, the adapter asks for new input and resumes recording.
+Call `verifyComplete()` after the guest finishes.
+
+The file contains inputs and effects.
+Restoring it costs one execution of the prefix.
+The host must make effects after the saved marker safe to retry.
+For example, use a stable request ID to deduplicate an external write.
+
+### Resume a Suspended Guest in Native Image
+
+For development with a matching Native Image executable, add `org.graalvm.nativeimage:truffle-checkpoint` and use `com.oracle.svm.truffle.checkpoint.GuestCheckpoint`.
+This path saves the continuation and reachable runtime objects, including guest frames.
+Restoring it continues at the suspended call without running the program from entry.
+The [JavaScript and Python example](../../ci/elide/GuestCheckpointTest.java) demonstrates two successive checkpoints and independent restores of the same state.
+
+1. Call `GuestCheckpoint.create` with a language, engine configuration, context factory, and program.
+   Use the supplied builder and install your clock and seed providers when creating the context.
+   The session uses a dedicated engine, synchronous compilation and a fresh realm.
+   Changes to preinitialized objects in the primary image would be lost across processes.
+2. Call `resume(0)` to start.
+   From the guest thread, call the program's pause function with a marker at a cooperative boundary.
+   The outer `resume` returns the marker, and `position()` counts completed suspensions.
+3. While suspended, call `save(path, identity, maxBytes)` with a stable program and configuration identity.
+   Close the original session when finished with it.
+4. In a fresh process of the same executable, call `GuestCheckpoint.restore(path, identity, maxBytes)`.
+   Check `marker()`, then call `resume(input)` to return the new value to the suspended call.
+   When `isDone()` returns true, the return value is the final result.
+   Close the session with try-with-resources.
+
+| State | Supported use |
+| --- | --- |
+| Guest frames, aliases, cycles, mutable globals | Keep state reachable from the suspended program in a fresh context. |
+| Clocks, seeds and timers | Store deterministic state in the captured graph. Quiesce callbacks and keep external timer queues out of the snapshot. |
+| Host resources | Reconnect external services outside the suspended stack. Avoid open files, sockets, native frames, held locks, live threads and mutable build-time singletons. |
+| External writes | The host owns retries after a restore. Multiple restores can repeat later writes. |
+
+Only use trusted files in a directory you control.
+Keep the checkpoint path stable throughout restore.
+The store forces a temporary sibling file and requires atomic replacement.
+The checksum detects accidental damage.
+The store does not authenticate files or guarantee persistence of the directory entry after power loss.
+A Native Image isolate can load one auxiliary image.
+Use a new process for each independent restore.
+
+The [native integration test](../../ci/elide/check-guest-checkpoint.sh) shows the required Native Image options and module exports.
+It uses Serial GC on Linux AMD64, JavaScript with a seeded realm, and GraalPy with the Java POSIX backend, native access disabled, and asynchronous actions disabled.
+For the complete release test, run `ci/elide/check-guest-release.sh <native-image-jdk> <maven-repository> <version>`.

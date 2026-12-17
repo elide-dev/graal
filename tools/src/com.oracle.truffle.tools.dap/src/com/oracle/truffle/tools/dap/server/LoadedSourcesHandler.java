@@ -153,9 +153,9 @@ public final class LoadedSourcesHandler implements LoadSourceListener {
             if (eid != null) {
                 return sources.get(eid - 1).dapSource;
             }
+            Pair<String, Boolean> pathSrcRef = getPath(source, truffleContext);
             id = sources.size() + 1;
             sourceIDs.put(source, id);
-            Pair<String, Boolean> pathSrcRef = getPath(source, truffleContext);
             String runtimePath = pathSrcRef.getLeft();
             dapSource = from(source, runtimePath, useSourceReference(runtimePath, pathSrcRef.getRight()));
             sources.add(new DAPSourceWrapper(dapSource, source, runtimePath, pathSrcRef.getRight()));
@@ -230,7 +230,7 @@ public final class LoadedSourcesHandler implements LoadSourceListener {
         } else if (path != null) {
             try {
                 srcRef = !context.getEnv().getTruffleFile(truffleContext, path).isReadable();
-            } catch (UnsupportedOperationException | SecurityException | IllegalArgumentException ex) {
+            } catch (UnsupportedOperationException | SecurityException | IllegalArgumentException | FileSystemNotFoundException ex) {
                 // Can not verify readability
                 srcRef = true;
             }

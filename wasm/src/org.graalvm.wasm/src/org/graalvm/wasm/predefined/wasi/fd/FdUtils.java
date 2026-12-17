@@ -47,7 +47,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.SeekableByteChannel;
+import java.nio.file.DirectoryNotEmptyException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.NotLinkException;
 import java.nio.file.attribute.FileTime;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
@@ -95,6 +100,25 @@ public final class FdUtils {
             final int len = Iovec.readBufLen(null, memoryLib, memory, iovecAddress);
             validateU32MemoryRange(start, len, memoryByteSize);
         }
+    }
+
+    static Errno errnoForIoException(IOException e) {
+        if (e instanceof NoSuchFileException) {
+            return Errno.Noent;
+        }
+        if (e instanceof FileSystemLoopException) {
+            return Errno.Loop;
+        }
+        if (e instanceof FileAlreadyExistsException) {
+            return Errno.Exist;
+        }
+        if (e instanceof NotLinkException) {
+            return Errno.Nolink;
+        }
+        if (e instanceof DirectoryNotEmptyException) {
+            return Errno.Notempty;
+        }
+        return Errno.Io;
     }
 
     static LinkOption[] linkOptions(boolean followSymlinks) {
@@ -232,7 +256,7 @@ public final class FdUtils {
                 // GR-29297: these attributes are currently not supported on non-Unix platforms.
             }
         } catch (IOException e) {
-            return Errno.Io;
+            return errnoForIoException(e);
         } catch (SecurityException e) {
             return Errno.Acces;
         }
