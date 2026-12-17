@@ -245,7 +245,8 @@ The example retains 4,096 recent statement positions and up to 4,096 breakpoint 
 A reverse step can fail when the previous eligible statement falls outside the retained window.
 Keep the breakpoints and program fixed during replay.
 Use simple variable names for inspection.
-Replay sessions reject variable edits, arbitrary guest expressions, conditional breakpoints, and logpoints.
+Use unconditional source breakpoints for reverse navigation.
+Replay sessions reject variable edits, arbitrary guest expressions, function breakpoints, breakpoint conditions (including hit counts), and logpoints.
 The 16 MiB budget limits the serialized recording size.
 A rewind reads the recorded prefix and resumes live recording at its end.
 

@@ -59,6 +59,11 @@ public final class Errors {
                         String.format("Invalid thread `%d`", threadId));
     }
 
+    static DebugProtocolServer.ExceptionWithMessage replayBreakpointUnsupported() {
+        String message = "Replay requires unconditional source breakpoints";
+        return new DebugProtocolServer.ExceptionWithMessage(Message.create(2036, message), message);
+    }
+
     static DebugProtocolServer.ExceptionWithMessage replayReadOnly() {
         String message = "Replay supports read-only variable inspection";
         return new DebugProtocolServer.ExceptionWithMessage(Message.create(2035, message), message);

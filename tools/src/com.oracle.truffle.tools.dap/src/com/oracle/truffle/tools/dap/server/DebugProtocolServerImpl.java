@@ -212,9 +212,9 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
                         .setExceptionBreakpointFilters(Arrays.asList(exceptionBreakpointFilters)) //
                         .setSupportsConfigurationDoneRequest(true) //
                         .setSupportTerminateDebuggee(true) //
-                        .setSupportsFunctionBreakpoints(true) //
+                        .setSupportsFunctionBreakpoints(!replay) //
                         .setSupportsConditionalBreakpoints(!replay) //
-                        .setSupportsHitConditionalBreakpoints(true) //
+                        .setSupportsHitConditionalBreakpoints(!replay) //
                         .setSupportsSetVariable(!replay) //
                         .setSupportsStepBack(replay ? Boolean.TRUE : null) //
                         .setSupportsExceptionInfoRequest(true) //
@@ -323,8 +323,8 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
 
     @Override
     public CompletableFuture<SetBreakpointsResponse.ResponseBody> setBreakpoints(SetBreakpointsArguments args) {
-        if (context.getReplayController() != null && args.getBreakpoints().stream().anyMatch(bp -> bp.getCondition() != null || bp.getLogMessage() != null)) {
-            return CompletableFuture.failedFuture(Errors.replayReadOnly());
+        if (context.getReplayController() != null && args.getBreakpoints().stream().anyMatch(bp -> bp.getCondition() != null || bp.getHitCondition() != null || bp.getLogMessage() != null)) {
+            return CompletableFuture.failedFuture(Errors.replayBreakpointUnsupported());
         }
         try {
             return CompletableFuture.completedFuture(SetBreakpointsResponse.ResponseBody.create(context.getBreakpointsHandler().setBreakpoints(args)));
@@ -335,8 +335,9 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
 
     @Override
     public CompletableFuture<SetFunctionBreakpointsResponse.ResponseBody> setFunctionBreakpoints(SetFunctionBreakpointsArguments args) {
-        if (context.getReplayController() != null && args.getBreakpoints().stream().anyMatch(bp -> bp.getCondition() != null)) {
-            return CompletableFuture.failedFuture(Errors.replayReadOnly());
+        if (context.getReplayController() != null && !args.getBreakpoints().isEmpty()) {
+            // Function filters run after the debugger callback and do not identify statement stops.
+            return CompletableFuture.failedFuture(Errors.replayBreakpointUnsupported());
         }
         return CompletableFuture.completedFuture(SetFunctionBreakpointsResponse.ResponseBody.create(context.getBreakpointsHandler().setFunctionBreakpoints(args)));
     }

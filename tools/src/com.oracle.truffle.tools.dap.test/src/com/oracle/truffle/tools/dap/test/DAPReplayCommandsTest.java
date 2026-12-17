@@ -46,6 +46,8 @@ public class DAPReplayCommandsTest {
         JSONObject capabilities = initialize();
         Assert.assertFalse(capabilities.has("supportsStepBack"));
         Assert.assertTrue(capabilities.getBoolean("supportsSetVariable"));
+        Assert.assertTrue(capabilities.getBoolean("supportsFunctionBreakpoints"));
+        Assert.assertTrue(capabilities.getBoolean("supportsHitConditionalBreakpoints"));
         Assert.assertEquals("Replay unavailable", request("stepBack", thread(1), false).getString("message"));
         request("disconnect", new JSONObject(), true);
     }
@@ -67,6 +69,8 @@ public class DAPReplayCommandsTest {
         Assert.assertFalse(capabilities.getBoolean("supportsSetVariable"));
         Assert.assertFalse(capabilities.getBoolean("supportsConditionalBreakpoints"));
         Assert.assertFalse(capabilities.getBoolean("supportsLogPoints"));
+        Assert.assertFalse(capabilities.getBoolean("supportsFunctionBreakpoints"));
+        Assert.assertFalse(capabilities.getBoolean("supportsHitConditionalBreakpoints"));
         request("attach", new JSONObject(), true);
         request("configurationDone", new JSONObject(), true);
         tester.eval(Source.newBuilder(InstrumentationTestLanguage.ID, "ROOT(STATEMENT(), STATEMENT(), STATEMENT())", "replay.itl").build());
@@ -79,9 +83,14 @@ public class DAPReplayCommandsTest {
         Assert.assertEquals("Setting value not supported", request("setVariable", mutation, false).getString("message"));
         JSONObject eval = new JSONObject().put("frameId", frame).put("expression", "i = 9");
         Assert.assertEquals("Replay supports read-only variable inspection", request("evaluate", eval, false).getString("message"));
-        JSONObject conditional = new JSONObject().put("source", new JSONObject().put("sourceReference", 1));
-        conditional.append("breakpoints", new JSONObject().put("line", 1).put("condition", "i = 9"));
-        Assert.assertEquals("Replay supports read-only variable inspection", request("setBreakpoints", conditional, false).getString("message"));
+        String unsupported = "Replay requires unconditional source breakpoints";
+        for (String field : List.of("condition", "hitCondition", "logMessage")) {
+            JSONObject conditional = new JSONObject().put("source", new JSONObject().put("sourceReference", 1));
+            conditional.append("breakpoints", new JSONObject().put("line", 1).put(field, "=2"));
+            Assert.assertEquals(unsupported, request("setBreakpoints", conditional, false).getString("message"));
+        }
+        JSONObject functions = new JSONObject().append("breakpoints", new JSONObject().put("name", "main"));
+        Assert.assertEquals(unsupported, request("setFunctionBreakpoints", functions, false).getString("message"));
         request("stepBack", thread, true);
         Assert.assertEquals("continued", receive().getString("event"));
         JSONObject stopped = receive();
