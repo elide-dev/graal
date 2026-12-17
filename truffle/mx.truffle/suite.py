@@ -2591,9 +2591,22 @@ suite = {
 
     "TRUFFLE_REPLAY" : {
       "subDir" : "src",
+      "moduleInfo" : {
+        "name" : "com.oracle.truffle.tools.replay",
+        "requires" : ["org.graalvm.polyglot"],
+        "exports" : [
+          "com.oracle.truffle.tools.replay",
+          "com.oracle.truffle.tools.replay.recording",
+        ],
+      },
+      "useModulePath" : True,
       "dependencies" : ["com.oracle.truffle.tools.replay"],
       "distDependencies" : ["TRUFFLE_API"],
-      "maven" : False,
+      "description" : "Opt-in Truffle execution recording and reverse debugging for development tools.",
+      "maven" : {
+        "artifactId" : "truffle-replay",
+        "tag" : ["default", "public"],
+      },
       "graalCompilerSourceEdition": "ignore",
     },
 

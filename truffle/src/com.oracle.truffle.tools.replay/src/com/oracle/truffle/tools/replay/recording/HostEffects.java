@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.LongSupplier;
@@ -67,6 +68,7 @@ public final class HostEffects {
     private static final int COMPLETION_ERROR = 69;
     private static final int INPUT = 70;
     private static final int OUTPUT = 71;
+    private static final int CHECKPOINT = 72;
 
     private final Writer writer;
     private Cursor cursor;
@@ -105,6 +107,56 @@ public final class HostEffects {
     }
 
     /**
+     * Reconstruct a cooperative checkpoint by running the same deterministic guest from entry.
+     * Validate the entire file before creating the guest. The last checkpoint must match before
+     * any new host effects are allowed. Each restore owns an independent recording.
+     */
+    public static HostEffects restore(Path path, Recording.Identity expected, int maxBytes) throws IOException {
+        Writer writer = CheckpointStore.load(path, maxBytes, (input, size) -> Recording.read(input, size, expected, maxBytes));
+        if (!writer.endsWith(CHECKPOINT)) {
+            throw new IllegalArgumentException("Recording does not end at a checkpoint");
+        }
+        return new HostEffects(writer, writer.prefix());
+    }
+
+    /**
+     * Save the current input prefix, then request new input. Use a stable marker ID at each
+     * cooperative boundary. Restoring the prefix repeats neither earlier saves nor earlier
+     * callbacks. The embedder owns any effects after the boundary, including retries.
+     */
+    public long checkpoint(long id, Path path, LongSupplier onResume) throws IOException {
+        if (replaying()) {
+            cursor.expectScalar(CHECKPOINT, id);
+            if (cursor.hasNext() || writer == null) {
+                return cursor.next(RESULT);
+            }
+            checkFrontier();
+            cursor = null;
+        } else {
+            if (writer == null) {
+                throw new IllegalStateException("Checkpoint requires an active recording");
+            }
+            writer.requireCapacity(2, 0);
+            writer.append(CHECKPOINT, id);
+            try {
+                CheckpointStore.save(path, writer::writeTo);
+            } catch (IOException | RuntimeException | Error e) {
+                writer.abort();
+                throw e;
+            }
+        }
+        writer.requireCapacity(1, 0);
+        try {
+            long value = onResume.getAsLong();
+            writer.append(RESULT, value);
+            return value;
+        } catch (RuntimeException | Error e) {
+            writer.abort();
+            throw e;
+        }
+    }
+
+    /**
      * Restart a deterministic guest from entry. Consume the recorded prefix, then resume live
      * recording at its end. Use {@link #replay} for strict playback that forbids new effects.
      */
@@ -121,7 +173,11 @@ public final class HostEffects {
             throw new IllegalStateException("Rewind requires an active recording");
         }
         position = Objects.requireNonNull(statementPosition);
-        frontier = Math.max(frontier, position.getAsLong());
+        // During restore the saved input history can extend beyond every stop seen so far.
+        // The terminal marker guards the transition to live input until we reach it.
+        if (!writer.endsWith(CHECKPOINT)) {
+            frontier = Math.max(frontier, position.getAsLong());
+        }
         cursor = writer.prefix();
     }
 

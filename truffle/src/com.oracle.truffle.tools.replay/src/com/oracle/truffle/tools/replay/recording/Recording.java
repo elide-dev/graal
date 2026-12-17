@@ -41,6 +41,10 @@
 
 package com.oracle.truffle.tools.replay.recording;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -78,6 +82,13 @@ public final class Recording {
 
     /** Callers supply stable program, source revision and runtime build identifiers. */
     public record Identity(String program, String source, String runtime) {
+        public Identity {
+            var encoder = StandardCharsets.UTF_8.newEncoder();
+            if (!encoder.canEncode(program) || !encoder.canEncode(source) || !encoder.canEncode(runtime)) {
+                throw new IllegalArgumentException("Invalid recording identity");
+            }
+        }
+
         private byte[] header() {
             byte[] programBytes = program.getBytes(StandardCharsets.UTF_8);
             byte[] sourceBytes = source.getBytes(StandardCharsets.UTF_8);
@@ -172,6 +183,29 @@ public final class Recording {
             return new Recording(this).cursor();
         }
 
+        void writeTo(DataOutputStream output) throws IOException {
+            checkOpen();
+            output.write(header);
+            output.writeInt(Integer.reverseBytes(count));
+            int remaining = count * EVENT_BYTES;
+            for (byte[] chunk : chunks) {
+                int length = Math.min(remaining, chunk.length);
+                output.write(chunk, 0, length);
+                remaining -= length;
+            }
+            for (byte[] payload : payloads) {
+                output.write(payload);
+            }
+        }
+
+        boolean endsWith(int kind) {
+            if (count == 0) {
+                return false;
+            }
+            int index = count - 1;
+            return Byte.toUnsignedInt(chunks.get(index / EVENTS_PER_CHUNK)[index % EVENTS_PER_CHUNK * EVENT_BYTES]) == kind;
+        }
+
         /** Transfer ownership of the chunks. A failed recording cannot be published. */
         public Recording finish() {
             checkOpen();
@@ -196,37 +230,54 @@ public final class Recording {
     }
 
     public static Recording read(byte[] bytes, Identity expected) {
-        Writer writer = new Writer(expected, bytes.length);
-        byte[] header = writer.header;
-        if (!Arrays.equals(header, 0, header.length, bytes, 0, header.length)) {
+        try {
+            return read(new DataInputStream(new ByteArrayInputStream(bytes)), bytes.length, expected, bytes.length).finish();
+        } catch (IOException e) {
+            throw new IllegalArgumentException("Incomplete recording", e);
+        }
+    }
+
+    // Read chunks directly into the resumed writer. Only the last chunk may have unused space.
+    static Writer read(DataInputStream input, int size, Identity expected, int maxBytes) throws IOException {
+        Writer writer = new Writer(expected, maxBytes);
+        if (size < writer.size || !Arrays.equals(writer.header, input.readNBytes(writer.header.length))) {
             throw new IllegalArgumentException("Incompatible recording version or identity");
         }
-        int count = BYTES.getInt(bytes, header.length);
-        int offset = header.length + Integer.BYTES;
-        if (count < 0 || count > (bytes.length - offset) / EVENT_BYTES) {
+        int count = Integer.reverseBytes(input.readInt());
+        int remaining = size - writer.size;
+        if (count < 0 || count > remaining / EVENT_BYTES) {
             throw new IllegalArgumentException("Invalid recording event count");
         }
-        int payloadOffset = offset + count * EVENT_BYTES;
+        for (int first = 0; first < count; first += EVENTS_PER_CHUNK) {
+            int length = Math.min(count - first, EVENTS_PER_CHUNK) * EVENT_BYTES;
+            int capacity = Math.min(EVENTS_PER_CHUNK, (maxBytes - writer.size) / EVENT_BYTES) * EVENT_BYTES;
+            byte[] chunk = new byte[capacity];
+            input.readFully(chunk, 0, length);
+            writer.chunks.add(chunk);
+            writer.size += length;
+        }
+        writer.count = count;
+        remaining -= count * EVENT_BYTES;
         for (int i = 0; i < count; i++) {
-            int tag = Byte.toUnsignedInt(bytes[offset]);
-            long value = BYTES.getLong(bytes, offset + 1);
-            if ((tag & PAYLOAD) != 0) {
+            byte[] chunk = writer.chunks.get(i / EVENTS_PER_CHUNK);
+            int offset = i % EVENTS_PER_CHUNK * EVENT_BYTES;
+            if ((chunk[offset] & PAYLOAD) != 0) {
+                long value = BYTES.getLong(chunk, offset + 1);
                 int length = (int) (value >>> Integer.SIZE);
-                if ((int) value != writer.payloads.size() || length < 0 || length > bytes.length - payloadOffset) {
+                if ((int) value != writer.payloads.size() || length < 0 || length > remaining) {
                     throw new IllegalArgumentException("Invalid recording payload at event " + i);
                 }
-                writer.payloads.add(Arrays.copyOfRange(bytes, payloadOffset, payloadOffset + length));
-                payloadOffset += length;
-                writer.appendEvent(tag, value, length);
-            } else {
-                writer.append(tag, value);
+                byte[] payload = new byte[length];
+                input.readFully(payload);
+                writer.payloads.add(payload);
+                writer.size += length;
+                remaining -= length;
             }
-            offset += EVENT_BYTES;
         }
-        if (payloadOffset != bytes.length) {
+        if (remaining != 0) {
             throw new IllegalArgumentException("Trailing recording data");
         }
-        return writer.finish();
+        return writer;
     }
 
     public Cursor cursor() {
