@@ -42,8 +42,10 @@ package com.oracle.truffle.tools.replay;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
@@ -51,7 +53,9 @@ import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
 
 import com.oracle.truffle.api.debug.DebuggerSession;
+import com.oracle.truffle.api.debug.SuspendAnchor;
 import com.oracle.truffle.api.debug.SuspendedEvent;
+import com.oracle.truffle.api.source.SourceSection;
 import com.oracle.truffle.tools.replay.recording.HostEffects;
 
 /**
@@ -60,18 +64,35 @@ import com.oracle.truffle.tools.replay.recording.HostEffects;
  * the engine and must supply replayable inputs and isolate external effects on each attempt.
  */
 public final class ReplayExecution {
+    private static final CheckpointStats EMPTY = new CheckpointStats(0, 0, 0, 0, 0, 0);
+
+    /**
+     * Counts for one execution. The peak charge includes guest bytes, input markers, depth
+     * indexes and cache metadata. The fixed timeline and the host recording are separate.
+     *
+     * @since 25.7
+     */
+    public record CheckpointStats(long captures, long evictions, long restores, long entrySeeks, long skippedStatements, long peakBytes) {
+    }
+
     private final Engine engine;
     private final TimelineInstrument instrument;
     private final int capacity;
-    private final long[] hits;
     private final AtomicBoolean running = new AtomicBoolean();
-    private long hitCount;
+    private long lastHit;
+    private long precedingHit;
+    private long arrivedAt;
+    private HostEffects host;
+    private ReplayCheckpoints checkpoints;
+    private CheckpointStats stats = EMPTY;
+    private Thread guestThread;
+    private SourceSection expectedSource;
+    private int expectedInput;
     private Timeline timeline;
     private DebuggerSession session;
     private long target;
     private long lastPosition;
     private boolean restarting;
-    private boolean awaitBreakpoint;
 
     public ReplayExecution(Engine engine, int capacity) {
         if (capacity < 2) {
@@ -80,7 +101,6 @@ public final class ReplayExecution {
         this.engine = engine;
         this.instrument = engine.getInstruments().get(TimelineInstrument.ID).lookup(TimelineInstrument.class);
         this.capacity = capacity;
-        this.hits = new long[capacity];
     }
 
     /** Statement ordinal of the current attempt, or the final position after completion. */
@@ -99,7 +119,7 @@ public final class ReplayExecution {
             Context.Builder builder = Context.newBuilder(source.getLanguage()).engine(sharedEngine);
             configure.accept(builder);
             return builder.build();
-        }, context -> context.eval(source));
+        }, null, (context, state) -> context.eval(source));
     }
 
     /**
@@ -110,44 +130,110 @@ public final class ReplayExecution {
      * verifies the recording after normal completion.
      */
     public void runWithContextFactory(HostEffects effects, Function<Engine, Context> factory, Consumer<Context> guest) {
-        execute(Objects.requireNonNull(effects), factory, guest);
+        execute(Objects.requireNonNull(effects), factory, null, (context, state) -> guest.accept(context));
+    }
+
+    /**
+     * Run a deterministic guest with optional in-memory checkpoints between turns. The factory
+     * must initialize the same program in a fresh context on every attempt. The guest receives
+     * null for entry, otherwise a private copy of the most recent state before the target.
+     * Restore all mutable guest and scheduler state before dispatching the next turn. Use
+     * {@link #checkpoint} at safe boundaries. Zero budget always replays from entry.
+     *
+     * @since 25.7
+     */
+    public void runWithCheckpoints(HostEffects effects, Function<Engine, Context> factory, long interval, long maxBytes, BiConsumer<Context, byte[]> guest) {
+        execute(Objects.requireNonNull(effects), factory, new ReplayCheckpoints(interval, maxBytes), guest);
+    }
+
+    /**
+     * Offer a cooperative boundary between top-level guest calls. Capture only when due.
+     * The supplier must encode independent state without executing guest code or host effects.
+     * The cache copies the bytes and rejects oversized entries without evicting useful ones.
+     *
+     * @since 25.7
+     */
+    public boolean checkpoint(Supplier<byte[]> capture) {
+        if (Thread.currentThread() != guestThread || timeline == null || !timeline.atBoundary() || restarting) {
+            throw new IllegalStateException("Expected a checkpoint between guest turns on the replay thread");
+        }
+        return checkpoints != null && target == 0 && checkpoints.offer(timeline, host, lastHit, capture);
+    }
+
+    /**
+     * Return statistics after execution. Checkpoint data is released on every exit path.
+     *
+     * @since 25.7
+     */
+    public CheckpointStats checkpointStats() {
+        return stats;
     }
 
     @SuppressWarnings("removal")
-    private void execute(HostEffects effects, Function<Engine, Context> factory, Consumer<Context> guest) {
+    private void execute(HostEffects effects, Function<Engine, Context> factory, ReplayCheckpoints cache, BiConsumer<Context, byte[]> guest) {
         if (!running.compareAndSet(false, true)) {
             throw new IllegalStateException("Replay is already running");
         }
         lastPosition = 0;
+        host = effects;
+        checkpoints = cache;
+        stats = EMPTY;
+        HostEffects.Marker initialized = null;
+        guestThread = Thread.currentThread();
         try {
             do {
                 restarting = false;
-                hitCount = 0;
+                ReplayCheckpoints.Entry entry = cache == null || target == 0 ? null : cache.before(target);
+                arrivedAt = 0;
+                precedingHit = 0;
+                lastHit = entry == null ? 0 : entry.lastHit();
                 if (effects != null) {
-                    // Snapshot the old stop before the new context consumes its first input.
+                    // Remember the old stop before the new context consumes its first input.
                     effects.rewind(this::position);
-                    timeline = null;
                 }
+                timeline = null;
                 try (Context context = factory.apply(engine)) {
                     if (context.getEngine() != engine) {
                         throw new IllegalArgumentException("Replay contexts must use the supplied engine");
                     }
+                    if (effects != null) {
+                        // Do not let restoring a later input cursor mask a missing seed or clock read.
+                        if (initialized == null) {
+                            initialized = effects.mark(0);
+                        } else {
+                            effects.verifyPosition(initialized);
+                        }
+                    }
                     context.enter();
                     try {
                         timeline = instrument.current();
-                        timeline.start(capacity);
-                        if (target != 0 && !awaitBreakpoint) {
+                        if (entry == null) {
+                            timeline.startReplay(capacity, effects, 0, null);
+                        } else {
+                            timeline.startReplay(capacity, effects, entry.inputs().statement(), entry.depths());
+                            effects.restore(entry.inputs());
+                            effects.verifyPosition(entry.inputs());
+                        }
+                        if (target != 0) {
                             timeline.suspendAt(target, session);
                         }
                     } finally {
                         context.leave();
                     }
-                    guest.accept(context);
-                    if (target != 0) {
+                    guest.accept(context, entry == null ? null : entry.state().clone());
+                    if (target != 0 && !restarting) {
                         throw new IllegalStateException("Replay ended before statement " + target);
                     }
                 } catch (PolyglotException ex) {
                     if (!restarting || !ex.isCancelled()) {
+                        if (ex.isGuestException() && !ex.isCancelled() && !ex.isInterrupted()) {
+                            if (target != 0) {
+                                throw new IllegalStateException("Replay failed before statement " + target, ex);
+                            }
+                            if (effects != null) {
+                                effects.verifyComplete();
+                            }
+                        }
                         throw ex;
                     }
                 } catch (ThreadDeath ex) {
@@ -163,8 +249,13 @@ public final class ReplayExecution {
             }
         } finally {
             session = null;
+            guestThread = null;
             lastPosition = position();
             timeline = null;
+            host = null;
+            expectedSource = null;
+            checkpoints = null;
+            stats = cache == null ? EMPTY : cache.stats();
             target = 0;
             running.set(false);
         }
@@ -181,19 +272,34 @@ public final class ReplayExecution {
 
     /** Filter intermediate stops and remember observed breakpoint hits for reverse continue. */
     public boolean shouldStop(SuspendedEvent event) {
-        if (timeline == null || instrument.current() != timeline) {
+        if (timeline == null) {
+            // Initialization can itself execute guest code. Hide it while seeking.
+            return target == 0 || Thread.currentThread() != guestThread;
+        }
+        if (instrument.current() != timeline) {
             return true;
         }
         long position = timeline.position();
-        if (event.isBreakpointHit() && position > 0 && (hitCount == 0 || hits[(int) ((hitCount - 1) % capacity)] != position)) {
-            hits[(int) (hitCount++ % capacity)] = position;
+        if (event.isBreakpointHit() && position > 0 && lastHit != position) {
+            precedingHit = lastHit;
+            lastHit = position;
         }
         if (target == 0) {
-            return true;
+            // A breakpoint may fire just after the synthetic stop at the same statement.
+            // Keep AFTER stops (in particular exceptions) visible.
+            return arrivedAt == 0 || position != arrivedAt || event.getSuspendAnchor() != SuspendAnchor.BEFORE || !event.isBreakpointHit();
         }
         if (position != target) {
             return false;
         }
+        if (expectedInput >= 0 && expectedInput != host.position()) {
+            throw new IllegalStateException("Replay diverged at statement " + target + ": expected event " + expectedInput + ", observed " + host.position());
+        }
+        if (expectedSource != null && !sameLocation(expectedSource, timeline.sourceSection())) {
+            throw new IllegalStateException("Replay diverged at statement " + target + ": expected " + expectedSource + ", observed " + timeline.sourceSection());
+        }
+        expectedSource = null;
+        arrivedAt = target;
         target = 0;
         return true;
     }
@@ -202,33 +308,32 @@ public final class ReplayExecution {
         if (timeline == null || instrument.current() != timeline) {
             return false;
         }
-        long previous = timeline.previousStep(timeline.position());
-        return seek(event, previous, previous != 0 && previous == previousHit());
+        return seek(event, timeline.previousStep(timeline.position()));
+    }
+
+    private static boolean sameLocation(SourceSection expected, SourceSection actual) {
+        return expected.equals(actual) || (actual != null && expected.getSource().getURI().equals(actual.getSource().getURI()) &&
+                        expected.getCharIndex() == actual.getCharIndex() && expected.getCharLength() == actual.getCharLength());
     }
 
     private long previousHit() {
-        for (long i = hitCount - 1; i >= Math.max(0, hitCount - capacity); i--) {
-            long hit = hits[(int) (i % capacity)];
-            if (hit < timeline.position()) {
-                return hit;
-            }
-        }
-        return 0;
+        return lastHit < timeline.position() ? lastHit : precedingHit;
     }
 
     public boolean reverseContinue(SuspendedEvent event) {
-        return timeline != null && instrument.current() == timeline && seek(event, previousHit(), true);
+        return timeline != null && instrument.current() == timeline && seek(event, previousHit());
     }
 
-    private boolean seek(SuspendedEvent event, long ordinal, boolean breakpoint) {
+    private boolean seek(SuspendedEvent event, long ordinal) {
         if (ordinal == 0 || restarting) {
             return false;
         }
         // Let the guest thread unwind completely before entering the replacement context.
         event.prepareKill();
         session = event.getSession();
+        expectedInput = timeline.inputAt(ordinal);
+        expectedSource = timeline.sectionAt(ordinal);
         target = ordinal;
-        awaitBreakpoint = breakpoint;
         restarting = true;
         return true;
     }

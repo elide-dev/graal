@@ -117,6 +117,7 @@ public final class Recording {
         private int size;
         private int count;
         private boolean closed;
+        private boolean failed;
 
         public Writer(Identity identity, int maxBytes) {
             header = identity.header();
@@ -147,14 +148,25 @@ public final class Recording {
 
         void requireCapacity(int eventCount, int payloadLength) {
             checkOpen();
-            if (maxBytes - size - eventCount * EVENT_BYTES < payloadLength) {
-                closed = true;
+            if (payloadLength < 0 || maxBytes - size - eventCount * EVENT_BYTES < payloadLength) {
+                abort();
                 throw new IllegalStateException("Recording budget exhausted at event " + count);
             }
         }
 
         void abort() {
             closed = true;
+            failed = true;
+        }
+
+        int position() {
+            return count;
+        }
+
+        void verifyComplete() {
+            if (failed) {
+                throw new IllegalStateException("Recording failed at event " + count);
+            }
         }
 
         private void appendEvent(int tag, long value, int payloadLength) {
@@ -281,14 +293,31 @@ public final class Recording {
     }
 
     public Cursor cursor() {
-        return new Cursor();
+        return new Cursor(0);
     }
 
     /** Each replay attempt owns an independent cursor. Mismatches leave its position intact. */
     public final class Cursor {
         private int position;
 
-        private Cursor() {
+        private Cursor(int position) {
+            this.position = position;
+        }
+
+        /**
+         * Start an independent cursor at the same next event without copying history.
+         *
+         * @since 25.7
+         */
+        public Cursor fork() {
+            return new Cursor(position);
+        }
+
+        void moveTo(int next) {
+            if (next < 0 || next > count) {
+                throw new IllegalArgumentException("Invalid replay position " + next);
+            }
+            position = next;
         }
 
         /** Zero-based ordinal of the next unread input. */
@@ -302,6 +331,10 @@ public final class Recording {
 
         boolean hasPayload(int kind) {
             return hasNext() && tag() == (kind | PAYLOAD);
+        }
+
+        boolean hasScalar(int kind) {
+            return hasNext() && tag() == kind;
         }
 
         void expectPayload(int kind, byte[] expected) {
