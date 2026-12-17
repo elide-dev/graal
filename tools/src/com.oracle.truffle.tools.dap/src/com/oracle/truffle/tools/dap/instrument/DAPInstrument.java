@@ -53,10 +53,11 @@ import org.graalvm.polyglot.io.MessageTransport;
 import com.oracle.truffle.api.Option;
 import com.oracle.truffle.api.instrumentation.TruffleInstrument;
 import com.oracle.truffle.api.instrumentation.TruffleInstrument.Registration;
+import com.oracle.truffle.tools.dap.replay.ReplayController;
 import com.oracle.truffle.tools.dap.server.DebugProtocolServerListener;
 import com.oracle.truffle.tools.dap.server.ExecutionContext;
 
-@Registration(id = DAPInstrument.ID, name = "Debug Protocol Server", version = "0.1", website = "https://www.graalvm.org/tools/dap/")
+@Registration(id = DAPInstrument.ID, name = "Debug Protocol Server", services = ReplayController.Launcher.class, version = "0.1", website = "https://www.graalvm.org/tools/dap/")
 public final class DAPInstrument extends TruffleInstrument {
 
     public static final String ID = "dap";
@@ -163,8 +164,13 @@ public final class DAPInstrument extends TruffleInstrument {
     @Override
     protected void onCreate(Env env) {
         options = env.getOptions();
+        env.registerService((ReplayController.Launcher) (address, controller) -> {
+            HostAndPort endpoint = HostAndPort.parse(address);
+            endpoint.verify();
+            launchServer(env, endpoint, java.util.Objects.requireNonNull(controller));
+        });
         if (options.hasSetOptions() && options.get(Dap).isEnabled()) {
-            launchServer(env, new PrintWriter(env.out(), true), new PrintWriter(env.err(), true));
+            launchServer(env, options.get(Dap), null);
         }
     }
 
@@ -210,16 +216,17 @@ public final class DAPInstrument extends TruffleInstrument {
         };
     }
 
-    private void launchServer(TruffleInstrument.Env env, PrintWriter info, PrintWriter err) {
-        assert options != null;
-        assert options.hasSetOptions();
-
-        final HostAndPort hostAndPort = options.get(Dap);
+    private synchronized void launchServer(Env env, HostAndPort hostAndPort, ReplayController controller) {
+        if (dapServer != null) {
+            throw new IllegalStateException("A DAP server is already running on this engine");
+        }
+        PrintWriter info = new PrintWriter(env.out(), true);
+        PrintWriter err = new PrintWriter(env.err(), true);
         DebugProtocolServerListener listener = null;
         try {
             final InetSocketAddress socketAddress = hostAndPort.createSocket();
             final int port = socketAddress.getPort();
-            final ExecutionContext context = new ExecutionContext(env, info, err, options.get(Internal), options.get(Initialization));
+            final ExecutionContext context = new ExecutionContext(env, info, err, options.get(Internal), options.get(Initialization), controller);
             // Startup suspension is installed before a transport or socket can deliver a client.
             listener = new DebugProtocolServerListener(context, options.get(Suspend), options.get(WaitAttached), options.get(Initialization), options.get(SourcePath));
             // A message transport installed on the engine takes the sessions, as it does for the
@@ -249,7 +256,11 @@ public final class DAPInstrument extends TruffleInstrument {
                 listener.dispose();
             }
             String message = String.format(Locale.ENGLISH, "[Graal DAP] Starting server on %s failed: %s", hostAndPort.getHostPort(), e.getLocalizedMessage());
-            new DAPIOException(message, e).printStackTrace(err);
+            DAPIOException failure = new DAPIOException(message, e);
+            if (controller != null) {
+                throw failure;
+            }
+            failure.printStackTrace(err);
         }
     }
 

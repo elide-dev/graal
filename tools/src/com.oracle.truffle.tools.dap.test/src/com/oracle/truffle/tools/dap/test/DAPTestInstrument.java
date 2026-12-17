@@ -40,6 +40,7 @@ import com.oracle.truffle.tools.dap.server.DebugProtocolServerImpl;
 import com.oracle.truffle.tools.dap.server.DebugProtocolServerListener;
 
 import com.oracle.truffle.tools.dap.server.ExecutionContext;
+import com.oracle.truffle.tools.dap.replay.ReplayController;
 import com.oracle.truffle.tools.dap.types.DebugProtocolServer;
 
 @TruffleInstrument.Registration(id = DAPTestInstrument.ID, services = DAPSessionHandlerProvider.class)
@@ -59,8 +60,8 @@ public class DAPTestInstrument extends TruffleInstrument {
             }
 
             @Override
-            public DAPSessionHandler getSessionHandler(final boolean suspend, final boolean inspectInternal, final boolean inspectInitialization, Runnable prolog, List<URI> sourcePath)
-                            throws IOException {
+            public DAPSessionHandler getSessionHandler(final boolean suspend, final boolean inspectInternal, final boolean inspectInitialization, Runnable prolog, List<URI> sourcePath,
+                            ReplayController replayController) throws IOException {
                 return new DAPSessionHandler() {
 
                     private PipedOutputStream out;
@@ -68,7 +69,7 @@ public class DAPTestInstrument extends TruffleInstrument {
                     private ExecutionContext context;
 
                     DAPSessionHandler init() throws IOException {
-                        this.context = new ExecutionContext(env, new PrintWriter(env.out(), true), new PrintWriter(env.err(), true), inspectInternal, inspectInitialization);
+                        this.context = new ExecutionContext(env, new PrintWriter(env.out(), true), new PrintWriter(env.err(), true), inspectInternal, inspectInitialization, replayController);
                         this.out = new PipedOutputStream();
                         PipedOutputStream pos = new PipedOutputStream();
                         in = new PipedInputStream(pos, 2048);
@@ -106,7 +107,8 @@ public class DAPTestInstrument extends TruffleInstrument {
 interface DAPSessionHandlerProvider {
     DebugProtocolServerListener getServer(boolean suspend, boolean waitAttached);
 
-    DAPSessionHandler getSessionHandler(boolean suspend, boolean inspectInternal, boolean inspectInitialization, Runnable prolog, List<URI> sourcePath) throws IOException;
+    DAPSessionHandler getSessionHandler(boolean suspend, boolean inspectInternal, boolean inspectInitialization, Runnable prolog, List<URI> sourcePath, ReplayController replayController)
+                    throws IOException;
 }
 
 interface DAPSessionHandler {

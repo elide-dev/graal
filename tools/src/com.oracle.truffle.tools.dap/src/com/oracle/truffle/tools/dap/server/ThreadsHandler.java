@@ -31,6 +31,7 @@ import com.oracle.truffle.api.debug.DebugValue;
 import com.oracle.truffle.api.debug.DebuggerSession;
 import com.oracle.truffle.api.debug.SuspendedEvent;
 import com.oracle.truffle.api.instrumentation.ThreadsListener;
+import com.oracle.truffle.tools.dap.replay.ReplayController;
 import com.oracle.truffle.tools.dap.types.ContinuedEvent;
 import com.oracle.truffle.tools.dap.types.DebugProtocolClient;
 import com.oracle.truffle.tools.dap.types.StoppedEvent;
@@ -59,6 +60,8 @@ public final class ThreadsHandler implements ThreadsListener {
     private int lastThreadId = 0;
     private int lastRefId = 0;
     private boolean disposed;
+    // A seek can replace the guest context and its thread ID before the next stop.
+    private volatile ReplayController.Command pendingSeek;
 
     public ThreadsHandler(ExecutionContext context, DebuggerSession debuggerSession) {
         this.context = context;
@@ -148,10 +151,19 @@ public final class ThreadsHandler implements ThreadsListener {
                         boolean uncaught = exception.getCatchLocation() == null;
                         description = uncaught ? "Paused on uncaught exception" : "Paused on caught exception";
                     }
-                    if (reason == null) {
+                    if (reason == null && info.isReplay()) {
+                        if (pendingSeek == ReplayController.Command.STEP_BACK || event.isStep()) {
+                            reason = "step";
+                            description = "Paused after step";
+                        } else {
+                            reason = "pause";
+                            description = "Paused";
+                        }
+                    } else if (reason == null) {
                         reason = "debugger_statement";
                         description = "Paused on debugger statement";
                     }
+                    pendingSeek = null;
                     DebugProtocolClient client = context.getClient();
                     if (client != null) {
                         client.stopped(StoppedEvent.EventBody.create(reason).setThreadId(info.getThreadId()).setDescription(description));
@@ -206,7 +218,8 @@ public final class ThreadsHandler implements ThreadsListener {
     public void threadResumed(int threadId) {
         synchronized (thread2Ids) {
             suspendedThreads.remove(threadId);
-            if (suspendedThreads.isEmpty()) {
+            // Replay may replace the context on the same thread. Never recycle a stale handle.
+            if (suspendedThreads.isEmpty() && context.getReplayController() == null) {
                 lastRefId = 0;
             }
         }
@@ -249,6 +262,18 @@ public final class ThreadsHandler implements ThreadsListener {
         private SuspendedThreadInfo(int threadId, SuspendedEvent event) {
             this.threadId = threadId;
             this.event = event;
+        }
+
+        boolean isReplay() {
+            return context.getReplayController() != null;
+        }
+
+        boolean prepareSeek(ReplayController controller, ReplayController.Command command) {
+            if (!controller.prepareSeek(command, threadId, event)) {
+                return false;
+            }
+            pendingSeek = command;
+            return true;
         }
 
         public int getThreadId() {

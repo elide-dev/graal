@@ -59,6 +59,19 @@ public final class Errors {
                         String.format("Invalid thread `%d`", threadId));
     }
 
+    static DebugProtocolServer.ExceptionWithMessage replayReadOnly() {
+        String message = "Replay supports read-only variable inspection";
+        return new DebugProtocolServer.ExceptionWithMessage(Message.create(2035, message), message);
+    }
+
+    static DebugProtocolServer.ExceptionWithMessage replayUnavailable() {
+        return new DebugProtocolServer.ExceptionWithMessage(Message.create(2033, "Replay unavailable"), "Replay unavailable");
+    }
+
+    static DebugProtocolServer.ExceptionWithMessage noEarlierStop() {
+        return new DebugProtocolServer.ExceptionWithMessage(Message.create(2034, "No earlier stop"), "No earlier stop");
+    }
+
     public static DebugProtocolServer.ExceptionWithMessage noStoredException() {
         return new DebugProtocolServer.ExceptionWithMessage(Message.create(2032, "exceptionInfoRequest error: no stored exception"), "exceptionInfoRequest error: no stored exception");
     }

@@ -1447,6 +1447,10 @@ public final class DebuggerSession implements Closeable {
     }
 
     private void performKill(Node location) {
+        // A cancelled context can be followed by another one on the same host thread.
+        // Consume the kill before it unwinds past the debugger callback.
+        strategyMap.computeIfPresent(Thread.currentThread(), (thread, strategy) -> strategy.isKill() ? null : strategy);
+        updateStepping();
         if (Boolean.TRUE.equals(inEvalInContext.get())) {
             throw new KillException(location);
         } else {

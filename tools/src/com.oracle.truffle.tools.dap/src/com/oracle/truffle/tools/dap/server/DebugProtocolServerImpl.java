@@ -42,6 +42,7 @@ import com.oracle.truffle.api.instrumentation.EventBinding;
 import com.oracle.truffle.api.nodes.LanguageInfo;
 import com.oracle.truffle.api.source.Source;
 import com.oracle.truffle.api.source.SourceSection;
+import com.oracle.truffle.tools.dap.replay.ReplayController;
 import com.oracle.truffle.tools.dap.instrument.Enabler;
 import com.oracle.truffle.tools.dap.instrument.OutputConsumerInstrument;
 import com.oracle.truffle.tools.dap.types.AttachRequestArguments;
@@ -66,6 +67,7 @@ import com.oracle.truffle.tools.dap.types.LoadedSourcesResponse;
 import com.oracle.truffle.tools.dap.types.NextArguments;
 import com.oracle.truffle.tools.dap.types.OutputEvent;
 import com.oracle.truffle.tools.dap.types.PauseArguments;
+import com.oracle.truffle.tools.dap.types.ReverseContinueArguments;
 import com.oracle.truffle.tools.dap.types.Scope;
 import com.oracle.truffle.tools.dap.types.ScopesArguments;
 import com.oracle.truffle.tools.dap.types.ScopesResponse;
@@ -81,6 +83,7 @@ import com.oracle.truffle.tools.dap.types.SourceResponse;
 import com.oracle.truffle.tools.dap.types.StackFrame;
 import com.oracle.truffle.tools.dap.types.StackTraceArguments;
 import com.oracle.truffle.tools.dap.types.StackTraceResponse;
+import com.oracle.truffle.tools.dap.types.StepBackArguments;
 import com.oracle.truffle.tools.dap.types.StepInArguments;
 import com.oracle.truffle.tools.dap.types.StepOutArguments;
 import com.oracle.truffle.tools.dap.types.TerminatedEvent;
@@ -204,17 +207,19 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
                         ExceptionBreakpointsFilter.create("all", "All Exceptions"),
                         ExceptionBreakpointsFilter.create("uncaught", "Uncaught Exceptions")
         };
+        boolean replay = context.getReplayController() != null;
         final CompletableFuture<Capabilities> future = CompletableFuture.completedFuture(Capabilities.create() //
                         .setExceptionBreakpointFilters(Arrays.asList(exceptionBreakpointFilters)) //
                         .setSupportsConfigurationDoneRequest(true) //
                         .setSupportTerminateDebuggee(true) //
                         .setSupportsFunctionBreakpoints(true) //
-                        .setSupportsConditionalBreakpoints(true) //
+                        .setSupportsConditionalBreakpoints(!replay) //
                         .setSupportsHitConditionalBreakpoints(true) //
-                        .setSupportsSetVariable(true) //
+                        .setSupportsSetVariable(!replay) //
+                        .setSupportsStepBack(replay ? Boolean.TRUE : null) //
                         .setSupportsExceptionInfoRequest(true) //
                         .setSupportsLoadedSourcesRequest(true) //
-                        .setSupportsLogPoints(true) //
+                        .setSupportsLogPoints(!replay) //
                         .setSupportsBreakpointLocationsRequest(true));
         future.thenRunAsync(() -> {
             client.initialized();
@@ -318,6 +323,9 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
 
     @Override
     public CompletableFuture<SetBreakpointsResponse.ResponseBody> setBreakpoints(SetBreakpointsArguments args) {
+        if (context.getReplayController() != null && args.getBreakpoints().stream().anyMatch(bp -> bp.getCondition() != null || bp.getLogMessage() != null)) {
+            return CompletableFuture.failedFuture(Errors.replayReadOnly());
+        }
         try {
             return CompletableFuture.completedFuture(SetBreakpointsResponse.ResponseBody.create(context.getBreakpointsHandler().setBreakpoints(args)));
         } catch (ExceptionWithMessage ex) {
@@ -327,6 +335,9 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
 
     @Override
     public CompletableFuture<SetFunctionBreakpointsResponse.ResponseBody> setFunctionBreakpoints(SetFunctionBreakpointsArguments args) {
+        if (context.getReplayController() != null && args.getBreakpoints().stream().anyMatch(bp -> bp.getCondition() != null)) {
+            return CompletableFuture.failedFuture(Errors.replayReadOnly());
+        }
         return CompletableFuture.completedFuture(SetFunctionBreakpointsResponse.ResponseBody.create(context.getBreakpointsHandler().setFunctionBreakpoints(args)));
     }
 
@@ -368,6 +379,47 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
                 return false;
             }
             info.getSuspendedEvent().prepareStepOver(STEP_CONFIG);
+            responseConsumer.accept(null);
+            future.complete(null);
+            return true;
+        });
+        return future;
+    }
+
+    @Override
+    public CompletableFuture<Void> stepBack(StepBackArguments args, Consumer<? super Void> responseConsumer) {
+        return seek(ReplayController.Command.STEP_BACK, args.getThreadId(), responseConsumer);
+    }
+
+    @Override
+    public CompletableFuture<Void> reverseContinue(ReverseContinueArguments args, Consumer<? super Void> responseConsumer) {
+        return seek(ReplayController.Command.REVERSE_CONTINUE, args.getThreadId(), responseConsumer);
+    }
+
+    private CompletableFuture<Void> seek(ReplayController.Command command, int threadId, Consumer<? super Void> responseConsumer) {
+        ReplayController controller = context.getReplayController();
+        if (controller == null) {
+            return CompletableFuture.failedFuture(Errors.replayUnavailable());
+        }
+        ThreadsHandler threads = context.getThreadsHandler();
+        if (threads == null) {
+            return CompletableFuture.failedFuture(Errors.invalidThread(threadId));
+        }
+        CompletableFuture<Void> future = new CompletableFuture<>();
+        threads.executeInSuspendedThread(threadId, info -> {
+            if (info == null || info.getThreadId() != threadId) {
+                future.completeExceptionally(Errors.invalidThread(threadId));
+                return false;
+            }
+            try {
+                if (!info.prepareSeek(controller, command)) {
+                    future.completeExceptionally(Errors.noEarlierStop());
+                    return false;
+                }
+            } catch (RuntimeException ex) {
+                future.completeExceptionally(ex);
+                return false;
+            }
             responseConsumer.accept(null);
             future.complete(null);
             return true;
@@ -469,6 +521,9 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
 
     @Override
     public CompletableFuture<SetVariableResponse.ResponseBody> setVariable(SetVariableArguments args) {
+        if (context.getReplayController() != null) {
+            return CompletableFuture.failedFuture(Errors.setValueNotSupported());
+        }
         CompletableFuture<SetVariableResponse.ResponseBody> future = new CompletableFuture<>();
         context.getThreadsHandler().executeInSuspendedThread(args.getVariablesReference(), (info) -> {
             try {
@@ -521,18 +576,23 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
     public CompletableFuture<EvaluateResponse.ResponseBody> evaluate(EvaluateArguments args) {
         CompletableFuture<EvaluateResponse.ResponseBody> future = new CompletableFuture<>();
         Integer frameId = args.getFrameId();
-        context.getThreadsHandler().executeInSuspendedThread(frameId != null ? frameId : 0, (info) -> {
+        if (frameId == null) {
+            return CompletableFuture.failedFuture(Errors.stackFrameNotValid());
+        }
+        context.getThreadsHandler().executeInSuspendedThread(frameId, (info) -> {
             if (info == null) {
                 future.completeExceptionally(Errors.stackFrameNotValid());
             } else {
                 try {
-                    Variable var = StackFramesHandler.evaluateOnStackFrame(info, args.getFrameId(), args.getExpression());
+                    Variable var = StackFramesHandler.evaluateOnStackFrame(info, frameId, args.getExpression());
                     if (var == null) {
                         future.completeExceptionally(Errors.stackFrameNotValid());
                     } else {
                         future.complete(EvaluateResponse.ResponseBody.create(var.getValue(), var.getVariablesReference()).setType(var.getType()).setIndexedVariables(
                                         var.getIndexedVariables()).setNamedVariables(var.getNamedVariables()));
                     }
+                } catch (ExceptionWithMessage ex) {
+                    future.completeExceptionally(ex);
                 } catch (Exception e) {
                     future.completeExceptionally(Errors.errorFromEvaluate(e.getMessage()));
                 }
@@ -620,6 +680,11 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
             SourceSection ss = event.getSourceSection();
             if (debuggerSession == null) {
                 // Debugger has been disabled while waiting
+                return;
+            }
+            ReplayController controller = context.getReplayController();
+            if (controller != null && !controller.shouldStop(event)) {
+                event.prepareContinue();
                 return;
             }
             DebugValue returnValue = event.getReturnValue();
