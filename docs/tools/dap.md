@@ -175,9 +175,49 @@ This also applies to sources cached before the `launch` or `attach` request supp
 
 ## Replay a Development Session
 
-For a development build of this fork, you can use `TRUFFLE_REPLAY` with the DAP server to step backward through a deterministic, single-threaded guest program.
-The debugger reconstructs earlier local values by running the same source from entry in a fresh polyglot context on the same engine.
-The time to reach a stop depends on how much code runs before it.
+Use the replay instrument and Debug Adapter Protocol (DAP) server to inspect a failing run of a deterministic, single-threaded guest.
+A backward step reconstructs guest values in a fresh context on the same engine.
+The debugger starts at the nearest usable checkpoint before the target or replays from entry.
+The instrument and reverse commands are opt-in.
+
+### Record a JavaScript or Python Script
+
+Run the following commands from the checkout root with `JAVA_HOME` set to the development JDK.
+Set `GUEST_CLASSPATH` to the matching GraalJS and GraalPy language JARs, Python resources, and their dependencies, including the regex engine, profiler, and shaded libraries.
+Use regular JAR files in class path order.
+The [release check](../../ci/elide/check-guest-release.sh) lists the Maven artifacts.
+
+```shell
+mx -p tools build --build-logs=silent --dependencies DAP,TRUFFLE_REPLAY,TRUFFLE_RUNTIME
+export CLASSPATH="$(mx -p tools classpath DAP TRUFFLE_REPLAY TRUFFLE_RUNTIME):$GUEST_CLASSPATH"
+printf '%s\n' 'let value = Number(readline())' 'value += 1' 'print(value)' > demo.js
+printf '41\n' | ci/elide/replay-program.sh record demo.js demo.rpl
+ci/elide/replay-program.sh replay demo.js demo.rpl
+ci/elide/replay-program.sh debug demo.js demo.rpl 4711
+```
+
+The first command that runs the guest prints `42` and saves a capture.
+The next run checks the result without reading live input or printing the guest output.
+Attach a DAP client to `127.0.0.1:4711`, set a breakpoint on line 3, and send `configurationDone`.
+Continue to the breakpoint, inspect `value`, and send `stepBack` to see `41` before the increment.
+Send `next` to see `42` again.
+Omit the port to have the launcher print an available loopback address.
+For Python, use a `.py` file and `input()` in place of JavaScript's `readline()`.
+
+Use a new capture path and a trusted script.
+The capture includes standard input and output and may contain private data.
+Keep the same canonical script path, contents, launcher, JDK version, and ordered JAR contents for playback.
+The launcher limits the recording to 64 MiB and retains the most recent 65,536 statement positions while debugging.
+A guest failure is a recordable outcome.
+The launcher checks the failure location and message on playback and exits with status 1 for a reproduced failure, 0 for success, and 2 for a launcher or replay error.
+
+The launcher supplies guest clocks, ordinary random seeds, and standard streams.
+Python sleep advances virtual time.
+The launcher runs from entry on each seek and does not enable guest file access, sockets, native extensions, or general host access.
+System entropy, external schedulers, `asyncio` event loops, and concurrent guest threads are outside this mode.
+Use an explicit host adapter for asynchronous work.
+
+### Test the Debug Adapter
 
 To try the SimpleLanguage example, run these commands from the _tools_ directory with the JDK configured for this checkout.
 
@@ -201,6 +241,7 @@ The launcher uses the engine's message transport if one claims the endpoint, or 
 Attach a DAP client to resume from the initial suspension.
 
 ```java
+import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.Source;
 import com.oracle.truffle.api.debug.SuspendedEvent;
@@ -231,20 +272,23 @@ class ReplayExample {
             var identity = new Recording.Identity(source.getName(), revision, engine.getVersion());
             var writer = new Recording.Writer(identity, 16 * 1024 * 1024);
             HostEffects effects = HostEffects.record(writer);
-            execution.run(source, builder -> {
-                effects.rewind(execution::position);
-                builder.in(effects.inputStream(System.in))
-                       .out(effects.outputStream((byte) 1, System.out))
-                       .err(effects.outputStream((byte) 2, System.err));
-            });
-            effects.verifyComplete();
+            execution.runWithContextFactory(effects, shared ->
+                    Context.newBuilder(source.getLanguage()).engine(shared)
+                           .in(effects.inputStream(System.in))
+                           .out(effects.outputStream((byte) 1, System.out))
+                           .err(effects.outputStream((byte) 2, System.err))
+                           .build(), context -> context.eval(source));
         }
     }
 }
 ```
 
-The example retains 4,096 recent statement positions and up to 4,096 breakpoint hits.
-A reverse step can fail when the previous eligible statement falls outside the retained window.
+The example retains 4,096 recent statement positions for source and input checks.
+`stepBack` selects the previous statement at the same or a shallower call depth.
+`reverseContinue` selects the preceding observed breakpoint hit.
+At the beginning of history the request fails and the current stop remains available.
+After a successful seek, request a new stack trace and new variable references.
+Replay sessions route guest output through the recorder and disable the adapter's separate console listener.
 Keep the breakpoints and program fixed during replay.
 Use simple variable names for inspection.
 Use unconditional source breakpoints for reverse navigation.
@@ -257,7 +301,7 @@ The example wraps standard input, output, and error.
 Route other inputs, external writes, and asynchronous completion delivery through explicit adapters.
 Guest-native clocks, random values, and direct host calls can change the replay or repeat effects.
 For offline playback, save `writer.finish().toByteArray()` after execution and use `Recording.read(bytes, identity).cursor()` with `HostEffects.replay(cursor)`.
-Call `cursor.verifyComplete()` when playback finishes.
+Call `effects.verifyComplete()` on the playback adapter when using it outside the execution controller.
 
 ### Replay Language Initialization
 
@@ -265,7 +309,7 @@ If an embedder supplies guest clocks or random seeds, the language can consume t
 Use `ReplayExecution.runWithContextFactory` with an active recording to rewind those inputs before each context is created.
 The factory receives the shared engine and must return a fresh context using it.
 The guest action can evaluate the source and drain scheduled callbacks on the guest thread.
-Replay closes the context after each attempt and verifies that successful execution consumed the recorded prefix.
+Replay closes the context after each attempt and verifies that a return or guest exception consumed the recorded prefix.
 
 For a virtual clock, record the initial epoch once with `effects.scalar(0, clock::epochNanos)`.
 Start each attempt with the recorded epoch and a fresh elapsed-time counter.
@@ -277,6 +321,117 @@ Leave host deadlines and secure randomness independent.
 The [GraalJS and GraalPy replay test](../../ci/elide/GuestReplay.java) uses both language initializers on one engine.
 It checks local values across backward steps, reverse continue, and playback of a serialized recording.
 Run it with the matching Truffle runtime, replay instrument, and Elide language builds on the class path.
+
+### Record Asynchronous Effects
+
+Route the embedder's clock, random seed, I/O, and task delivery through a single `HostEffects` instance per execution.
+Use `read` and `write` with stable request bytes containing the operation and arguments.
+Call `submit` for each asynchronous request and assign a unique ID while it is outstanding.
+Call `completion` on the guest thread when the event loop delivers the result or error.
+Playback returns the recorded IDs and delivers completions in the recorded order.
+It checks requests before advancing and rejects duplicate IDs, unexpected completions, and unfinished requests.
+The launcher leaves host I/O outside these adapters disabled.
+A multithreaded implementation would also need stable thread identities, scheduling decisions, synchronization and wakeup order, and a model for shared-memory reads.
+
+The [asynchronous fixture](../../ci/elide/AsyncReplay.java) submits requests 1 and 2, completes 2 before 1, and writes 45 once before throwing.
+The [DAP client](../../ci/elide/check-async-replay.py) reopens the capture in a separate process with all live services disabled.
+It checks that both references show 10 on line 7 and 30 on line 8.
+Two visits to line 8 straddle the same `await` and have different next event indexes, 8 and 11.
+The loop on line 11 shows 42, 43, and 44.
+Reverse continue from the exception on line 14 returns to the write on line 13.
+Forward execution reproduces the same failure without writing again.
+Changing the write arguments fails at event 11.
+
+### Accelerate Backward Steps Between Turns
+
+For an event loop with explicit state, use `ReplayExecution.runWithCheckpoints` instead of `runWithContextFactory`.
+The context factory initializes the same program on every attempt.
+The guest action receives `null` at entry or a private copy of the saved bytes.
+Restore every mutable value that can affect subsequent turns, including the scheduler queue and any guest random generator or clock state.
+Offer a checkpoint only after a top-level guest call returns, with no active guest frames.
+An arbitrary paused stack or live JavaScript or Python object graph cannot be saved with this interface.
+Use replay from entry if you cannot reconstruct the state completely.
+
+The [turn example](../../ci/elide/ReplaySeek.java) stores the next turn and the running total in eight bytes.
+A supplier encodes the state only when the requested statement interval has elapsed and the cache can fit the metadata.
+The cache copies the bytes, the depth index, the previous breakpoint position, the next unread input position, and outstanding request IDs.
+It keeps no guest objects or contexts.
+Before restoring the input position, the controller checks that initialization consumed the same inputs.
+A checkpoint after statement 50 is eligible for a stop before statement 51 or later.
+
+Choose an interval in statements and a maximum charge in bytes.
+The cache skips oversized entries, evicts the oldest entries first, and falls back to entry when all retained snapshots are too new.
+A zero budget disables capture.
+Use `checkpointStats()` after the run to inspect captures, evictions, restores, entry seeks, skipped statements, and peak charge.
+The charge includes a fixed allowance for entry metadata and excludes transient copies, the statement ring, and the recording.
+Allow two integers and one source section reference per ring slot with host tracking, plus a long per allocated depth slot.
+The per-depth index lets a reverse step cross a call longer than the ring.
+Replaying a stop reconstructs the preceding breakpoint history.
+
+### Measure Recording and Seek Costs
+
+With the class path above and Python 3 installed, run the two fixtures separately.
+
+```shell
+REPLAY_CYCLES=12 REPLAY_WARMUP=5 REPLAY_SAMPLES=16 REPLAY_TURNS=10000 ci/elide/check-async-replay.sh
+REPLAY_JS_BCI=true ci/elide/check-async-replay.sh js
+
+classes="$(mktemp -d)"
+"$JAVA_HOME/bin/javac" -proc:none -cp "$CLASSPATH" -d "$classes" ci/elide/ReplaySeek.java
+for guest in js python; do
+    for interval in 0 64 512; do
+        "$JAVA_HOME/bin/java" -Xmx2g -XX:ActiveProcessorCount=6 --enable-native-access=ALL-UNNAMED \
+            --sun-misc-unsafe-memory-access=allow -Dpolyglot.engine.WarnInterpreterOnly=false \
+            -Dreplay.turns=4096 -Dreplay.warmup=8 -Dreplay.samples=32 \
+            -cp "$classes:$CLASSPATH" ReplaySeek "$guest" "$interval"
+    done
+done
+rm -r -- "$classes"
+```
+
+These local measurements used Linux AMD64, LabsJDK CE 25.7-b28, the development tools, the Elide 25.7.0-elide.8 runtime, and 25.7.0-elide.8.1 languages with the GraalJS AST interpreter.
+Each asynchronous mode starts a separate JVM and creates a new context per run.
+Plain runs omit the timeline lookup.
+Disabled runs explicitly look up the timeline but leave indexing inactive.
+Recording includes serialization, and indexed playback uses an existing immutable capture.
+Allocation counts cover the calling thread, including context setup.
+The per-statement figure divides the whole run by the number of statements.
+The host figure measures allocations within six host calls, a subset of that total.
+
+| Guest | Mode | Cold ms | Warm p50 / p95 ms | Bytes per run | Bytes per statement | Bytes per host call |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| GraalJS | Plain | 409 | 6.14 / 7.73 | 507,008 | 16.9 | 200 |
+| GraalJS | Disabled | 411 | 6.21 / 7.46 | 823,712 | 27.4 | 200 |
+| GraalJS | Recording | 437 | 6.47 / 9.29 | 889,368 | 29.6 | 1,779 |
+| GraalJS | Indexed | 416 | 6.25 / 9.71 | 876,656 | 29.2 | 73 |
+| GraalPy | Plain | 1,766 | 33.28 / 50.95 | 8,701,984 | 867.8 | 200 |
+| GraalPy | Disabled | 1,861 | 30.97 / 54.29 | 8,702,104 | 867.8 | 200 |
+| GraalPy | Recording | 1,832 | 37.44 / 46.94 | 8,771,616 | 874.7 | 1,779 |
+| GraalPy | Indexed | 1,882 | 33.69 / 58.42 | 8,756,904 | 873.3 | 73 |
+
+The 10,000-turn captures occupied 739 bytes for GraalJS and 875 bytes for GraalPy.
+On the three-turn failure, 37 reverse requests over loopback DAP took 4.28 / 8.77 ms for GraalJS and 30.11 / 89.42 ms for GraalPy at p50 / p95.
+The first request is included.
+Shorter runs under load exceeded 100 ms for GraalPy.
+These measurements depend on context initialization, guest code, and machine load.
+
+The turn benchmark measures debugger callbacks directly, excluding DAP transport.
+It runs 20,482 statements, records one scalar per turn, and uses 4,096 bytes of checkpoint budget when enabled.
+The first reverse step is separate from eight warmup steps and 32 measured steps.
+The benchmark then seeks back to the first breakpoint after eviction and checks the locals and total input count.
+The recording occupies 36,896 bytes for GraalJS and 36,900 bytes for GraalPy.
+
+| Guest | Interval | Cold seek ms | Warm seek p50 / p95 ms | Setup p50 ms | Capture p50 / p95 µs | Captures / evictions | Peak charge in bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GraalJS | Entry | 35.66 | 4.91 / 9.26 | 1.26 | — | 0 / 0 | 0 |
+| GraalJS | 64 | 19.06 | 1.24 / 1.96 | 1.21 | 5 / 12 | 315 / 305 | 3,760 |
+| GraalJS | 512 | 18.45 | 2.00 / 2.69 | 1.59 | 9 / 54 | 39 / 29 | 3,760 |
+| GraalPy | Entry | 117.50 | 26.79 / 40.01 | 21.22 | — | 0 / 0 | 0 |
+| GraalPy | 64 | 69.65 | 19.71 / 27.31 | 19.63 | 4 / 9 | 315 / 305 | 3,760 |
+| GraalPy | 512 | 71.82 | 22.32 / 27.31 | 22.00 | 8 / 38 | 39 / 29 | 3,760 |
+
+With the shorter interval, most of the remaining GraalPy seek time went to replacing and initializing the context.
+Measure your own turn state and restore costs before choosing the interval.
 
 ### Save a Replay Prefix
 
