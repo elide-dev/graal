@@ -727,6 +727,32 @@ suite = {
       "graalCompilerSourceEdition": "ignore",
     },
 
+    "com.oracle.truffle.tools.replay" : {
+      "subDir" : "src",
+      "sourceDirs" : ["src"],
+      "dependencies" : ["com.oracle.truffle.api.debug"],
+      "checkstyle" : "com.oracle.truffle.api",
+      "annotationProcessors" : ["TRUFFLE_DSL_PROCESSOR"],
+      "javaCompliance" : "17+",
+      "workingSets" : "Tools,Truffle",
+      "graalCompilerSourceEdition": "ignore",
+    },
+
+    "com.oracle.truffle.tools.replay.test" : {
+      "subDir" : "src",
+      "sourceDirs" : ["src"],
+      "dependencies" : [
+        "com.oracle.truffle.tools.replay",
+        "com.oracle.truffle.api.instrumentation.test",
+        "mx:JUNIT"
+      ],
+      "checkstyle" : "com.oracle.truffle.api",
+      "javaCompliance" : "17+",
+      "workingSets" : "Tools,Truffle",
+      "testProject" : True,
+      "graalCompilerSourceEdition": "ignore",
+    },
+
     "com.oracle.truffle.api.debug.test" : {
       "subDir" : "src",
       "sourceDirs" : ["src"],
@@ -820,6 +846,7 @@ suite = {
         "mx:JMH_1_21",
         "TRUFFLE_JCODINGS",
         "TRUFFLE_RUNTIME",
+        "TRUFFLE_REPLAY",
         "TRUFFLE_SL",
         "TRUFFLE_TEST",
       ],
@@ -2562,6 +2589,24 @@ suite = {
       "graalCompilerSourceEdition": "ignore",
     },
 
+    "TRUFFLE_REPLAY" : {
+      "subDir" : "src",
+      "dependencies" : ["com.oracle.truffle.tools.replay"],
+      "distDependencies" : ["TRUFFLE_API"],
+      "maven" : False,
+      "graalCompilerSourceEdition": "ignore",
+    },
+
+    "TRUFFLE_REPLAY_TEST" : {
+      "subDir" : "src",
+      "dependencies" : ["com.oracle.truffle.tools.replay.test"],
+      "distDependencies" : ["TRUFFLE_REPLAY", "TRUFFLE_TEST"],
+      "exclude" : ["mx:JUNIT", "mx:HAMCREST"],
+      "unittestConfig": "truffle",
+      "maven" : False,
+      "graalCompilerSourceEdition": "ignore",
+    },
+
     "TRUFFLE_SL_TEST" : {
       "subDir" : "src",
       "javaCompliance" : "17+",
@@ -2703,6 +2748,7 @@ suite = {
          "TRUFFLE_API",
          "TRUFFLE_RUNTIME",
          "TRUFFLE_JCODINGS",
+         "TRUFFLE_REPLAY",
          "TRUFFLE_SL",
          "TRUFFLE_TEST",
         ],

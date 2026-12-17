@@ -53,6 +53,8 @@ import org.graalvm.shadowed.org.json.JSONException;
 import org.graalvm.shadowed.org.json.JSONObject;
 import org.junit.Assert;
 
+import com.oracle.truffle.tools.dap.replay.ReplayController;
+
 public final class DAPTester {
 
     private static final String CONTENT_LENGTH_HEADER = "Content-Length:";
@@ -85,6 +87,14 @@ public final class DAPTester {
     public static DAPTester start(boolean suspend, Consumer<Context> prolog, List<URI> sourcePath, Map<String, String> options) throws IOException {
         final ProxyOutputStream err = new ProxyOutputStream(System.err);
         Engine engine = Engine.newBuilder().err(err).build();
+        return start(suspend, prolog, sourcePath, options, engine, null);
+    }
+
+    public static DAPTester startReplay(boolean suspend, ReplayController controller) throws IOException {
+        return start(suspend, null, Collections.emptyList(), Collections.emptyMap(), Engine.create(), controller);
+    }
+
+    private static DAPTester start(boolean suspend, Consumer<Context> prolog, List<URI> sourcePath, Map<String, String> options, Engine engine, ReplayController controller) throws IOException {
         Context context = Context.newBuilder().engine(engine).options(options).allowAllAccess(true).build();
         Runnable runProlog;
         if (prolog != null) {
@@ -94,7 +104,7 @@ public final class DAPTester {
         }
         Instrument testInstrument = engine.getInstruments().get(DAPTestInstrument.ID);
         DAPSessionHandlerProvider sessionHandlerProvider = testInstrument.lookup(DAPSessionHandlerProvider.class);
-        DAPSessionHandler sessionHandler = sessionHandlerProvider.getSessionHandler(suspend, false, false, runProlog, sourcePath);
+        DAPSessionHandler sessionHandler = sessionHandlerProvider.getSessionHandler(suspend, false, false, runProlog, sourcePath, controller);
         return new DAPTester(sessionHandler, context);
     }
 

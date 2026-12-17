@@ -172,3 +172,87 @@ This also applies to sources cached before the `launch` or `attach` request supp
 
 > Note: Paths for sources with a positive `sourceReference` remain unchanged.
 > The client must retrieve these sources with a DAP `source` request that specifies the source reference.
+
+## Replay a Development Session
+
+For a development build of this fork, you can use `TRUFFLE_REPLAY` with the DAP server to step backward through a deterministic, single-threaded guest program.
+The debugger reconstructs earlier local values by running the same source from entry in a fresh polyglot context on the same engine.
+The time to reach a stop depends on how much code runs before it.
+
+To try the SimpleLanguage example, run these commands from the _tools_ directory with the JDK configured for this checkout.
+
+```shell
+mx build --build-logs=silent --dependencies TRUFFLE_RUNTIME,DAP_TEST,TRUFFLE_REPLAY_TEST,NATIVEBRIDGE,TRUFFLE_ISOLATE
+mx unittest DAPMessageTransportTest#stepBackAcrossLoopMutation
+```
+
+The test reads a line, prints it once, and pauses after each increment in a loop.
+It uses `stepBack` to inspect the previous value, `next` to repeat the increment, and `reverseContinue` to return to the preceding debugger statement.
+It also loads the serialized input log into a fresh context and checks that playback consumes the log without writing to the sink.
+
+### Embed the Replay Controller
+
+Include the `DAP` and `TRUFFLE_REPLAY` distributions alongside your guest language.
+Create the replay execution before starting the DAP server so its statement probe runs first.
+Use the programmatic launcher below on an engine with no existing DAP server.
+The launcher uses the engine's message transport if one claims the endpoint, or listens on the specified socket.
+Attach a DAP client to resume from the initial suspension.
+
+```java
+import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.Source;
+import com.oracle.truffle.api.debug.SuspendedEvent;
+import com.oracle.truffle.tools.dap.replay.ReplayController;
+import com.oracle.truffle.tools.replay.ReplayExecution;
+import com.oracle.truffle.tools.replay.recording.HostEffects;
+import com.oracle.truffle.tools.replay.recording.Recording;
+
+class ReplayExample {
+    static void debug(Source source, String revision) {
+        try (Engine engine = Engine.create()) {
+            ReplayExecution execution = new ReplayExecution(engine, 4096);
+            ReplayController.Launcher launcher = engine.getInstruments().get("dap")
+                    .lookup(ReplayController.Launcher.class);
+            launcher.start("127.0.0.1:4711", new ReplayController() {
+                public boolean prepareSeek(Command command, int threadId, SuspendedEvent event) {
+                    return switch (command) {
+                        case STEP_BACK -> execution.stepBack(event);
+                        case REVERSE_CONTINUE -> execution.reverseContinue(event);
+                    };
+                }
+
+                public boolean shouldStop(SuspendedEvent event) {
+                    return execution.shouldStop(event);
+                }
+            });
+
+            var identity = new Recording.Identity(source.getName(), revision, engine.getVersion());
+            var writer = new Recording.Writer(identity, 16 * 1024 * 1024);
+            HostEffects effects = HostEffects.record(writer);
+            execution.run(source, builder -> {
+                effects.rewind(execution::position);
+                builder.in(effects.inputStream(System.in))
+                       .out(effects.outputStream((byte) 1, System.out))
+                       .err(effects.outputStream((byte) 2, System.err));
+            });
+            effects.verifyComplete();
+        }
+    }
+}
+```
+
+The example retains 4,096 recent statement positions and up to 4,096 breakpoint hits.
+A reverse step can fail when the previous eligible statement falls outside the retained window.
+Keep the breakpoints and program fixed during replay.
+Use simple variable names for inspection.
+Use unconditional source breakpoints for reverse navigation.
+Replay sessions reject variable edits, arbitrary guest expressions, function breakpoints, breakpoint conditions (including hit counts), and logpoints.
+The 16 MiB budget limits the serialized recording size.
+A rewind reads the recorded prefix and resumes live recording at its end.
+
+Only operations routed through `HostEffects` participate in recording.
+The example wraps standard input, output, and error.
+Route other inputs, external writes, and asynchronous completion delivery through explicit adapters.
+Guest-native clocks, random values, and direct host calls can change the replay or repeat effects.
+For offline playback, save `writer.finish().toByteArray()` after execution and use `Recording.read(bytes, identity).cursor()` with `HostEffects.replay(cursor)`.
+Call `cursor.verifyComplete()` when playback finishes.

@@ -181,12 +181,15 @@ public final class VariablesHandler {
     }
 
     static Variable createVariable(ThreadsHandler.SuspendedThreadInfo info, DebugValue val, String defaultName) throws DebugException {
+        if (info.isReplay() && (!val.isReadable() || val.hasReadSideEffects())) {
+            return Variable.create(val.getName() != null ? val.getName() : defaultName, "<not readable>", 0);
+        }
         Collection<DebugValue> properties = val.getProperties();
         boolean isArray = val.isArray();
         int namedVariables = countNamedVariables(properties, isArray);
         int valId = (isArray && !val.getArray().isEmpty()) || namedVariables > 0 ? info.getId(val) : 0;
         Variable var = Variable.create(val.getName() != null ? val.getName() : defaultName,
-                        val.isReadable() ? val.toDisplayString() : "<not readable>",
+                        val.isReadable() ? val.toDisplayString(!info.isReplay()) : "<not readable>",
                         valId);
         DebugValue metaObject = val.getMetaObject();
         if (metaObject != null) {
@@ -250,11 +253,19 @@ public final class VariablesHandler {
         } catch (DebugException de) {
             dex = de;
         }
-        DebugValue receiver = frame.getScope().getReceiver();
+        DebugValue declared = lookupVariable(frame, value);
+        if (declared != null) {
+            return declared;
+        }
+        throw dex;
+    }
+
+    static DebugValue lookupVariable(DebugStackFrame frame, String value) {
+        DebugScope scope = frame.getScope();
+        DebugValue receiver = scope != null ? scope.getReceiver() : null;
         if (receiver != null && value.equals(receiver.getName())) {
             return receiver;
         }
-        DebugScope scope = frame.getScope();
         while (scope != null) {
             DebugValue debugValue = scope.getDeclaredValue(value);
             if (debugValue != null) {
@@ -262,7 +273,7 @@ public final class VariablesHandler {
             }
             scope = scope.getParent();
         }
-        throw dex;
+        return null;
     }
 
     private static Object getValue(String value) {

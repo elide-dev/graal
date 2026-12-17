@@ -667,8 +667,9 @@ public class DebugProtocolServer {
                         if (isCancellationException(throwable)) {
                             sendErrorResponse((ErrorResponse) ErrorResponse.create(ErrorResponse.ResponseBody.create(), seq, false, command, sequenceNum.getAndIncrement()).setMessage("cancelled"));
                         } else if (isExceptionWithMessage(throwable)) {
+                            ExceptionWithMessage error = asExceptionWithMessage(throwable);
                             sendErrorResponse((ErrorResponse) ErrorResponse.create(ErrorResponse.ResponseBody.create().setError(
-                                            asExceptionWithMessage(throwable).getDebugMessage()), seq, false, command, sequenceNum.getAndIncrement()).setMessage(throwable.getCause().getMessage()));
+                                            error.getDebugMessage()), seq, false, command, sequenceNum.getAndIncrement()).setMessage(error.getMessage()));
                         } else {
                             final String msg = throwable.getMessage() != null ? throwable.getMessage() : "";
                             server.getLogger().log(Level.SEVERE, msg, throwable);
