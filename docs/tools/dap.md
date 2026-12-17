@@ -290,7 +290,7 @@ At the beginning of history the request fails and the current stop remains avail
 After a successful seek, request a new stack trace and new variable references.
 Replay sessions route guest output through the recorder and disable the adapter's separate console listener.
 Keep the breakpoints and program fixed during replay.
-Use simple variable names for inspection.
+Use a simple local or global variable name for a watch.
 Use unconditional source breakpoints for reverse navigation.
 Replay sessions reject variable edits, arbitrary guest expressions, function breakpoints, breakpoint conditions (including hit counts), and logpoints.
 The 16 MiB budget limits the serialized recording size.

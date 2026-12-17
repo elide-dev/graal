@@ -266,6 +266,11 @@ public final class VariablesHandler {
         if (receiver != null && value.equals(receiver.getName())) {
             return receiver;
         }
+        return lookupVariable(scope, value);
+    }
+
+    static DebugValue lookupVariable(DebugScope first, String value) {
+        DebugScope scope = first;
         while (scope != null) {
             DebugValue debugValue = scope.getDeclaredValue(value);
             if (debugValue != null) {

@@ -120,6 +120,10 @@ def transcript(dap, proc, language, bci):
     # The seed consumes one event, each submission two and each completion three.
     # The first delivered completion advances the cursor to 8. The second takes it to 11.
     frame = visit("continue", 7, 10, 8)
+    # The function is declared in the language's top scope, outside the local variables.
+    function = dap.request("evaluate", expression="run", frameId=frame["id"])
+    check("run" in function["result"], function)
+    dap.request("evaluate", expression="run()", frameId=frame["id"], success=False)
     dap.request("evaluate", expression="state.value = 999", frameId=frame["id"], success=False)
     for attempt in range(cycles + 1):
         visit("next", 8, 30, 8, "step")
