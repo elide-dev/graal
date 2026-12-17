@@ -79,17 +79,26 @@ public class DAPMessageTransportTest {
 
     @Test(timeout = 30000)
     public void stepBackAcrossLoopMutation() throws Exception {
+        replayLoop(false);
+    }
+
+    @Test(timeout = 30000)
+    public void reverseContinueAfterStepOntoBreakpoint() throws Exception {
+        replayLoop(true);
+    }
+
+    private static void replayLoop(boolean clientBreakpoint) throws Exception {
         Source source = Source.newBuilder("sl", """
                         function main() {
                             println(readln());
                             i = 0;
                             while (i < 2) {
                                 i = i + 1;
-                                debugger;
+                                %s
                             }
                             return i;
                         }
-                        """, "loop.sl").build();
+                        """.formatted(clientBreakpoint ? "previous = i;" : "debugger;"), "loop.sl").uri(URI.create("file:///runtime/loop.sl")).build();
         TestTransport transport = new TestTransport();
         try (Engine engine = Engine.newBuilder().serverTransport(transport).build()) {
             ReplayExecution execution = new ReplayExecution(engine, 64);
@@ -125,18 +134,22 @@ public class DAPMessageTransportTest {
             }));
             try {
                 JSONObject entry = client.event("stopped").getJSONObject("body");
-                client.request("continue", 4, new JSONObject().put("threadId", entry.getInt("threadId")));
-                checkLocalAndResume(client, 5, 6, "1", "continue");
-                checkLocalAndResume(client, 8, 6, "2", "stepBack");
-                checkLocalAndResume(client, 11, 5, "1", "next");
-                checkLocalAndResume(client, 14, 6, "2", "reverseContinue");
-                checkLocalAndResume(client, 17, 6, "1", "continue");
-                checkLocalAndResume(client, 20, 6, "2", "continue");
+                if (clientBreakpoint) {
+                    JSONObject result = client.request("setBreakpoints", 4, breakpointArguments("/runtime/loop.sl", 6));
+                    assertTrue(result.getJSONObject("body").getJSONArray("breakpoints").getJSONObject(0).getBoolean("verified"));
+                }
+                client.request("continue", 5, new JSONObject().put("threadId", entry.getInt("threadId")));
+                checkLocalAndResume(client, 6, 6, "1", "continue");
+                checkLocalAndResume(client, 9, 6, "2", "stepBack");
+                checkLocalAndResume(client, 12, 5, "1", "next");
+                checkLocalAndResume(client, 15, 6, "2", "reverseContinue");
+                checkLocalAndResume(client, 18, 6, "1", "continue");
+                checkLocalAndResume(client, 21, 6, "2", "continue");
                 run.get(5, TimeUnit.SECONDS);
                 effects.verifyComplete();
                 assertEquals("once" + System.lineSeparator(), output.toString(StandardCharsets.UTF_8));
             } finally {
-                client.request("disconnect", 23);
+                client.request("disconnect", 24);
                 client.assertClosed();
             }
             Recording.Cursor cursor = Recording.read(writer.finish().toByteArray(), identity).cursor();

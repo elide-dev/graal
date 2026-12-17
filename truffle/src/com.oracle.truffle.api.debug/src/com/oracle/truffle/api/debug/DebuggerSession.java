@@ -1326,16 +1326,27 @@ public final class DebuggerSession implements Closeable {
         if (hitStepping) {
             s.consume();
         }
-        if (hitStepping || hitBreakpoint) {
-            newReturnValue = doSuspend(suspendedContext, suspendAnchor, frame, source, inputValuesProvider, returnValue, exception, breaks,
-                            breakpointFailures, s, singleStepCompleted, s.isUnwind());
-        } else {
-            if (Debugger.TRACE) {
-                trace("ignored suspended reason: strategy(%s) from source:%s context:%s location:%s", s, source, source.getContext(), source.getSuspendAnchors());
+        try {
+            if (hitStepping || hitBreakpoint) {
+                newReturnValue = doSuspend(suspendedContext, suspendAnchor, frame, source, inputValuesProvider, returnValue, exception, breaks,
+                                breakpointFailures, s, singleStepCompleted, s.isUnwind());
+            } else {
+                if (Debugger.TRACE) {
+                    trace("ignored suspended reason: strategy(%s) from source:%s context:%s location:%s", s, source, source.getContext(), source.getSuspendAnchors());
+                }
             }
-        }
-        if (s.isKill()) {   // ComposedStrategy can become kill
-            performKill(source.getContext().getInstrumentedNode());
+            if (s.isKill()) {   // ComposedStrategy can become kill
+                performKill(source.getContext().getInstrumentedNode());
+            }
+        } catch (ThreadDeath | KillException cancelled) {
+            // Cancellation skips the remaining probes at this location. Their duplicate markers
+            // would otherwise suppress the next hit on a cached tree reused by this thread.
+            for (DebuggerNode node : nodes) {
+                if (node != source) {
+                    node.consumeIsDuplicate(this);
+                }
+            }
+            throw cancelled;
         }
         return newReturnValue;
     }
