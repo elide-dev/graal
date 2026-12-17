@@ -218,7 +218,6 @@ suite = {
             "requires" : ["java.logging"],
             "exports" : [
               "<package-info>", # exports all packages containing package-info.java
-              "com.oracle.truffle.tools.dap.replay",
               "com.oracle.truffle.tools.dap.instrument to org.graalvm.truffle"
             ],
             "annotationProcessors" : ["truffle:TRUFFLE_DSL_PROCESSOR"],
@@ -728,6 +727,7 @@ suite = {
             # This distribution defines a module.
             "moduleInfo" : {
                 "name" : "com.oracle.truffle.tools.dap",
+                "exports" : ["com.oracle.truffle.tools.dap.replay"],
                 "requires": [
                   "org.graalvm.collections",
                   "org.graalvm.polyglot",
