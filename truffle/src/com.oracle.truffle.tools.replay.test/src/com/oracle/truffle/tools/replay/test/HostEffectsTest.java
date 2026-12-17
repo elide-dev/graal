@@ -292,6 +292,21 @@ public class HostEffectsTest {
     }
 
     @Test
+    public void readBeforeExceptionAtSameStatement() {
+        HostEffects effects = HostEffects.record(new Writer(IDENTITY, 1024));
+        AtomicLong statement = new AtomicLong();
+        effects.rewind(statement::get);
+        statement.set(2);
+        effects.scalar(0, () -> 17);
+        effects.rewind(statement::get);
+        assertEquals(17, effects.scalar(0, HostEffectsTest::forbidden));
+        effects.verifyComplete();
+        effects.rewind(statement::get);
+        statement.incrementAndGet();
+        assertThrows(IllegalStateException.class, () -> effects.scalar(0, HostEffectsTest::forbidden));
+    }
+
+    @Test
     public void rewoundWritesRequireTheOriginalStop() throws IOException {
         Writer writer = new Writer(IDENTITY, 1024);
         HostEffects effects = HostEffects.record(writer);

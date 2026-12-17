@@ -341,6 +341,10 @@ public final class DebugProtocolServerListener {
 
     private void serve(DebugProtocolServerImpl server, Socket socket) {
         try {
+            if (replayController != null) {
+                // Do not hold the stopped event behind the acknowledgement of a small seek response.
+                socket.setTcpNoDelay(true);
+            }
             // Completes after the client's pending requests and cleanup have finished.
             Session.connect(server, socket.getInputStream(), socket.getOutputStream(), Runnable::run, () -> release(socket), server::dispose).get();
         } catch (Throwable error) {

@@ -40,6 +40,7 @@
  */
 package com.oracle.truffle.tools.replay;
 
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.function.Predicate;
 
@@ -47,6 +48,7 @@ import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.debug.DebuggerSession;
 import com.oracle.truffle.api.instrumentation.EventContext;
 import com.oracle.truffle.api.source.SourceSection;
+import com.oracle.truffle.tools.replay.recording.HostEffects;
 
 /**
  * Single guest thread, statement-before timeline. Ordinals start at one. A lookup returns zero
@@ -61,6 +63,11 @@ public final class Timeline {
     private int[] depths;
     private int nextSlot;
     private SourceSection[] sections;
+    private int stored;
+    private HostEffects effects;
+    private int[] inputs;
+    private long[] latestByDepth;
+    private long previousAtDepth;
     private long target;
     private DebuggerSession session;
 
@@ -79,8 +86,38 @@ public final class Timeline {
         }
         position = 0;
         nextSlot = 0;
+        stored = 0;
         depth = 0;
         active = true;
+    }
+
+    void startReplay(int capacity, HostEffects host, long completed, long[] prefix) {
+        start(capacity);
+        effects = host;
+        inputs = host == null ? null : new int[capacity];
+        position = completed;
+        nextSlot = (int) (completed % capacity);
+        latestByDepth = prefix == null ? new long[8] : prefix.clone();
+    }
+
+    boolean atBoundary() {
+        return active && depth == 0;
+    }
+
+    long[] depthIndex() {
+        return latestByDepth;
+    }
+
+    SourceSection sectionAt(long ordinal) {
+        return retained(ordinal) ? sections[slot(ordinal)] : null;
+    }
+
+    int inputAt(long ordinal) {
+        return inputs != null && retained(ordinal) ? inputs[slot(ordinal)] : -1;
+    }
+
+    private boolean retained(long ordinal) {
+        return depths != null && position - stored < ordinal && ordinal <= position;
     }
 
     public void stop() {
@@ -88,6 +125,9 @@ public final class Timeline {
         target = 0;
         session = null;
         sourceSection = null;
+        inputs = null;
+        effects = null;
+        latestByDepth = null;
         depths = null;
         sections = null;
     }
@@ -129,6 +169,19 @@ public final class Timeline {
         position++;
         if (depths != null) {
             // Keep division off the statement path. Only historical lookups need slot(ordinal).
+            if (latestByDepth != null) {
+                if (depth >= latestByDepth.length) {
+                    growDepthIndex();
+                }
+                previousAtDepth = latestByDepth[depth];
+                latestByDepth[depth] = position;
+            }
+            if (inputs != null) {
+                inputs[nextSlot] = effects.position();
+            }
+            if (stored < depths.length) {
+                stored++;
+            }
             depths[nextSlot] = depth;
             sections[nextSlot] = sourceSection;
             if (++nextSlot == depths.length) {
@@ -138,6 +191,11 @@ public final class Timeline {
         if (position == target) {
             suspend();
         }
+    }
+
+    @TruffleBoundary
+    private void growDepthIndex() {
+        latestByDepth = Arrays.copyOf(latestByDepth, Math.max(depth + 1, latestByDepth.length * 2));
     }
 
     @TruffleBoundary
@@ -161,7 +219,16 @@ public final class Timeline {
         if (depths == null || before <= 1 || before > position + 1) {
             return 0;
         }
-        long oldest = Math.max(1, position - depths.length + 1);
+        long oldest = position - stored + 1;
+        if (before == position && latestByDepth != null && stored > 0) {
+            // A call can be longer than the entire ring. One ordinal per observed depth
+            // suffices for an exact predecessor at the current stop, even after a restore.
+            long previous = previousAtDepth;
+            for (int i = depths[slot(before)] - 1; i >= 0 && previous != before - 1; i--) {
+                previous = Math.max(previous, latestByDepth[i]);
+            }
+            return previous;
+        }
         if (before <= oldest) {
             return 0;
         }
@@ -182,7 +249,7 @@ public final class Timeline {
         if (sections == null || before <= 1 || before > position + 1) {
             return 0;
         }
-        long oldest = Math.max(1, position - sections.length + 1);
+        long oldest = position - stored + 1;
         for (long ordinal = before - 1; ordinal >= oldest; ordinal--) {
             if (matches.test(sections[slot(ordinal)])) {
                 return ordinal;

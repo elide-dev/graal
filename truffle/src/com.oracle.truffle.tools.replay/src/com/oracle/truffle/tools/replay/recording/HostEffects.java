@@ -344,7 +344,8 @@ public final class HostEffects {
             if (!cursor.hasNext()) {
                 checkFrontier();
                 cursor = null;
-            } else if (frontier > 0 && statementPosition.getAsLong() >= frontier) {
+            } else if (frontier > 0 && statementPosition.getAsLong() > frontier) {
+                // An exception stop can follow a host read in the very same statement.
                 cursor.verifyComplete();
             }
         }

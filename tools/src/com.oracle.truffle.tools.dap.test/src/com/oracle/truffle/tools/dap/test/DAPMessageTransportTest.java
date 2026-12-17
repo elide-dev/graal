@@ -25,6 +25,7 @@
 package com.oracle.truffle.tools.dap.test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
@@ -79,16 +80,30 @@ public class DAPMessageTransportTest {
 
     @Test(timeout = 30000)
     public void stepBackAcrossLoopMutation() throws Exception {
-        replayLoop(false);
+        replayLoop(false, false);
     }
 
     @Test(timeout = 30000)
     public void reverseContinueAfterStepOntoBreakpoint() throws Exception {
-        replayLoop(true);
+        replayLoop(true, false);
     }
 
-    private static void replayLoop(boolean clientBreakpoint) throws Exception {
-        Source source = Source.newBuilder("sl", """
+    @Test(timeout = 30000)
+    public void replayFromCheckpointThenFromEntry() throws Exception {
+        replayLoop(true, true);
+    }
+
+    private static void replayLoop(boolean clientBreakpoint, boolean checkpoint) throws Exception {
+        Source source = Source.newBuilder("sl", checkpoint ? """
+                        function main(i) {
+                            if (i == 0) {
+                                println(readln());
+                            }
+                            i = i + 1;
+                            previous = i;
+                            return i;
+                        }
+                        """ : """
                         function main() {
                             println(readln());
                             i = 0;
@@ -128,10 +143,25 @@ public class DAPMessageTransportTest {
             HostEffects effects = HostEffects.record(writer);
             ByteArrayInputStream input = new ByteArrayInputStream("once\n".getBytes(StandardCharsets.UTF_8));
             ByteArrayOutputStream output = new ByteArrayOutputStream();
-            CompletableFuture<Void> run = CompletableFuture.runAsync(() -> execution.run(source, builder -> {
-                effects.rewind(execution::position);
-                builder.in(effects.inputStream(input)).out(effects.outputStream((byte) 1, output));
-            }));
+            CompletableFuture<Void> run = CompletableFuture.runAsync(() -> {
+                if (checkpoint) {
+                    execution.runWithCheckpoints(effects, shared -> Context.newBuilder("sl").engine(shared).in(effects.inputStream(input)).out(effects.outputStream((byte) 1, output)).build(),
+                                    1, 512, (context, state) -> {
+                                        var turn = context.parse(source);
+                                        int i = state == null ? 0 : state[0];
+                                        while (i < 2) {
+                                            i = turn.execute(i).asInt();
+                                            byte completed = (byte) i;
+                                            execution.checkpoint(() -> new byte[]{completed});
+                                        }
+                                    });
+                } else {
+                    execution.run(source, builder -> {
+                        effects.rewind(execution::position);
+                        builder.in(effects.inputStream(input)).out(effects.outputStream((byte) 1, output));
+                    });
+                }
+            });
             try {
                 JSONObject entry = client.event("stopped").getJSONObject("body");
                 if (clientBreakpoint) {
@@ -148,6 +178,7 @@ public class DAPMessageTransportTest {
                 run.get(5, TimeUnit.SECONDS);
                 effects.verifyComplete();
                 assertEquals("once" + System.lineSeparator(), output.toString(StandardCharsets.UTF_8));
+                assertFalse("The adapter echoed guest output outside the recorder", client.guestOutput);
             } finally {
                 client.request("disconnect", 24);
                 client.assertClosed();
@@ -156,7 +187,14 @@ public class DAPMessageTransportTest {
             HostEffects playback = HostEffects.replay(cursor);
             ByteArrayOutputStream replayOutput = new ByteArrayOutputStream();
             try (Context context = Context.newBuilder("sl").in(playback.inputStream(input)).out(playback.outputStream((byte) 1, replayOutput)).build()) {
-                assertEquals(2, context.eval(source).asInt());
+                if (checkpoint) {
+                    assertEquals(1, execution.checkpointStats().restores());
+                    assertEquals(1, execution.checkpointStats().entrySeeks());
+                    var turn = context.parse(source);
+                    assertEquals(2, turn.execute(turn.execute(0).asInt()).asInt());
+                } else {
+                    assertEquals(2, context.eval(source).asInt());
+                }
                 cursor.verifyComplete();
                 assertEquals(0, replayOutput.size());
             }
@@ -405,13 +443,22 @@ public class DAPMessageTransportTest {
         final BlockingQueue<JSONObject> received = new LinkedBlockingQueue<>();
         private final Deque<JSONObject> skipped = new ArrayDeque<>();
 
+        private volatile boolean guestOutput;
+
         Client(MessageEndpoint server) {
             this.server = server;
         }
 
         @Override
         public void sendText(String text) {
-            received.add(new JSONObject(text));
+            JSONObject message = new JSONObject(text);
+            if ("output".equals(message.optString("event"))) {
+                String category = message.getJSONObject("body").optString("category");
+                if (("stdout".equals(category) || "stderr".equals(category)) && !"Debugger attached.".equals(message.getJSONObject("body").optString("output"))) {
+                    guestOutput = true;
+                }
+            }
+            received.add(message);
         }
 
         @Override
