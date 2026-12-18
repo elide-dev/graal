@@ -146,7 +146,7 @@ public final class InterpreterUniverseImpl implements InterpreterUniverse {
                 writer.writeValue(out, method);
             }
             for (InterpreterResolvedJavaMethod method : getMethods()) {
-                writer.writeValue(out, method.inlinedBy);
+                writer.writeValue(out, new InterpreterResolvedJavaMethod.InlinedBy(method, method.getInlinedBy()));
                 InterpreterResolvedJavaMethod oneImplementation = method.getOneImplementation();
                 writer.writeReference(out, oneImplementation);
             }

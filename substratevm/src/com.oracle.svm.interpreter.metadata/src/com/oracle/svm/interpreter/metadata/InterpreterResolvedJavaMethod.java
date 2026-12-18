@@ -333,7 +333,8 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         }
     }
 
-    protected final InlinedBy inlinedBy;
+    // Only the debugger records inlining dependencies. Most methods have no inliners.
+    private Set<InterpreterResolvedJavaMethod> inliners;
 
     private int vtableIndex = VTBL_UNINITIALIZED;
 
@@ -394,7 +395,6 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.gotOffset = gotOffset;
         this.enterStubOffset = enterStubOffset;
         this.methodId = methodId;
-        this.inlinedBy = new InlinedBy(this, new HashSet<>());
         this.intrinsic = null;
 
         this.originalMethod = originalMethod;
@@ -422,7 +422,6 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.gotOffset = gotOffset;
         this.enterStubOffset = enterStubOffset;
         this.methodId = methodId;
-        this.inlinedBy = new InlinedBy(this, new HashSet<>());
         this.intrinsic = null;
     }
 
@@ -447,7 +446,6 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.gotOffset = gotOffset;
         this.enterStubOffset = enterStubOffset;
         this.methodId = methodId;
-        this.inlinedBy = null;
         this.intrinsic = MetadataUtil.requireNonNull(intrinsic);
         this.preparedSignature = MetadataUtil.requireNonNull(preparedSignature);
     }
@@ -481,7 +479,6 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.gotOffset = -2 /* -GOT_NO_ENTRY */;
         this.enterStubOffset = EST_NO_ENTRY;
         this.methodId = UNKNOWN_METHOD_ID;
-        this.inlinedBy = null;
         this.intrinsic = null;
         this.preparedSignature = InterpreterSupport.singleton().prepareSignature(this.signature, !Modifier.isStatic(flags), declaringClass);
     }
@@ -1172,14 +1169,14 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     public final Set<InterpreterResolvedJavaMethod> getInlinedBy() {
-        if (inlinedBy == null) {
-            return Set.of();
-        }
-        return inlinedBy.inliners;
+        return inliners == null ? Set.of() : inliners;
     }
 
     public final void addInliner(InterpreterResolvedJavaMethod inliner) {
-        inlinedBy.inliners.add(inliner);
+        if (inliners == null) {
+            inliners = new HashSet<>();
+        }
+        inliners.add(inliner);
     }
 
     public final Object getInterpreterExecToken() {
