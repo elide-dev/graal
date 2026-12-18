@@ -580,7 +580,18 @@ public class NativeImageGeneratorRunner {
                 boolean isStaticExecutable = SubstrateOptions.StaticExecutable.getValue(parsedHostedOptions);
                 boolean isSharedLibrary = SubstrateOptions.SharedLibrary.getValue(parsedHostedOptions);
                 boolean layerCreateOptionEnabled = HostedImageLayerBuildingSupport.isLayerCreateOptionEnabled(parsedHostedOptions);
-                if (isStaticExecutable && isSharedLibrary) {
+                boolean isStaticLibrary = SubstrateOptions.StaticLibrary.getValue(parsedHostedOptions);
+                if (isStaticLibrary && isSharedLibrary) {
+                    reportConflictingOptions(SubstrateOptions.StaticLibrary, SubstrateOptions.SharedLibrary);
+                } else if (isStaticLibrary && isStaticExecutable) {
+                    reportConflictingOptions(SubstrateOptions.StaticLibrary, SubstrateOptions.StaticExecutable);
+                } else if (isStaticLibrary && SubstrateOptions.StaticExecutableWithDynamicLibC.getValue(parsedHostedOptions)) {
+                    reportConflictingOptions(SubstrateOptions.StaticLibrary, SubstrateOptions.StaticExecutableWithDynamicLibC);
+                } else if (isStaticLibrary && layerCreateOptionEnabled) {
+                    reportConflictingOptions(SubstrateOptions.StaticLibrary, LayeredImageOptions.LayerCreate);
+                } else if (isStaticLibrary) {
+                    imageKind = NativeImageKind.STATIC_LIBRARY;
+                } else if (isStaticExecutable && isSharedLibrary) {
                     reportConflictingOptions(SubstrateOptions.SharedLibrary, SubstrateOptions.StaticExecutable);
                 } else if (isStaticExecutable && layerCreateOptionEnabled) {
                     reportConflictingOptions(SubstrateOptions.StaticExecutable, LayeredImageOptions.LayerCreate);

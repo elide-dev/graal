@@ -111,7 +111,7 @@ Finished generating 'helloworld' in 25.5s.
 In this stage, the Native Image build process is set up and [`Features`](https://www.graalvm.org/sdk/javadoc/org/graalvm/nativeimage/hosted/Feature.html) are initialized.
 
 #### <a name="glossary-imagekind"></a>Native Image Kind
-By default, Native Image generates *executables* but it can also generate [*native shared libraries*](InteropWithNativeCode.md) and [*static executables*](guides/build-static-and-mostly-static-executable.md).
+By default, Native Image generates *executables* but it can also generate [*native shared libraries*](InteropWithNativeCode.md), [*static libraries*](guides/build-native-shared-library.md#build-a-static-library), and [*static executables*](guides/build-static-and-mostly-static-executable.md).
 
 #### <a name="glossary-java-info"></a>Java Version Info
 The Java and vendor version of the Native Image process.

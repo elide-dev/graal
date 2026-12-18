@@ -146,13 +146,13 @@ public class SubstrateOptions {
     @Option(help = "Image Build ID is a 128-bit UUID string generated randomly, once per bundle or digest of input args when bundles are not used.")//
     public static final HostedOptionKey<String> ImageBuildID = new HostedOptionKey<>("");
 
-    @Option(help = "Module containing the class that contains the main entry point. Optional if --shared is used.", type = OptionType.User)//
+    @Option(help = "Module containing the class that contains the main entry point. Optional for library builds.", type = OptionType.User)//
     public static final HostedOptionKey<String> Module = new HostedOptionKey<>("");
 
-    @Option(help = "Class containing the default entry point method. Optional if --shared is used.", type = OptionType.User, stability = OptionStability.STABLE)//
+    @Option(help = "Class containing the default entry point method. Optional for library builds.", type = OptionType.User, stability = OptionStability.STABLE)//
     public static final HostedOptionKey<String> Class = new HostedOptionKey<>("");
 
-    @Option(help = "Name of the main entry point method. Optional if --shared is used.")//
+    @Option(help = "Name of the main entry point method. Optional for library builds.")//
     public static final HostedOptionKey<String> Method = new HostedOptionKey<>("main");
 
     @APIOption(name = "-o", valueSeparator = APIOption.WHITESPACE_SEPARATOR)//
@@ -162,6 +162,10 @@ public class SubstrateOptions {
     @APIOption(name = "shared")//
     @Option(help = "Build shared library")//
     public static final HostedOptionKey<Boolean> SharedLibrary = new HostedOptionKey<>(false);
+
+    @APIOption(name = "static-lib")//
+    @Option(help = "Build a static library with C entry points")//
+    public static final HostedOptionKey<Boolean> StaticLibrary = new HostedOptionKey<>(false);
 
     @APIOption(name = "static")//
     @Option(help = "Build statically linked executable (requires static libc and zlib)")//
