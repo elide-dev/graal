@@ -233,6 +233,11 @@ public final class JNIRegistrationSupport extends JNIRegistrationUtil implements
 
     @Override
     public void beforeImageWrite(BeforeImageWriteAccess access) {
+        if (SubstrateOptions.StaticLibrary.getValue()) {
+            UserError.guarantee(getLinkagePlan().getRequiredShimNames().isEmpty(),
+                            "Cannot generate JNI shim libraries for a static archive: %s. Use static JNI linkage or --shared.", getLinkagePlan().getRequiredShimNames());
+            return;
+        }
         if (SubstrateOptions.StaticExecutable.getValue()) {
             return; /* Not supported. */
         }
@@ -280,7 +285,7 @@ public final class JNIRegistrationSupport extends JNIRegistrationUtil implements
 
     @Override
     public void afterImageWrite(AfterImageWriteAccess access) {
-        if (SubstrateOptions.StaticExecutable.getValue()) {
+        if (SubstrateOptions.StaticExecutable.getValue() || SubstrateOptions.StaticLibrary.getValue()) {
             return; /* Not supported. */
         }
 
