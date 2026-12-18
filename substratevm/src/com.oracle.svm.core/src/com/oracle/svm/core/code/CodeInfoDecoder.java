@@ -79,7 +79,6 @@ import com.oracle.svm.core.code.FrameInfoDecoder.ConstantAccess;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
-import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.util.Counter;
 import com.oracle.svm.core.util.NonmovableByteArrayReader;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
