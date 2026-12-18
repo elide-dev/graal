@@ -741,7 +741,7 @@ public final class Serializers {
                          * reference cycle
                          */
 
-                        ReferenceConstant<MethodRefHolder> nativeEntryPointHolder = value.getNativeEntryPointHolderConstant();
+                        MethodRefHolder nativeEntryPointHolder = value.getNativeEntryPointHolder();
                         int vtableIndex = value.getVTableIndex();
                         int gotOffset = value.getGOTOffset();
                         int enterStubOffset = value.getEnterStubOffset();
@@ -759,7 +759,7 @@ public final class Serializers {
                         context.writeReference(out, lineNumberTable);
                         context.writeReference(out, localVariableTable);
 
-                        context.writeReference(out, nativeEntryPointHolder);
+                        context.writeReference(out, nativeEntryPointHolder == null ? null : ReferenceConstant.createFromNonNullReference(nativeEntryPointHolder));
                         LEB128.writeUnsignedInt(out, vtableIndex);
                         LEB128.writeUnsignedInt(out, gotOffset);
                         LEB128.writeUnsignedInt(out, enterStubOffset);

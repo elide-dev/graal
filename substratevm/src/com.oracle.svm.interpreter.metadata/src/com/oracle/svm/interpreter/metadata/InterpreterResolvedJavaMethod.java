@@ -205,7 +205,11 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     private LocalVariableTable localVariableTable;
 
-    private ReferenceConstant<MethodRefHolder> nativeEntryPoint;
+    /*
+     * Store the MethodRefHolder directly in the image. Only the debugger needs a ReferenceConstant
+     * for its serialized heap offset. A debugger in another isolate must keep that offset opaque.
+     */
+    private Object nativeEntryPoint;
 
     // Token set by the toggle of method enter/exit events.
     private volatile Object interpreterExecToken;
@@ -385,7 +389,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.exceptionHandlers = exceptionHandlers;
         this.lineNumberTable = lineNumberTable;
         this.localVariableTable = localVariableTable;
-        this.nativeEntryPoint = nativeEntryPoint;
+        this.nativeEntryPoint = nativeEntryPoint == null ? null : nativeEntryPoint.getReferent();
         this.vtableIndex = vtableIndex;
         this.gotOffset = gotOffset;
         this.enterStubOffset = enterStubOffset;
@@ -413,7 +417,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.exceptionHandlers = exceptionHandlers;
         this.lineNumberTable = lineNumberTable;
         this.localVariableTable = localVariableTable;
-        this.nativeEntryPoint = nativeEntryPoint;
+        this.nativeEntryPoint = nativeEntryPoint == null || nativeEntryPoint.isOpaque() ? nativeEntryPoint : nativeEntryPoint.getReferent();
         this.vtableIndex = vtableIndex;
         this.gotOffset = gotOffset;
         this.enterStubOffset = enterStubOffset;
@@ -1057,18 +1061,21 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         if (nativeEntryPoint == null) {
             return Word.nullPointer();
         }
-        return nativeEntryPoint.getReferent().getFunctionPointer();
+        return getNativeEntryPointHolder().getFunctionPointer();
     }
 
-    public final ReferenceConstant<MethodRefHolder> getNativeEntryPointHolderConstant() {
-        return nativeEntryPoint;
+    public final MethodRefHolder getNativeEntryPointHolder() {
+        if (nativeEntryPoint instanceof ReferenceConstant<?> opaque) {
+            return (MethodRefHolder) opaque.getReferent();
+        }
+        return (MethodRefHolder) nativeEntryPoint;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void setNativeEntryPoint(MethodRef nativeEntryPoint) {
         if (this.nativeEntryPoint != null && nativeEntryPoint != null) {
             /* already set, verify if it's the same */
-            ResolvedJavaMethod setMethod = this.nativeEntryPoint.getReferent().getMethod();
+            ResolvedJavaMethod setMethod = getNativeEntryPointHolder().getMethod();
             VMError.guarantee(setMethod.equals(MethodRefSupport.getMethod(nativeEntryPoint)));
             return;
         }
@@ -1076,13 +1083,13 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         if (nativeEntryPoint == null) {
             this.nativeEntryPoint = null;
         } else {
-            this.nativeEntryPoint = ReferenceConstant.createFromNonNullReference(new MethodRefHolder(nativeEntryPoint));
+            this.nativeEntryPoint = new MethodRefHolder(nativeEntryPoint);
         }
     }
 
     public final void setNativeEntryPoint(MethodRefHolder nativeEntryPoint) {
         VMError.guarantee(this.nativeEntryPoint == null);
-        this.nativeEntryPoint = ReferenceConstant.createFromNonNullReference(nativeEntryPoint);
+        this.nativeEntryPoint = MetadataUtil.requireNonNull(nativeEntryPoint);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
