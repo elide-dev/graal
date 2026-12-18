@@ -34,8 +34,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.graalvm.word.WordBase;
-
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.heap.HeapSnapshotVerifier;
 import com.oracle.graal.pointsto.heap.HostedValuesProvider;
@@ -262,9 +260,11 @@ public class ObjectScanner {
      * @param array the array to be scanned
      */
     protected final void scanArray(JavaConstant array, ScanReason prevReason) {
+        scanArray(array, bb.getMetaAccess().lookupJavaType(array), prevReason);
+    }
 
+    private void scanArray(JavaConstant array, AnalysisType arrayType, ScanReason prevReason) {
         assert isUnwrapped(array) : array;
-        AnalysisType arrayType = bb.getMetaAccess().lookupJavaType(array);
         ScanReason reason = new ArrayScan(arrayType, array, prevReason);
 
         if (array instanceof ImageHeapConstant) {
@@ -307,11 +307,15 @@ public class ObjectScanner {
          * for observers that expect to see the receiver before any of its referenced elements are
          * being scanned.
          */
-        scanConstant(elementConstant, reason);
+        scanConstant(elementConstant, elementType, reason);
     }
 
     public void scanConstant(JavaConstant value, ScanReason reason) {
-        if (value.isNull() || value.getJavaKind().isPrimitive() || bb.getMetaAccess().isInstanceOf(value, WordBase.class)) {
+        scanConstant(value, bb.getMetaAccess().lookupJavaType(value), reason);
+    }
+
+    private void scanConstant(JavaConstant value, AnalysisType type, ScanReason reason) {
+        if (type == null || type.isWordType()) {
             return;
         }
         JavaConstant unwrappedValue = maybeUnwrap(value);
@@ -320,7 +324,8 @@ public class ObjectScanner {
                 scanningObserver.forScannedConstant(unwrappedValue, reason);
             } finally {
                 scannedObjects.release(unwrappedValue);
-                WorklistEntry worklistEntry = new WorklistEntry(unwrappedValue, reason);
+                // A hosted object can have a different type from its simulated heap constant.
+                WorklistEntry worklistEntry = new WorklistEntry(unwrappedValue, value == unwrappedValue ? type : null, reason);
                 if (executor != null) {
                     executor.execute(debug -> doScan(worklistEntry));
                 } else {
@@ -467,7 +472,7 @@ public class ObjectScanner {
      */
     private void doScan(WorklistEntry entry) {
         try {
-            AnalysisType type = bb.getMetaAccess().lookupJavaType(entry.constant);
+            AnalysisType type = entry.type != null ? entry.type : bb.getMetaAccess().lookupJavaType(entry.constant);
             type.registerAsReachable(entry.reason);
 
             if (entry.constant instanceof ImageHeapConstant heapConstant && heapConstant.getHostedObject() == null) {
@@ -490,7 +495,7 @@ public class ObjectScanner {
                 }
             } else if (type.isArray() && type.getComponentType().getJavaKind() == JavaKind.Object) {
                 /* Scan the array elements. */
-                scanArray(entry.constant, entry.reason);
+                scanArray(entry.constant, type, entry.reason);
             }
         } catch (UnsupportedFeatureException | AnalysisError.TypeNotFoundError ex) {
             unsupportedFeatureDuringConstantScan(bb, entry.constant, ex, entry.reason);
@@ -526,6 +531,7 @@ public class ObjectScanner {
     static class WorklistEntry {
         /** The constant to be scanned. */
         private final JavaConstant constant;
+        private final AnalysisType type;
         /**
          * The reason this constant was scanned, i.e., either reached from a method scan, from a
          * static field, from an instance field resolved on another constant, or from a constant
@@ -533,8 +539,9 @@ public class ObjectScanner {
          */
         private final ScanReason reason;
 
-        WorklistEntry(JavaConstant constant, ScanReason reason) {
+        WorklistEntry(JavaConstant constant, AnalysisType type, ScanReason reason) {
             this.constant = constant;
+            this.type = type;
             this.reason = reason;
         }
 
