@@ -182,8 +182,11 @@ public class AnalysisUniverse implements Universe {
     }
 
     public AnalysisType optionalLookup(ResolvedJavaType type) {
-        ResolvedJavaType actualType = substitutions.lookup(type);
-        Object claim = types.get(actualType);
+        return lookupExistingType(substitutions.lookup(type));
+    }
+
+    private AnalysisType lookupExistingType(ResolvedJavaType type) {
+        Object claim = types.get(type);
         if (claim instanceof AnalysisType) {
             return (AnalysisType) claim;
         }
@@ -213,7 +216,8 @@ public class AnalysisUniverse implements Universe {
 
         ResolvedJavaType hostType = (ResolvedJavaType) rawType;
         ResolvedJavaType type = substitutions.lookup(hostType);
-        AnalysisType result = optionalLookup(type);
+        // Only a replacement can require another pass through the substitution chain.
+        AnalysisType result = type == hostType ? lookupExistingType(type) : optionalLookup(type);
         if (result == null) {
             result = createType(type);
             if (hostVM.buildingExtensionLayer() && result.isInSharedLayer()) {
