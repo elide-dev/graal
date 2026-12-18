@@ -30,7 +30,6 @@ import com.oracle.svm.core.graal.code.PreparedSignature;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
 import com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives;
 import com.oracle.svm.espresso.classfile.descriptors.Name;
-import com.oracle.svm.espresso.classfile.descriptors.Signature;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.shared.meta.SignaturePolymorphicIntrinsic;
 
@@ -51,10 +50,10 @@ public final class InterpreterResolvedInvokeGenericJavaMethod extends Interprete
     private final JavaKind unbasicTo;
 
     private InterpreterResolvedInvokeGenericJavaMethod(Symbol<Name> name, int maxLocals, int flags,
-                    InterpreterResolvedObjectType declaringClass, InterpreterUnresolvedSignature signature, Symbol<Signature> signatureSymbol,
+                    InterpreterResolvedObjectType declaringClass, InterpreterUnresolvedSignature signature,
                     int vtableIndex, int gotOffset, int enterStubOffset, int methodId, InterpreterResolvedJavaMethod invoker, Object appendix, JavaKind unbasicTo,
                     PreparedSignature preparedSignature) {
-        super(name, maxLocals, flags, declaringClass, signature, signatureSymbol, vtableIndex, gotOffset, enterStubOffset, methodId, SignaturePolymorphicIntrinsic.InvokeGeneric, preparedSignature);
+        super(name, maxLocals, flags, declaringClass, signature, vtableIndex, gotOffset, enterStubOffset, methodId, SignaturePolymorphicIntrinsic.InvokeGeneric, preparedSignature);
         this.invoker = invoker;
         this.appendix = appendix;
         this.unbasicTo = unbasicTo;
@@ -71,7 +70,7 @@ public final class InterpreterResolvedInvokeGenericJavaMethod extends Interprete
             unbasicTo = invokeGeneric.getSignature().getReturnKind();
         }
         return new InterpreterResolvedInvokeGenericJavaMethod(invokeGeneric.getSymbolicName(), invokeGeneric.getMaxLocals(), invokeGeneric.getFlags(),
-                        invokeGeneric.getDeclaringClass(), invokeGeneric.getSignature(), invokeGeneric.getSymbolicSignature(),
+                        invokeGeneric.getDeclaringClass(), invokeGeneric.getSignature(),
                         invokeGeneric.getVTableIndex(), invokeGeneric.getGOTOffset(), invokeGeneric.getEnterStubOffset(), invokeGeneric.getMethodId(), invoker, appendixBox[0], unbasicTo,
                         invokeGeneric.getPreparedSignature());
     }

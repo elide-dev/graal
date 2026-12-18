@@ -73,7 +73,7 @@ public interface CremaMethodAccess extends WithModifiers, MethodAccess<Interpret
             parameters[i] = toJavaType(SignatureSymbols.parameterType(parsed, i));
         }
         JavaType returnType = toJavaType(SignatureSymbols.returnType(parsed));
-        return InterpreterUnresolvedSignature.create(returnType, parameters);
+        return InterpreterUnresolvedSignature.create(parserSignature, returnType, parameters);
     }
 
     static InterpreterResolvedJavaMethod toJVMCI(Executable executable) {
