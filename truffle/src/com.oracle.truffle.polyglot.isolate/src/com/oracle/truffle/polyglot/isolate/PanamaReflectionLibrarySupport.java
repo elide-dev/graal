@@ -359,6 +359,7 @@ final class PanamaReflectionLibrarySupport {
             if (hostStackSpaceHeadroom != 0L && !StackPointerRetriever.fitsOnStack(hostStackSpaceHeadroom, PolyglotIsolateGuestSupport.getHostStackOverflowLimit())) {
                 throw new StackOverflowError("Not enough stack space to perform a host call from isolated guest language.");
             }
+            PanamaHostAccess.prepareStackForUpcall();
             CIntPointer serializedResultLength = StackValue.get(CIntPointer.class);
             CCharPointer staticBuffer = StackValue.get(STATIC_BUFFER_SIZE);
             CCharPointerBinaryOutput out = null;
@@ -422,6 +423,12 @@ final class PanamaReflectionLibrarySupport {
 
         static final MethodHandle[] PANAMA_ENDPOINT_HANDLES;
 
+        /**
+         * A segment spanning the whole address space, used to write to a native address without
+         * creating a new segment.
+         */
+        private static final MemorySegment ADDRESS_SPACE = MemorySegment.NULL.reinterpret(Long.MAX_VALUE);
+
         static {
             Lookup lookup = MethodHandles.lookup();
             try {
@@ -474,7 +481,7 @@ final class PanamaReflectionLibrarySupport {
                     } else {
                         BinaryProtocol.writeHostTypedValue(out, result, hostObjectReferences.foreignContext.getGuestToHostReceiver());
                     }
-                    serializedResultLength.reinterpret(Integer.BYTES).set(ValueLayout.JAVA_INT, 0, out.getPosition());
+                    ADDRESS_SPACE.set(ValueLayout.JAVA_INT, serializedResultLength.address(), out.getPosition());
                     serializedResult = out.getMemorySegment();
                 } finally {
                     if (out != null) {
@@ -487,7 +494,11 @@ final class PanamaReflectionLibrarySupport {
                 }
                 return serializedResult;
             } catch (Throwable t) {
-                serializedResultLength.reinterpret(Integer.BYTES).set(ValueLayout.JAVA_INT, 0, HAS_PENDING_EXCEPTION);
+                /*
+                 * Write through the preallocated ADDRESS_SPACE segment, reinterpreting
+                 * serializedResultLength allocates and fails when the host heap is exhausted.
+                 */
+                ADDRESS_SPACE.set(ValueLayout.JAVA_INT, serializedResultLength.address(), HAS_PENDING_EXCEPTION);
                 setHostPendingException(isolateAddress, t);
                 return MemorySegment.NULL;
             }
