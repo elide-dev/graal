@@ -131,6 +131,7 @@ public final class BuildTimeInterpreterUniverse {
 
     private final Map<ResolvedJavaMethod, InterpreterResolvedJavaMethod> methods;
     private final Map<String, InterpreterUnresolvedSignature> signatures;
+    private final InterpreterUnresolvedSignature.Builder signatureBuilder = new InterpreterUnresolvedSignature.Builder();
     private final Map<Number, PrimitiveConstant> primitiveConstants;
     private final Map<String, String> strings;
     private final Map<ImageHeapConstant, ReferenceConstant<?>> objectConstants;
@@ -260,7 +261,7 @@ public final class BuildTimeInterpreterUniverse {
         for (int i = 0; i < parameterCount; i++) {
             parameterTypes[i] = BuildTimeInterpreterUniverse.singleton().primitiveOrUnresolvedType(originalSignature.getParameterType(i, null));
         }
-        return InterpreterUnresolvedSignature.create(originalSignature, returnType, parameterTypes);
+        return singleton().signatureBuilder.create(originalSignature, returnType, parameterTypes);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

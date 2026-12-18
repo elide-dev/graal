@@ -24,6 +24,10 @@
  */
 package com.oracle.svm.interpreter.metadata;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
@@ -59,32 +63,37 @@ public final class InterpreterUnresolvedSignature implements Signature, Substrat
         return true;
     }
 
-    private InterpreterUnresolvedSignature(JavaType returnType, JavaType[] parameterTypes) {
+    private InterpreterUnresolvedSignature(JavaType returnType, JavaType[] parameterTypes, JavaKind[] parameterKinds) {
         assert primitiveOrUnresolved(returnType);
         assert parameterTypes.getClass() == JavaType[].class;
         assert primitiveOrUnresolved(parameterTypes);
         this.returnType = returnType;
         this.parameterTypes = parameterTypes;
         this.returnKind = returnType.getJavaKind();
-        this.parameterKinds = computeParameterKinds(parameterTypes);
+        this.parameterKinds = parameterKinds;
         this.parameterSlotCount = computeParameterSlotCount(parameterKinds);
     }
 
+    /**
+     * Distinct descriptors often use the same sequence of argument kinds. Share those immutable
+     * arrays within one image build. Runtime-loaded signatures have no dependency on this cache.
+     */
     @Platforms(Platform.HOSTED_ONLY.class)
-    private InterpreterUnresolvedSignature(Signature originalSignature, JavaType returnType, JavaType[] parameterTypes) {
-        this(returnType, parameterTypes);
-        this.originalSignature = originalSignature;
-    }
+    public static final class Builder {
+        private final ConcurrentHashMap<List<JavaKind>, JavaKind[]> kinds = new ConcurrentHashMap<>();
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    @VisibleForSerialization
-    public static InterpreterUnresolvedSignature create(Signature originalSignature, JavaType returnType, JavaType[] parameterTypes) {
-        return new InterpreterUnresolvedSignature(originalSignature, returnType, parameterTypes);
+        public InterpreterUnresolvedSignature create(Signature originalSignature, JavaType returnType, JavaType[] parameterTypes) {
+            JavaKind[] computed = computeParameterKinds(parameterTypes);
+            JavaKind[] shared = kinds.computeIfAbsent(Arrays.asList(computed), _ -> computed);
+            InterpreterUnresolvedSignature result = new InterpreterUnresolvedSignature(returnType, parameterTypes, shared);
+            result.originalSignature = originalSignature;
+            return result;
+        }
     }
 
     @VisibleForSerialization
     public static InterpreterUnresolvedSignature create(JavaType returnType, JavaType[] parameterTypes) {
-        return new InterpreterUnresolvedSignature(returnType, parameterTypes);
+        return new InterpreterUnresolvedSignature(returnType, parameterTypes, computeParameterKinds(parameterTypes));
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
