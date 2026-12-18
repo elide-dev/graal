@@ -52,7 +52,7 @@ int main(void) {
     if windows:
         command = ["cl", "/nologo", "/MD", "/I.", "main.c", archive, "/Fe:probe.exe", "/link",
                    "/FILEALIGN:4096", "/NODEFAULTLIB:LIBCMT", "advapi32.lib", "ws2_32.lib", "secur32.lib",
-                   "iphlpapi.lib", "userenv.lib", "mswsock.lib", "shell32.lib", "ole32.lib"]
+                   "iphlpapi.lib", "userenv.lib", "mswsock.lib", "shell32.lib", "ole32.lib", "version.lib"]
     else:
         command = ["cc", "-I.", "main.c", archive, "-o", "probe", "-lz", "-lm", "-pthread", "-ldl"]
         if sys.platform == "darwin":

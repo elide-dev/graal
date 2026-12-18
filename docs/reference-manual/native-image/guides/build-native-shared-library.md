@@ -179,6 +179,19 @@ cc -I. main.c libenvmap.a -o envmap -ldl -lm -pthread -lrt -lz
 ./envmap PATH
 ```
 
+On macOS, use the same Native Image command and link the C application with the Foundation framework.
+
+```shell
+cc -I. main.c libenvmap.a -o envmap -ldl -pthread -lz -framework Foundation
+```
+
+On Windows, run the following commands in a Visual Studio x64 Native Tools command prompt.
+
+```bat
+native-image --static-lib -cp . -o libenvmap
+cl /MD /I. main.c libenvmap.lib /Fe:envmap.exe /link /FILEALIGN:4096 /NODEFAULTLIB:LIBCMT advapi32.lib ws2_32.lib secur32.lib iphlpapi.lib userenv.lib mswsock.lib shell32.lib ole32.lib version.lib
+```
+
 You can omit the Java main class when you supply the output name with `-o`.
 For example, `-o calc` produces _calc.h_ and _libcalc.a_ on Linux and macOS, or _calc.h_ and _libcalc.lib_ on Windows.
 The builder preserves an existing `lib` prefix and platform archive suffix.
