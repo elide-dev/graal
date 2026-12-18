@@ -903,7 +903,7 @@ public class ModuleLayerFeature implements InternalFeature {
      */
     @Platforms(Platform.HOSTED_ONLY.class)
     private static boolean shouldCompactModuleMetadata() {
-        return !ImageLayerBuildingSupport.buildingImageLayer() && !SubstrateOptions.SharedLibrary.getValue();
+        return !ImageLayerBuildingSupport.buildingImageLayer() && !SubstrateOptions.SharedLibrary.getValue() && !SubstrateOptions.StaticLibrary.getValue();
     }
 
     private final class ModuleLayerFeatureUtils {

@@ -184,7 +184,16 @@ public final class StackFramesHandler {
             // Evaluating guest code could mutate the history being inspected.
             DebugValue value = info.isReplay() ? VariablesHandler.lookupVariable(frame, expression) : VariablesHandler.getDebugValue(frame, expression);
             if (info.isReplay() && value == null) {
-                throw Errors.replayReadOnly();
+                // Some languages expose globals separately from the frame's lexical scope.
+                // Resolve the same declared names as the Variables pane without evaluating code.
+                SourceSection section = frame.getSourceSection();
+                if (section != null) {
+                    DebugScope globals = info.getSuspendedEvent().getSession().getTopScope(section.getSource().getLanguage());
+                    value = VariablesHandler.lookupVariable(globals, expression);
+                }
+                if (value == null) {
+                    throw Errors.replayReadOnly();
+                }
             }
             if (value != null) {
                 return VariablesHandler.createVariable(info, value, "");

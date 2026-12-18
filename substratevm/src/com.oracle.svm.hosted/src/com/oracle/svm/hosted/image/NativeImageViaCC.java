@@ -134,6 +134,7 @@ public abstract class NativeImageViaCC extends NativeImage {
         try {
             ProcessBuilder linkerCommand = FileUtils.prepareCommand(cmd, inv.getTempDirectory());
             linkerCommand.redirectErrorStream(true);
+            Path archive = inv instanceof StaticLibraryInvocation library && ObjectFile.getNativeFormat() == ObjectFile.Format.ELF ? library.prepareMRI(linkerCommand) : null;
 
             FileUtils.traceCommand(linkerCommand);
 
@@ -160,10 +161,19 @@ public abstract class NativeImageViaCC extends NativeImage {
             }
 
             Path imagePath = inv.getOutputFile();
+            if (archive != null) {
+                Files.move(archive, imagePath, StandardCopyOption.REPLACE_EXISTING);
+            }
             imageFileSize = (int) imagePath.toFile().length();
-            BuildArtifacts.singleton().add(kind.isExecutable ? ArtifactType.EXECUTABLE : kind.isImageLayer ? ArtifactType.IMAGE_LAYER : ArtifactType.SHARED_LIBRARY, imagePath);
+            ArtifactType artifact = switch (kind) {
+                case STATIC_LIBRARY -> ArtifactType.STATIC_LIBRARY;
+                case SHARED_LIBRARY -> ArtifactType.SHARED_LIBRARY;
+                case IMAGE_LAYER -> ArtifactType.IMAGE_LAYER;
+                case EXECUTABLE, STATIC_EXECUTABLE -> ArtifactType.EXECUTABLE;
+            };
+            BuildArtifacts.singleton().add(artifact, imagePath);
 
-            if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && !kind.isExecutable) {
+            if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && !kind.isExecutable && kind != NativeImageKind.STATIC_LIBRARY) {
                 /* Provide an import library for the built shared library. */
                 Path importLib = inv.getTempDirectory().resolve(imageName + ".lib");
                 Path importLibCopy = Files.copy(importLib, imagePath.resolveSibling(importLib.getFileName()), StandardCopyOption.REPLACE_EXISTING);
@@ -178,7 +188,9 @@ public abstract class NativeImageViaCC extends NativeImage {
                     Files.copy(svmDebugHelper, svmDebugHelperCopy, StandardCopyOption.REPLACE_EXISTING);
                     BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, svmDebugHelperCopy);
                 }
-                if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)) {
+                if (kind == NativeImageKind.STATIC_LIBRARY) {
+                    BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, imagePath);
+                } else if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)) {
                     BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, imagePath.resolveSibling(imageName + ".pdb"));
                 } else if (!SubstrateOptions.StripDebugInfo.getValue()) {
                     BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, imagePath);

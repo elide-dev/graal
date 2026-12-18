@@ -736,17 +736,14 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
                     Path outputDirectory, Path tempDirectory, String imageName, List<ObjectFile.Symbol> symbols) {
         CCLinkerInvocation inv;
 
-        switch (ObjectFile.getNativeFormat()) {
-            case MACH_O:
-                inv = new DarwinCCLinkerInvocation(imageKind, nativeLibs, symbols);
-                break;
-            case PECOFF:
-                inv = new WindowsCCLinkerInvocation(imageKind, nativeLibs, symbols, imageName);
-                break;
-            case ELF:
-            default:
-                inv = new BinutilsCCLinkerInvocation(imageKind, nativeLibs, symbols);
-                break;
+        if (imageKind == AbstractImage.NativeImageKind.STATIC_LIBRARY) {
+            inv = new StaticLibraryInvocation(nativeLibs, symbols);
+        } else {
+            inv = switch (ObjectFile.getNativeFormat()) {
+                case MACH_O -> new DarwinCCLinkerInvocation(imageKind, nativeLibs, symbols);
+                case PECOFF -> new WindowsCCLinkerInvocation(imageKind, nativeLibs, symbols, imageName);
+                default -> new BinutilsCCLinkerInvocation(imageKind, nativeLibs, symbols);
+            };
         }
 
         Path outputFile = outputDirectory.resolve(imageKind.getOutputFilename(imageName));

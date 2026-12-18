@@ -9,7 +9,10 @@ import tempfile
 
 
 SOURCE = """
+import com.oracle.svm.shared.NeverInline;
+
 public final class LayoutProbe {
+    @NeverInline("The BOLT test needs two distinct method symbols.")
     static int run(int n) {
         try {
             if (n % 7 == 0) {
@@ -27,6 +30,7 @@ public final class LayoutProbe {
         }
     }
 
+    @NeverInline("The BOLT test needs two distinct method symbols.")
     public static void main(String[] args) {
         int sum = 0;
         for (int i = 0; i < 10000; i++) {
@@ -67,7 +71,8 @@ def check(work, home, llvm, whole, no_tables):
         return probe(work / f"{name}.layout")
 
     (work / "LayoutProbe.java").write_text(SOURCE)
-    subprocess.run([home / "bin/javac", "LayoutProbe.java"], cwd=work, check=True)
+    shared = home / "lib/svm/builder/svm-shared.jar"
+    subprocess.run([home / "bin/javac", "-cp", shared, "LayoutProbe.java"], cwd=work, check=True)
     original = build("original")
     symbols = list(original)
     if whole:

@@ -74,6 +74,7 @@ These deprecated URL protocol options are omitted from the generated table; see 
 | `--shared` | String | build shared library | None | `--shared=shared` |
 | `--silent` | String | silence build output | None | `--silent=silent` |
 | `--static` | String | build statically linked executable (requires static libc and zlib) | None | `--static=static` |
+| `--static-lib` | Boolean | build a static library with C entry points | false | `--static-lib` |
 | `--static-nolibc` | String | build statically linked executable with libc dynamically linked | None | `--static-nolibc=static-nolibc` |
 | `--target` | String | selects native-image compilation target (in &lt;OS&gt;-&lt;architecture&gt; format). Defaults to host's OS-architecture pair. | None | `--target=target` |
 | `--trace-object-instantiation` | String | comma-separated list of fully-qualified class names that object instantiation is traced for. | None | `--trace-object-instantiation=trace-object-instantiation` |

@@ -185,14 +185,20 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
                 }
             }
         }
-        InstrumentInfo instrumentInfo = context.getEnv().getInstruments().get(OutputConsumerInstrument.ID);
-        ioEnabler = context.getEnv().lookup(instrumentInfo, Enabler.class);
-        ioEnabler.enable();
-        OutputHandler oh = context.getEnv().lookup(instrumentInfo, OutputHandler.Provider.class).getOutputHandler();
-        ConsoleOutputListener outL = new ConsoleOutputListener("stdout");
-        ConsoleOutputListener errL = new ConsoleOutputListener("stderr");
-        oh.setOutListener(outL);
-        oh.setErrListener(errL);
+        if (context.getReplayController() != null) {
+            // The recorder owns both sinks. A second listener would forward historical writes
+            // to the client even when the recorder has suppressed them.
+            ioEnabler = null;
+        } else {
+            InstrumentInfo instrumentInfo = context.getEnv().getInstruments().get(OutputConsumerInstrument.ID);
+            ioEnabler = context.getEnv().lookup(instrumentInfo, Enabler.class);
+            ioEnabler.enable();
+            OutputHandler oh = context.getEnv().lookup(instrumentInfo, OutputHandler.Provider.class).getOutputHandler();
+            ConsoleOutputListener outL = new ConsoleOutputListener("stdout");
+            ConsoleOutputListener errL = new ConsoleOutputListener("stderr");
+            oh.setOutListener(outL);
+            oh.setErrListener(errL);
+        }
     }
 
     public static DebugProtocolServerImpl create(ExecutionContext context, final boolean debugBreak, final boolean waitAttached, final boolean inspectInitialization, final List<URI> sourcePath) {
@@ -300,7 +306,9 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
             return;
         }
         disposed = true;
-        ioEnabler.disable();
+        if (ioEnabler != null) {
+            ioEnabler.disable();
+        }
         DebuggerSession session = debuggerSession;
         debuggerSession = null;
         if (session != null) {

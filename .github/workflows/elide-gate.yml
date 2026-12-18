@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       linked_upcalls:
-        description: Run the linked FFM upcall matrix only
+        description: Run the native library and linked FFM upcall matrix only
         type: boolean
         default: false
       upcall_runner:
@@ -122,6 +122,10 @@ jobs:
           dy=()
           if [ -n "${{ matrix.dynamic-imports }}" ]; then dy=(--dy "${{ matrix.dynamic-imports }}"); fi
           ../../mx/mx --java-home="${JAVA_HOME}" "${dy[@]}" gate --tags "${{ matrix.gate }}"
+      - name: Link a static Native Image library
+        if: matrix.name == 'substratevm native unittests'
+        working-directory: graal/substratevm
+        run: python3 ../ci/elide/check-static-library.py "$(../../mx/mx --java-home="${JAVA_HOME}" graalvm-home)"
       - name: Unit tests
         if: matrix.unittest != ''
         working-directory: graal/${{ matrix.suite }}
@@ -180,7 +184,7 @@ jobs:
 
   linked-upcalls:
     if: inputs.linked_upcalls
-    name: Linked FFM upcalls (${{ matrix.runner }})
+    name: Native libraries and linked FFM upcalls (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -216,14 +220,15 @@ jobs:
           if [ -d "${JAVA_HOME}/Contents/Home" ]; then
             echo "JAVA_HOME=${JAVA_HOME}/Contents/Home" >> "${GITHUB_ENV}"
           fi
-      - name: Test linked upcalls on Unix
+      - name: Test native libraries and linked upcalls on Unix
         if: runner.os != 'Windows'
         working-directory: graal/substratevm
         run: |
           ../../mx/mx --java-home="${JAVA_HOME}" build --build-logs=silent
           home=$(../../mx/mx --java-home="${JAVA_HOME}" graalvm-home)
           python3 ../ci/elide/check-linked-upcalls.py "$home"
-      - name: Test linked upcalls on Windows
+          python3 ../ci/elide/check-static-library.py "$home"
+      - name: Test native libraries and linked upcalls on Windows
         if: runner.os == 'Windows'
         shell: cmd
         working-directory: graal
@@ -234,4 +239,5 @@ jobs:
           call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" build --build-logs=silent || exit /b 1
           call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" graalvm-home > home.txt || exit /b 1
           set /p HOME_DIR=<home.txt
-          python ci\elide\check-linked-upcalls.py "%HOME_DIR%"
+          python ci\elide\check-linked-upcalls.py "%HOME_DIR%" || exit /b 1
+          python ci\elide\check-static-library.py "%HOME_DIR%"

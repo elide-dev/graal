@@ -71,6 +71,8 @@ public interface BuildArtifacts {
 
         /* For C header files. */
         C_HEADER("c_headers"),
+        /* For static archives consumed by a native linker. */
+        STATIC_LIBRARY("static_libraries"),
         /* For all import libraries. */
         IMPORT_LIBRARY("import_libraries");
 
