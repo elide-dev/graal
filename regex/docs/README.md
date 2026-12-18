@@ -107,6 +107,8 @@ These options define how TRegex should interpret a given regular expression:
   * `LATIN-1`
   * `BYTES` (equivalent to `LATIN-1`)
 * `Validate`: don't generate a regex matcher object, just check the regex for syntax errors.
+* `Analyze`: don't generate a regex matcher object, return an analysis object with the members `programSize`, `programSizeVersion` and `groupCount` instead, see [Program Size](#program-size).
+* `MaxProgramSize`: reject regexes whose program size exceeds this limit, before generating a matcher. `0` (the default) means no limit.
 * `U180EWhitespace`: treat `0x180E MONGOLIAN VOWEL SEPARATOR` as part of `\s`. This is a legacy feature for languages
   using a Unicode standard older than 6.3, such as ECMAScript 6 and older.
 
@@ -124,6 +126,20 @@ These options define how TRegex should interpret a given regular expression:
 
 All options except `Flavor` and `Encoding` are boolean and `false` by default.
 
+### Program Size
+
+To enforce a complexity budget, callers can read a regex's program size: an RE2-style instruction count that is computed from the parser tree before TRegex unrolls quantifiers or builds automata.
+It is the same in normal and `BooleanMatch` mode, and the same whether TRegex can execute the regex or not.
+Compiled regex objects have the members `programSize` and `programSizeVersion`.
+With the `Analyze` option, parsing returns an object with these members and `groupCount`, without generating a matcher.
+With `MaxProgramSize=n`, parsing (with or without `Analyze`) throws an exception whose interop exception type is `RUNTIME_ERROR` if the program size exceeds `n`.
+This separates the three outcomes of compiling a regex: a syntax error (`PARSE_ERROR` exception), a resource limit (`RUNTIME_ERROR` exception), and a valid regex that TRegex cannot execute with the given options (interop `null`).
+Callers that cache compiled regexes can check a stricter limit on a cache hit with the `programSize` member.
+
+The definition (version 1) follows the instruction counts of RE2's compiler: two instructions for the program (fail and match), one per character class, single character or assertion, the sum of a sequence, the sum of a group's alternatives plus one split per additional alternative, two per capture group, and `min * s + (max - min) * (s + 1)` for a counted repetition of an expression of size `s` (`s + 1` for `*`, `min * s + 1` for `{min,}`).
+For common patterns this equals RE2/J's `Pattern.programSize()`, for example `abc` is 5, `a{2,5}` is 10, `(a)` is 5 and `.{0,1000}x` is 2003.
+It can differ where the two parsers simplify an expression differently. See `RegexProgramSize` for the precise definition; the definition only changes together with `programSizeVersion`.
+
 ### RE2 Flavor
 
 The `RE2` flavor implements the syntax and the default matching semantics of [RE2](https://github.com/google/re2/wiki/Syntax).
@@ -136,8 +152,12 @@ Source source = Source.newBuilder("regex", "Flavor=RE2,Encoding=UTF-16/(?i)^(?P<
 RE2 guarantees that matching runs in time linear in the size of the input.
 The `RE2` flavor therefore always implies `ForceLinearExecution`: TRegex never uses its backtracking engine for RE2 regexes.
 If TRegex cannot execute a regex with its automaton-based engines, parsing returns a null value instead of a compiled regex.
-This happens when a regex exceeds the automaton size limits, typically because of large counted repetitions with many optional iterations, such as `.{0,1000}`.
-Counted repetitions of moderate size, for example `\w{1,255}` or `.{0,500}`, are supported.
+
+To match counted repetitions without backtracking, TRegex unrolls them, like RE2 does, so the size of the automaton grows with the repetition count.
+Counted repetitions up to RE2's limit of 1000 are supported, for example `.{0,1000}x`, `[a-z]{1,1000}`, or `(abc){300}`.
+Parsing returns a null value if the unrolled regex exceeds the automaton size limits.
+This can happen with many large repetitions in one regex, or with a large repetition of an expression that can match the empty string, such as `(a?){1000}`.
+As in RE2, the time to match each input character is bounded by the size of the unrolled regex.
 
 The flags part of the source string may contain the RE2 flag letters `i`, `m`, `s`, and `U`.
 They have the same effect as a leading `(?flags)` group in the pattern.

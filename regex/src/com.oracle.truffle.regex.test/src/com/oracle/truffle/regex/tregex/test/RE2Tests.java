@@ -40,8 +40,10 @@
  */
 package com.oracle.truffle.regex.tregex.test;
 
+import java.util.List;
 import java.util.Map;
 
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.junit.Assert;
 import org.junit.Test;
@@ -177,6 +179,167 @@ public class RE2Tests extends RegexTestBase {
         test("(?:|a|" + longAlternative + ")+", "", "aaa", 0, true, 0, 0);
         test("(?:|a|" + longAlternative + ")*", "", "aaa", 0, true, 0, 0);
         test("(a|()|b|" + longAlternative + ")+", "", "ab", 0, true, 0, 2, 1, 2, -1, -1);
+    }
+
+    @Test
+    public void largeCountedRepetitions() {
+        // elide-dev/graal#205: RE2 allows counted repetitions of up to 1000 iterations. TRegex
+        // has to unroll them to match without backtracking, which used to exceed the parser tree
+        // size limit for automaton-based matchers. Expected results were checked against C++ RE2.
+        String[] patterns = {".{0,500}", ".{0,1000}x", "[a-z]{1,1000}", "(abc){300}", "x{2,1000}y", "(a|b){0,1000}c", "a{0,1000}?b", "\\A[0-9a-f]{8,1000}\\z",
+                        "(?:abcdefghij){1000}", "\\b\\w{1,1000}\\b", "(x{1000}|a{1000}|b)+", ".{0,1000}x.{0,1000}y.{0,1000}z.{0,1000}", "(?i)k{1,1000}", "(?:(a)|(b)){0,600}"};
+        for (String pattern : patterns) {
+            for (Value regex : new Value[]{compileRegex(pattern, ""), compileRegexBoolean(context, pattern, "", options(), getTRegexEncoding())}) {
+                Assert.assertFalse(pattern, regex.isNull());
+                Assert.assertFalse(pattern, regex.getMember("isBacktracking").asBoolean());
+            }
+        }
+        test(".{0,1000}x", "", "abcxx", 0, true, 0, 5);
+        test(".{0,1000}x", "", "a".repeat(2000) + "x", 0, true, 1000, 2001);
+        test(".{0,1000}x", "", "y".repeat(3000), 0, false);
+        test(".{0,1000}x", "", "\naaaaax", 0, true, 1, 7);
+        test("[a-z]{1,1000}", "", "abcxx", 0, true, 0, 5);
+        test("[a-z]{1,1000}", "", "a".repeat(2000), 0, true, 0, 1000);
+        test("[a-z]{1,1000}", "", "1234", 0, false);
+        test("[a-z]{1,1000}", "", "12ab3", 0, true, 2, 4);
+        test("(abc){300}", "", "abc".repeat(300), 0, true, 0, 900, 897, 900);
+        test("(abc){300}", "", "abc".repeat(299), 0, false);
+        test("(abc){300}", "", "x" + "abc".repeat(301), 0, true, 1, 901, 898, 901);
+        test(".{0,500}", "", "y".repeat(600), 0, true, 0, 500);
+        test("x{2,1000}y", "", "x".repeat(1001) + "y", 0, true, 1, 1002);
+        test("x{2,1000}y", "", "xy", 0, false);
+        test("(a|b){0,1000}c", "", "ab".repeat(600) + "c", 0, true, 200, 1201, 1199, 1200);
+        test("a{0,1000}?b", "", "a".repeat(999) + "b", 0, true, 0, 1000);
+        test("a{0,1000}?b", "", "a".repeat(1001) + "b", 0, true, 1, 1002);
+        test("\\A[0-9a-f]{8,1000}\\z", "", "deadbeef".repeat(20), 0, true, 0, 160);
+        test("\\A[0-9a-f]{8,1000}\\z", "", "deadbeef".repeat(20) + "g", 0, false);
+        test("\\A[0-9a-f]{8,1000}\\z", "", "dead", 0, false);
+        test("(?:abcdefghij){1000}", "", "abcdefghij".repeat(1000), 0, true, 0, 10000);
+        test("(?:abcdefghij){1000}", "", "abcdefghij".repeat(999), 0, false);
+        test("\\b\\w{1,1000}\\b", "", "hello world", 0, true, 0, 5);
+        test("\\b\\w{1,1000}\\b", "", "  ", 0, false);
+        test("(x{1000}|a{1000}|b)+", "", "x".repeat(1000) + "a".repeat(1000), 0, true, 0, 2000, 1000, 2000);
+        test("(x{1000}|a{1000}|b)+", "", "x".repeat(999) + "b", 0, true, 999, 1000, 999, 1000);
+        test(".{0,1000}x.{0,1000}y.{0,1000}z.{0,1000}", "", "axbycz", 0, true, 0, 6);
+        test(".{0,1000}x.{0,1000}y.{0,1000}z.{0,1000}", "", "zyx", 0, false);
+        test("(?i)k{1,1000}", "", "xKk\u212ak", 0, true, 1, 5);
+        test("(?:(a)|(b)){0,600}", "", "ab".repeat(400), 0, true, 0, 600, 598, 599, 599, 600);
+    }
+
+    private Value compileWith(String pattern, Map<String, String> extraOptions) {
+        return compileRegex(context, pattern, "", options(extraOptions), getTRegexEncoding());
+    }
+
+    private long programSize(String pattern) {
+        long size = compileRegex(pattern, "").getMember("programSize").asLong();
+        Value booleanRegex = compileRegexBoolean(context, pattern, "", options(), getTRegexEncoding());
+        Assert.assertEquals(pattern + " (boolean match)", size, booleanRegex.getMember("programSize").asLong());
+        Value analysis = compileWith(pattern, Map.of("regexDummyLang.Analyze", "true"));
+        Assert.assertEquals(pattern + " (analysis)", size, analysis.getMember("programSize").asLong());
+        Assert.assertEquals(1, analysis.getMember("programSizeVersion").asInt());
+        return size;
+    }
+
+    @Test
+    public void programSize() {
+        // elide-dev/graal#208. Where RE2's parser does not simplify the expression further, the
+        // size is RE2/J's Pattern.programSize(): a fail and a match instruction plus the
+        // expression's instructions.
+        Assert.assertEquals(3, programSize(""));
+        Assert.assertEquals(3, programSize("a"));
+        Assert.assertEquals(5, programSize("abc"));
+        Assert.assertEquals(3, programSize("a|b|c"));
+        Assert.assertEquals(3, programSize("[a-z]"));
+        Assert.assertEquals(3, programSize("\\p{L}"));
+        Assert.assertEquals(3, programSize("(?i)k"));
+        Assert.assertEquals(3, programSize("."));
+        Assert.assertEquals(5, programSize("(a)"));
+        Assert.assertEquals(4, programSize("a*"));
+        Assert.assertEquals(4, programSize("a+"));
+        Assert.assertEquals(4, programSize("a?"));
+        Assert.assertEquals(10, programSize("a{2,5}"));
+        Assert.assertEquals(6, programSize("a{3,}"));
+        Assert.assertEquals(7, programSize("ab|cd"));
+        Assert.assertEquals(5, programSize("(?:ab)*"));
+        Assert.assertEquals(3, programSize("\\b"));
+        Assert.assertEquals(3, programSize("\\B"));
+        Assert.assertEquals(4, programSize("^$"));
+        Assert.assertEquals(7, programSize("(a|)"));
+        Assert.assertEquals(2003, programSize(".{0,1000}x"));
+        Assert.assertEquals(3, programSize("a{0}"));
+        // Like RE2, the parser factors the common prefix: ab(?:c|d) -> ab[cd].
+        Assert.assertEquals(5, programSize("abc|abd"));
+        // The group count is reported by analysis without compiling.
+        Value analysis = compileWith("(a)(?:b)(c)", Map.of("regexDummyLang.Analyze", "true"));
+        Assert.assertEquals(3, analysis.getMember("groupCount").asInt());
+        // Analysis does not need a matcher: this regex has no linear-time matcher outside boolean
+        // match mode (see largeRepetitions), but its size is known.
+        Assert.assertTrue(compileRegex("(a?){1000}", "").isNull());
+        Assert.assertEquals(4002, compileWith("(a?){1000}", Map.of("regexDummyLang.Analyze", "true")).getMember("programSize").asLong());
+    }
+
+    @Test
+    public void maxProgramSize() {
+        // elide-dev/graal#208: a limit equal to the size accepts, one less rejects, before any
+        // matcher is generated, and the rejection is not a syntax error.
+        for (String pattern : new String[]{"abc", "(a|b)+c", "[a-z]{1,1000}", "(?i)\\w+@\\w+\\.com"}) {
+            long size = programSize(pattern);
+            String limit = String.valueOf(size);
+            String below = String.valueOf(size - 1);
+            Assert.assertFalse(compileWith(pattern, Map.of("regexDummyLang.MaxProgramSize", limit)).isNull());
+            Assert.assertEquals(size, compileWith(pattern, Map.of("regexDummyLang.MaxProgramSize", limit, "regexDummyLang.Analyze", "true")).getMember("programSize").asLong());
+            for (Map<String, String> extra : List.of(Map.of("regexDummyLang.MaxProgramSize", below), Map.of("regexDummyLang.MaxProgramSize", below, "regexDummyLang.Analyze", "true"),
+                            Map.of("regexDummyLang.MaxProgramSize", below, "regexDummyLang.BooleanMatch", "true"))) {
+                try {
+                    compileWith(pattern, extra);
+                    Assert.fail(pattern + " " + extra);
+                } catch (PolyglotException e) {
+                    Assert.assertTrue(e.getMessage(), e.isGuestException());
+                    Assert.assertFalse(e.getMessage(), e.isSyntaxError());
+                    Assert.assertTrue(e.getMessage(), e.getMessage().contains("program size " + size + " exceeds the limit of " + below));
+                }
+            }
+        }
+        // Syntax errors stay syntax errors, whatever the limit.
+        try {
+            compileWith("[", Map.of("regexDummyLang.MaxProgramSize", "1"));
+            Assert.fail();
+        } catch (PolyglotException e) {
+            Assert.assertTrue(e.getMessage(), e.isSyntaxError());
+        }
+        // A valid regex without a matcher (an execution bailout) is still interop null when it is
+        // within the limit, and a resource rejection when it is not.
+        Assert.assertTrue(compileWith("(a?){1000}", Map.of("regexDummyLang.MaxProgramSize", "100000")).isNull());
+        try {
+            compileWith("(a?){1000}", Map.of("regexDummyLang.MaxProgramSize", "100"));
+            Assert.fail();
+        } catch (PolyglotException e) {
+            Assert.assertFalse(e.getMessage(), e.isSyntaxError());
+        }
+    }
+
+    @Test
+    public void successiveLargeCountedRepetitions() {
+        // Equal successive quantified terms are merged, e.g. x{2}x{3} -> x{5}. For RE2, a merge
+        // beyond the 1000 unroll limit would leave no matcher outside boolean match mode, while
+        // RE2 accepts each term separately (elide-dev/graal#205).
+        for (String pattern : new String[]{"x{1000}x{1000}", "x{1000}x{1000,}", "(?:ab){600}(?:ab){600}", "x{0,1000}x{0,1000}y"}) {
+            for (Value regex : new Value[]{compileRegex(pattern, ""), compileRegexBoolean(context, pattern, "", options(), getTRegexEncoding())}) {
+                Assert.assertFalse(pattern, regex.isNull());
+                Assert.assertFalse(pattern, regex.getMember("isBacktracking").asBoolean());
+            }
+        }
+        test("x{1000}x{1000}", "", "x".repeat(2000), 0, true, 0, 2000);
+        test("x{1000}x{1000}", "", "x".repeat(2500), 0, true, 0, 2000);
+        test("x{1000}x{1000}", "", "x".repeat(1999), 0, false);
+        test("x{1000}x{1000,}", "", "x".repeat(2500), 0, true, 0, 2500);
+        test("x{1000}x{1000,}", "", "x".repeat(1999), 0, false);
+        test("(?:ab){600}(?:ab){600}", "", "ab".repeat(1200), 0, true, 0, 2400);
+        test("(?:ab){600}(?:ab){600}", "", "ab".repeat(1199), 0, false);
+        test("x{0,1000}x{0,1000}y", "", "x".repeat(1500) + "y", 0, true, 0, 1501);
+        test("x{0,1000}x{0,1000}y", "", "x".repeat(2500) + "y", 0, true, 500, 2501);
+        // Small successive repetitions are still merged and match as before.
+        test("x{2}x{3}", "", "xxxxxx", 0, true, 0, 5);
     }
 
     @Test
@@ -365,9 +528,10 @@ public class RE2Tests extends RegexTestBase {
         test("(abc){300}", "", "abc".repeat(300), 0, true, 0, 900, 897, 900);
         test("\\pL{1000}", "", "\u00e9".repeat(1000), 0, true, 0, 1000);
         // Repetitions that exceed TRegex's automaton size limits cannot be executed in linear time
-        // and are reported as unsupported, since RE2 never falls back to backtracking.
-        expectUnsupported(".{0,1000}x");
-        expectUnsupported("[a-z]{1,1000}");
+        // and are reported as unsupported, since RE2 never falls back to backtracking. Unrolling a
+        // repetition of an expression that can match the empty string creates quadratically many
+        // NFA transitions, so such repetitions get the default size limits.
+        expectUnsupported("(a?){1000}");
     }
 
     @Test

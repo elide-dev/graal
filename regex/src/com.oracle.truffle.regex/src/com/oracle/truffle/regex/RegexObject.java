@@ -64,6 +64,7 @@ import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.strings.TruffleString;
 import com.oracle.truffle.regex.literal.LiteralRegexExecNode;
 import com.oracle.truffle.regex.result.RegexResult;
+import com.oracle.truffle.regex.tregex.parser.RegexProgramSize;
 import com.oracle.truffle.regex.util.TruffleReadOnlyKeysArray;
 
 /**
@@ -128,6 +129,11 @@ import com.oracle.truffle.regex.util.TruffleReadOnlyKeysArray;
  * <li>{@code boolean isBacktracking}: whether or not matching with this regular expression will use
  * backtracking when matching, which could result in an exponential runtime in the worst case
  * scenario</li>
+ * <li>{@code long programSize}: the regular expression's
+ * {@linkplain com.oracle.truffle.regex.tregex.parser.RegexProgramSize program size}, the same in
+ * boolean and capture-group matching modes, for enforcing complexity budgets. Callers that cache
+ * compiled regexes can check a stricter budget on a cache hit with this member.</li>
+ * <li>{@code int programSizeVersion}: the version of the program size definition.</li>
  * </ol>
  * <p>
  */
@@ -141,7 +147,10 @@ public final class RegexObject extends AbstractConstantKeysObject {
     private static final String PROP_GROUP_COUNT = "groupCount";
     private static final String PROP_GROUPS = "groups";
     private static final String PROP_IS_BACKTRACKING = "isBacktracking";
-    private static final TruffleReadOnlyKeysArray KEYS = new TruffleReadOnlyKeysArray(PROP_EXEC, PROP_EXEC_BOOLEAN, PROP_PATTERN, PROP_FLAGS, PROP_GROUP_COUNT, PROP_GROUPS, PROP_IS_BACKTRACKING);
+    private static final String PROP_PROGRAM_SIZE = "programSize";
+    private static final String PROP_PROGRAM_SIZE_VERSION = "programSizeVersion";
+    private static final TruffleReadOnlyKeysArray KEYS = new TruffleReadOnlyKeysArray(PROP_EXEC, PROP_EXEC_BOOLEAN, PROP_PATTERN, PROP_FLAGS, PROP_GROUP_COUNT, PROP_GROUPS, PROP_IS_BACKTRACKING,
+                    PROP_PROGRAM_SIZE, PROP_PROGRAM_SIZE_VERSION);
 
     private final RegexSource source;
     private final AbstractRegexObject flags;
@@ -150,8 +159,11 @@ public final class RegexObject extends AbstractConstantKeysObject {
     private final RootCallTarget execRootCallTarget;
     private final RootCallTarget execBooleanRootCallTarget;
     private final boolean backtracking;
+    private final long programSize;
 
-    public RegexObject(RegexLanguage language, RegexSource source, RegexExecNode execNode, AbstractRegexObject flags, int numberOfCaptureGroups, AbstractRegexObject namedCaptureGroups) {
+    public RegexObject(RegexLanguage language, RegexSource source, RegexExecNode execNode, AbstractRegexObject flags, int numberOfCaptureGroups, AbstractRegexObject namedCaptureGroups,
+                    long programSize) {
+        this.programSize = programSize;
         this.source = source;
         this.flags = flags;
         this.numberOfCaptureGroups = numberOfCaptureGroups;
@@ -243,6 +255,8 @@ public final class RegexObject extends AbstractConstantKeysObject {
             case PROP_GROUP_COUNT:
             case PROP_GROUPS:
             case PROP_IS_BACKTRACKING:
+            case PROP_PROGRAM_SIZE:
+            case PROP_PROGRAM_SIZE_VERSION:
                 return true;
             default:
                 return false;
@@ -266,6 +280,10 @@ public final class RegexObject extends AbstractConstantKeysObject {
                 return getNamedCaptureGroups();
             case PROP_IS_BACKTRACKING:
                 return isBacktracking();
+            case PROP_PROGRAM_SIZE:
+                return programSize;
+            case PROP_PROGRAM_SIZE_VERSION:
+                return RegexProgramSize.VERSION;
             default:
                 CompilerDirectives.transferToInterpreterAndInvalidate();
                 throw UnknownIdentifierException.create(symbol);
