@@ -47,7 +47,7 @@ env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   GRAALJS_REF: d2b7848b8a27106240d2cb48ae95bd0c65565c70
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: b91ce2d0ca5448c6205484d44d82216dedc73780
+  GRAALPYTHON_REF: 93a9ce631739020de37bc9bf58e52d53ca2b5c98
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -186,7 +186,7 @@ jobs:
           - platform: macos-aarch64
             runner: macos-15
           - platform: windows-amd64
-            runner: windows-amd64-cipool
+            runner: ci-v2-standard-windows
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       PLATFORM: ${{ matrix.platform }}
@@ -721,6 +721,12 @@ jobs:
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee-js "${WS}/out/maven" "${VERSION}"
 
+      - name: Check restored GraalPy flags on the JVM and in Native Image
+        if: matrix.maven
+        run: |
+          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
+          ./graal/ci/elide/check-python-preinit.sh "${home}" "${WS}/out/maven" "${VERSION}" \
+            graalpython/graalpython/com.oracle.graal.python.test/src/com/oracle/graal/python/test/advanced/PreinitializedSysFlags.java
       - name: Check durable guest execution and reverse debugging on both languages
         if: matrix.maven && env.BUILD_EE == 'true'
         run: |
