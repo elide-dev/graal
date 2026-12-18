@@ -184,7 +184,7 @@ jobs:
             runner: linux-arm64-cipool
             container: docker.io/library/ubuntu:22.04
           - platform: macos-aarch64
-            runner: macos-arm64-cipool
+            runner: macos-15
           - platform: windows-amd64
             runner: windows-amd64-cipool
     env:
@@ -408,6 +408,17 @@ jobs:
         run: |
           ./cosmo-jdk-src/make/scripts/build-cosmo-static-libs.sh "${JAVA_HOME}" "${ELIDE_TOOLCHAIN_HOME}" "${WS}/cosmo-work" "${WS}/cosmo-static-libs"
           echo "${ELIDE_TOOLCHAIN_HOME}/libexec/cosmocc/bin" >> "${GITHUB_PATH}"
+      - name: Fetch Zstandard sources with retries (Linux)
+        if: runner.os == 'Linux'
+        working-directory: graal/substratevm
+        run: |
+          for attempt in 1 2 3 4; do
+            if "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies ZSTD_SOURCES; then
+              exit 0
+            fi
+            sleep $((attempt * 15))
+          done
+          "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies ZSTD_SOURCES
       - name: Build GraalVM (Unix)
         if: runner.os != 'Windows'
         env:
