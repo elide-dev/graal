@@ -45,9 +45,9 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: ad341ff61c687a2190985e8543d1e472add1f7f4  # checkpointable JS realms
+  GRAALJS_REF: a7e7602fae9ad517401996c56f03b485496a9501
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 60ae2227bcd205d1db2c8d820914d7b5cdd19734  # Python clocks, asyncio and seeded random
+  GRAALPYTHON_REF: b91ce2d0ca5448c6205484d44d82216dedc73780
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -439,6 +439,7 @@ jobs:
           # The JVM compiles with libgraal, as Oracle GraalVM's does, not jargraal.
           "${home}/bin/java" -XX:+PrintFlagsFinal -version | grep -E 'UseJVMCINativeLibrary +=.* true'
           "${home}/bin/native-image" --version
+          python3 graal/ci/elide/check-static-library.py "${home}"
           mkdir -p smoke && cd smoke
           # Reading memory pool usage pulls the GC MXBeans into the image (elide-dev/graal#320).
           printf 'public class Hello { public static void main(String[] a) { for (java.lang.management.MemoryPoolMXBean p : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) { p.getUsage(); } System.out.println("hello from " + System.getProperty("java.vendor.version")); } }\n' > Hello.java
@@ -513,6 +514,7 @@ jobs:
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee
+          python3 graal/ci/elide/check-static-library.py "${home}"
       - name: Check Native Image --libc=cosmo in the EE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
         run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-ee.out | cut -d= -f2-)"
@@ -561,6 +563,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "native-image failed ($LASTEXITCODE)" }
           & .\hello.exe
           if ($LASTEXITCODE -ne 0) { throw "hello.exe failed ($LASTEXITCODE)" }
+          cmd /c "call `"$vcvars`" x64 && python `"$env:WS\graal\ci\elide\check-static-library.py`" `"$gvmHome`""
+          if ($LASTEXITCODE -ne 0) { throw "Static library test failed ($LASTEXITCODE)" }
           # CVE-2026-91403: build-dist.sh installs ci/elide/blocked.certs (see check-blocked-certs.sh).
           $check = "$env:WS\graal\ci\elide\CheckBlockedCerts.java"
           & "$gvmHome\bin\java.exe" $check
@@ -592,6 +596,8 @@ jobs:
           # PGO: an instrumented image writes default.iprof, the optimized build uses it.
           cmd /c "call `"$vcvars`" x64 && $ni --version && $ni -cp . --pgo-instrument Hello hello-instrumented && hello-instrumented.exe && $ni -cp . --pgo=default.iprof Hello hello-pgo && hello-pgo.exe"
           if ($LASTEXITCODE -ne 0) { throw "EE smoke test failed ($LASTEXITCODE)" }
+          cmd /c "call `"$vcvars`" x64 && python `"$env:WS\graal\ci\elide\check-static-library.py`" `"$eeHome`""
+          if ($LASTEXITCODE -ne 0) { throw "Static library test failed ($LASTEXITCODE)" }
           # CVE-2026-91403: build-ee.py installs ci/elide/blocked.certs (see check-blocked-certs.sh).
           $check = "$env:WS\graal\ci\elide\CheckBlockedCerts.java"
           & "$eeHome\bin\java.exe" $check
