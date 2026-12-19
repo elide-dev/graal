@@ -29,14 +29,10 @@ import static com.oracle.svm.core.code.CodeInfoDecoder.FrameInfoState.NO_SUCCESS
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 import org.graalvm.collections.EconomicMap;
-import org.graalvm.collections.EconomicSet;
-import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.CalleeSavedRegisters;
@@ -343,6 +339,35 @@ public class FrameInfoEncoder {
     }
 
     /**
+     * One per distinct source frame. Slices compare these canonical references by identity, so
+     * updating the encoding state never changes the slice key. Only a unique successor can be
+     * encoded inline. Once two different successors are seen we can discard both.
+     */
+    static final class CanonicalFrame {
+        final CompressedFrameData data;
+        int frequency;
+        int maxHeight;
+        CanonicalFrame uniqueSuccessor;
+        boolean multipleSuccessors;
+        long offset = -1;
+
+        CanonicalFrame(CompressedFrameData data) {
+            this.data = data;
+        }
+
+        void recordSuccessor(CanonicalFrame next) {
+            if (!multipleSuccessors) {
+                if (uniqueSuccessor == null) {
+                    uniqueSuccessor = next;
+                } else if (uniqueSuccessor != next) {
+                    uniqueSuccessor = null;
+                    multipleSuccessors = true;
+                }
+            }
+        }
+    }
+
+    /**
      * When the local values are not needed to be saved within the frame encoding, there can be
      * significant space savings via using an alternative encoding.
      *
@@ -374,62 +399,46 @@ public class FrameInfoEncoder {
      */
     static final class CompressedFrameInfoEncodingMetadata {
         FrameProfile profile;
-        final List<CompressedFrameData> framesToEncode = new ArrayList<>();
-        final EconomicMap<CompressedFrameData, Integer> framesToEncodeIndexMap = EconomicMap.create(Equivalence.DEFAULT);
-        final List<List<CompressedFrameData>> frameSlices = new ArrayList<>();
-        final EconomicMap<List<CompressedFrameData>, Integer> frameSliceIndexMap = EconomicMap.create(Equivalence.DEFAULT);
+        final List<CanonicalFrame> framesToEncode = new ArrayList<>();
+        final EconomicMap<CompressedFrameData, CanonicalFrame> canonicalFrames = EconomicMap.create();
+        final List<List<CanonicalFrame>> frameSlices = new ArrayList<>();
+        final EconomicMap<List<CanonicalFrame>, Integer> frameSliceIndexMap = EconomicMap.create();
         final FrequencyEncoder<Integer> sliceFrequency = FrequencyEncoder.createEqualityEncoder();
-        final Map<CompressedFrameData, Integer> frameSliceFrequency = new HashMap<>();
-        final Map<CompressedFrameData, EconomicSet<CompressedFrameData>> frameSuccessorMap = new HashMap<>();
-        final Map<CompressedFrameData, Integer> frameMaxHeight = new HashMap<>();
+
+        CanonicalFrame canonicalize(CompressedFrameData data) {
+            CanonicalFrame frame = canonicalFrames.get(data);
+            if (frame == null) {
+                frame = new CanonicalFrame(data);
+                canonicalFrames.put(data, frame);
+                framesToEncode.add(frame);
+            }
+            return frame;
+        }
 
         boolean sealed = false;
         long[] encodedSliceIndexes;
 
-        CompactFrameData addFrameSlice(FullFrameData data, List<CompressedFrameData> slice) {
+        CompactFrameData addFrameSlice(FullFrameData data, List<CanonicalFrame> slice) {
             assert !sealed : "already sealed";
             assert !data.frame.hasLocalValueInfo() : "Only source-only frames may be compacted";
             assert data.virtualObjects == null : "Local-value metadata must remain available for encoding and verification";
-            List<CompressedFrameData> frameSliceToEncode = new ArrayList<>();
-            for (CompressedFrameData curFrame : slice) {
-                if (!framesToEncodeIndexMap.containsKey(curFrame)) {
-                    int frameIndex = framesToEncode.size();
-                    framesToEncode.add(curFrame);
-                    framesToEncodeIndexMap.put(curFrame, frameIndex);
-                }
-                CompressedFrameData frame = framesToEncode.get(framesToEncodeIndexMap.get(curFrame));
-                frameSliceToEncode.add(frame);
-            }
-            if (!frameSliceIndexMap.containsKey(frameSliceToEncode)) {
-                int frameSliceIndex = frameSlices.size();
-                frameSlices.add(frameSliceToEncode);
-                frameSliceIndexMap.put(frameSliceToEncode, frameSliceIndex);
-                /*
-                 * Since this is a newly introduced frame slice, the frameSliceFrequency,
-                 * frameSuccessorMap, and frameMaxHeight metadata must be updated.
-                 */
-                CompressedFrameData prevFrame = null;
+            Integer frameSliceIndex = frameSliceIndexMap.get(slice);
+            if (frameSliceIndex == null) {
+                frameSliceIndex = frameSlices.size();
+                frameSlices.add(slice);
+                frameSliceIndexMap.put(slice, frameSliceIndex);
+                /* Only distinct slices contribute to frame frequency and successor selection. */
+                CanonicalFrame previous = null;
                 int height = 0;
-                for (CompressedFrameData frame : frameSliceToEncode) {
-                    frameSliceFrequency.merge(frame, 1, Integer::sum);
-                    if (prevFrame != null) {
-                        frameSuccessorMap.compute(prevFrame, (_, v) -> {
-                            EconomicSet<CompressedFrameData> callers;
-                            if (v == null) {
-                                callers = EconomicSet.create();
-                            } else {
-                                callers = v;
-                            }
-                            callers.add(frame);
-                            return callers;
-                        });
+                for (CanonicalFrame frame : slice) {
+                    frame.frequency++;
+                    frame.maxHeight = Math.max(height++, frame.maxHeight);
+                    if (previous != null) {
+                        previous.recordSuccessor(frame);
                     }
-                    prevFrame = frame;
-                    frameMaxHeight.put(frame, Integer.max(height, frameMaxHeight.getOrDefault(frame, 0)));
-                    height++;
+                    previous = frame;
                 }
             }
-            Integer frameSliceIndex = frameSliceIndexMap.get(frameSliceToEncode);
             /* Verify canonical selection, not just conversion to the temporary slice. */
             assert verifyFrameSlice(data.frame, frameSlices.get(frameSliceIndex));
             sliceFrequency.addObject(frameSliceIndex);
@@ -444,40 +453,23 @@ public class FrameInfoEncoder {
             /*
              * First encode all shared frames.
              */
-            EconomicMap<CompressedFrameData, Long> sharedEncodedFrameIndexMap = EconomicMap.create(Equivalence.DEFAULT);
-            framesToEncode.stream().filter((f) -> frameSliceFrequency.get(f) > 1).sorted(
+            framesToEncode.stream().filter(f -> f.frequency > 1).sorted(
                             /*
-                             * We want frames which are referenced frequently to be encoded first.
-                             * If two frames have the same frequency, then the frame with the
-                             * greater height is encoded first; this allows all unique shared frame
-                             * successor values to be directly encoded in one pass.
+                             * Encode higher frequencies first. At equal frequency put the greater
+                             * height first, so a unique successor already has an offset.
                              */
                             (f1, f2) -> {
-                                int result = -Integer.compare(frameSliceFrequency.get(f1), frameSliceFrequency.get(f2));
-                                if (result == 0) {
-                                    result = -Integer.compare(frameMaxHeight.get(f1), frameMaxHeight.get(f2));
-                                }
                                 recordActivity.run();
-                                return result;
-                            }).forEachOrdered((sharedFrame) -> {
-                                assert !sharedEncodedFrameIndexMap.containsKey(sharedFrame) : sharedFrame;
-                                sharedEncodedFrameIndexMap.put(sharedFrame, encodingBuffer.getBytesWritten());
-
-                                // Determining the frame's unique successor index (if any).
-                                final int uniqueSuccessorIndex;
-                                CompressedFrameData uniqueSuccessor = getUniqueSuccessor(sharedFrame);
-                                if (uniqueSuccessor != null) {
-                                    // The unique successor is always encoded first due to sorting
-                                    // by height.
-                                    assert sharedEncodedFrameIndexMap.containsKey(uniqueSuccessor) : uniqueSuccessor;
-                                    uniqueSuccessorIndex = NumUtil.safeToInt(sharedEncodedFrameIndexMap.get(uniqueSuccessor));
-                                } else {
-                                    uniqueSuccessorIndex = NO_SUCCESSOR_INDEX_MARKER;
-                                }
-                                /* Readers also jump directly to individual shared frames. */
-                                long start = encodingBuffer.getBytesWritten();
-                                encodeCompressedFrame(encodingBuffer, encoders, sharedFrame, uniqueSuccessorIndex);
-                                maxSliceBytes = Math.max(maxSliceBytes, NumUtil.safeToInt(encodingBuffer.getBytesWritten() - start));
+                                int result = Integer.compare(f2.frequency, f1.frequency);
+                                return result != 0 ? result : Integer.compare(f2.maxHeight, f1.maxHeight);
+                            }).forEachOrdered(sharedFrame -> {
+                                assert sharedFrame.offset == -1 : sharedFrame.data;
+                                sharedFrame.offset = encodingBuffer.getBytesWritten();
+                                CanonicalFrame successor = sharedFrame.uniqueSuccessor;
+                                assert successor == null || successor.offset >= 0 : sharedFrame.data;
+                                int successorIndex = successor == null ? NO_SUCCESSOR_INDEX_MARKER : NumUtil.safeToInt(successor.offset);
+                                encodeCompressedFrame(encodingBuffer, encoders, sharedFrame.data, successorIndex);
+                                maxSliceBytes = Math.max(maxSliceBytes, NumUtil.safeToInt(encodingBuffer.getBytesWritten() - sharedFrame.offset));
                                 recordActivity.run();
                             });
 
@@ -493,7 +485,7 @@ public class FrameInfoEncoder {
                 recordActivity.run();
                 assert encodedSliceIndexes[sliceIdx] == -1 : sliceIdx;
 
-                List<CompressedFrameData> slice = frameSlices.get(sliceIdx);
+                List<CanonicalFrame> slice = frameSlices.get(sliceIdx);
                 assert slice.size() > 0 : sliceIdx;
                 /*
                  * If there does not need to be any unique slice state, i.e., all of the slice's
@@ -501,42 +493,40 @@ public class FrameInfoEncoder {
                  * frame can be directly pointed to.
                  */
                 boolean directlyPointToSharedFrame = true;
-                for (CompressedFrameData frame : slice) {
-                    EconomicSet<CompressedFrameData> frameSuccessors = frameSuccessorMap.get(frame);
-                    if (!sharedEncodedFrameIndexMap.containsKey(frame) || (frameSuccessors != null && frameSuccessors.size() != 1)) {
+                for (CanonicalFrame frame : slice) {
+                    if (frame.offset < 0 || frame.multipleSuccessors) {
                         directlyPointToSharedFrame = false;
                         break;
                     }
                 }
                 if (profile != null) {
                     long hash = 0;
-                    for (CompressedFrameData frame : slice) {
-                        hash = HeapBlobProfile.appendFrame(hash, frame.sourceClass, frame.sourceMethodName, frame.sourceLineNumber);
+                    for (CanonicalFrame frame : slice) {
+                        hash = HeapBlobProfile.appendFrame(hash, frame.data.sourceClass, frame.data.sourceMethodName, frame.data.sourceLineNumber);
                     }
                     if (profile.matchesFrame(hash)) {
                         if (!directlyPointToSharedFrame) {
                             profile.markFrameOffset(NumUtil.safeToInt(encodingBuffer.getBytesWritten()));
                         }
-                        for (CompressedFrameData frame : slice) {
-                            Long offset = sharedEncodedFrameIndexMap.get(frame);
-                            if (offset != null) {
-                                profile.markFrameOffset(NumUtil.safeToInt(offset));
+                        for (CanonicalFrame frame : slice) {
+                            if (frame.offset >= 0) {
+                                profile.markFrameOffset(NumUtil.safeToInt(frame.offset));
                             }
                         }
                     }
                 }
                 if (directlyPointToSharedFrame) {
-                    CompressedFrameData frame = slice.getFirst();
-                    assert sharedEncodedFrameIndexMap.containsKey(frame) : frame;
-                    encodedSliceIndexes[sliceIdx] = sharedEncodedFrameIndexMap.get(frame);
+                    CanonicalFrame frame = slice.getFirst();
+                    assert frame.offset >= 0 : frame;
+                    encodedSliceIndexes[sliceIdx] = frame.offset;
                 } else {
                     /* Need to encode unique frames and pointers to shared frames. */
                     encodedSliceIndexes[sliceIdx] = encodingBuffer.getBytesWritten();
-                    CompressedFrameData prevFrame = null;
+                    CanonicalFrame prevFrame = null;
                     boolean prevShared = false;
-                    for (CompressedFrameData frame : slice) {
-                        boolean sharedFrame = sharedEncodedFrameIndexMap.containsKey(frame);
-                        if (prevShared && getUniqueSuccessor(prevFrame) != null) {
+                    for (CanonicalFrame frame : slice) {
+                        boolean sharedFrame = frame.offset >= 0;
+                        if (prevShared && prevFrame.uniqueSuccessor != null) {
                             /*
                              * This shared frame is directly pointed for by the prior frame's unique
                              * shared frame successor. Therefore, we don't need to encode anything
@@ -545,11 +535,11 @@ public class FrameInfoEncoder {
                         } else {
                             if (sharedFrame) {
                                 // Encode pointer to shared frame
-                                int framePointer = NumUtil.safeToInt(sharedEncodedFrameIndexMap.get(frame));
+                                int framePointer = NumUtil.safeToInt(frame.offset);
                                 encodingBuffer.putSV(encodeCompressedFirstEntry(framePointer, false));
                             } else {
                                 // Encode unique frame
-                                encodeCompressedFrame(encodingBuffer, encoders, frame, NO_SUCCESSOR_INDEX_MARKER);
+                                encodeCompressedFrame(encodingBuffer, encoders, frame.data, NO_SUCCESSOR_INDEX_MARKER);
                             }
                         }
                         prevShared = sharedFrame;
@@ -562,18 +552,6 @@ public class FrameInfoEncoder {
 
         /** The largest number of bytes a compressed frame slice occupies contiguously. */
         int maxSliceBytes;
-
-        /**
-         * @return frame's single successor, or {@code null} if the frame has either 0 or >1
-         *         successor.
-         */
-        private CompressedFrameData getUniqueSuccessor(CompressedFrameData frame) {
-            EconomicSet<CompressedFrameData> frameSuccessors = frameSuccessorMap.get(frame);
-            if (frameSuccessors != null && frameSuccessors.size() == 1) {
-                return frameSuccessors.iterator().next();
-            }
-            return null;
-        }
 
         private static void encodeCompressedFrame(UnsafeArrayTypeWriter encodingBuffer, Encoders encoders, CompressedFrameData frame, int uniqueSuccessorIndex) {
             int methodId = frame.methodId;
@@ -604,11 +582,11 @@ public class FrameInfoEncoder {
 
         /* Verifies encoding and decoding against the already-verified compressed representation. */
         boolean verifyCompressedFrameEncoding(CompactFrameData expectedData, FrameInfoQueryResult actualTopFrame, CodeInfo info, Encoders encoders) {
-            List<CompressedFrameData> expectedSlice = frameSlices.get(expectedData.frameSliceIndex);
+            List<CanonicalFrame> expectedSlice = frameSlices.get(expectedData.frameSliceIndex);
             int methodIdAddend = CodeInfoAccess.getMethodTableFirstId(info);
             FrameInfoQueryResult actualFrame = actualTopFrame;
             for (int i = 0; i < expectedSlice.size(); i++) {
-                CompressedFrameData expectedFrame = expectedSlice.get(i);
+                CompressedFrameData expectedFrame = expectedSlice.get(i).data;
                 assert actualFrame != null : expectedFrame;
                 assert !actualFrame.hasLocalValueInfo() : actualFrame;
                 assert actualFrame.isDeoptEntry() == expectedData.isDeoptEntry : actualFrame;
@@ -645,7 +623,7 @@ public class FrameInfoEncoder {
     private final CalleeSavedRegisters calleeSavedRegisters;
 
     /** Verifies the conversion from the original frame tree to the compressed representation. */
-    static boolean verifyFrameSlice(FrameInfoQueryResult topFrame, List<CompressedFrameData> slice) {
+    static boolean verifyFrameSlice(FrameInfoQueryResult topFrame, List<CanonicalFrame> slice) {
         int curIdx = 0;
         for (FrameInfoQueryResult cur = topFrame; cur != null; cur = cur.caller) {
             assert !cur.hasLocalValueInfo() : "Local values are not represented by a compressed frame slice";
@@ -653,7 +631,7 @@ public class FrameInfoEncoder {
             boolean isSliceEnd = (cur.caller == null);
             CompressedFrameData expected = new CompressedFrameData(cur.sourceMethodId, cur.getSourceMethod(), cur.getSourceClass(), cur.getSourceMethodName(),
                             cur.getSourceMethodSignatureForEncoding(), cur.getSourceMethodFlags(), cur.sourceLineNumber, cur.encodedBci, isSliceEnd);
-            assert curIdx < slice.size() && expected.equals(slice.get(curIdx)) : expected;
+            assert curIdx < slice.size() && expected.equals(slice.get(curIdx).data) : expected;
             curIdx++;
         }
         assert slice.size() == curIdx : curIdx;
@@ -689,7 +667,7 @@ public class FrameInfoEncoder {
         data.deoptOnly = includeLocalValues && customization.isReadOnlyWhenDeoptimizing(method, isDeoptEntry);
         initializeFrameInfo(data.frame, data, debugInfo.frame(), isDeoptEntry, includeLocalValues, customization.getValueRetentionPolicy(method, infopoint, isDeoptEntry));
 
-        List<CompressedFrameData> frameSlice = includeLocalValues ? null : new ArrayList<>();
+        List<CanonicalFrame> frameSlice = includeLocalValues ? null : new ArrayList<>();
         BytecodeFrame bytecodeFrame = debugInfo.frame();
         for (FrameInfoQueryResult resultFrame = data.frame; resultFrame != null; resultFrame = resultFrame.caller) {
             assert bytecodeFrame != null;
@@ -706,7 +684,7 @@ public class FrameInfoEncoder {
             if (!includeLocalValues) {
                 CompressedFrameData frame = new CompressedFrameData(resultFrame.sourceMethodId, resultFrame.getSourceMethod(), resultFrame.getSourceClass(), resultFrame.getSourceMethodName(),
                                 resultFrame.getSourceMethodSignatureForEncoding(), resultFrame.getSourceMethodFlags(), resultFrame.sourceLineNumber, resultFrame.encodedBci, (resultFrame.caller == null));
-                frameSlice.add(frame);
+                frameSlice.add(frameMetadata.canonicalize(frame));
             }
 
             bytecodeFrame = bytecodeFrame.caller();
@@ -733,7 +711,7 @@ public class FrameInfoEncoder {
         // save encoding metadata
         CompressedFrameData frame = new CompressedFrameData(data.frame.sourceMethodId, data.frame.getSourceMethod(), data.frame.getSourceClass(), data.frame.getSourceMethodName(),
                         data.frame.getSourceMethodSignatureForEncoding(), data.frame.getSourceMethodFlags(), data.frame.sourceLineNumber, data.frame.encodedBci, true);
-        CompactFrameData result = frameMetadata.addFrameSlice(data, List.of(frame));
+        CompactFrameData result = frameMetadata.addFrameSlice(data, List.of(frameMetadata.canonicalize(frame)));
 
         allDebugInfos.add(result);
         return result;
