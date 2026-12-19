@@ -166,9 +166,6 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
      */
     public static final int VTBL_INVALID = -99;
 
-    // Should be final (not its contents, it can be patched with BREAKPOINT).
-    // These are the bytecodes executed by the interpreter e.g. can be patched with BREAKPOINT.
-    private byte[] interpretedCode;
     private final Symbol<Name> name;
     private final int maxLocals;
     private final int maxStackSize;
@@ -187,8 +184,6 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     private final InterpreterResolvedObjectType declaringClass;
     private final InterpreterUnresolvedSignature signature;
 
-    private LineNumberTable lineNumberTable;
-
     /**
      * JVMCI exception handlers for image-built methods.
      *
@@ -200,16 +195,11 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     @UnknownObjectField(availability = BuildPhaseProvider.AfterCompilation.class) //
     protected ExceptionHandler[] exceptionHandlers;
 
-    private LocalVariableTable localVariableTable;
-
     /*
      * Store the MethodRefHolder directly in the image. Only the debugger needs a ReferenceConstant
      * for its serialized heap offset. A debugger in another isolate must keep that offset opaque.
      */
     private Object nativeEntryPoint;
-
-    // Token set by the toggle of method enter/exit events.
-    private volatile Object interpreterExecToken;
 
     /*
      * Where calls into this method from runtime-compiled code and from runtime-loaded dispatch
@@ -330,27 +320,60 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         }
     }
 
-    // Only the debugger records inlining dependencies. Most methods have no inliners.
-    private Set<InterpreterResolvedJavaMethod> inliners;
-
     private int vtableIndex = VTBL_UNINITIALIZED;
 
-    private InterpreterResolvedJavaMethod oneImplementation;
-
-    /* slot in GOT */
-    private int gotOffset;
-
     public static final int EST_NO_ENTRY = -5;
-    /* slot in EST (EnterStubTable) */
-    private int enterStubOffset = EST_NO_ENTRY;
+    private static final int GOT_NO_ENTRY = -2;
 
     /**
-     * Unique identifier for methods in compiled frames.
-     * <p>
-     * Only valid if != 0, 0 means unknown. Allows to precisely extract the
-     * {@link InterpreterResolvedJavaMethod interpreter method instance} from a compiled frame.
+     * Runtime class loading records every declared method of an image class for linkage. Most
+     * of those methods have neither a retained bytecode body nor debugger metadata. Keep this
+     * state off the common path, leaving compiled dispatch fields directly on the method.
      */
-    private int methodId;
+    private static final class MethodData {
+        // The live bytecodes may be patched with breakpoints or quickened opcodes.
+        private byte[] interpretedCode;
+        // The JVMCI view is materialized on the first getCode() call.
+        private volatile byte[] originalCode;
+        private boolean runtimeCompilationBytecodesPreserved;
+        private LineNumberTable lineNumberTable;
+        private LocalVariableTable localVariableTable;
+        private Set<InterpreterResolvedJavaMethod> inliners;
+        private InterpreterResolvedJavaMethod oneImplementation;
+        private volatile Object interpreterExecToken;
+        private int gotOffset = GOT_NO_ENTRY;
+        private int enterStubOffset = EST_NO_ENTRY;
+        private int methodId = UNKNOWN_METHOD_ID;
+    }
+
+    private volatile MethodData methodData;
+
+    private MethodData ensureMethodData() {
+        MethodData data = methodData;
+        if (data == null) {
+            synchronized (this) {
+                data = methodData;
+                if (data == null) {
+                    methodData = data = new MethodData();
+                }
+            }
+        }
+        return data;
+    }
+
+    private static MethodData createMethodData(byte[] code, LineNumberTable lines, LocalVariableTable locals, int gotOffset, int enterStubOffset, int methodId) {
+        if (code == null && lines == null && locals == null && gotOffset == GOT_NO_ENTRY && enterStubOffset == EST_NO_ENTRY && methodId == UNKNOWN_METHOD_ID) {
+            return null;
+        }
+        MethodData data = new MethodData();
+        data.interpretedCode = code;
+        data.lineNumberTable = lines;
+        data.localVariableTable = locals;
+        data.gotOffset = gotOffset;
+        data.enterStubOffset = enterStubOffset;
+        data.methodId = methodId;
+        return data;
+    }
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     public boolean needMethodBody;
@@ -363,9 +386,6 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
      */
     @Platforms(Platform.HOSTED_ONLY.class) //
     private boolean methodBodyClosureRetained;
-
-    // The runtime compiler distinguishes preservation from ordinary interpreter-body retention.
-    private boolean runtimeCompilationBytecodesPreserved;
 
     private final SignaturePolymorphicIntrinsic intrinsic;
 
@@ -382,15 +402,10 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.declaringClass = MetadataUtil.requireNonNull(declaringClass);
         this.signature = MetadataUtil.requireNonNull(signature);
         this.preparedSignature = preparedSignature;
-        this.interpretedCode = code;
+        this.methodData = createMethodData(code, lineNumberTable, localVariableTable, gotOffset, enterStubOffset, methodId);
         this.exceptionHandlers = exceptionHandlers;
-        this.lineNumberTable = lineNumberTable;
-        this.localVariableTable = localVariableTable;
         this.nativeEntryPoint = nativeEntryPoint == null ? null : nativeEntryPoint.getReferent();
         this.vtableIndex = vtableIndex;
-        this.gotOffset = gotOffset;
-        this.enterStubOffset = enterStubOffset;
-        this.methodId = methodId;
         this.intrinsic = null;
 
         this.originalMethod = originalMethod;
@@ -408,15 +423,10 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.declaringClass = MetadataUtil.requireNonNull(declaringClass);
         this.signature = MetadataUtil.requireNonNull(signature);
         this.preparedSignature = MetadataUtil.requireNonNull(preparedSignature);
-        this.interpretedCode = code;
+        this.methodData = createMethodData(code, lineNumberTable, localVariableTable, gotOffset, enterStubOffset, methodId);
         this.exceptionHandlers = exceptionHandlers;
-        this.lineNumberTable = lineNumberTable;
-        this.localVariableTable = localVariableTable;
         this.nativeEntryPoint = nativeEntryPoint == null || nativeEntryPoint.isOpaque() ? nativeEntryPoint : nativeEntryPoint.getReferent();
         this.vtableIndex = vtableIndex;
-        this.gotOffset = gotOffset;
-        this.enterStubOffset = enterStubOffset;
-        this.methodId = methodId;
         this.intrinsic = null;
     }
 
@@ -430,16 +440,10 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.flags = (flags & ~EXECUTION_KIND_MASK) | EXECUTION_KIND_INTRINSIC;
         this.declaringClass = MetadataUtil.requireNonNull(declaringClass);
         this.signature = MetadataUtil.requireNonNull(signature);
-        // not bytecode-interpretable
-        this.interpretedCode = null;
+        this.methodData = createMethodData(null, null, null, gotOffset, enterStubOffset, methodId);
         this.exceptionHandlers = null;
-        this.lineNumberTable = null;
-        this.localVariableTable = null;
         this.nativeEntryPoint = null;
         this.vtableIndex = vtableIndex;
-        this.gotOffset = gotOffset;
-        this.enterStubOffset = enterStubOffset;
-        this.methodId = methodId;
         this.intrinsic = MetadataUtil.requireNonNull(intrinsic);
         this.preparedSignature = MetadataUtil.requireNonNull(preparedSignature);
     }
@@ -457,21 +461,16 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         if (codeAttribute != null) {
             this.maxLocals = codeAttribute.getMaxLocals();
             this.maxStackSize = codeAttribute.getMaxStack() + 1;
-            this.interpretedCode = codeAttribute.getOriginalCode();
-            this.lineNumberTable = CremaMethodAccess.toJVMCI(codeAttribute.getLineNumberTableAttribute());
+            this.methodData = createMethodData(codeAttribute.getOriginalCode(), CremaMethodAccess.toJVMCI(codeAttribute.getLineNumberTableAttribute()), null,
+                            GOT_NO_ENTRY, EST_NO_ENTRY, UNKNOWN_METHOD_ID);
         } else {
             this.maxLocals = 0;
             this.maxStackSize = 0;
-            this.interpretedCode = null;
-            this.lineNumberTable = null;
         }
         this.signature = CremaMethodAccess.toJVMCI(m.getSignature(), SymbolsSupport.getTypes());
 
         this.vtableIndex = vtableIndex;
 
-        this.gotOffset = -2 /* -GOT_NO_ENTRY */;
-        this.enterStubOffset = EST_NO_ENTRY;
-        this.methodId = UNKNOWN_METHOD_ID;
         this.intrinsic = null;
         this.preparedSignature = InterpreterSupport.singleton().prepareSignature(this.signature, !Modifier.isStatic(flags), declaringClass);
     }
@@ -507,7 +506,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
                         /*- localVariableTable */ null,
                         /*- nativeEntryPoint */ ReferenceConstant.createFromNonNullReference(failingNativeEntryPoint),
                         vtablePos,
-                        -2 /*- GOT_NO_ENTRY */, EST_NO_ENTRY, UNKNOWN_METHOD_ID);
+                        GOT_NO_ENTRY, EST_NO_ENTRY, UNKNOWN_METHOD_ID);
     }
 
     // Only called during universe building
@@ -526,7 +525,9 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void setLineNumberTable(LineNumberTable lineNumberTable) {
-        this.lineNumberTable = lineNumberTable;
+        if (lineNumberTable != null || methodData != null) {
+            ensureMethodData().lineNumberTable = lineNumberTable;
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -649,7 +650,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         InterpreterUnresolvedSignature jvmciSignature = CremaMethodAccess.toJVMCI(newSignature, SymbolsSupport.getTypes());
         PreparedSignature prepSignature = InterpreterSupport.singleton().prepareSignature(jvmciSignature, !Modifier.isStatic(newModifiers), getDeclaringClass());
         return new InterpreterResolvedJavaMethod(name, jvmciSignature.slotsForParameters(true), newModifiers, declaringClass, jvmciSignature,
-                        vtableIndex, gotOffset, enterStubOffset, methodId, iid, prepSignature);
+                        vtableIndex, getGOTOffset(), getEnterStubOffset(), getMethodId(), iid, prepSignature);
     }
 
     private static int getOriginalModifiers(int modifiers, boolean isSubstitutedNative) {
@@ -694,40 +695,40 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
      * non-standard bytecodes use {@link #getCode()}
      */
     public final byte[] getInterpretedCode() {
-        return interpretedCode;
+        MethodData data = methodData;
+        return data == null ? null : data.interpretedCode;
     }
 
     /**
      * Runtime-linked {@code invokedynamic} sites patch the published extra CPI only into the live
-     * interpreter bytecodes. The cached {@link #originalCode} view is initialized lazily from the
+     * interpreter bytecodes. The cached {@link MethodData#originalCode} view is initialized lazily from the
      * interpreter bytecodes the first time {@link #getCode()} is requested and then keeps its own
      * stable per-call-site encoding, so it deliberately does not mirror later runtime mutations.
      */
     public final void patchInvokeDynamicExtraCPI(int bci, int extraCPI) {
+        byte[] interpretedCode = getInterpretedCode();
         VMError.guarantee(interpretedCode != null);
         BytecodeStream.patchIndyExtraCPI(interpretedCode, bci, extraCPI);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void preserveRuntimeCompilationBytecodes() {
-        runtimeCompilationBytecodesPreserved = true;
+        ensureMethodData().runtimeCompilationBytecodesPreserved = true;
     }
 
     public final boolean hasRuntimeCompilationBytecodesPreserved() {
-        return runtimeCompilationBytecodesPreserved;
+        MethodData data = methodData;
+        return data != null && data.runtimeCompilationBytecodesPreserved;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void setCode(byte[] code) {
-        this.interpretedCode = code;
-        this.originalCode = null;
+        if (code != null || methodData != null) {
+            MethodData data = ensureMethodData();
+            data.interpretedCode = code;
+            data.originalCode = null;
+        }
     }
-
-    /**
-     * Cached spec-compliant bytecode view used by JVMCI/compiler consumers. Lazily derived from
-     * {@link #interpretedCode} on the first {@link #getCode()} access.
-     */
-    private volatile byte[] originalCode;
 
     public final int getOriginalOpcodeAt(int bci) {
         return getCode()[bci] & 0xFF;
@@ -735,15 +736,16 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Override
     public final byte[] getCode() {
-        if (interpretedCode == null) {
+        MethodData data = methodData;
+        if (data == null || data.interpretedCode == null) {
             return null;
         }
-        byte[] result = originalCode;
+        byte[] result = data.originalCode;
         if (result == null) {
             synchronized (this) {
-                result = originalCode;
+                result = data.originalCode;
                 if (result == null) {
-                    originalCode = result = createOriginalCode();
+                    data.originalCode = result = createOriginalCode();
                     verifySanitizedCode(result); // assert
                 }
             }
@@ -755,7 +757,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
      * Builds the compiler-visible bytecode snapshot from the live interpreter bytecodes.
      *
      * <p>
-     * Runtime linking mutates only {@link #interpretedCode}. This snapshot rewrites quickened
+     * Runtime linking mutates only {@link MethodData#interpretedCode}. This snapshot rewrites quickened
      * opcodes and each runtime {@code invokedynamic} operand into a stable compiler view so compiler
      * consumers never observe interpreter-only bytecode rewrites or torn extra-CPI publication.
      */
@@ -819,6 +821,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Override
     public final int getCodeSize() {
+        byte[] interpretedCode = getInterpretedCode();
         if (interpretedCode == null) {
             return 0;
         }
@@ -903,12 +906,14 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Override
     public final LineNumberTable getLineNumberTable() {
-        return lineNumberTable;
+        MethodData data = methodData;
+        return data == null ? null : data.lineNumberTable;
     }
 
     @Override
     public final LocalVariableTable getLocalVariableTable() {
-        return localVariableTable;
+        MethodData data = methodData;
+        return data == null ? null : data.localVariableTable;
     }
 
     /// Gets the modifiers of the executing method implementation.
@@ -951,11 +956,11 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void setLocalVariableTable(LocalVariableTable localVariableTable) {
-        this.localVariableTable = MetadataUtil.requireNonNull(localVariableTable);
+        ensureMethodData().localVariableTable = MetadataUtil.requireNonNull(localVariableTable);
     }
 
     private void patchOpcode(int bci, int newOpcode) {
-        BytecodeStream.patchOpcodeOpaque(interpretedCode, bci, newOpcode);
+        BytecodeStream.patchOpcodeOpaque(getInterpretedCode(), bci, newOpcode);
     }
 
     public final void ensureCanSetBreakpointAt(int bci) {
@@ -996,7 +1001,8 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
      * {@link InterpreterResolvedJavaMethod interpreter method instance} from a compiled frame.
      */
     public final int getMethodId() {
-        return methodId;
+        MethodData data = methodData;
+        return data == null ? UNKNOWN_METHOD_ID : data.methodId;
     }
 
     public final JNIMethodId getOrCreateJNIMethodId() {
@@ -1007,23 +1013,25 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void setMethodId(int methodId) {
         assert methodId >= 0;
-        this.methodId = methodId;
+        ensureMethodData().methodId = methodId;
     }
 
     public final void setGOTOffset(int gotOffset) {
-        this.gotOffset = gotOffset;
+        ensureMethodData().gotOffset = gotOffset;
     }
 
     public final int getGOTOffset() {
-        return gotOffset;
+        MethodData data = methodData;
+        return data == null ? GOT_NO_ENTRY : data.gotOffset;
     }
 
     public final void setEnterStubOffset(int offset) {
-        this.enterStubOffset = offset;
+        ensureMethodData().enterStubOffset = offset;
     }
 
     public final int getEnterStubOffset() {
-        return enterStubOffset;
+        MethodData data = methodData;
+        return data == null ? EST_NO_ENTRY : data.enterStubOffset;
     }
 
     public final boolean hasNativeEntryPoint() {
@@ -1104,16 +1112,18 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     public final void setOneImplementation(InterpreterResolvedJavaMethod oneImplementation) {
-        this.oneImplementation = oneImplementation;
+        ensureMethodData().oneImplementation = oneImplementation;
     }
 
     /** The {@link #getOneImplementation() one implementation}, without checking that there is one. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public final InterpreterResolvedJavaMethod peekOneImplementation() {
-        return oneImplementation;
+        MethodData data = methodData;
+        return data == null ? null : data.oneImplementation;
     }
 
     public final InterpreterResolvedJavaMethod getOneImplementation() {
+        InterpreterResolvedJavaMethod oneImplementation = peekOneImplementation();
         /* if VTBL_ONE_IMPL is set, oneImplementation must have an assignment */
         VMError.guarantee(vtableIndex != VTBL_ONE_IMPL || oneImplementation != null);
         return oneImplementation;
@@ -1145,22 +1155,25 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     public final Set<InterpreterResolvedJavaMethod> getInlinedBy() {
-        return inliners == null ? Set.of() : inliners;
+        MethodData data = methodData;
+        return data == null || data.inliners == null ? Set.of() : data.inliners;
     }
 
     public final void addInliner(InterpreterResolvedJavaMethod inliner) {
-        if (inliners == null) {
-            inliners = new HashSet<>();
+        MethodData data = ensureMethodData();
+        if (data.inliners == null) {
+            data.inliners = new HashSet<>();
         }
-        inliners.add(inliner);
+        data.inliners.add(inliner);
     }
 
     public final Object getInterpreterExecToken() {
-        return interpreterExecToken;
+        MethodData data = methodData;
+        return data == null ? null : data.interpreterExecToken;
     }
 
     public final void setInterpreterExecToken(Object interpreterExecToken) {
-        this.interpreterExecToken = interpreterExecToken;
+        ensureMethodData().interpreterExecToken = interpreterExecToken;
     }
 
     /**
