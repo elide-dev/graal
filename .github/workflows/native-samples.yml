@@ -1,0 +1,109 @@
+name: Build GraalVM Zen 5 samples
+on:
+  workflow_call:
+    inputs:
+      build_fork:
+        required: true
+        type: boolean
+    outputs:
+      sessions_id:
+        value: ${{ jobs.samples.outputs.sessions_id }}
+      stock_id:
+        value: ${{ jobs.samples.outputs.stock_id }}
+      artifact_id:
+        value: ${{ jobs.samples.outputs.artifact_id }}
+permissions:
+  contents: read
+  actions: read
+jobs:
+  samples:
+    if: github.repository == 'elide-dev/graal-dashboard' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: linux-amd64-cipool
+    timeout-minutes: 300
+    outputs:
+      sessions_id: ${{ steps.sessions.outputs.artifact-id }}
+      stock_id: ${{ steps.stock.outputs.artifact-id }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: elide-dev/graal
+          ref: elide-25.7.x
+          sparse-checkout: ci/elide
+          persist-credentials: false
+      - uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6
+        with:
+          version: '2026.12.3'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        if: inputs.build_fork
+        with:
+          name: eval-inputs
+      - if: inputs.build_fork
+        run: python ci/elide/native_samples.py --lock inputs-nightly.json
+      - id: upload
+        if: inputs.build_fork
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-samples-zen5-linux-amd64-${{ github.run_attempt }}
+          path: stage/dist/graalvm-samples-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: stock-inputs
+      # Always rebuild both on one builder for a scheduled build-time comparison.
+      - id: reuse
+        if: '!inputs.build_fork'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: community/dist/graalvm-samples-*
+          key: community-amd64-${{ hashFiles('stock.json', 'ci/elide/*samples.py', 'ci/elide/bolt-layout.py', 'ci/elide/training_record.py', 'ci/elide/training/layout_timer.c', 'ci/elide/training/Greeting.java') }}
+      - if: steps.reuse.outputs.cache-hit != 'true'
+        run: python ci/elide/native_samples.py --stock stock.json
+      - if: steps.reuse.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: community/dist/graalvm-samples-*
+          key: community-amd64-${{ hashFiles('stock.json', 'ci/elide/*samples.py', 'ci/elide/bolt-layout.py', 'ci/elide/training_record.py', 'ci/elide/training/layout_timer.c', 'ci/elide/training/Greeting.java') }}
+      - id: stock
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: community-samples-linux-amd64-${{ github.run_attempt }}
+          path: community/dist/graalvm-samples-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Build virtual sessions from the verified EE archives
+        if: inputs.build_fork
+        run: |
+          for gc in g1 shenandoah; do
+            root=community lock=stock.json
+            if [[ $gc == shenandoah ]]; then root=stage lock=inputs-nightly.json; fi
+            archive="$root/dist/graalvm-ee-$(jq -r .version "$lock")-linux-amd64.tar.gz"
+            echo "$(jq -r .archive "$lock")  $archive" | sha256sum --check -
+            jdk=$(mktemp -d "$RUNNER_TEMP/jdk.XXXXXXXX")
+            tar xf "$archive" --strip-components=1 -C "$jdk"
+            python ci/elide/build_sessions.py "$jdk" sessions --collector "$gc" --lock "$lock"
+            chmod +x "sessions/$gc/sessions-$gc"
+          done
+          cp ci/elide/run_sessions.py sessions/
+          tar -C sessions -czf virtual-sessions.tar.gz run_sessions.py \
+            g1/{manifest.json,sessions-g1} shenandoah/{manifest.json,sessions-shenandoah}
+          sha256sum virtual-sessions.tar.gz > virtual-sessions.tar.gz.sha256
+          git rev-parse HEAD > producer.txt
+      - id: sessions
+        if: inputs.build_fork
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: virtual-sessions-zen5-linux-amd64-${{ github.run_attempt }}
+          path: |
+            virtual-sessions.tar.gz
+            virtual-sessions.tar.gz.sha256
+            producer.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
