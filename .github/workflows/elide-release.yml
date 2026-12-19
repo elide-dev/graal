@@ -46,7 +46,7 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: 9d482346ac173313fd453fc32b6d4290f9b05a6a
+  GRAALJS_REF: 5d9cdf1ae7b1f4dde6b5c2d42c76a1c134f1590e
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
   GRAALPYTHON_REF: 1259c97f80c9e3e702a2ca31c9189490607d4fa5
   R2_BUCKET: elide-maven
