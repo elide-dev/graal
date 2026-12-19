@@ -50,3 +50,24 @@ A single call measures startup with each configuration and does not establish wh
 The hardware job measures peak resident set size (RSS) and minor and major page faults separately from the timed launches.
 RSS includes resident shared pages and runtime overhead.
 It does not measure Java heap allocation.
+
+## Build a Community Baseline
+
+The dashboard resolves the latest stable GraalVM Community Edition release for Linux AMD64.
+The hosted gate records the release asset URL and SHA-256 digest, the Graal source revision, and the digests of the corresponding Maven Central language artifacts in _stock.json_.
+You can replay the build in an empty directory with the same input file.
+
+```sh
+python3 /path/to/graal/ci/elide/native_samples.py --stock stock.json
+```
+
+The command verifies the downloads and the Substrate VM revision and writes the bundle and checksum under _community/dist/_.
+Both distributions use the same launcher sources and image options.
+The Community Truffle class path also includes the JNI utilities module.
+This comparison includes differences in language libraries and distribution versions.
+
+For a new fork release, the scheduled workflow builds the fork and Community bundles sequentially in one job.
+For a manual test, it builds only the Community bundle on a cache miss.
+The cache key includes the stock input file and build script.
+Only compare build times from the same scheduled job.
+The caller downloads each bundle by artifact ID and runs both on one hardware runner.

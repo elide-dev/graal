@@ -2,6 +2,8 @@ name: Build GraalVM CE samples
 on:
   workflow_call:
     outputs:
+      stock_id:
+        value: ${{ jobs.samples.outputs.stock_id }}
       artifact_id:
         value: ${{ jobs.samples.outputs.artifact_id }}
 permissions:
@@ -9,10 +11,11 @@ permissions:
   actions: read
 jobs:
   samples:
-    if: github.repository == 'elide-dev/graal-dashboard' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    if: github.repository == 'elide-dev/graal-dashboard' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: linux-amd64-cipool
-    timeout-minutes: 30
+    timeout-minutes: 55
     outputs:
+      stock_id: ${{ steps.stock.outputs.artifact-id }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -25,14 +28,42 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        if: github.event_name == 'schedule'
         with:
           name: eval-inputs
-      - run: python ci/elide/native_samples.py --lock inputs-nightly.json
+      - if: github.event_name == 'schedule'
+        run: python ci/elide/native_samples.py --lock inputs-nightly.json
       - id: upload
+        if: github.event_name == 'schedule'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-samples-linux-amd64-${{ github.run_attempt }}
           path: stage/dist/graalvm-samples-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: stock-inputs
+      # Always rebuild both on one builder for a scheduled build-time comparison.
+      - id: reuse
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: community/dist/graalvm-samples-*
+          key: community-amd64-${{ hashFiles('stock.json', 'ci/elide/native_samples.py') }}
+      - if: steps.reuse.outputs.cache-hit != 'true'
+        run: python ci/elide/native_samples.py --stock stock.json
+      - if: steps.reuse.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: community/dist/graalvm-samples-*
+          key: community-amd64-${{ hashFiles('stock.json', 'ci/elide/native_samples.py') }}
+      - id: stock
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: community-samples-linux-amd64-${{ github.run_attempt }}
+          path: community/dist/graalvm-samples-*
           if-no-files-found: error
           compression-level: 0
           retention-days: 30

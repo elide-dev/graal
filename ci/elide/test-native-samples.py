@@ -18,6 +18,37 @@ class SampleTest(unittest.TestCase):
             self.assertIn('-H:-GraalJITCompileAtRuntime', args[0])
             self.assertFalse((root / 'Greeting.class').exists())
 
+    @patch('native_samples.subprocess.run')
+    def test_stock_host_and_version_before_download(self, run):
+        lock = dict(version='25.6.5.1', url='https://example.com/archive')
+        for changes in ({}, dict(version='25.7.0-elide.9')):
+            with self.assertRaises(ValueError):
+                samples.download(Path('.'), lock | changes, stock=True)
+        run.assert_not_called()
+
+    @patch('native_samples.produce')
+    def test_stock_and_fork_share_recipe_inputs(self, produce):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blob = root / 'fixture'
+            blob.write_bytes(b'fixture')
+            sha = samples.digest(blob)
+            url = ('https://github.com/graalvm/graalvm-ce-builds/releases/download/'
+                   'graal-25.6.5.1/graalvm-community-jdk-25i6-25.0.5.1_linux-x64_bin.tar.gz')
+            jar = 'org/graalvm/sdk/jniutils/25.6.5.1/jniutils-25.6.5.1.jar'
+            lock = dict(version='25.6.5.1', revision='a' * 40, url=url, archive=sha, sha256={jar: sha})
+
+            def fetch(args, **kwargs):
+                path = args[-2]
+                path.parent.mkdir(parents=True)
+                path.write_bytes(blob.read_bytes())
+
+            with patch('native_samples.subprocess.run', side_effect=fetch) as run:
+                samples.download(root, lock, stock=True)
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list],
+                             [url, 'https://repo.maven.apache.org/maven2/' + jar])
+            produce.assert_called_once_with(root, '25.6.5.1', 'a' * 40, True)
+
     def test_reject_foreign_distribution(self):
         with self.assertRaises(ValueError):
             samples.produce(Path('.'), '25.6.0-elide.1', 'a' * 40)

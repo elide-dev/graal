@@ -44,7 +44,7 @@ public final class Launch extends ClassLoader {
             f'-H:{jit}GraalJITCompileAtRuntime', '-H:-UnlockExperimentalVMOptions', 'Launch']
 
 
-def build(root, jdk, repo, version, language):
+def build(root, jdk, repo, version, language, stock=False):
     work = root / language
     work.mkdir()
     args = [jdk / 'bin/native-image', *FLAGS]
@@ -56,7 +56,8 @@ def build(root, jdk, repo, version, language):
                  '-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version',
                  '-H:-UnlockExperimentalVMOptions', 'com.sun.tools.javac.Main']
     else:
-        for ga in (EXTRA[language] + ' ' + COMMON).split():
+        deps = EXTRA[language] + ' ' + COMMON + (' sdk/jniutils' if stock else '')
+        for ga in deps.split():
             name = f'org/graalvm/{ga}/{version}/{ga.split("/")[1]}-{version}.jar'
             jars[name] = digest(repo / name)
         cp = ':'.join(str(repo / name) for name in jars)
@@ -141,9 +142,10 @@ def package(root, jdk, dist, manifest):
     print(output)
 
 
-def produce(repo, version, revision):
-    if not re.fullmatch(r'25\.7\.\d+-elide\.\d+', version) or not re.fullmatch('[a-f0-9]{40}', revision):
-        raise ValueError('Expected a 25.7.x release and full revision')
+def produce(repo, version, revision, stock=False):
+    pattern = r'\d+(?:\.\d+)+' if stock else r'25\.7\.\d+-elide\.\d+'
+    if not re.fullmatch(pattern, version) or not re.fullmatch('[a-f0-9]{40}', revision):
+        raise ValueError('Expected a valid distribution version and full revision')
     archive = repo / 'dist' / f'graalvm-ce-{version}-linux-amd64.tar.gz'
     checksum = digest(archive)
     if archive.with_suffix('.gz.sha256').read_text().split()[0] != checksum:
@@ -158,14 +160,23 @@ def produce(repo, version, revision):
         manifest = dict(version=version, revision=revision,
                         archive=checksum, flags=FLAGS, toolchain=subprocess.check_output(
                             [jdk / 'bin/native-image', '--version'], text=True), images={})
+        manifest['producer_sha256'] = digest(Path(__file__))
+        manifest['distribution'] = 'stock' if stock else 'fork'
         for language in ('js', 'python', 'javac', *CREMA):
-            manifest['images'][language] = build(root, jdk, repo, version, language)
+            manifest['images'][language] = build(root, jdk, repo, version, language, stock)
         package(root, jdk, repo / 'dist', manifest)
 
 
-def download(repo, lock):
+def download(repo, lock, stock=False):
     version = lock['version']
-    if not re.fullmatch(r'25\.7\.\d+-elide\.\d+', version):
+    if stock:
+        if not re.fullmatch(r'\d+(?:\.\d+)+', version):
+            raise ValueError('Invalid Community version')
+        base = f'https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-{version}/'
+        if not lock['url'].startswith(base) or not re.fullmatch(
+                r'graalvm-community-jdk-[\w.+-]+_linux-x64_bin.tar.gz', lock['url'][len(base):]):
+            raise ValueError('Unexpected Community archive URL')
+    elif not re.fullmatch(r'25\.7\.\d+-elide\.\d+', version):
         raise ValueError('Unexpected release train')
     archive = f'dist/graalvm-ce-{version}-linux-amd64.tar.gz'
     for name, expected in {archive: lock['archive'], **lock['sha256']}.items():
@@ -174,16 +185,20 @@ def download(repo, lock):
         if '..' in name:
             raise ValueError('Invalid input path')
         path = repo / name
-        subprocess.run(['curl', '-fsS', '--retry', '2', '--create-dirs', '-o', path,
-                        f'https://maven.elide.dev/gvm-elide/{version}/{name}'], check=True)
+        url = f'https://maven.elide.dev/gvm-elide/{version}/{name}'
+        if stock:
+            url = lock['url'] if name == archive else 'https://repo.maven.apache.org/maven2/' + name
+        subprocess.run(['curl', '-fLsS', '--retry', '2', '--create-dirs', '-o', path, url], check=True)
         if digest(path) != expected:
             raise ValueError(f'Invalid input digest for {name}')
     (repo / (archive + '.sha256')).write_text(lock['archive'] + '\n')
-    produce(repo, version, lock['revision'])
+    produce(repo, version, lock['revision'], stock)
 
 
 if __name__ == '__main__':
-    if sys.argv[1] == '--lock':
+    if sys.argv[1] == '--stock':
+        download(Path('community').resolve(), json.loads(Path(sys.argv[2]).read_text()), stock=True)
+    elif sys.argv[1] == '--lock':
         download(Path('stage').resolve(), json.loads(Path(sys.argv[2]).read_text()))
     else:
         produce(Path(sys.argv[1]).resolve(), sys.argv[2], sys.argv[3])
