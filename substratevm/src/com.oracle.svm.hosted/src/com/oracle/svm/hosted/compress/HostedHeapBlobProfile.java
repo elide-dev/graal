@@ -29,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -40,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.code.FrameInfoEncoder;
 import com.oracle.svm.core.compress.HeapBlobProfile;
 
 /**
@@ -48,13 +50,16 @@ import com.oracle.svm.core.compress.HeapBlobProfile;
  * of the entries that matched nothing in the image, which the build reports.
  */
 @Platforms(Platform.HOSTED_ONLY.class)
-public final class HostedHeapBlobProfile {
+public final class HostedHeapBlobProfile implements FrameInfoEncoder.FrameProfile {
     record Chunk(int index, long hash) {
     }
 
     record Resource(String module, String name) {
     }
 
+    private final Set<Long> frames = new HashSet<>();
+    private final Set<Long> matchedFrames = new HashSet<>();
+    private final BitSet hotFrameOffsets = new BitSet();
     private final Set<String> wholeKinds = new HashSet<>();
     private final Map<String, Set<Chunk>> chunks = new HashMap<>();
     private final Set<Resource> resources = new HashSet<>();
@@ -92,6 +97,10 @@ public final class HostedHeapBlobProfile {
                         expectFields(fields, 2);
                         wholeKinds.add(fields[1]);
                     }
+                    case HeapBlobProfile.FRAME -> {
+                        expectFields(fields, 2);
+                        frames.add(Long.parseUnsignedLong(fields[1], 16));
+                    }
                     case HeapBlobProfile.CHUNK -> {
                         expectFields(fields, 4);
                         int index = Integer.parseInt(fields[2]);
@@ -117,7 +126,25 @@ public final class HostedHeapBlobProfile {
     }
 
     public boolean isEmpty() {
-        return wholeKinds.isEmpty() && chunks.isEmpty() && resources.isEmpty();
+        return frames.isEmpty() && wholeKinds.isEmpty() && chunks.isEmpty() && resources.isEmpty();
+    }
+
+    public boolean hasFrames() {
+        return !frames.isEmpty();
+    }
+
+    @Override
+    public boolean matchesFrame(long hash) {
+        if (frames.contains(hash)) {
+            matchedFrames.add(hash);
+            return true;
+        }
+        return false;
+    }
+
+    @Override
+    public void markFrameOffset(int offset) {
+        hotFrameOffsets.set(offset);
     }
 
     /** Whether a profiled run read the blob of the given kind that is only ever read whole. */
@@ -141,8 +168,9 @@ public final class HostedHeapBlobProfile {
      * same contents, at the same index or (for chunks that moved) at another one.
      */
     public boolean[] hotChunks(String kind, byte[] data, int[] chunkStarts) {
-        Set<Chunk> entries = chunks.get(kind);
-        if (entries == null) {
+        Set<Chunk> entries = chunks.getOrDefault(kind, Set.of());
+        boolean checkFrames = HeapBlobProfile.FRAME_INFORMATION.equals(kind) && hasFrames();
+        if (entries.isEmpty() && !checkFrames) {
             return null;
         }
         Set<Long> hashes = new HashSet<>();
@@ -153,6 +181,13 @@ public final class HostedHeapBlobProfile {
         boolean[] hot = new boolean[chunkCount];
         Set<Long> matched = matchedChunkHashes.computeIfAbsent(kind, _ -> ConcurrentHashMap.newKeySet());
         for (int chunk = 0; chunk < chunkCount; chunk++) {
+            if (checkFrames) {
+                int offset = hotFrameOffsets.nextSetBit(chunkStarts[chunk]);
+                hot[chunk] = offset >= 0 && offset < chunkStarts[chunk + 1];
+            }
+            if (hashes.isEmpty()) {
+                continue;
+            }
             long hash = HeapBlobProfile.hash(data, chunkStarts[chunk], chunkStarts[chunk + 1] - chunkStarts[chunk]);
             if (hashes.contains(hash)) {
                 hot[chunk] = true;
@@ -174,6 +209,9 @@ public final class HostedHeapBlobProfile {
             if (unmatched > 0) {
                 result.add(String.format("%s: %d of %d chunks", entry.getKey(), unmatched, entry.getValue().size()));
             }
+        }
+        if (frames.size() > matchedFrames.size()) {
+            result.add(String.format("frame information: %d of %d source slices", frames.size() - matchedFrames.size(), frames.size()));
         }
         long unmatchedResources = resources.stream().filter(resource -> !matchedResources.contains(resource)).count();
         if (unmatchedResources > 0) {

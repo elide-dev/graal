@@ -155,7 +155,7 @@ public class HeapBlobProfileTest {
         assertTrue(new Throwable().getStackTrace().length > 0);
         String profile = HeapBlobProfile.record();
         assertTrue(profile, profile.startsWith(HeapBlobProfile.HEADER + "\n"));
-        assertTrue(profile, profile.contains("\n" + HeapBlobProfile.CHUNK + "\t" + HeapBlobProfile.FRAME_INFORMATION + "\t"));
+        assertTrue(profile, profile.contains("\n" + HeapBlobProfile.FRAME + "\t"));
         /* The test runner reads annotations reflectively. */
         assertTrue(profile, profile.contains("\n" + HeapBlobProfile.WHOLE + "\t" + HeapBlobProfile.REFLECTION_METADATA + "\n"));
     }

@@ -50,6 +50,7 @@ import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 import com.oracle.svm.core.compress.OutlinedData;
+import com.oracle.svm.hosted.compress.BlobCompressor;
 import com.oracle.svm.hosted.compress.OutlinedDataFeature;
 import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.collections.EconomicSet;
@@ -741,6 +742,9 @@ public abstract class NativeImageCodeCache {
     protected HostedImageCodeInfo installCodeInfo(SnippetReflectionProvider snippetReflection, CFunctionPointer firstMethod, UnsignedWord codeSize, CodeInfoEncoder codeInfoEncoder,
                     RuntimeMetadataEncoder runtimeMetadataEncoder, DeadlockWatchdog watchdog) {
         HostedImageCodeInfo imageCodeInfo = CodeInfoTable.getCurrentLayerImageCodeCache().getHostedImageCodeInfo();
+        if (BlobCompressor.profile().hasFrames()) {
+            codeInfoEncoder.getFrameInfoEncoder().setFrameProfile(BlobCompressor.profile());
+        }
         codeInfoEncoder.encodeAllAndInstall(imageCodeInfo, new HostedInstantReferenceAdjuster(snippetReflection), watchdog::recordActivity);
         imageCodeInfo.compressFrameInfo(codeInfoEncoder.getFrameInfoEncoder().getMaxSliceBytes(), codeInfoEncoder.getFrameInfoEncoder().getDeoptOnlyStart());
         int firstDeoptOnlyChunk = imageCodeInfo.getFirstDeoptOnlyFrameInfoChunk();

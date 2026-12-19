@@ -82,6 +82,10 @@ public class ImageCodeInfo {
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) byte[] frameInfoEncodings;
     /** Compressed frame information; when set, {@link #frameInfoEncodings} is null in the image. */
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) CompressedBlob frameInfoBlob;
+    /** One sampled slice offset plus one per 4 KiB of metadata, only in profiling images. */
+    static final int SAMPLE_SHIFT = 12;
+    @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) int[] frameSamples;
+
     /**
      * Where the deoptimization-entry frames start in the frame information: everything before is
      * read by ordinary stack walks, everything from here on only when deoptimizing to an AOT
@@ -193,7 +197,7 @@ public class ImageCodeInfo {
             CodeInfo info = CodeInfoTable.getFirstImageCodeInfo();
             ImageCodeInfo image = forCodeInfo(info);
             if (image != null && image.frameInfoBlob != null) {
-                CodeInfoAccess.recordInflatedFrameInfoChunks(info, image.frameInfoBlob, recorder);
+                CodeInfoAccess.recordInflatedFrameInfoChunks(info, image, recorder);
             }
         }
     }
@@ -456,6 +460,9 @@ public class ImageCodeInfo {
             }
             CompressedBlob blob = HeapBlobCompression.singleton().compressUniform(encodings, kind);
             if (blob != null && maxSliceBytes > 0 && maxSliceBytes <= blob.getChunkLength(0)) {
+                if (HeapBlobProfile.isSupported()) {
+                    frameSamples = new int[1 + ((encodings.length - 1) >>> SAMPLE_SHIFT)];
+                }
                 frameInfoMaxSliceBytes = maxSliceBytes;
                 frameInfoBlob = blob;
                 frameInfoEncodings = null;

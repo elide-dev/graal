@@ -430,8 +430,8 @@ public final class BlobCompressor implements HeapBlobCompression {
         }
         List<String> unmatched = current.describeUnmatched();
         if (!unmatched.isEmpty()) {
-            LogUtils.warning("Heap-blob profile entries that match nothing in this image, so the blobs they name stay compressed: " + String.join(", ", unmatched) +
-                            ". Chunk entries only match chunks with identical contents; record the profile with an image built from the same sources and options.");
+            LogUtils.warning("Heap-blob profile entries that match nothing in this image: " + String.join(", ", unmatched) +
+                            ". Chunk entries require identical contents. Record the profile with an image built from the same sources and options.");
         }
     }
 

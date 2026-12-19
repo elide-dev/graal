@@ -302,6 +302,10 @@ To record a profile, build the executable with `-H:+HeapBlobProfiling` and run i
 The executable writes the blobs, chunks, and resources that the run read to the file when it exits.
 Then build again with `-H:HeapBlobProfile=<file>`, which also implies `-H:+HeapBlobProfiling`.
 Chunk entries only match chunks with the same contents, so record the profile with an executable built from the same sources and options.
+For compact stack frames, the profiler also samples the sequence of declaring classes, method names, and source lines.
+The builder uses matching sequences to locate the current chunks, including shared frames, even when method numbers or offsets change.
+These samples guide compression only. The builder always generates the frame data from the current build.
+Native Image can also read version 1 profiles. Older builders cannot read the new `frame` entries.
 The builder warns about entries that match nothing in the image.
 With `-H:+PrintHeapBlobCompression`, the build output also lists the blobs and chunks stored uncompressed because of the profile, and the blobs below the size limit.
 

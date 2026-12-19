@@ -341,7 +341,7 @@ public class FrameInfoDecoder {
             long bufferIndexToRestore = -1;
             if (state.successorIndex != NO_SUCCESSOR_INDEX_MARKER) {
                 bufferIndexToRestore = readBuffer.getByteIndex();
-                CodeInfoAccess.ensureFrameInfoAvailable(info, state.successorIndex);
+                CodeInfoAccess.ensureFrameInfoAvailable(info, state.successorIndex, false);
                 readBuffer.setByteIndex(state.successorIndex);
             }
 
@@ -361,7 +361,7 @@ public class FrameInfoDecoder {
                 bufferIndexToRestore = readBuffer.getByteIndex();
 
                 // jump to shared frame index
-                CodeInfoAccess.ensureFrameInfoAvailable(info, sharedFrameByteIndex);
+                CodeInfoAccess.ensureFrameInfoAvailable(info, sharedFrameByteIndex, false);
                 readBuffer.setByteIndex(sharedFrameByteIndex);
 
                 int methodId = readBuffer.getSVInt();

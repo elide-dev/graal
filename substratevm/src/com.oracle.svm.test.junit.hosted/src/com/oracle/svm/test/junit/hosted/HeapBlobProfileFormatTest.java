@@ -117,6 +117,26 @@ public class HeapBlobProfileFormatTest {
     }
 
     @Test
+    public void sourceSlicesFollowCurrentOffsetsOnly() {
+        long leaf = HeapBlobProfile.appendFrame(0, String.class, "length", 12);
+        long slice = HeapBlobProfile.appendFrame(leaf, Object.class, "toString", 43);
+        HeapBlobProfile.Recorder recorder = new HeapBlobProfile.Recorder();
+        recorder.frame(slice);
+        recorder.chunk(HeapBlobProfile.FRAME_INFORMATION, 0, 0x1234L);
+        HostedHeapBlobProfile profile = HostedHeapBlobProfile.parse(recorder.contents(), "test");
+        assertFalse(profile.matchesFrame(leaf));
+        assertFalse(profile.matchesFrame(HeapBlobProfile.appendFrame(leaf, Object.class, "toString", 44)));
+        assertTrue(profile.matchesFrame(slice));
+        profile.markFrameOffset(CHUNK);
+        profile.markFrameOffset(3 * CHUNK - 1);
+        byte[] data = data(4);
+        assertArrayEquals(new boolean[]{false, true, true, false}, profile.hotChunks(HeapBlobProfile.FRAME_INFORMATION, data, chunkStarts(data)));
+        assertNull(profile.hotChunks(HeapBlobProfile.GRAPH_ENCODINGS, data, chunkStarts(data)));
+        assertEquals(List.of("frame information: 1 of 1 chunks"), profile.describeUnmatched());
+        assertThrows(IllegalArgumentException.class, () -> HostedHeapBlobProfile.parse("frame\txyz\n", "test"));
+    }
+
+    @Test
     public void malformedEntriesAreRejected() {
         assertTrue(HostedHeapBlobProfile.parse("# comment only\n\n", "test").isEmpty());
         assertThrows(IllegalArgumentException.class, () -> HostedHeapBlobProfile.parse("bogus\tentry\n", "test"));

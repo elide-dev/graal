@@ -477,6 +477,11 @@ public final class CodeInfoAccess {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static void ensureFrameInfoAvailable(CodeInfo info, long index) {
+        ensureFrameInfoAvailable(info, index, true);
+    }
+
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    static void ensureFrameInfoAvailable(CodeInfo info, long index, boolean sliceStart) {
         /*
          * A shared layer may serve an application layer with different compression settings.
          * In a standalone image the builder never creates compressed or outlined frame chunks
@@ -518,20 +523,55 @@ public final class CodeInfoAccess {
         if (last != first) {
             ensureFrameInfoChunk(impl, blob, states, last);
         }
+        if (HeapBlobProfile.isSupported() && sliceStart && image.frameSamples != null && index < image.frameInfoDeoptStart) {
+            /* Racing readers may select either valid slice. Decode the sample only at shutdown. */
+            int slot = (int) index >>> ImageCodeInfo.SAMPLE_SHIFT;
+            if (image.frameSamples[slot] == 0) {
+                image.frameSamples[slot] = (int) index + 1;
+            }
+        }
     }
 
     /**
-     * Reports the chunks of compressed frame information that were inflated so far, with the hash of
-     * their contents, for heap-blob profiles.
+     * Reports sampled source slices and falls back to exact content hashes for other chunks.
      */
-    static void recordInflatedFrameInfoChunks(CodeInfo info, CompressedBlob blob, HeapBlobProfile.Recorder recorder) {
+    static void recordInflatedFrameInfoChunks(CodeInfo info, ImageCodeInfo image, HeapBlobProfile.Recorder recorder) {
+        CompressedBlob blob = image.frameInfoBlob;
         CodeInfoImpl impl = cast(info);
         NonmovableArray<Integer> states = impl.getFrameInfoChunkStates();
         if (states.isNull()) {
             return;
         }
+        boolean[] sampled = new boolean[blob.getChunkCount()];
+        if (image.frameSamples != null) {
+            for (int sample : image.frameSamples) {
+                if (sample == 0) {
+                    continue;
+                }
+                int index = sample - 1;
+                int chunk = blob.getChunkIndex(index);
+                if (NonmovableArrays.getInt(states, chunk) != FRAME_INFO_CHUNK_READY) {
+                    continue;
+                }
+                /* Recheck the complete read window before accessing the raw array. */
+                ensureFrameInfoAvailable(info, index, false);
+                ReusableTypeReader reader = new ReusableTypeReader(impl.getFrameInfoEncodings(), index);
+                if (reader.getSVInt() == FrameInfoDecoder.UNCOMPRESSED_FRAME_SLICE_MARKER) {
+                    continue;
+                }
+                reader.setByteIndex(index);
+                FrameInfoQueryResult frame = FrameInfoDecoder.decodeFrameInfo(false, reader, info, FrameInfoDecoder.SubstrateConstantAccess);
+                long hash = 0;
+                for (; frame != null; frame = frame.getCaller()) {
+                    hash = HeapBlobProfile.appendFrame(hash, frame.getSourceClass(), frame.getSourceMethodName(), frame.getSourceLineNumber());
+                }
+                recorder.frame(hash);
+                sampled[chunk] = true;
+            }
+        }
+        /* Keep exact chunk matching for reads without a sampled source slice. */
         for (int chunk = 0; chunk < blob.getChunkCount(); chunk++) {
-            if (NonmovableArrays.getInt(states, chunk) == FRAME_INFO_CHUNK_READY) {
+            if (!sampled[chunk] && NonmovableArrays.getInt(states, chunk) == FRAME_INFO_CHUNK_READY) {
                 Pointer data = NonmovableArrays.addressOf(impl.getFrameInfoEncodings(), blob.getChunkStart(chunk));
                 recorder.chunk(HeapBlobProfile.FRAME_INFORMATION, chunk, HeapBlobProfile.hash(data, blob.getChunkLength(chunk)));
             }

@@ -51,6 +51,7 @@ import com.oracle.svm.core.code.FrameInfoQueryResult.ValueType;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.hub.DynamicHubUtils;
@@ -372,6 +373,7 @@ public class FrameInfoEncoder {
      * {@link FrameInfoDecoder#UNCOMPRESSED_FRAME_SLICE_MARKER}.
      */
     static final class CompressedFrameInfoEncodingMetadata {
+        FrameProfile profile;
         final List<CompressedFrameData> framesToEncode = new ArrayList<>();
         final EconomicMap<CompressedFrameData, Integer> framesToEncodeIndexMap = EconomicMap.create(Equivalence.DEFAULT);
         final List<List<CompressedFrameData>> frameSlices = new ArrayList<>();
@@ -504,6 +506,23 @@ public class FrameInfoEncoder {
                     if (!sharedEncodedFrameIndexMap.containsKey(frame) || (frameSuccessors != null && frameSuccessors.size() != 1)) {
                         directlyPointToSharedFrame = false;
                         break;
+                    }
+                }
+                if (profile != null) {
+                    long hash = 0;
+                    for (CompressedFrameData frame : slice) {
+                        hash = HeapBlobProfile.appendFrame(hash, frame.sourceClass, frame.sourceMethodName, frame.sourceLineNumber);
+                    }
+                    if (profile.matchesFrame(hash)) {
+                        if (!directlyPointToSharedFrame) {
+                            profile.markFrameOffset(NumUtil.safeToInt(encodingBuffer.getBytesWritten()));
+                        }
+                        for (CompressedFrameData frame : slice) {
+                            Long offset = sharedEncodedFrameIndexMap.get(frame);
+                            if (offset != null) {
+                                profile.markFrameOffset(NumUtil.safeToInt(offset));
+                            }
+                        }
                     }
                 }
                 if (directlyPointToSharedFrame) {
@@ -1152,6 +1171,17 @@ public class FrameInfoEncoder {
 
     /** The largest number of bytes an uncompressed frame slice occupies. */
     private int maxSliceBytes;
+
+    /** Only the native image builder supplies a profile, before the frame table is encoded. */
+    public interface FrameProfile {
+        boolean matchesFrame(long hash);
+
+        void markFrameOffset(int offset);
+    }
+
+    public void setFrameProfile(FrameProfile profile) {
+        frameMetadata.profile = profile;
+    }
 
     /**
      * The largest number of bytes any frame slice occupies contiguously in the encoding, which
