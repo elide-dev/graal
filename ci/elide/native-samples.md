@@ -1,17 +1,40 @@
 # Native Samples for Linux AMD64
 
-Build the samples with GraalVM Community Edition (CE) from the staged 25.7.x release.
+Build the samples with GraalVM Enterprise Edition (EE) from the staged 25.7.x release.
 Use Python 3.12, a Linux AMD64 builder with GCC and zlib development headers, and capacity for a 16 GiB heap.
-The stage directory must contain the CE archive and SHA-256 sidecar under _dist/_ and the merged Maven repository under _org/_.
+The stage directory must contain the EE archive and SHA-256 sidecar under _dist/_ and the merged Maven repository under _org/_.
 
 ```sh
 python3 ci/elide/native_samples.py "stage/$VERSION" "$VERSION" "$GRAAL_REVISION"
 ```
 
 The command checks the archive and the GraalVM source revision before building.
-It creates _dist/graalvm-samples-v2-VERSION-linux-amd64.tar.gz_ and a separate checksum.
-The reusable workflow also accepts the dashboard's pinned input artifact from a scheduled run.
+It creates _dist/graalvm-samples-zen5-v1-VERSION-linux-amd64.tar.gz_ and a separate checksum.
+The reusable workflow also accepts the dashboard's pinned input artifact from a release-gated or manual run.
 The dashboard checks for a new published version before calling this workflow and sends the resulting artifact ID to the hardware runner.
+
+## Build the Zen 5 profile
+
+Use a Zen 5 capable Linux amd64 host with GNU binutils, permission to sample
+user cycles with perf and the Elide 2026.12.3 toolchain in ELIDE_TOOLCHAIN_HOME.
+Check this on the regular CI builder before enabling release publication.
+Both CE builders lack instrumented profile-guided optimization (PGO).
+The stock lock identifies Oracle GraalVM for the corresponding stable release.
+
+The zen5-ee-pgo-v1 recipe passes -O2 for training. Both builders automatically
+use -O3 with the resulting user profile. Context-aware inlining keeps regular
+compilation coverage at 1.0 and optimizes cold loops to avoid [#393](https://github.com/elide-dev/graal/issues/393).
+Train each image on its own fixture. The Crema fixtures run eight packet batches
+under a 64 MiB heap. Keep the training class outside the image classpath.
+
+Native Image lacks a common znver5 preset. Both sides use x86-64-v4 and explicit
+features from the shared Zen 5 instruction set. Clang uses -march=znver5 with
+LLD and ThinLTO. Only archives containing LLVM bitcode take part in link-time
+optimization. Require libjvm.a in the fork resolution record. Stock lacks
+Native Image BOLT layout replay. On the fork, collect user cycles from the
+optimized image, derive layout hints with LLVM BOLT and rebuild with those hints
+before Native Image writes runtime metadata. Never run or distribute the
+intermediate ELF that BOLT rewrites.
 
 ## Verify a Bundle
 
@@ -19,7 +42,7 @@ Use a trusted release bundle with its checksum in an empty directory.
 Replace VERSION with the published version.
 
 ```sh
-bundle=graalvm-samples-v2-VERSION-linux-amd64.tar.gz
+bundle=graalvm-samples-zen5-v1-VERSION-linux-amd64.tar.gz
 sha256sum -c "$bundle.sha256"
 tar xf "$bundle"
 ./js/js
@@ -76,7 +99,7 @@ The caller downloads each bundle by artifact ID and runs both on one hardware ru
 
 The `--lock` and `--stock` commands retain local method symbols during linking.
 The builder uses GNU objcopy to split each symbol table into an adjacent _.debug_ file and strip the executable.
-The manifest records the extra options in `symbol_flags` and hashes both files.
+The manifest records the commands in each image’s `peak` field and hashes both files.
 The build timer stops when Native Image exits, before this split.
 
 Keep these bundles in the private CI artifact store.

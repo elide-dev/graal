@@ -1,4 +1,4 @@
-"""Build Linux amd64 CE samples from a staged, versioned GraalVM distribution."""
+"""Build Linux amd64 samples from a staged, versioned GraalVM distribution."""
 import hashlib
 import json
 import platform
@@ -10,6 +10,8 @@ import sys
 import tarfile
 import tempfile
 import time
+
+import peak_samples as peak
 
 COMMON = 'regex/regex truffle/truffle-api sdk/collections polyglot/polyglot sdk/nativeimage sdk/word shadowed/icu4j shadowed/xz truffle/truffle-runtime truffle/truffle-compiler'
 EXTRA = {'js': 'js/js-language', 'python': 'python/python-language tools/profiler-tool shadowed/json python/python-resources'}
@@ -49,12 +51,19 @@ def split_symbols(exe):
     # Keep symbols private to CI. Link them only in the disposable profile copy.
     subprocess.run(['objcopy', '--only-keep-debug', exe, str(exe) + '.debug'], check=True)
     subprocess.run(['objcopy', '--strip-all', exe], check=True)
+    ids = []
+    for file in (exe, str(exe) + '.debug'):
+        notes = subprocess.check_output(['readelf', '-n', file], text=True, stderr=subprocess.PIPE)
+        [identifier] = re.findall(r'Build ID: ([0-9a-f]+)', notes)
+        ids.append(identifier)
+    if ids[0] != ids[1]:
+        raise ValueError('Native Image symbol identity mismatch')
 
 
-def build(root, jdk, repo, version, language, stock=False, symbols=False):
+def build(root, jdk, repo, version, language, stock=False, symbols=False, optimized=True):
     work = root / language
     work.mkdir()
-    args = [jdk / 'bin/native-image', *FLAGS]
+    args = []
     jars = {}
     if language in CREMA:
         args += crema_args(jdk, work, language)
@@ -80,16 +89,26 @@ class Hello {{
 """)
         subprocess.run([jdk / 'bin/javac', '-proc:none', '-cp', cp, 'Hello.java'], cwd=work, check=True)
         args += ['-cp', '.:' + cp, 'Hello']
-    start = time.perf_counter_ns()
-    extra = SYMBOL_FLAGS if symbols else []
-    subprocess.run([args[0], *extra, *args[1:], language], cwd=work, check=True)
-    elapsed = time.perf_counter_ns() - start
+    if optimized:
+        if language == 'javac':
+            javac_fixture(work, jdk)
+        evidence = peak.compile_image(work, jdk, language, args, stock, repo)
+        elapsed = evidence['phases_ns'][language]
+    else:
+        start = time.perf_counter_ns()
+        extra = SYMBOL_FLAGS if symbols else []
+        subprocess.run([jdk / 'bin/native-image', *extra, *FLAGS, *args, language], cwd=work, check=True)
+        elapsed = time.perf_counter_ns() - start
     exe = work / language
-    if symbols:
+    if symbols or optimized:
         split_symbols(exe)
+        if not symbols:
+            exe.with_suffix('.debug').unlink()
     record = dict(build_ns=elapsed, bytes=exe.stat().st_size, sha256=digest(exe), jars=jars)
     if language in CREMA:
-        record['options'] = args[1:]
+        record['options'] = args if optimized else [*FLAGS, *args]
+    if optimized:
+        record['peak'] = evidence
     return record
 
 
@@ -117,15 +136,20 @@ def add_crema(root, jdk, manifest, files):
     manifest['schema'] = 'native-hello-v2'
 
 
+def javac_fixture(work, jdk):
+    (work / 'Object.java').write_text('package java.lang; public class Object {}\n')
+    (work / 'Hello.java').write_text('class Hello { static int answer() { return 42; } }\n')
+    options = ['-proc:none', '-source', '8', '-target', '8', '-Xlint:-options']
+    subprocess.run([jdk / 'bin/javac', *options, '-d', 'boot', 'Object.java'], cwd=work, check=True)
+    return options
+
+
 def package(root, jdk, dist, manifest):
     manifest['builder'] = dict(platform=platform.platform(), cpu=subprocess.check_output(
         ['lscpu'], text=True), gcc=subprocess.check_output(['gcc', '--version'], text=True).splitlines()[0])
     # A one-class boot path lets native javac compile a real class with no host JDK.
     work = root / 'javac'
-    (work / 'Object.java').write_text('package java.lang; public class Object {}\n')
-    (work / 'Hello.java').write_text('class Hello { static int answer() { return 42; } }\n')
-    options = ['-proc:none', '-source', '8', '-target', '8', '-Xlint:-options']
-    subprocess.run([jdk / 'bin/javac', *options, '-d', 'boot', 'Object.java'], cwd=work, check=True)
+    options = javac_fixture(work, jdk)
     subprocess.run(['./javac', '-Djava.home=.', *options, '-bootclasspath', 'boot', 'Hello.java'],
                    cwd=work, check=True)
     result = subprocess.check_output([jdk / 'bin/javap', '-c', 'Hello.class'], cwd=work)
@@ -142,11 +166,12 @@ def package(root, jdk, dist, manifest):
             raise ValueError(f'Unexpected output for {lang}')
         files.append(f'{lang}/{lang}')
     add_crema(root, jdk, manifest, files)
-    if manifest.get('symbol_flags'):
+    if manifest.get('symbol_flags') or manifest.get('split_symbols'):
         files.extend(f'{lang}/{lang}.debug' for lang in manifest['images'])
     manifest['files'] = {name: digest(root / name) for name in files}
     (root / 'samples.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    output = dist / f"graalvm-samples-v2-{manifest['version']}-linux-amd64.tar.gz"
+    prefix = 'zen5-v1' if manifest.get('profile') == peak.PROFILE else 'v2'
+    output = dist / f"graalvm-samples-{prefix}-{manifest['version']}-linux-amd64.tar.gz"
     with tarfile.open(output, 'w:gz', compresslevel=3, dereference=True) as archive:
         for name in ['samples.json', *files]:
             archive.add(root / name, arcname=name, recursive=False)
@@ -154,45 +179,63 @@ def package(root, jdk, dist, manifest):
     print(output)
 
 
-def produce(repo, version, revision, stock=False, symbols=False):
+def produce(repo, version, revision, stock=False, symbols=False, optimized=True):
     pattern = r'\d+(?:\.\d+)+' if stock else r'25\.7\.\d+-elide\.\d+'
     if not re.fullmatch(pattern, version) or not re.fullmatch('[a-f0-9]{40}', revision):
         raise ValueError('Expected a valid distribution version and full revision')
-    archive = repo / 'dist' / f'graalvm-ce-{version}-linux-amd64.tar.gz'
+    edition = 'ee' if optimized else 'ce'
+    archive = repo / 'dist' / f'graalvm-{edition}-{version}-linux-amd64.tar.gz'
     checksum = digest(archive)
     if archive.with_suffix('.gz.sha256').read_text().split()[0] != checksum:
-        raise ValueError('CE archive digest mismatch')
+        raise ValueError('Distribution archive digest mismatch')
+    if optimized:
+        peak.check_target()
+        if not stock:
+            subprocess.run(['perf', 'stat', '-e', 'cycles:u', '--', 'true'], check=True)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         jdk = root / 'jdk'
         jdk.mkdir()
         subprocess.run(['tar', 'xf', archive, '--strip-components=1', '-C', jdk], check=True)
-        if 'substratevm:' + revision not in (jdk / 'release').read_text():
-            raise ValueError('CE source revision mismatch')
+        release = (jdk / 'release').read_text()
+        marker = f'ELIDE_GRAALVM="{version} graal:' if optimized and not stock else 'substratevm:'
+        if marker + revision not in release:
+            raise ValueError('Distribution source revision mismatch')
         manifest = dict(version=version, revision=revision,
-                        archive=checksum, flags=FLAGS, toolchain=subprocess.check_output(
+                        archive=checksum, flags=peak.FLAGS if optimized else FLAGS, toolchain=subprocess.check_output(
                             [jdk / 'bin/native-image', '--version'], text=True), images={})
-        if symbols:
+        if optimized:
+            manifest.update(profile=peak.PROFILE, edition=edition, recipe_sha256=peak.recipe_digest())
+        if symbols and not optimized:
             manifest['symbol_flags'] = SYMBOL_FLAGS
+        manifest['split_symbols'] = symbols
         manifest['producer_sha256'] = digest(Path(__file__))
         manifest['distribution'] = 'stock' if stock else 'fork'
         for language in ('js', 'python', 'javac', *CREMA):
-            manifest['images'][language] = build(root, jdk, repo, version, language, stock, symbols)
+            manifest['images'][language] = build(root, jdk, repo, version, language, stock, symbols, optimized)
         package(root, jdk, repo / 'dist', manifest)
 
 
 def download(repo, lock, stock=False):
     version = lock['version']
+    optimized = lock.get('profile') == peak.PROFILE
+    if not optimized and ('profile' in lock or not stock):
+        raise ValueError('Expected a peak profile or legacy stock lock')
+    edition = 'ee' if optimized else 'ce'
     if stock:
         if not re.fullmatch(r'\d+(?:\.\d+)+', version):
-            raise ValueError('Invalid Community version')
+            raise ValueError('Invalid stock version')
         base = f'https://github.com/graalvm/graalvm-ce-builds/releases/download/graal-{version}/'
-        if not lock['url'].startswith(base) or not re.fullmatch(
+        if optimized:
+            if not re.fullmatch(r'https://gds\.oracle\.com/download/graal/(\d+i\d+)/archive/'
+                                r'graalvm-jdk-\1-[\d.]+_linux-x64_bin\.tar\.gz', lock['url']):
+                raise ValueError('Unexpected Oracle archive URL')
+        elif not lock['url'].startswith(base) or not re.fullmatch(
                 r'graalvm-community-jdk-[\w.+-]+_linux-x64_bin.tar.gz', lock['url'][len(base):]):
             raise ValueError('Unexpected Community archive URL')
     elif not re.fullmatch(r'25\.7\.\d+-elide\.\d+', version):
         raise ValueError('Unexpected release train')
-    archive = f'dist/graalvm-ce-{version}-linux-amd64.tar.gz'
+    archive = f'dist/graalvm-{edition}-{version}-linux-amd64.tar.gz'
     for name, expected in {archive: lock['archive'], **lock['sha256']}.items():
         if name != archive and not re.fullmatch(r'org/graalvm/[\w.-]+/[\w.-]+/[\w.-]+/[\w.-]+\.jar', name):
             raise ValueError('Unexpected Maven coordinate')
@@ -206,7 +249,7 @@ def download(repo, lock, stock=False):
         if digest(path) != expected:
             raise ValueError(f'Invalid input digest for {name}')
     (repo / (archive + '.sha256')).write_text(lock['archive'] + '\n')
-    produce(repo, version, lock['revision'], stock, symbols=True)
+    produce(repo, version, lock['revision'], stock, symbols=True, optimized=optimized)
 
 
 if __name__ == '__main__':

@@ -10,6 +10,42 @@ import native_samples as samples
 
 
 class SampleTest(unittest.TestCase):
+    def test_peak_profile_all_images(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('native_samples.subprocess.run'), \
+                patch('native_samples.split_symbols'), patch('native_samples.peak.compile_image') as compile_image:
+            root = Path(tmp)
+            for lang in ('js', 'python', 'javac', *samples.CREMA):
+                def build(work, jdk, name, args, stock, repo):
+                    self.assertEqual(lang, name)
+                    self.assertNotIn('-Ob', args)
+                    (work / name).write_bytes(b'fixture')
+                    return dict(phases_ns={name: 1})
+                compile_image.side_effect = build
+                with patch('native_samples.digest', return_value='a' * 64):
+                    row = samples.build(root, root, root, '25.7.0-elide.9', lang, symbols=True)
+                self.assertEqual(row['build_ns'], 1)
+            self.assertEqual(compile_image.call_count, 5)
+            self.assertIn('-H:NativeLinkerOption=-march=znver5', samples.peak.FLAGS)
+            self.assertIn('-H:NativeLinkerOption=-flto=thin', samples.peak.FLAGS)
+            self.assertNotIn('-march=native', samples.peak.FLAGS)
+
+    def test_peak_lock_requires_pinned_oracle_host(self):
+        with tempfile.TemporaryDirectory() as tmp, patch('native_samples.produce') as produce:
+            root = Path(tmp)
+            url = ('https://gds.oracle.com/download/graal/25i6/archive/'
+                   'graalvm-jdk-25i6-25.0.5.1_linux-x64_bin.tar.gz')
+            lock = dict(version='25.6.5.1', profile=samples.peak.PROFILE, revision='a' * 40,
+                        sha256={}, archive='b' * 64, url=url)
+            (root / 'dist').mkdir()
+            with patch('native_samples.subprocess.run') as run, patch('native_samples.digest', return_value='b' * 64):
+                for changes in (dict(url=url.replace('25i6', '25i7', 1)), dict(profile='unknown')):
+                    with self.assertRaises(ValueError):
+                        samples.download(root, lock | changes, stock=True)
+                run.assert_not_called()
+                samples.download(root, lock, stock=True)
+                self.assertIn('graalvm-ee-', run.call_args.args[0][-2].name)
+            produce.assert_called_once_with(root, '25.6.5.1', 'a' * 40, True, symbols=True, optimized=True)
+
     @unittest.skipUnless(all(shutil.which(tool) for tool in ('gcc', 'objcopy', 'nm')), 'requires GNU tools')
     def test_split_symbol_table_keeps_image_runnable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,7 +96,7 @@ class SampleTest(unittest.TestCase):
                 samples.download(root, lock, stock=True)
             self.assertEqual([call.args[0][-1] for call in run.call_args_list],
                              [url, 'https://repo.maven.apache.org/maven2/' + jar])
-            produce.assert_called_once_with(root, '25.6.5.1', 'a' * 40, True, symbols=True)
+            produce.assert_called_once_with(root, '25.6.5.1', 'a' * 40, True, symbols=True, optimized=False)
 
     def test_reject_foreign_distribution(self):
         with self.assertRaises(ValueError):
@@ -70,7 +106,7 @@ class SampleTest(unittest.TestCase):
     def test_reject_checksum_before_extracting(self, run):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            archive = repo / 'dist/graalvm-ce-25.7.0-elide.1-linux-amd64.tar.gz'
+            archive = repo / 'dist/graalvm-ee-25.7.0-elide.1-linux-amd64.tar.gz'
             archive.parent.mkdir()
             archive.write_bytes(b'changed')
             archive.with_suffix('.gz.sha256').write_text('0' * 64)
