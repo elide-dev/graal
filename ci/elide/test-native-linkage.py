@@ -14,6 +14,12 @@ def check_runtime_linkage(java, work):
 import java.nio.file.*;
 
 public class Probe extends ClassLoader {
+    public abstract static class Base {
+        protected Base() {}
+    }
+
+    public static final class ImageChild extends Base {}
+
     public static class A {
         public static Object dropped = new Object();
         public static String retained = "ok";
@@ -29,6 +35,8 @@ public class Probe extends ClassLoader {
     }
 
     public static void main(String[] args) throws Exception {
+        // Keep the super constructor callable even when the only image call is inlined.
+        System.out.println(new ImageChild().getClass().getName());
         System.out.println(A.retained);
         byte[] bytes = Files.readAllBytes(Path.of(args[0]));
         Runnable task = (Runnable) new Probe().defineClass("Payload", bytes, 0, bytes.length).getConstructor().newInstance();
@@ -47,10 +55,20 @@ public class Probe extends ClassLoader {
 }
 """)
     (work / "Payload.java").write_text("""
-public class Payload implements Runnable {
+public class Payload extends Probe.Base implements Runnable {
+    private long mixed(Object ref, int n, double d, long l, int x, int y) {
+        if (ref != this || n != 7 || d != 2.5 || l != 0x100000004L || x != -3 || y != 8) {
+            throw new AssertionError("Incorrect receiver or mixed arguments");
+        }
+        return l + x + y;
+    }
+
     public void run() {
         if (Probe.A.select("test", 38L, 1.5) != 42L || Probe.A.select((Object) "test", 38L, 1.5) != -1.5) {
             throw new AssertionError("Incorrect overload or argument layout");
+        }
+        if (mixed(this, 7, 2.5, 0x100000004L, -3, 8) != 0x100000009L) {
+            throw new AssertionError("Incorrect wide return value");
         }
         if (Probe.A.dropped == null) {
             throw new AssertionError();
@@ -62,7 +80,7 @@ public class Payload implements Runnable {
     metadata = work / "app/META-INF/native-image/linkage"
     metadata.mkdir(parents=True)
     (metadata / "reachability-metadata.json").write_text(json.dumps({
-        "reflection": [{"type": "Probe$A", "methods": [{"name": "select"}]}]
+        "reflection": [{"type": "Probe$Base"}, {"type": "Probe$A", "methods": [{"name": "select"}]}]
     }))
     subprocess.run([java / "javac", "-d", "app", "Probe.java"], cwd=work, check=True)
     subprocess.run([java / "javac", "-cp", "app", "-d", "payload", "Payload.java"], cwd=work, check=True)
