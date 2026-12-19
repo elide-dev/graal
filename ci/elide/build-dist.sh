@@ -27,6 +27,12 @@ fi
 HOME_DIR=${GVM_HOME:-$("${MX}" "${MX_ARGS[@]}" graalvm-home | tail -1)}
 HOME_DIR=$(echo "${HOME_DIR}" | tr '\\' '/')
 [ -d "${HOME_DIR}" ] || { echo "no GraalVM home at ${HOME_DIR}" >&2; exit 1; }
+if [ "${PLATFORM}" = macos-aarch64 ] && [ -n "${ELIDE_MACOS_LLD:-}" ]; then
+  # Replace the prebuilt linker before packaging and before constructing the EE overlay.
+  linker="${HOME_DIR}/lib/svm/bin/ld64.lld"
+  install -m 755 "${ELIDE_MACOS_LLD}" "${linker}"
+  "${linker}" --version
+fi
 # The LLVM backend (svml) pulls in the LLVM.org toolchain (lib/llvm), which no archive ships (see the
 # add-on below). Removed from the home itself, so that the checks, which run on the home, and the EE
 # build do not see it either: its compiler-rt archives need glibc 2.38 on linux-aarch64.

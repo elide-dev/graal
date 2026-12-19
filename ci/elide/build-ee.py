@@ -442,6 +442,20 @@ NATIVE_IMAGE_HEADER_DIR = "lib/svm/clibraries/include"
 ORACLE_NATIVE_GC_LIBRARIES = re.compile(r"^(lib)?g1gc(-[\w-]+)?\.(a|lib)$")
 
 
+def install_macos_build_tools(ce_home, ee_home):
+    """Use the same macOS deployment target for the CE and EE native build tools."""
+    for relative in (
+        "lib/svm/bin/ld64.lld",
+        "lib/svm/builder/lib/libreporterchelper.dylib",
+        "lib/svm/builder/clibraries/darwin-aarch64/libdarwin.a",
+        "lib/svm/builder/clibraries/darwin-aarch64/libjvm.a",
+        "lib/svm/builder/clibraries/darwin-aarch64/libjvm.a.symbols",
+        "lib/svm/builder/clibraries/darwin-aarch64/liblibchelper.a",
+        "lib/svm/macros/truffle-svm/builder/darwin-aarch64/default/libffi.a",
+    ):
+        shutil.copy2(os.path.join(ce_home, relative), os.path.join(ee_home, relative))
+
+
 def add_fork_files(ce_home, ee_home):
     """Copies the files the fork adds in ADDITION_DIRS, leaving Oracle's files alone, and replaces
     Oracle's static libraries in STATIC_LIBRARY_DIR with the fork's. Returns the added files."""
@@ -531,6 +545,8 @@ def main():
     oracle_driver_flags = read_driver_flags(ee_home)
     replaced, enterprise_jars = overlay_jars(ce_home, ee_home)
     add_fork_files(ce_home, ee_home)
+    if platform == "macos-aarch64":
+        install_macos_build_tools(ce_home, ee_home)
     merge_driver_flags(ee_home, oracle_driver_flags)
     with tempfile.TemporaryDirectory(prefix="ee-modules-") as staging:
         upgraded = write_upgrade_jars(ce_home, staging, changed_linked_modules(graal, ee_commit.group(1), ce_home, ee_home))
