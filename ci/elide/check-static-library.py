@@ -2,6 +2,7 @@
 """Link and run a C caller against a Native Image archive using a built GraalVM home."""
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,8 +34,19 @@ public class Api {
             raise AssertionError(result.stdout)
 
     archive = "libcalc.lib" if windows else "libcalc.a"
-    subprocess.run([*build, "-H:+UnlockExperimentalVMOptions", "-H:+GenerateBuildArtifactsFile"],
-                   cwd=work, check=True)
+    command = [*build, "-H:+UnlockExperimentalVMOptions", "-H:+GenerateBuildArtifactsFile"]
+    if (tools.parent / "lib/svm/rote/code-Ob.bin").is_file():
+        # A packaged SDK can reuse ordinary methods while still compiling fresh entry points.
+        result = subprocess.run([*command, "-J-Dsvm.graphCache.trace=true"], cwd=work, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace")
+        print(result.stdout, flush=True)
+        result.check_returncode()
+        if not re.search(r"^Platform graph cache .* skipped=[1-9]\d* ", result.stdout, re.M):
+            raise AssertionError("Expected automatic SDK graph reuse in the static library")
+        if not re.search(r"^Rote machine code .* reused=[1-9]\d* ", result.stdout, re.M):
+            raise AssertionError("Expected automatic SDK method reuse in the static library")
+    else:
+        subprocess.run(command, cwd=work, check=True)
     artifacts = json.loads((output / "build-artifacts.json").read_text())
     if artifacts.get("static_libraries") != [archive] or artifacts.get("executables") or artifacts.get("shared_libraries"):
         raise AssertionError(artifacts)

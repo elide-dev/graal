@@ -18,7 +18,9 @@ Rote adds no companion library, runtime cache, or dependency on the build machin
 Native Image still determines which methods your application can reach.
 For eligible methods, the builder can skip parsing and optimizing bytecode for analysis.
 It checks each compilation separately before reusing machine code.
-The builder still lays out the image, patches calls for the current build, and links the output.
+The builder still lays out the image and patches calls for the current build.
+With `--static-lib`, Native Image compiles your C entry points, reuses eligible JDK and SDK methods, and packages the objects in the usual static archive.
+Link that archive into your application as usual.
 If an archive is missing or incompatible, the builder performs the corresponding work locally.
 
 The default profile includes machine code for `-Ob`, `-O2`, and `-O3`.

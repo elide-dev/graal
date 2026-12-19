@@ -268,7 +268,11 @@ final class RoteCompilationCache {
             var key = cursor.getKey();
             String name = key.getName();
             switch (name) {
-                case "UnlockExperimentalVMOptions", "ImageBuildID", "Name", "Path", "Class", "Method", "NumberOfThreads", "DriverWarningsCount", "BuildOutputJSONFile",
+                // Static library selection affects roots, JNI registration and the final archiver.
+                // Entry points are ineligible. Ordinary methods still require identical hosted
+                // graphs and bindings, and all addresses are patched in the current image.
+                case "StaticLibrary", "GenerateBuildArtifactsFile",
+                                "UnlockExperimentalVMOptions", "ImageBuildID", "Name", "Path", "Class", "Method", "NumberOfThreads", "DriverWarningsCount", "BuildOutputJSONFile",
                                 "CompilationNoProgressPeriod", "IncludeResourceBundles", "CLibraryPath", "ReachabilityMetadataResources",
                                 "AddExports", "AddOpens", "ReportUnsupportedElementsAtRuntime", "ReportExceptionStackTraces",
                                 "ExcludeResources", "IncludeResources", "NativeLinkerOption", "NativeCompilerOptions", "CCompilerOption", "CCompilerPath",
