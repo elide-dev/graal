@@ -14,6 +14,7 @@ import time
 COMMON = 'regex/regex truffle/truffle-api sdk/collections polyglot/polyglot sdk/nativeimage sdk/word shadowed/icu4j shadowed/xz truffle/truffle-runtime truffle/truffle-compiler'
 EXTRA = {'js': 'js/js-language', 'python': 'python/python-language tools/profiler-tool shadowed/json python/python-resources'}
 FLAGS = ['-Ob', '-J-Xmx16g', '--parallelism=12']
+SYMBOL_FLAGS = ['-H:+UnlockExperimentalVMOptions', '-H:-DeleteLocalSymbols', '-H:-UnlockExperimentalVMOptions']
 HELLO = b'Hello, World!\n'
 
 
@@ -44,7 +45,13 @@ public final class Launch extends ClassLoader {
             f'-H:{jit}GraalJITCompileAtRuntime', '-H:-UnlockExperimentalVMOptions', 'Launch']
 
 
-def build(root, jdk, repo, version, language, stock=False):
+def split_symbols(exe):
+    # Keep symbols private to CI. Link them only in the disposable profile copy.
+    subprocess.run(['objcopy', '--only-keep-debug', exe, str(exe) + '.debug'], check=True)
+    subprocess.run(['objcopy', '--strip-all', exe], check=True)
+
+
+def build(root, jdk, repo, version, language, stock=False, symbols=False):
     work = root / language
     work.mkdir()
     args = [jdk / 'bin/native-image', *FLAGS]
@@ -74,9 +81,12 @@ class Hello {{
         subprocess.run([jdk / 'bin/javac', '-proc:none', '-cp', cp, 'Hello.java'], cwd=work, check=True)
         args += ['-cp', '.:' + cp, 'Hello']
     start = time.perf_counter_ns()
-    subprocess.run([*args, language], cwd=work, check=True)
+    extra = SYMBOL_FLAGS if symbols else []
+    subprocess.run([args[0], *extra, *args[1:], language], cwd=work, check=True)
     elapsed = time.perf_counter_ns() - start
     exe = work / language
+    if symbols:
+        split_symbols(exe)
     record = dict(build_ns=elapsed, bytes=exe.stat().st_size, sha256=digest(exe), jars=jars)
     if language in CREMA:
         record['options'] = args[1:]
@@ -132,6 +142,8 @@ def package(root, jdk, dist, manifest):
             raise ValueError(f'Unexpected output for {lang}')
         files.append(f'{lang}/{lang}')
     add_crema(root, jdk, manifest, files)
+    if manifest.get('symbol_flags'):
+        files.extend(f'{lang}/{lang}.debug' for lang in manifest['images'])
     manifest['files'] = {name: digest(root / name) for name in files}
     (root / 'samples.json').write_text(json.dumps(manifest, indent=2) + '\n')
     output = dist / f"graalvm-samples-v2-{manifest['version']}-linux-amd64.tar.gz"
@@ -142,7 +154,7 @@ def package(root, jdk, dist, manifest):
     print(output)
 
 
-def produce(repo, version, revision, stock=False):
+def produce(repo, version, revision, stock=False, symbols=False):
     pattern = r'\d+(?:\.\d+)+' if stock else r'25\.7\.\d+-elide\.\d+'
     if not re.fullmatch(pattern, version) or not re.fullmatch('[a-f0-9]{40}', revision):
         raise ValueError('Expected a valid distribution version and full revision')
@@ -160,10 +172,12 @@ def produce(repo, version, revision, stock=False):
         manifest = dict(version=version, revision=revision,
                         archive=checksum, flags=FLAGS, toolchain=subprocess.check_output(
                             [jdk / 'bin/native-image', '--version'], text=True), images={})
+        if symbols:
+            manifest['symbol_flags'] = SYMBOL_FLAGS
         manifest['producer_sha256'] = digest(Path(__file__))
         manifest['distribution'] = 'stock' if stock else 'fork'
         for language in ('js', 'python', 'javac', *CREMA):
-            manifest['images'][language] = build(root, jdk, repo, version, language, stock)
+            manifest['images'][language] = build(root, jdk, repo, version, language, stock, symbols)
         package(root, jdk, repo / 'dist', manifest)
 
 
@@ -192,7 +206,7 @@ def download(repo, lock, stock=False):
         if digest(path) != expected:
             raise ValueError(f'Invalid input digest for {name}')
     (repo / (archive + '.sha256')).write_text(lock['archive'] + '\n')
-    produce(repo, version, lock['revision'], stock)
+    produce(repo, version, lock['revision'], stock, symbols=True)
 
 
 if __name__ == '__main__':

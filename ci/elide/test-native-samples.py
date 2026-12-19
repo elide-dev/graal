@@ -1,5 +1,7 @@
 """Check sample input gates without running Native Image."""
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -8,6 +10,17 @@ import native_samples as samples
 
 
 class SampleTest(unittest.TestCase):
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ('gcc', 'objcopy', 'nm')), 'requires GNU tools')
+    def test_split_symbol_table_keeps_image_runnable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / 'sample'
+            subprocess.run(['gcc', '-x', 'c', '-', '-o', exe], check=True,
+                           input=b'static int sample(void){return 0;} int main(void){return sample();}')
+            samples.split_symbols(exe)
+            self.assertIn(b' sample', subprocess.check_output(['nm', exe.with_suffix('.debug')]))
+            self.assertNotIn(b' sample', subprocess.check_output(['nm', exe], stderr=subprocess.DEVNULL))
+            subprocess.run([exe], check=True)
+
     @patch('native_samples.subprocess.run')
     def test_crema_launchers_differ_only_in_compilation_mode(self, run):
         with tempfile.TemporaryDirectory() as directory:
@@ -47,7 +60,7 @@ class SampleTest(unittest.TestCase):
                 samples.download(root, lock, stock=True)
             self.assertEqual([call.args[0][-1] for call in run.call_args_list],
                              [url, 'https://repo.maven.apache.org/maven2/' + jar])
-            produce.assert_called_once_with(root, '25.6.5.1', 'a' * 40, True)
+            produce.assert_called_once_with(root, '25.6.5.1', 'a' * 40, True, symbols=True)
 
     def test_reject_foreign_distribution(self):
         with self.assertRaises(ValueError):

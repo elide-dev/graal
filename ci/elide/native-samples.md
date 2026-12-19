@@ -71,3 +71,16 @@ For a manual test, it builds only the Community bundle on a cache miss.
 The cache key includes the stock input file and build script.
 Only compare build times from the same scheduled job.
 The caller downloads each bundle by artifact ID and runs both on one hardware runner.
+
+## Keep Symbols for Private Profiles
+
+The `--lock` and `--stock` commands retain local method symbols during linking.
+The builder uses GNU objcopy to split each symbol table into an adjacent _.debug_ file and strip the executable.
+The manifest records the extra options in `symbol_flags` and hashes both files.
+The build timer stops when Native Image exits, before this split.
+
+Keep these bundles in the private CI artifact store.
+The release command that takes a staged repository, version, and revision continues to produce the public bundle without symbol files.
+The dashboard attaches the matching symbol table only to its disposable profiling copy.
+Local symbols identify ahead-of-time methods.
+They do not provide full source-level debug information or guarantee names for dynamically compiled methods.
