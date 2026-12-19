@@ -18,30 +18,85 @@ Measure the value of restricting application bytecode separately from the value 
 
 ## Estimated Build Time
 
-The [Linux AMD64 build](https://github.com/elide-dev/runtime/actions/runs/50393302380/job/155477463649) spent 150.9 seconds in analysis, 82.3 seconds creating images, and 57.9 seconds compiling methods across two `-Ob` invocations.
-Together they took about 464 seconds.
-Halving analysis would save 75 seconds, or 16% of total build time.
-Even eliminating analysis entirely would give a maximum speedup of 1.48× with the other phases unchanged.
+Precomputing every library's method summaries could cut about 10% from both development and release builds.
+The proposed longer-term goal is **2× faster end-to-end Native Image builds** with the same output quality.
+Achieving it requires savings outside analysis.
 
-The first two time columns below are observations in seconds.
-The last two are **modeled total build times** with the savings in parentheses.
+### Development and Release Comparison
+
+The [development build](https://github.com/elide-dev/runtime/actions/runs/49919311818/job/153854855594) used `-Ob`.
+The [release build](https://github.com/elide-dev/runtime/actions/runs/49939099615/job/153922373797) used `-O3` with profile-guided optimization (PGO).
+Both built the Elide engine and `libjvmtools` on Linux AMD64 at Elide revision `d23b6c3384` using Oracle GraalVM 25.7.0-dev+4.1.
+Development and release describe compiler settings.
+First and repeat builds describe reuse state and apply to either setting.
+
+Each column sums the two Native Image invocations in seconds, excluding other continuous integration (CI) steps.
+The first row contains observed times from one run in each mode.
+The remaining rows are independent scenarios relative to that baseline.
+Percentages show reductions in total build time.
+
+| Scenario | Development | Release |
+| --- | ---: | ---: |
+| Observed build | 466 | 825 |
+| Estimate with JDK precomputed | 450 (3.5%) | 796 (3.6%) |
+| Estimate with JDK and all dependencies precomputed | 419 (10.1%) | 745 (9.7%) |
+| First-build goal with 50% less analysis | 391 (16.1%) | 698 (15.4%) |
+| Repeat-build goal with 80% less analysis | 346 (25.8%) | 621 (24.7%) |
+| Theoretical floor with zero analysis cost | 316 (32.2%) | 570 (30.9%) |
+| **Proposed 2× whole-build goal** | **233 (50%)** | **412.5 (50%)** |
+
 The JDK case covers platform modules only.
 The recursive case includes those modules and every transitive library, including GraalVM, Truffle, and language libraries.
 Both assume that artifacts are already available locally and that application code still needs analysis.
-Totals sum Native Image invocations and exclude other continuous integration (CI) steps.
+The analysis goals require additional techniques beyond method summaries.
+The whole-build goal requires changes to other phases too.
 
-| Workload at `-Ob` | Build | Analysis | JDK precomputed | JDK and all dependencies precomputed |
-| --- | ---: | ---: | ---: | ---: |
-| Local Linux AMD64 Hello World | 9.3 | 2.1 | 8.8 (5%) | 8.8 (5%) |
-| Linux AMD64 Elide engine | 218 | 67.6 | 213 (2%) | 197 (10%) |
-| Linux AMD64 `libjvmtools` | 246 | 83.3 | 234 (5%) | 220 (11%) |
-| **Linux AMD64 combined** | **464** | **150.9** | **448 (3.5%)** | **416 (10.2%)** |
-| [macOS AArch64 combined](https://github.com/elide-dev/runtime/actions/runs/50393302380/job/155477464099) | 341 | 108.6 | 329 (3.5%) | 307 (10.0%) |
-| [Windows AMD64 engine only](https://github.com/elide-dev/runtime/actions/runs/50393302380/job/155477463925) | 329 | 109.0 | 321 (2.3%) | 295 (10.4%) |
+### Where the Remaining Time Goes
 
-The macOS inputs are 147 seconds with 47.0 in analysis for the engine and 194 seconds with 61.6 in analysis for `libjvmtools`.
-The Windows job reported only an engine build for this comparison.
-The local example has no third-party dependencies and uses the Linux development distribution at `7cb699e5d40` with 12 workers.
+| Measured Linux AMD64 cost in seconds | Development | Release |
+| --- | ---: | ---: |
+| Engine analysis | 67.1 | 88.2 |
+| `libjvmtools` analysis | 83.0 | 166.4 |
+| Compiling methods across both images | 57.8 | 198.6 |
+| Laying out methods across both images | 59.1 | 79.5 |
+| Creating both images | 80.3 | 154.5 |
+| All other work and rounding | 118.7 | 137.8 |
+
+Even after cutting analysis by 80%, the 2× goal requires another 113 seconds of development savings and 209 seconds of release savings.
+For first builds, prioritize image creation and layout in development and compilation and image creation in release.
+Measure the 116.4 seconds spent creating the release engine image across more runs before assuming it is typical.
+
+For repeat builds, first check whether an engine-only edit leaves the complete `libjvmtools` build input unchanged.
+Skipping that invocation would save up to 247 seconds in development or 445 seconds in release, before validation and retrieval costs.
+That leaves 219 or 380 seconds respectively, even with ordinary engine analysis.
+These are conditional upper bounds on savings for that edit, assuming the workflow would otherwise rebuild both images.
+Verify current build-system caching, all shared inputs, target, toolchain, options, native libraries, profile data, and packaging requirements before counting any additional benefit.
+An edit affecting both images gets no such saving.
+
+### Platform and Workload Checks
+
+The table uses seconds and the same cost model on each platform.
+The two goal columns give total build times if analysis falls by 50% or 80%.
+
+| Workload | Build | Analysis | JDK | Recursive | First goal | Repeat goal |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linux AMD64 engine, development | 219 | 67.1 | 214 | 198 | 185 | 165 |
+| Linux AMD64 `libjvmtools`, development | 247 | 83.0 | 235 | 221 | 206 | 181 |
+| Linux AMD64 engine, release | 380 | 88.2 | 374 | 352 | 336 | 309 |
+| Linux AMD64 `libjvmtools`, release | 445 | 166.4 | 422 | 393 | 362 | 312 |
+| [Linux AArch64 development](https://github.com/elide-dev/runtime/actions/runs/49919311818/job/153854855930) | 598 | 170.7 | 579 | 544 | 513 | 461 |
+| [Linux AArch64 release](https://github.com/elide-dev/runtime/actions/runs/49939099615/job/153922373568) | 828 | 236.0 | 802 | 754 | 710 | 639 |
+| [macOS AArch64 development](https://github.com/elide-dev/runtime/actions/runs/49919311818/job/153854855834) | 339 | 106.1 | 327 | 306 | 286 | 254 |
+| [macOS AArch64 release](https://github.com/elide-dev/runtime/actions/runs/49939099615/job/153922373824) | 489 | 144.6 | 473 | 443 | 417 | 373 |
+| [Windows AMD64 engine, development](https://github.com/elide-dev/runtime/actions/runs/50393302380/job/155477463925) | 329 | 109.0 | 321 | 295 | 275 | 242 |
+| [Windows AMD64 engine, release](https://github.com/elide-dev/runtime/actions/runs/49939099615/job/153922373761) | 460 | 132.4 | 451 | 418 | 394 | 354 |
+| Local Hello World, `-Ob` | 9.4 | 2.1 | 8.9 | 8.9 | 8.4 | 7.7 |
+| Local Hello World, `-O3` | 12.7 | 2.0 | 12.2 | 12.2 | 11.7 | 11.1 |
+
+Linux AArch64 and macOS rows combine both images.
+The [Windows development job at the matched revision](https://github.com/elide-dev/runtime/actions/runs/49919311818/job/153854855600) failed before producing timings.
+The Windows comparison uses engine-only timings from different revisions, including development at `d0223d2d9b`.
+The local example has no third-party dependencies and uses the Linux AMD64 development distribution at `7cb699e5d40` with 12 workers and no PGO.
 Rounding each result independently can change sums by a second.
 
 ### Assumptions and Sensitivity
@@ -62,17 +117,16 @@ Assign no savings to class initialization, heap scanning, global propagation, co
 * **Net savings.** Assume each hit avoids 70% of covered work after validation, reading, binding, and any later graph reconstruction.
   Charge artifact production and distribution separately when assessing total cost across builds.
 
-| Linux combined scenario | Method work | Net fraction avoided | JDK seconds saved | Recursive seconds saved |
+| Linux AMD64 scenario | Method work | Net fraction avoided | JDK seconds saved, dev / release | Recursive seconds saved, dev / release |
 | --- | ---: | ---: | ---: | ---: |
-| Lower reuse | 35% | 45% | 7 | 21 |
-| Central estimate | 50% | 70% | 16 | 48 |
-| Higher reuse | 60% | 80% | 22 | 65 |
+| Lower reuse | 35% | 45% | 7 / 13 | 21 / 36 |
+| Central estimate | 50% | 70% | 16 / 29 | 47 / 80 |
+| Higher reuse | 60% | 80% | 22 / 40 | 65 / 110 |
 
-These scenarios hold coverage fixed and apply the same assumptions on each platform.
-They are sensitivity tests, with no measured lower bound on savings.
+These sensitivity tests hold coverage fixed.
 Poor hit rates or costly validation could slow builds.
-The central recursive estimate reduces Linux analysis from 150.9 to 103.4 seconds.
-Reaching half the original analysis time would require another 28 seconds of savings.
+The central recursive estimate reduces analysis from 150.1 to 102.8 seconds in development and from 254.6 to 174.4 seconds in release.
+Reaching half the original analysis time would require another 28 seconds of savings in development and 47 seconds in release.
 Measure repeated heap scans, feature iterations, and propagation next to identify where those seconds could come from.
 
 ## What JDK 25 Buys
