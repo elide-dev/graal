@@ -16,3 +16,4 @@ The runtime guide describes the generated image after image writing has finished
 ## Analysis Contracts
 
 - [Partially Open World Analysis](PARTIALLY-OPEN-WORLD-ANALYSIS.md): extension model, closure guarantees, and extension-policy rules.
+- [Reusable Native Image Analysis](REUSABLE-ANALYSIS.md) describes an Elide proposal for precomputing method summaries and measuring their effect on build time.
