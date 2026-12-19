@@ -321,12 +321,13 @@ public class ObjectScanner {
         JavaConstant unwrappedValue = maybeUnwrap(value);
         AtomicInteger claim = scannedObjects.acquire(unwrappedValue);
         if (claim != null) {
+            // A hosted object can have a different type from its simulated heap constant.
+            AnalysisType knownType = value == unwrappedValue ? type : null;
             try {
-                scanningObserver.forScannedConstant(unwrappedValue, reason);
+                scanningObserver.forScannedConstant(unwrappedValue, knownType, reason);
             } finally {
                 scannedObjects.release(claim);
-                // A hosted object can have a different type from its simulated heap constant.
-                WorklistEntry worklistEntry = new WorklistEntry(unwrappedValue, value == unwrappedValue ? type : null, reason);
+                WorklistEntry worklistEntry = new WorklistEntry(unwrappedValue, knownType, reason);
                 if (executor != null) {
                     executor.execute(debug -> doScan(worklistEntry));
                 } else {

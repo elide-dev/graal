@@ -426,8 +426,9 @@ public class HeapSnapshotVerifier {
         }
 
         @Override
-        public void forScannedConstant(JavaConstant value, ScanReason reason) {
-            if (bb.getMetaAccess().isInstanceOf(value, Class.class)) {
+        public void forScannedConstant(JavaConstant value, AnalysisType knownType, ScanReason reason) {
+            AnalysisType valueType = knownType == null ? bb.getMetaAccess().lookupJavaType(value) : knownType;
+            if (bb.getMetaAccess().lookupJavaType(Class.class).isAssignableFrom(valueType)) {
                 /* Ensure that java.lang.Class constants are scanned. */
                 AnalysisType type = (AnalysisType) bb.getConstantReflectionProvider().asJavaType(value);
                 ensureTypeScanned(value, type, reason);
@@ -438,8 +439,7 @@ public class HeapSnapshotVerifier {
                  * example com.oracle.svm.hosted.annotation.AnnotationObjectReplacer creates
                  * annotation proxy types on the fly for constant annotation objects.
                  */
-                AnalysisType type = bb.getMetaAccess().lookupJavaType(value);
-                ensureTypeScanned(value, bb.getConstantReflectionProvider().asJavaClass(type), type, reason);
+                ensureTypeScanned(value, bb.getConstantReflectionProvider().asJavaClass(valueType), valueType, reason);
             }
         }
 
