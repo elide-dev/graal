@@ -17,6 +17,7 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
     stage = "encoded" if optimized else "parser"
     archive = work / (stage + ("" if profile == "default" else "-" + profile) + ".bin")
     suffix = "" if profile == "default" else "-" + profile
+    candidates = work / "graph-candidates.bin"
     raw = work / "recording.bin"
     verified = work / f"code-O{level}{suffix}.bin"
     options = [str(builder), "-O" + level, "-H:+UnlockExperimentalVMOptions",
@@ -40,7 +41,8 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
     for mode in ("write", "verify", "read"):
         image = work / mode
         image.mkdir()
-        flags = [f"-J-Dsvm.graphCache.{'write' if mode == 'write' else 'read'}={archive}",
+        graph = archive if mode == "read" else candidates
+        flags = [f"-J-Dsvm.graphCache.{'write' if mode == 'write' else 'read'}={graph}",
                  "-J-Dsvm.graphCache.trace=true"]
         if reuse:
             flags = [f"-J-Dsvm.graphCache.read={reuse}", "-J-Dsvm.graphCache.trace=true"]
@@ -58,7 +60,7 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
         if optimized:
             flags.append("-J-Dsvm.graphCache.optimized=true")
         if mode == "verify" and not reuse:
-            flags.append("-J-Dsvm.graphCache.verify=true")
+            flags.extend(["-J-Dsvm.graphCache.verify=true", f"-J-Dsvm.graphCache.verifiedOutput={archive}"])
         if parallelism:
             # Vary queue order without changing the image builder's processor count.
             workers = max(1, parallelism - 1) if mode == "verify" else parallelism
@@ -75,6 +77,11 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
             counter = "skipped"
         if not summary or not re.search(rf"\b{counter}=[1-9]\d*\b", summary[0]):
             raise RuntimeError(f"No {counter} reported for {archive.name}")
+        if mode == "verify" and not reuse:
+            entries = int(re.search(r"\bentries=(\d+)", summary[0])[1])
+            verified_count = int(re.search(r"\bverified=(\d+)", summary[0])[1])
+            if not archive.is_file() or entries != verified_count:
+                raise RuntimeError(f"Expected only verified graphs in {archive.name}")
         if optimized and "stage=optimized" not in summary[0]:
             raise RuntimeError(f"Expected optimized graphs for {archive.name}")
         if machine_code:

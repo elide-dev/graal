@@ -97,6 +97,8 @@ public final class PlatformGraphCache {
     private static final String FINAL_FORMAT = "svm.platform.optimized.1";
     private static final String LOCAL_FORMAT = "svm.dependency.optimized.2";
     private final Path output;
+    private Path verifiedOutput;
+    private Set<String> verifiedMethods;
     private final Map<String, PlatformGraphCache> dependencies = new HashMap<>();
     private RoteDependency dependency;
     private Path localArchive;
@@ -140,6 +142,10 @@ public final class PlatformGraphCache {
     public static PlatformGraphCache open(boolean retainLocals, HostVM host) {
         String write = System.getProperty(PROPERTY + ".write");
         String read = System.getProperty(PROPERTY + ".read");
+        String verifiedOutput = System.getProperty(PROPERTY + ".verifiedOutput");
+        if (verifiedOutput != null && (read == null || !Boolean.getBoolean(PROPERTY + ".verify"))) {
+            throw new IllegalArgumentException("Saving verified graphs requires an explicit input and verification");
+        }
         if (write != null && read != null) {
             throw new IllegalArgumentException("Choose a single platform graph cache mode");
         }
@@ -179,6 +185,10 @@ public final class PlatformGraphCache {
             var cache = new PlatformGraphCache(null, finalGraphs);
             try (var in = new GZIPInputStream(Files.newInputStream(path))) {
                 cache.load(in.readNBytes(EXPANDED_LIMIT + 1));
+            }
+            if (verifiedOutput != null) {
+                cache.verifiedOutput = Path.of(verifiedOutput);
+                cache.verifiedMethods = ConcurrentHashMap.newKeySet();
             }
             if (installedIndex != null && finalGraphs && !host.buildingImageLayer()) {
                 cache.discover(host.graphCacheDependencies(), installedIndex, suffix);
@@ -617,7 +627,7 @@ public final class PlatformGraphCache {
                     throw new IllegalStateException("Platform optimized graph mismatch for " + GraphSymbols.key(method));
                 }
                 parserTime.add(end - start);
-                verified.increment();
+                recordVerification(method);
             }
         }
     }
@@ -763,7 +773,7 @@ public final class PlatformGraphCache {
                                 !Arrays.equals(entry.encoding, fresh.encoding)) {
                     throw new IllegalStateException("Platform parser graph mismatch for " + GraphSymbols.key(method));
                 }
-                verified.increment();
+                recordVerification(method);
                 return true;
             }
             var encoded = new EncodedGraph(entry.encoding, entry.offset, objects, classes, null, graph.isRecordingInlinedMethods() ? List.of() : null, false, entry.positions);
@@ -938,10 +948,23 @@ public final class PlatformGraphCache {
         }
     }
 
+    private void recordVerification(AnalysisMethod method) {
+        verified.increment();
+        if (verifiedMethods != null) {
+            verifiedMethods.add(GraphSymbols.key(method));
+        }
+    }
+
     public void finish() {
-        if (output != null) {
+        if (verifiedOutput != null) {
+            // Verification only visits reached methods with resolvable symbols. An unresolved
+            // record could bind in another application, so never carry it into the SDK.
+            entries.keySet().retainAll(verifiedMethods);
+            verifiedMethods.clear();
+        }
+        if (output != null || verifiedOutput != null) {
             try {
-                Files.write(output, archive());
+                Files.write(verifiedOutput != null ? verifiedOutput : output, archive());
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

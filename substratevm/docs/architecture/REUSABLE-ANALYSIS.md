@@ -538,10 +538,13 @@ This format adds no files to the deployed application.
 
 ## Verification and Diagnostics
 
-The archive generator runs separate recording, verification, and reuse builds and executes each generated compiler with `-version`.
+The archive generator runs separate recording, verification, and reuse builds.
+It executes each generated compiler with `-version` and checks guest compilation and deoptimization in each Truffle executable.
 It requires nonzero counts at each stage.
 The default profile reuses the same optimized analysis archive when recording code separately at `-O2` and `-O3`.
 The graph verifier compares a fresh parse and encoding with each bound candidate and fails on a mismatch.
+It writes a separate output archive containing only the graphs it verified.
+Unreached and unresolved entries stay out of the SDK, even if a later application could resolve them.
 The code verifier compiles candidates again and writes only matching serialized results to the verified archive.
 This verifies the sampled workload and does not establish the speedup or coverage for a different application.
 
