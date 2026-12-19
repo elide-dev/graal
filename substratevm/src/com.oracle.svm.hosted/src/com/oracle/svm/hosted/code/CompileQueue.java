@@ -211,6 +211,7 @@ public class CompileQueue {
     protected final List<Policy> policies;
     protected CompletionExecutor executor;
     protected ConcurrentMap<HostedMethod, CompileTask> compilations;
+    private RoteCompilationCache roteCode;
     protected final RuntimeConfiguration runtimeConfig;
     protected final MetaAccessProvider metaAccess;
     private Suites regularSuites = null;
@@ -499,7 +500,12 @@ public class CompileQueue {
             createSuites();
             try (ProgressReporter.ReporterClosable _ = reporter.printCompiling()) {
                 notifyBeforeCompile();
+                roteCode = RoteCompilationCache.open(universe);
                 compileAll();
+                if (roteCode != null) {
+                    roteCode.finish();
+                    roteCode = null;
+                }
                 notifyAfterCompile();
             }
 
@@ -1763,19 +1769,29 @@ public class CompileQueue {
                     Providers providers = selectCompilationProviders(method, config);
                     OptimisticOptimizations optimisticOpts = getOptimisticOpts();
                     var factory = new HostedCompilationResultBuilderFactory(method);
-                    GraalCompiler.compile(new GraalCompiler.Request<>(graph,
-                                    method,
-                                    providers,
-                                    backend,
-                                    null,
-                                    optimisticOpts,
-                                    null,
-                                    suites,
-                                    lirSuites,
-                                    result,
-                                    factory,
-                                    false));
-                    factory.recordLayout(result);
+                    var request = roteCode == null || fallback || method.isDeoptTarget() || deoptimizeAll || needsInterpreterOptimizations(method) ? null : roteCode.prepare(method, graph);
+                    if (request == null || !request.restore(result)) {
+                        if (request != null) {
+                            // A failed rebind may have partially populated the result.
+                            result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
+                        }
+                        GraalCompiler.compile(new GraalCompiler.Request<>(graph,
+                                        method,
+                                        providers,
+                                        backend,
+                                        null,
+                                        optimisticOpts,
+                                        null,
+                                        suites,
+                                        lirSuites,
+                                        result,
+                                        factory,
+                                        false));
+                        factory.recordLayout(result);
+                        if (request != null) {
+                            request.capture(result);
+                        }
+                    }
                 }
                 graph.getOptimizationLog().emit();
                 method.compilationInfo.numNodesAfterCompilation = graph.getNodeCount();

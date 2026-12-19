@@ -81,7 +81,6 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
-import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.configure.ConfigurationParser;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.ForeignSupport;
@@ -1332,13 +1331,10 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         ResolvedJavaMethod checkValidState = providers.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(MemorySessionImpl.class, "checkValidStateRaw"));
         ResolvedJavaMethod checkValidStateRawInRuntimeCompiledCode = providers.getMetaAccess().lookupJavaMethod(
                         ReflectionUtil.lookupMethod(SubstrateForeignUtil.class, "checkValidStateRawInRuntimeCompiledCode", MemorySessionImpl.class));
-        plugins.appendNodePlugin(new NodePlugin() {
+        plugins.appendNodePlugin(new ForeignHostedSupport.RuntimeInvokePlugin(new NodePlugin() {
             @Override
             public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod method, ValueNode[] args) {
                 if (!checkValidState.equals(method)) {
-                    return false;
-                }
-                if (MethodVariant.isOriginalMethod(b.getMethod())) { // not for hosted compilation
                     return false;
                 }
                 if (!GuestAnnotationAccess.isAnnotationPresent(b.getMethod(), SharedArenaSupport.SCOPED_ANNOTATION)) {
@@ -1348,7 +1344,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                 b.handleReplacedInvoke(mt, b.getInvokeReturnType().getJavaKind());
                 return true;
             }
-        });
+        }));
     }
 
     /**

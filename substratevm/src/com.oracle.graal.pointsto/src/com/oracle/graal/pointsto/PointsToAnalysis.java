@@ -270,7 +270,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     private synchronized void initializeGraphCache(boolean retainLocals) {
         if (!graphCacheInitialized) {
-            platformGraphCache = PlatformGraphCache.open(retainLocals, getHostVM().useRuntimeJITGraphProfile());
+            platformGraphCache = PlatformGraphCache.open(retainLocals, getHostVM());
             graphCacheInitialized = true;
         }
     }

@@ -3,52 +3,91 @@
 import argparse
 import os
 from pathlib import Path
+import platform
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
 
 
-def generate(home, work, profile, parallelism, optimized, owners):
+def generate(home, work, profile, parallelism, optimized, owners, machine_code, level="b", reuse=None):
     windows = sys.platform == "win32"
     builder = home / "bin" / ("native-image.cmd" if windows else "native-image")
     stage = "encoded" if optimized else "parser"
     archive = work / (stage + ("" if profile == "default" else "-" + profile) + ".bin")
-    options = [str(builder), "-Ob", "-H:+UnlockExperimentalVMOptions",
+    suffix = "" if profile == "default" else "-" + profile
+    raw = work / "recording.bin"
+    verified = work / f"code-O{level}{suffix}.bin"
+    options = [str(builder), "-O" + level, "-H:+UnlockExperimentalVMOptions",
                "-H:+ReportUnsupportedElementsAtRuntime",
                "-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,"
                "com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version"]
-    if profile != "default":
+    target = ["com.sun.tools.javac.Main", "javac"]
+    if profile == "truffle":
+        probe = runpy.run_path(str(Path(__file__).with_name("check-rote-truffle.py")))
+        cp = probe["prepare"](home, work, "TruffleSeed", probe["classpath"]())
+        options.extend(["-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime", "--gc=serial", "--initialize-at-build-time=TruffleSeed"])
+        target = ["-cp", cp, "-o", "probe", "TruffleSeed"]
+    elif profile == "engine":
+        arch = {"x86_64": "haswell", "amd64": "haswell", "arm64": "armv8.1-a", "aarch64": "armv8.1-a"}[platform.machine().lower()]
+        options.extend(["-H:+PreserveFramePointer", "-march=" + arch, "--gc=serial"])
+    elif profile != "default":
         options.extend(["-H:+RuntimeClassLoading", "-H:+GraalJITCompileAtRuntime" if profile == "jit" else "-H:-GraalJITCompileAtRuntime"])
     if parallelism:
-        options.extend([f"--parallelism={parallelism}", f"-J-XX:ActiveProcessorCount={parallelism}"])
+        options.append(f"-J-XX:ActiveProcessorCount={parallelism}")
     options.append("-H:-UnlockExperimentalVMOptions")
     for mode in ("write", "verify", "read"):
         image = work / mode
         image.mkdir()
         flags = [f"-J-Dsvm.graphCache.{'write' if mode == 'write' else 'read'}={archive}",
                  "-J-Dsvm.graphCache.trace=true"]
-        if mode == "write" and owners:
+        if reuse:
+            flags = [f"-J-Dsvm.graphCache.read={reuse}", "-J-Dsvm.graphCache.trace=true"]
+        if machine_code:
+            if mode == "write":
+                flags.append(f"-J-Dsvm.roteCode.write={raw}")
+            elif mode == "verify":
+                # Publish only compilations that also match an independent fresh compilation.
+                flags.extend([f"-J-Dsvm.roteCode.read={raw}", "-J-Dsvm.roteCode.verify=true",
+                              f"-J-Dsvm.roteCode.write={verified}"])
+            else:
+                flags.append(f"-J-Dsvm.roteCode.read={verified}")
+        if mode == "write" and owners and not reuse:
             flags.append(f"-J-Dsvm.graphCache.owners={owners}")
         if optimized:
             flags.append("-J-Dsvm.graphCache.optimized=true")
-        if mode == "verify":
+        if mode == "verify" and not reuse:
             flags.append("-J-Dsvm.graphCache.verify=true")
-        command = [*options, *flags, "com.sun.tools.javac.Main", "javac"]
-        print(f"{archive.name} {mode}", flush=True)
+        if parallelism:
+            # Vary queue order without changing the image builder's processor count.
+            workers = max(1, parallelism - 1) if mode == "verify" else parallelism
+            flags.append(f"--parallelism={workers}")
+        command = [*options, *flags, *target]
+        print(f"{verified.name if machine_code else archive.name} {mode}", flush=True)
         run = subprocess.run(command, cwd=image, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, errors="replace")
         print(run.stdout, flush=True)
         run.check_returncode()
         summary = re.search(r"^Platform graph cache entries=.*", run.stdout, re.MULTILINE)
         counter = {"write": "entries", "verify": "verified", "read": "skipped"}[mode]
+        if reuse:
+            counter = "skipped"
         if not summary or not re.search(rf"\b{counter}=[1-9]\d*\b", summary[0]):
             raise RuntimeError(f"No {counter} reported for {archive.name}")
         if optimized and "stage=optimized" not in summary[0]:
             raise RuntimeError(f"Expected optimized graphs for {archive.name}")
-        compiler = image / ("javac.exe" if windows else "javac")
-        subprocess.run([str(compiler), f"-Djava.home={home}", "-version"], cwd=image, check=True)
-    return archive
+        if machine_code:
+            code = re.search(r"^Rote machine code entries=.*", run.stdout, re.MULTILINE)
+            key = {"write": "captured", "verify": "verified", "read": "reused"}[mode]
+            if not code or not re.search(rf"\b{key}=[1-9]\d*\b", code[0]):
+                raise RuntimeError(f"No machine code {key} for {verified.name}")
+        if profile == "truffle":
+            subprocess.run([image / ("probe.exe" if windows else "probe")], cwd=image, check=True, timeout=120)
+        else:
+            compiler = image / ("javac.exe" if windows else "javac")
+            subprocess.run([str(compiler), f"-Djava.home={home}", "-version"], cwd=image, check=True)
+    return archive, verified
 
 
 def install(archive, dest):
@@ -70,8 +109,9 @@ def main():
     parser.add_argument("sdk", type=Path, help="GraalVM home containing the experimental builder")
     parser.add_argument("--output", type=Path, help="Destination directory, defaults to SDK/lib/svm/rote")
     parser.add_argument("--owners", type=Path, help="Rote declaration projection for recording")
-    parser.add_argument("--profile", choices=["default", "locals", "jit", "both", "all"], default="both")
+    parser.add_argument("--profile", choices=["default", "locals", "jit", "truffle", "both", "all"], default="both")
     parser.add_argument("--optimized", action="store_true", help="Store the final encoding after host optimizations")
+    parser.add_argument("--machine-code", action="store_true", help="Record, independently verify and consume SDK machine code")
     parser.add_argument("--parallelism", type=int)
     args = parser.parse_args()
     if sys.platform == "win32" and "ELIDE_VCVARS" in os.environ:
@@ -85,11 +125,27 @@ def main():
     dest = args.output or home / "lib" / "svm" / "rote"
     with tempfile.TemporaryDirectory() as temp:
         archives = []
-        for profile in ("default", "locals", "jit"):
-            if args.profile in (profile, "all") or (args.profile == "both" and profile != "jit"):
+        for profile in ("default", "locals", "jit", "truffle"):
+            if args.profile in (profile, "all") or (args.profile == "both" and profile in ("default", "locals")):
                 work = Path(temp) / profile
                 work.mkdir()
-                archives.append(generate(home, work, profile, args.parallelism, args.optimized, args.owners))
+                graph, code = generate(home, work, profile, args.parallelism, args.optimized, args.owners, args.machine_code)
+                archives.append(graph)
+                if args.machine_code:
+                    archives.append(code)
+                    # Reuse the same analysis profile. The backend must run at the exact requested
+                    # optimization level before its results can be considered for that level.
+                    extra_profiles = {"default": [("default", "2"), ("default", "3")]}
+                    if args.profile == "all":
+                        extra_profiles["default"].extend([("engine", "b"), ("engine", "2")])
+                        extra_profiles["jit"] = [("jit", "2")]
+                        extra_profiles["truffle"] = [("truffle", "2")]
+                    for variant, level in extra_profiles.get(profile, []):
+                        extra = work / (variant + level)
+                        extra.mkdir()
+                        _, code = generate(home, extra, variant, args.parallelism, args.optimized, args.owners,
+                                           True, level, graph)
+                        archives.append(code)
         for archive in archives:
             install(archive, dest)
 
