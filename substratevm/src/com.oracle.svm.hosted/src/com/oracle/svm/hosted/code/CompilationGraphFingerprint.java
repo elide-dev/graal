@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.LocationIdentity;
 
@@ -65,6 +66,8 @@ import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.ClassUtil;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.HostModuleUtil;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
@@ -127,14 +130,14 @@ final class CompilationGraphFingerprint {
     }
 
     public static byte[] compute(HostedMethod method, StructuredGraph graph) {
-        if (graph.method() != method || graph.isOSR() || graph.isSubstitution() || graph.getSpeculationLog() != null ||
+        if (!method.equals(graph.method()) || graph.isOSR() || graph.isSubstitution() || graph.getSpeculationLog() != null ||
                         graph.getAssumptions() != null || graph.getCallerContext() != null || method.compilationInfo.specializedArguments != null) {
             count("graph-context", null);
             return null;
         }
         List<HostedType> typeChecks = null;
         for (Node node : graph.getNodes()) {
-            if (!supportedNode(node.getClass()) || node instanceof StoreIndexedNode store && store.elementKind() == JavaKind.Object) {
+            if (!SUPPORTED_NODES.get(node.getClass()) || node instanceof StoreIndexedNode store && store.elementKind() == JavaKind.Object) {
                 count("node", node);
                 return null;
             }
@@ -182,15 +185,24 @@ final class CompilationGraphFingerprint {
      * checks, raw accesses, indirect dispatch and custom feature nodes can embed
      * image-specific data that is absent from an encoded graph.
      */
+    private static final ClassValue<Boolean> SUPPORTED_NODES = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            return supportedNode(type);
+        }
+    };
+
     private static boolean supportedNode(Class<?> node) {
         if (node == SubstrateMethodCallTargetNode.class || node == LoweredDeadEndNode.class || node == ReadReservedRegisterFloatingNode.class ||
                         node == LoadVMThreadLocalNode.class || node == StoreVMThreadLocalNode.class) {
             return true;
         }
-        if (node.getModule() != Node.class.getModule()) {
+        if (!HostModuleUtil.sameHostedModule(node, Node.class)) {
             return false;
         }
-        return switch (node.getPackageName()) {
+        String name = node.getName();
+        int separator = name.lastIndexOf('.');
+        return separator > 0 && switch (name.substring(0, separator)) {
             case "jdk.graal.compiler.nodes" -> switch (ClassUtil.getUnqualifiedName(node)) {
                 case "StartNode", "BeginNode", "BeginStateSplitNode", "ReturnNode", "ParameterNode", "FrameState", "ConstantNode",
                                 "MergeNode", "EndNode", "IfNode", "LogicConstantNode", "LogicNegationNode", "ShortCircuitOrNode",
@@ -301,7 +313,7 @@ final class CompilationGraphFingerprint {
             // TypeSnippets.InstanceOfLowering
             out.writeInt(KnownOffsets.singleton().getTypeIDSlotsOffset());
             for (var type : checks) {
-                out.writeUTF(type.getName());
+                out.writeUTF(JVMCIReflectionUtil.getTypeDescriptor(type));
                 out.writeShort(type.getTypeCheckStart());
                 out.writeShort(type.getTypeCheckRange());
                 out.writeShort(type.getTypeCheckSlot());
@@ -312,7 +324,7 @@ final class CompilationGraphFingerprint {
             out.writeInt(offsets.getNumClassTypesOffset());
             out.writeInt(offsets.getOpenTypeWorldTypeCheckSlotsOffset());
             for (var type : checks) {
-                out.writeUTF(type.getName());
+                out.writeUTF(JVMCIReflectionUtil.getTypeDescriptor(type));
                 out.writeInt(type.getTypeID());
                 out.writeInt(type.getTypeIDDepth());
                 out.writeLong(ObjectLayoutCompilerSupport.getArrayElementOffset(ObjectLayout.singleton(), JavaKind.Int, type.getTypeIDDepth()));
@@ -373,7 +385,7 @@ final class CompilationGraphFingerprint {
             return false;
         }
         out.writeUTF(name);
-        out.writeUTF(type.getName());
+        out.writeUTF(JVMCIReflectionUtil.getTypeDescriptor(type));
         // A type appearing only in a signature can have no initialization metadata.
         // Distinguish that case from every state of a reachable type.
         var initialization = type.getHub().getClassInitializationInfo();
@@ -449,7 +461,7 @@ final class CompilationGraphFingerprint {
             }
             out.writeBoolean(false);
         } else if (value instanceof Enum<?> item) {
-            if (kind.getModule() != Node.class.getModule() && kind.getModule() != JavaKind.class.getModule()) {
+            if (!HostModuleUtil.sameHostedModule(kind, Node.class) && !HostModuleUtil.sameHostedModule(kind, JavaKind.class)) {
                 return false;
             }
             out.writeUTF(item.name());
@@ -537,14 +549,15 @@ final class CompilationGraphFingerprint {
             out.writeBoolean(register.equals(reserved.getFrameRegister()));
         } else if (kind == NamedLocationIdentity.class) {
             var location = (NamedLocationIdentity) value;
-            if (location != NamedLocationIdentity.ARRAY_LENGTH_LOCATION && location != NamedLocationIdentity.OFF_HEAP_LOCATION && !NamedLocationIdentity.isArrayLocation(location)) {
+            if (!Equivalence.IDENTITY.equals(location, NamedLocationIdentity.ARRAY_LENGTH_LOCATION) && !Equivalence.IDENTITY.equals(location, NamedLocationIdentity.OFF_HEAP_LOCATION) &&
+                            !NamedLocationIdentity.isArrayLocation(location)) {
                 return false;
             }
             out.writeUTF(location.toString());
         } else {
             // These classes represent singletons or stateless operations. Other objects,
             // especially hosted heap constants, have no portable binding here.
-            return value == LocationIdentity.any() || value == JavaConstant.NULL_POINTER || value == StampFactory.forKind(JavaKind.Void) ||
+            return Equivalence.IDENTITY.equals(value, LocationIdentity.any()) || JavaConstant.NULL_POINTER.equals(value) || Equivalence.IDENTITY.equals(value, StampFactory.forKind(JavaKind.Void)) ||
                             kind == RawPointerStamp.class || kind == BelowOp.class || kind == LessThanOp.class;
         }
         return true;

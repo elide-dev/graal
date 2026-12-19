@@ -70,6 +70,7 @@ import com.oracle.svm.hosted.phases.ReduceImplicitExceptionStackTraceInformation
 import com.oracle.svm.hosted.thread.VMThreadLocalCollector;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.MultiOptionValue;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompressEncoding;
@@ -128,7 +129,7 @@ final class RoteCompilationCache {
         MethodSymbols(HostedUniverse universe) {
             for (HostedMethod method : universe.getMethods()) {
                 if (method.isOriginalMethod()) {
-                    groups.computeIfAbsent(owner(method.getDeclaringClass().getName()), _ -> new ArrayList<>(4)).add(method);
+                    groups.computeIfAbsent(owner(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass())), _ -> new ArrayList<>(4)).add(method);
                 }
             }
         }
@@ -383,7 +384,7 @@ final class RoteCompilationCache {
         String key = null;
         Entry prior = null;
         if (!recording) {
-            if (!owners.contains(owner(method.getDeclaringClass().getName()))) {
+            if (!owners.contains(owner(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass())))) {
                 return null;
             }
             key = RoteCompilationResult.key(method);
@@ -400,7 +401,7 @@ final class RoteCompilationCache {
                 rejected.increment();
                 return null;
             }
-            if (symbols.get(key) != method) {
+            if (!method.equals(symbols.get(key))) {
                 return null;
             }
         }

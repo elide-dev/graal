@@ -38,6 +38,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.graalvm.collections.EconomicSet;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.hosted.Feature.DuringAnalysisAccess;
 import org.graalvm.word.WordBase;
 
@@ -219,8 +220,8 @@ public class AnalysisUniverse implements Universe {
 
         ResolvedJavaType hostType = (ResolvedJavaType) rawType;
         ResolvedJavaType type = substitutions.lookup(hostType);
-        // Only a replacement can require another pass through the substitution chain.
-        AnalysisType result = type == hostType ? lookupExistingType(type) : optionalLookup(type);
+        // Even a replacement equal to the original can need another pass through the chain.
+        AnalysisType result = Equivalence.IDENTITY.equals(type, hostType) ? lookupExistingType(type) : optionalLookup(type);
         if (result == null) {
             result = createType(type);
             if (hostVM.buildingExtensionLayer() && result.isInSharedLayer()) {

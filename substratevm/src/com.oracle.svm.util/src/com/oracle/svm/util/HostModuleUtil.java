@@ -53,6 +53,17 @@ public abstract class HostModuleUtil {
         }
     }
 
+    /** Compare modules of host classes, such as compiler nodes, without resolving guest types. */
+    public static boolean sameHostedModule(Class<?> first, Class<?> second) {
+        return first.getModule() == second.getModule();
+    }
+
+    /** Resolve a subclass in the same hosted module as its base, without initializing it. */
+    public static <T> Class<? extends T> findHostedSubclass(Class<T> base, String name) {
+        Class<?> type = Class.forName(base.getModule(), name);
+        return type != null && base.isAssignableFrom(type) ? type.asSubclass(base) : null;
+    }
+
     private HostModuleUtil() {
     }
 }

@@ -44,6 +44,7 @@ import com.oracle.svm.hosted.image.RelocatableBuffer;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.vm.ci.code.BytecodeFrame;
@@ -64,7 +65,7 @@ final class RoteCompilationResult {
     }
 
     static String key(HostedMethod method) {
-        return method.getDeclaringClass().getName() + "." + method.getName() + method.getSignature().toMethodDescriptor();
+        return JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()) + "." + method.getName() + method.getSignature().toMethodDescriptor();
     }
 
     // Lowering can introduce new calls, e.g., an overflow slow path. Their ABI is not
@@ -116,7 +117,7 @@ final class RoteCompilationResult {
                         result.getAssumptions() != null || result.getSpeculationLog() != null || result.getCustomStackArea() != null ||
                         result.hasUnsafeAccess() || !result.getSourceMappings().isEmpty() || !result.getDataPatches().isEmpty() ||
                         result.getDataSection().iterator().hasNext() || result.getMethodDependencies() == null || result.getMethodDependencies().length != 1 ||
-                        result.getRootMethod() != method || shared.hasDeoptSlot() || result instanceof SubstrateCompilationResult) {
+                        !method.equals(result.getRootMethod()) || shared.hasDeoptSlot() || result instanceof SubstrateCompilationResult) {
             return null;
         }
         var bytes = new ByteArrayOutputStream();

@@ -25,6 +25,7 @@
 package com.oracle.svm.core.graal.llvm;
 
 import java.io.IOException;
+import java.net.JarURLConnection;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -72,11 +73,11 @@ public final class LLVMObjectCache {
             add(digest, System.getProperty("os.arch"));
             // Cover changes to the C bindings, LLVM preparation steps and command-line settings.
             for (var type : List.of(LLVMObjectCache.class, backend)) {
-                var source = type.getProtectionDomain().getCodeSource();
+                Path source = builderJar(type);
                 if (source == null) {
                     return null;
                 }
-                digest.update(fileDigest(Path.of(source.getLocation().toURI())));
+                digest.update(fileDigest(source));
             }
             digest.update(fileDigest(library));
             for (String value : settings) {
@@ -85,10 +86,33 @@ public final class LLVMObjectCache {
             Path sdk = Path.of(System.getProperty("java.home"), "lib", "svm", "rote", FORMAT);
             Path root = Path.of(System.getProperty("svm.rote.cacheDir", System.getenv().getOrDefault("XDG_CACHE_HOME", System.getProperty("user.home") + "/.cache")));
             return new LLVMObjectCache(sdk, root.resolve("graalvm/native-image").resolve(FORMAT), digest.digest());
-        } catch (IOException | URISyntaxException | IllegalArgumentException e) {
+        } catch (IOException | URISyntaxException | ClassNotFoundException | IllegalArgumentException e) {
             trace("disabled", e);
             return null;
         }
+    }
+
+    private static Path builderJar(Class<?> type) throws IOException, URISyntaxException, ClassNotFoundException {
+        String name = type.getName();
+        if (ClassLoader.getSystemClassLoader().loadClass(name) != type) {
+            return null;
+        }
+        // The builder's system loader may expose the same resource through both its parent and
+        // its delegate. Disable caching if any other source could supply the class.
+        var resources = ClassLoader.getSystemResources(name.replace('.', '/') + ".class");
+        if (!resources.hasMoreElements()) {
+            return null;
+        }
+        var resource = resources.nextElement();
+        while (resources.hasMoreElements()) {
+            if (!resource.toExternalForm().equals(resources.nextElement().toExternalForm())) {
+                return null;
+            }
+        }
+        if (!"jar".equals(resource.getProtocol()) || !(resource.openConnection() instanceof JarURLConnection jar) || !"file".equals(jar.getJarFileURL().getProtocol())) {
+            return null;
+        }
+        return Path.of(jar.getJarFileURL().toURI());
     }
 
     private static MessageDigest sha256() {

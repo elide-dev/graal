@@ -28,6 +28,8 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 
+import org.graalvm.collections.Equivalence;
+
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.meta.CompressedNullConstant;
 import com.oracle.svm.hosted.meta.HostedMethod;
@@ -87,14 +89,14 @@ final class RoteFrameValues {
             }
             out.writeByte(slot.ordinal());
             if (slot == JavaKind.Illegal) {
-                if (value != Value.ILLEGAL) {
+                if (!Value.ILLEGAL.equals(value)) {
                     return false;
                 }
-            } else if (value == JavaConstant.NULL_POINTER || value == CompressedNullConstant.COMPRESSED_NULL) {
+            } else if (Equivalence.IDENTITY.equals(value, JavaConstant.NULL_POINTER) || Equivalence.IDENTITY.equals(value, CompressedNullConstant.COMPRESSED_NULL)) {
                 if (!slot.isObject()) {
                     return false;
                 }
-                out.writeByte(value == JavaConstant.NULL_POINTER ? NULL : COMPRESSED_NULL);
+                out.writeByte(Equivalence.IDENTITY.equals(value, JavaConstant.NULL_POINTER) ? NULL : COMPRESSED_NULL);
             } else if (value instanceof PrimitiveConstant constant) {
                 JavaKind kind = constant.getJavaKind();
                 if (!kind.isPrimitive() || kind.getStackKind() != slot.getStackKind() || JavaConstant.forPrimitive(kind, constant.getRawValue()).getRawValue() != constant.getRawValue()) {
@@ -114,7 +116,7 @@ final class RoteFrameValues {
                 Register register = registerValue.getRegister();
                 out.writeByte(REGISTER);
                 if (!writeKind(out, arch, slot, registerValue) || register.number < 0 || register.number >= arch.getRegisters().size() ||
-                                arch.getRegisters().get(register.number) != register || !arch.canStoreValue(register.getRegisterCategory(), registerValue.getPlatformKind())) {
+                                !Equivalence.IDENTITY.equals(arch.getRegisters().get(register.number), register) || !arch.canStoreValue(register.getRegisterCategory(), registerValue.getPlatformKind())) {
                     return false;
                 }
                 out.writeInt(register.number);

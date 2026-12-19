@@ -43,6 +43,7 @@ import java.util.zip.ZipFile;
 
 import org.graalvm.collections.EconomicMap;
 
+import jdk.graal.compiler.serviceprovider.GraalServices;
 import jdk.graal.compiler.util.json.JsonParser;
 
 /**
@@ -133,7 +134,7 @@ record RoteDependency(Path binary, String key, Set<String> owners) {
         if (data == null || !("rote-jvm-whole-v1".equals(data.get("format")) || "rote-jvm-native-v1".equals(data.get("format"))) || !actual.equals(data.get("artifact")) ||
                         !(data.get("declarations") instanceof EconomicMap<?, ?> declarations) ||
                         !(data.get("release") instanceof String release) ||
-                        !(release.equals(Integer.toString(Runtime.version().feature())) || release.equals("21") && !jar.isMultiRelease())) {
+                        !(release.equals(GraalServices.getSavedProperty("java.specification.version")) || release.equals("21") && !jar.isMultiRelease())) {
             throw new IOException("Incompatible Rote declarations");
         }
         Set<String> names = new HashSet<>();

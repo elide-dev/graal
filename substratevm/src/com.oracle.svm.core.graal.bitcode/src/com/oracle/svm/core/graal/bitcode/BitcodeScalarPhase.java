@@ -25,6 +25,8 @@
 package com.oracle.svm.core.graal.bitcode;
 
 import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.REG;
+import static jdk.graal.compiler.nodeinfo.NodeCycles.CYCLES_UNKNOWN;
+import static jdk.graal.compiler.nodeinfo.NodeSize.SIZE_UNKNOWN;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -207,7 +209,8 @@ final class BitcodeScalarPhase extends BasePhase<CoreProviders> {
         }
     }
 
-    @NodeInfo
+    @NodeInfo(cycles = CYCLES_UNKNOWN, cyclesRationale = "Depends on the arithmetic operations selected by LLVM.", //
+                    size = SIZE_UNKNOWN, sizeRationale = "Depends on the target instruction encoding.")
     static final class ScalarNode extends FloatingNode implements LIRLowerable {
         public static final NodeClass<ScalarNode> TYPE = NodeClass.create(ScalarNode.class);
         @Input private NodeInputList<ParameterNode> arguments;
