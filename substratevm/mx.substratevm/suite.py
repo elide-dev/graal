@@ -80,6 +80,25 @@ suite = {
             "digest" : "sha512:bcb73fed249ef14e61b7be4153cede889de7aba4344884a54a84fc2d78f59a0b56b5045f390c378ffb727f454f26e48f92d2f6d4bad8a94ff05ad3949335c7f6",
             "sourceDigest" : "sha512:31796d30a17df22e6624300f360cef39ce4a8ab06605d31fa4809f16ce347ebfa94e87e2ddedaf4d6e7b7682fa3192d8561bb056d797f09b27c101a9a0d98cde",
             "dependencies" : ["JAVACPP_SHADOWED"],
+            # Only the original LLVM backend needs the native bytedeco bindings. Windows x64
+            # and Apple Silicon use the portable Java classes for compilation. Requiring the
+            # missing Windows native JARs makes mx prune both backend projects.
+            "os_arch": {
+                "windows": {
+                    "<others>": {},
+                },
+                "darwin": {
+                    "aarch64": {},
+                    "amd64": {
+                        "dependencies": ["LLVM_PLATFORM_SPECIFIC_SHADOWED", "JAVACPP_PLATFORM_SPECIFIC_SHADOWED"],
+                    },
+                },
+                "<others>": {
+                    "<others>": {
+                        "dependencies": ["LLVM_PLATFORM_SPECIFIC_SHADOWED", "JAVACPP_PLATFORM_SPECIFIC_SHADOWED"],
+                    },
+                },
+            },
             "urlbase": "https://lafo.ssw.uni-linz.ac.at/pub/graal-external-deps/native-image",
             "urls": ["{urlbase}/llvm-shadowed-13.0.1-1.5.7.jar"],
             "sourceUrls": ["{urlbase}/llvm-shadowed-13.0.1-1.5.7-sources.jar"],
@@ -662,8 +681,6 @@ suite = {
             "dependencies": [
                 "com.oracle.svm.hosted",
                 "LLVM_WRAPPER_SHADOWED",
-                "LLVM_PLATFORM_SPECIFIC_SHADOWED",
-                "JAVACPP_PLATFORM_SPECIFIC_SHADOWED",
             ],
             "requiresConcealed" : {
                 "java.base" : [
@@ -3625,8 +3642,6 @@ suite = {
             },
             "exclude": [
                 "LLVM_WRAPPER_SHADOWED",
-                "LLVM_PLATFORM_SPECIFIC_SHADOWED",
-                "JAVACPP_PLATFORM_SPECIFIC_SHADOWED",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.llvm",
@@ -3660,8 +3675,6 @@ suite = {
             ],
             "exclude": [
                 "LLVM_WRAPPER_SHADOWED",
-                "LLVM_PLATFORM_SPECIFIC_SHADOWED",
-                "JAVACPP_PLATFORM_SPECIFIC_SHADOWED",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.bitcode",

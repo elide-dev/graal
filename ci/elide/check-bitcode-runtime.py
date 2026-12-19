@@ -92,7 +92,10 @@ def installed_windows_llvm(minimum):
         if not directory.is_absolute() or directory.drive.startswith("\\\\"):
             continue
         compiler = directory / "llc.exe"
-        if not compiler.is_file() or directory.resolve().is_relative_to(workspace) or compiler.resolve().is_relative_to(workspace):
+        if not compiler.is_file():
+            continue
+        resolved = directory.resolve()
+        if resolved == workspace or workspace in resolved.parents or workspace in compiler.resolve().parents:
             continue
         try:
             output = subprocess.check_output([compiler, "--version"], cwd=directory, stderr=subprocess.STDOUT, timeout=15, text=True, errors="replace")
