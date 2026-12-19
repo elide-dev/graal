@@ -61,6 +61,8 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisField;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisMethod;
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
+import com.oracle.graal.pointsto.reports.MethodFlowProfile;
 import com.oracle.graal.pointsto.reports.StatisticsPrinter;
 import com.oracle.graal.pointsto.typestate.AnyPrimitiveTypeState;
 import com.oracle.graal.pointsto.typestate.PointsToStats;
@@ -114,6 +116,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
     private PreSaturatedTypeFlow preSaturatedSourceTypeFlow;
 
     protected final boolean trackTypeFlowInputs;
+    private final MethodFlowProfile methodFlowProfile;
     protected final boolean reportAnalysisStatistics;
     protected final boolean reportTypeStateMemoryFootprint;
 
@@ -160,6 +163,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         objectType.getTypeFlow(this, true);
 
         trackTypeFlowInputs = PointstoOptions.TrackInputFlows.getValue(options);
+        methodFlowProfile = AnalysisReportsOptions.PrintMethodFlowProfile.getValue(options) ? new MethodFlowProfile() : null;
         reportAnalysisStatistics = PointstoOptions.PrintPointsToStatistics.getValue(options);
         reportTypeStateMemoryFootprint = PointstoOptions.PrintTypeStateMemoryFootprint.getValue(options);
         if (reportAnalysisStatistics || reportTypeStateMemoryFootprint) {
@@ -250,6 +254,10 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     public boolean trackTypeFlowInputs() {
         return trackTypeFlowInputs;
+    }
+
+    public MethodFlowProfile getMethodFlowProfile() {
+        return methodFlowProfile;
     }
 
     public boolean reportAnalysisStatistics() {

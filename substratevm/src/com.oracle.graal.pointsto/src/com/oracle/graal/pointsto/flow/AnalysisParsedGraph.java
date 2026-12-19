@@ -27,6 +27,7 @@ package com.oracle.graal.pointsto.flow;
 import java.util.List;
 
 import com.oracle.graal.pointsto.BigBang;
+import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.api.HostVM;
 import com.oracle.graal.pointsto.infrastructure.GraphProvider.Purpose;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -203,7 +204,9 @@ public final class AnalysisParsedGraph {
         Description description = new Description(method, ClassUtil.getUnqualifiedName(method.getClass()) + ":" + method.getId());
         DebugContext debug = new Builder(options, new GraalDebugHandlersFactory(bb.getSnippetReflectionProvider())).description(description).build();
 
-        try (Indent indent = debug.logAndIndent("parse graph %s", method)) {
+        var profiler = bb instanceof PointsToAnalysis analysis ? analysis.getMethodFlowProfile() : null;
+        try (var profile = profiler == null ? null : profiler.startParse(method);
+                        Indent indent = debug.logAndIndent("parse graph %s", method)) {
 
             Object result = bb.getHostVM().parseGraph(bb, debug, method);
             if (result != HostVM.PARSING_UNHANDLED) {

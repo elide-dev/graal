@@ -52,6 +52,7 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisField;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisMethod;
 import com.oracle.graal.pointsto.phases.InlineBeforeAnalysis;
+import com.oracle.graal.pointsto.reports.MethodFlowProfile;
 import com.oracle.graal.pointsto.typestate.TypeState;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.common.meta.MethodVariant;
@@ -215,7 +216,7 @@ public class MethodTypeFlowBuilder {
     }
 
     @SuppressWarnings("try")
-    private boolean parse(Object reason, boolean forceReparse) {
+    private boolean parse(Object reason, boolean forceReparse, MethodFlowProfile.Scope profile) {
         AnalysisParsedGraph analysisParsedGraph = forceReparse ? method.reparseGraph(bb) : method.ensureGraphParsed(bb);
 
         if (analysisParsedGraph.isIntrinsic()) {
@@ -225,9 +226,15 @@ public class MethodTypeFlowBuilder {
         if (analysisParsedGraph.getEncodedGraph() == null) {
             return false;
         }
+        if (profile != null) {
+            profile.enter(MethodFlowProfile.Phase.DECODE);
+        }
         graph = InlineBeforeAnalysis.decodeGraph(bb, method, analysisParsedGraph);
 
         try (DebugContext.Scope s = graph.getDebug().scope("MethodTypeFlowBuilder", graph)) {
+            if (profile != null) {
+                profile.enter(MethodFlowProfile.Phase.OPTIMIZE);
+            }
             optimizeGraphBeforeAnalysis(bb, method, graph);
 
             if (!bb.getUniverse().hostVM().validateGraph(bb, graph)) {
@@ -236,6 +243,9 @@ public class MethodTypeFlowBuilder {
             }
 
             // Register used elements after graph optimization, which may change type checks and field accesses.
+            if (profile != null) {
+                profile.enter(MethodFlowProfile.Phase.REGISTER);
+            }
             bb.registerUsedElements(graph);
 
             return true;
@@ -523,10 +533,20 @@ public class MethodTypeFlowBuilder {
             return;
         }
 
-        if (!parse(reason, forceReparse)) {
+        MethodFlowProfile profiler = bb.getMethodFlowProfile();
+        try (var profile = profiler == null ? null : profiler.start(method, forceReparse)) {
+            buildFlows(reason, forceReparse, insertPlaceholderFlows, profile);
+        }
+    }
+
+    private void buildFlows(Object reason, boolean forceReparse, boolean insertPlaceholderFlows, MethodFlowProfile.Scope profile) {
+        if (!parse(reason, forceReparse, profile)) {
             return;
         }
 
+        if (profile != null) {
+            profile.enter(MethodFlowProfile.Phase.FLOWS);
+        }
         bb.getHostVM().methodBeforeTypeFlowCreationHook(bb, method, graph);
 
         createTypeFlow();
@@ -536,7 +556,13 @@ public class MethodTypeFlowBuilder {
         }
 
         if (bb.getHostVM().shouldStoreAnalyzedGraph(bb, method)) {
+            if (profile != null) {
+                profile.enter(MethodFlowProfile.Phase.ENCODE);
+            }
             method.setAnalyzedGraph(GraphEncoder.encodeSingleGraph(graph, AnalysisParsedGraph.HOST_ARCHITECTURE, flowsGraph.getNodeFlows().getKeys()));
+        }
+        if (profile != null) {
+            profile.completed();
         }
     }
 

@@ -8,7 +8,7 @@ redirect_from: /reference-manual/native-image/Reports/
 
 # Points-to Analysis Reports
 
-The points-to analysis produces two kinds of reports: an analysis call tree and an object tree. 
+The points-to analysis can report the analysis call tree, object tree, and cost of building method flows.
 This information is produced by an intermediate step in the building process and represents the static analysis view of the call graph and heap object graph. 
 These graphs are further transformed in the building process before they are compiled ahead-of-time into the binary and written into the binary heap, respectively.
 
@@ -223,6 +223,39 @@ at virtual method com.oracle.svm.core.jdk.NativeLibrarySupport.loadLibraryRelati
             org.graalvm.nativeimage.ImageSingletons.lookup(ImageSingletons.java)
             at static method org.graalvm.nativeimage.ImageSingletons.lookup(Class), intrinsified
 ```
+
+## Method Flow Profile
+
+Use `-H:+UnlockExperimentalVMOptions -H:+PrintMethodFlowProfile -H:-UnlockExperimentalVMOptions` to measure the work of constructing method flows during points-to analysis.
+The option is disabled by default.
+The builder writes `method_flow_profile_<binary_name>_<date_time>.csv` in the reports directory.
+Each row groups work by the declaring class's named module or, for unnamed modules, its code source URL.
+The report uses `<unknown>` when no code source is available.
+Check the report for local file paths before sharing it.
+
+The counters record full flow construction attempts, completed builds, stored analyzed graphs, requests for forced reparsing, and actual entries into the graph parser.
+An origin with parsing work alone can have zero flow construction attempts.
+A method can contribute more than once.
+Methods that need only stubs or flows from a previous image layer bypass these measurements.
+
+| Column prefix | Work measured |
+| --- | --- |
+| `graph` | Retrieve the encoded graph, excluding time in the parser |
+| `parse` | Parse a method or use a host-provided graph, including initial optimization and encoding |
+| `decode` | Decode and inline before analysis |
+| `optimize` | Optimize and validate the decoded graph |
+| `register` | Register used elements after graph optimization |
+| `flows` | Run the host hook and construct type flows |
+| `encode` | Encode and store the analyzed graph for later phases |
+
+The suffix `_cpu_ns` indicates thread CPU time in nanoseconds.
+If the builder lacks that counter, `_worker_ns` reports elapsed nanoseconds per worker, including waits.
+The suffix `_bytes` indicates thread allocation in bytes, with `-1` for unavailable measurements.
+A nested method flow build suspends the enclosing measurement on that worker.
+When decoding triggers parsing of a callee, the profiler charges that parsing work to the callee's origin.
+Only parsing within a full method flow build contributes to the report.
+Workers can run concurrently, so their totals can exceed elapsed analysis time.
+Use a separate build with profiling disabled to measure end-to-end performance.
 
 ## Report Files
 

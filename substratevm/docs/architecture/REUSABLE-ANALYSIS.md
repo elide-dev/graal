@@ -2,7 +2,8 @@
 
 **Elide design draft for review.**
 The proposal adds an opt-in analysis mode.
-It introduces no command-line option or behavior change yet.
+The [method flow profile](../../../docs/reference-manual/native-image/StaticAnalysisReports.md#method-flow-profile) measures the opportunity.
+The summary producer and consumer remain proposals.
 
 ## Decision to Test
 
@@ -129,6 +130,32 @@ The central recursive estimate reduces analysis from 150.1 to 102.8 seconds in d
 Reaching half the original analysis time would require another 28 seconds of savings in development and 47 seconds in release.
 Measure repeated heap scans, feature iterations, and propagation next to identify where those seconds could come from.
 
+## First Measurements of Method Flow Construction
+
+The following measurements use the opt-in profiler on Linux AMD64 with a local GraalVM Community Edition build based on `25.7.0-elide.9`.
+The compiler probe uses `ToolProvider.getSystemJavaCompiler()`, loads the result through a class loader, and invokes the compiled method.
+It enables runtime class loading and runtime compilation and preserves `java.compiler` and `jdk.compiler`.
+Each row represents one instrumented run.
+Percentages refer to CPU time inside the measured method flow construction work.
+They exclude subsequent global propagation, heap scans, and other build phases.
+
+| Workload | Completed graphs | Stored graphs | Parser | Decode and inline | Optimize and validate | Construct flows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Hello World `-Ob` | 7,438 | 7,438 | 50.0% | 21.0% | 14.1% | 7.7% |
+| Hello World `-O3` | 7,429 | 7,429 | 49.5% | 21.6% | 14.3% | 7.7% |
+| Compiler probe `-Ob` | 114,343 | 114,343 | 47.8% | 21.7% | 14.8% | 9.0% |
+
+The remaining time covers graph lookup, registration of used elements, and final graph encoding.
+The parser includes initial graph optimization and encoding, including work triggered by attempts to inline callees.
+In the compiler probe it allocated about 13.2 GiB cumulatively.
+Parsing methods from JDK modules accounted for 35.7% of the measured CPU time in that probe and 20.7% in the development Hello World build.
+For this comparison, the JDK group includes `java.*` and `jdk.*` modules and excludes `jdk.graal.*` and generated `jdk.proxy*` modules.
+
+Every completed build in these runs stored an analyzed graph.
+Prioritize testing reuse of the encoded parser output, preserving current flow construction, graph strengthening, and host effects.
+Measure decoding and rebinding costs before estimating avoided work.
+Collect the same profile on both Elide images before replacing the coverage assumptions above.
+
 ## What JDK 25 Buys
 
 Java 17 already standardizes [`PermittedSubclasses`](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.7.31).
@@ -237,7 +264,9 @@ Ordinary closed-world builds already exclude future subtypes.
    A parsing hook alone still leaves graph decoding and flow construction.
 3. Prototype an optional method summary provider at [`MethodTypeFlowBuilder.apply`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/MethodTypeFlowBuilder.java).
    Preserve forced reparsing, graph strengthening, and node-to-flow mappings.
-   Start with methods whose consumers can run without a stored analyzed graph.
+   The default `HostVM.shouldStoreAnalyzedGraph` returns true, while standalone analysis opts out.
+   Measure the `stored` share in Native Image before assuming that a flow-only summary can skip the graph.
+   Compare reconstructing the graph on demand with retaining an encoded graph alongside a summary.
    Where a later phase needs that graph, use the ordinary path until reconstruction is proven equivalent and cheaper.
    Keep Rote decoding and Elide policy outside the core solver.
 
