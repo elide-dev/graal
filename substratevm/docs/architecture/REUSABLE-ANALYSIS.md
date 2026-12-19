@@ -4,6 +4,7 @@
 The proposal adds an opt-in analysis mode.
 The [method flow profile](../../../docs/reference-manual/native-image/StaticAnalysisReports.md#method-flow-profile) measures the opportunity.
 The [experimental platform parser cache](#experimental-platform-parser-cache) implements the first step for SDK methods.
+The [incremental build experiment](#experimental-incremental-analysis-and-code-generation) reuses analysis and native code through a shared library.
 The general method summary producer and consumer remain proposals.
 
 ## Decision to Test
@@ -427,6 +428,111 @@ Direct reuse spent 560 ms binding and 33 ms replaying the host effects, with ano
 A separate `-O0` verification build selected the retained-locals archive and found no eligible graphs.
 It compiled the changed application successfully through the ordinary path.
 These results cover different profiles and do not compare the performance of the optimization levels.
+
+## Experimental Incremental Analysis and Code Generation
+
+Use [the incremental build tool](../../../ci/elide/incremental-native-image.py) to test a stable dependency layer and a separately compiled application.
+This experiment uses Native Image layers to reuse both the analysis snapshot and compiled native methods.
+It does not require an application training run.
+Unlike the graph archive experiment, it changes the runtime packaging and uses the layered compilation policy.
+The executable loads a companion shared library.
+Keep the ordinary single-image build for deployment until you have measured the size, performance, and compatibility of your workload.
+
+### Build and Edit an Application
+
+Use a pinned GraalVM home and a private cache on the build host.
+The following example assumes that `classes` contains your application's compiled classes and that `lib/engine.jar` contains a stable dependency.
+
+```shell
+python3 ci/elide/incremental-native-image.py \
+    --sdk "$JAVA_HOME" --cache-dir "$LAYER_CACHE" --parallelism 5 \
+    --dependency lib/engine.jar --class-path classes --main example.Main --output out/app
+```
+
+Run the command again after recompiling the application.
+Use a separate output directory from the input class path and layer cache.
+Keep the generated shared library next to the executable when you move it.
+On Linux, the executable uses `$ORIGIN` to locate the library.
+The runtime does not need the layer archive.
+
+* Repeat `--dependency` for each stable JAR and `--module` for each stable JDK module.
+  The stable inputs must form a self-contained class path.
+  Use `--class-path` for each editable directory or JAR.
+  The application can call the stable libraries.
+  The stable layer must build without the application.
+* To prepare a layer without compiling an application, use `--precompute` in place of `--class-path`, `--main`, and `--output`.
+  Keep the same stable inputs, resource bundles, optimization level, and toolchain when consuming it.
+* Use `--report` for a final JSON line that includes the cache hit, per-layer reachable methods and compilation units, file sizes, and elapsed seconds.
+  The base counts describe the whole prepared layer.
+  They do not measure how much of that layer the application needs.
+* The default is `--optimize b`.
+  Use `--optimize 3` to build a separate layer and application with `-O3`.
+  Change `--toolchain` whenever the native compiler or sysroot changes.
+  The tool does not inspect the contents of an external toolchain.
+* The cache key covers the selected SDK files, host OS and architecture, stable JAR paths and contents, modules, resource bundles, optimization level, unsupported-element handling, and toolchain identifier.
+  The tool checks both the archive and its paired library and retains Native Image's layer compatibility checks.
+  Use only trusted inputs and a trusted cache.
+* Each invocation builds the entire editable application against the selected layer.
+  Editing any stable dependency invalidates the entire shared layer.
+  Application edits reuse the layer even when they introduce new reachable methods.
+  The tool publishes the executable after the library so a failed compile preserves the previous executable.
+  Distinct layer builds use distinct library names.
+  Keep old libraries while any deployed executable still needs them.
+
+### Compatibility and Validation
+
+The experiment targets native executables with a shared library.
+It does not produce a standalone executable, a static archive, or a replacement for a normal release build.
+Native Image disables SBOM generation for layered images.
+The shared layer uses an open type world and changes inlining policy.
+The runtime class loading configuration failed during registration of `BytecodeHandlerFeature`, which explicitly disallows layers.
+Crema and other interpreter components also declare layered-build restrictions.
+The tool keeps those restrictions in place.
+There is no claim of equivalent machine code or runtime performance.
+
+The following check builds a Java compiler front end, changes its source and reachable classes in place, rebuilds the same output, and runs both revisions.
+It verifies that the shared library remains in place.
+
+```shell
+python3 ci/elide/check-incremental-edits.py \
+    --sdk "$JAVA_HOME" --cache-dir "$LAYER_CACHE" --parallelism 5
+```
+
+### Incremental Results on Linux AMD64
+
+A small Java application delegated compilation to `com.sun.tools.javac.Main`.
+The shared layer selected `jdk.compiler` and included the compiler, javac, and version resource bundles.
+Both consumers below used the same edited application.
+Each comparison used five pinned logical CPUs, five builder threads, a 15 GiB builder heap limit, and a locally modified `25.7.0-elide.10` SDK.
+The tests ran sequentially at low priority on a shared machine.
+Elapsed time includes the driver and, for a cached build, layer checks and copying the runtime library.
+Layer preparation is a separate, one-time cost for each configuration.
+
+| Optimization | Prepare layer | Standalone | Cached rebuild | Standalone / cached CPU seconds | Standalone / cached installed size |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `-Ob` | 66.01 s | 40.33 s | 18.08 s | 165.15 / 52.58 | 24.06 / 49.94 MiB |
+| `-O3` | 75.11 s | 101.09 s | 14.60 s | 420.99 / 43.00 | 47.56 / 47.25 MiB |
+
+The cached installed size includes both the executable and the library.
+The archive stays in the build cache.
+For example, the `-Ob` archive occupied about 400 MiB.
+At these timings, preparing a new `-Ob` layer and consuming it once would take 84.09 seconds.
+The preparation cost would break even around the third build.
+These estimates depend on contention and the amount of code left in the application.
+
+| Optimization | Analysis, standalone / cached | Compilation, standalone / cached | Compilation units, standalone / application |
+| --- | ---: | ---: | ---: |
+| `-Ob` | 16.0 / 4.7 s | 9.2 / 0.1 s | 26,452 / 8 |
+| `-O3` | 12.4 / 3.3 s | 67.7 / 0.1 s | 21,478 / 7 |
+
+Both compiler variants produced identical class files for a sample using records, streams, lambdas, and Unicode, and identical diagnostics for an invalid assignment.
+The separate in-place editing test increased the number of reachable application methods from 11 to 14 while retaining the same shared library in each mode.
+Those runs took 16.89 and 20.27 seconds with `-Ob`, and 56.21 and 19.21 seconds with `-O3`.
+An additional `-Ob` experiment selected a stable JAR exposing the compiler entry point instead of the whole module.
+The installed size fell to 47.44 MiB.
+Two cached JAR-based builds took 19.13 and 61.05 seconds under varying host load, while their CPU times were 57.08 and 52.77 seconds.
+The measurements are individual observations on a dependency-heavy example.
+They do not predict the performance of the Elide engine, which requires additional runtime features.
 
 ## What JDK 25 Buys
 
