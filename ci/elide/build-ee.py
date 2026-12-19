@@ -562,6 +562,9 @@ def main():
         # Oracle's release file does not end with a newline.
         f.write(("" if newline else "\n") + f'ELIDE_GRAALVM="{version} graal:{revision} base:{tag}"\n')
 
+    if producer := os.environ.get("ROTE_PLATFORM_PRODUCER"):
+        subprocess.run([sys.executable, Path(__file__).with_name("platform-facts.py"), ee_home, producer], check=True)
+
     home_in_root = os.path.relpath(ee_home, root)
     root, archive = package(root, f"graalvm-ee-{version}-{platform}", platform, out_dir)
     print(f"home={os.path.normpath(os.path.join(root, home_in_root))}")

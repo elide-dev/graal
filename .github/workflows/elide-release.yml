@@ -46,9 +46,10 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: 5d9cdf1ae7b1f4dde6b5c2d42c76a1c134f1590e
+  ROTE_PLATFORM_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
+  GRAALJS_REF: 3138754fffa4365d55a11a2d1857db09019494ff
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 1259c97f80c9e3e702a2ca31c9189490607d4fa5
+  GRAALPYTHON_REF: b4d0b60784e9e895f9ba133fcf25ce02976f4c17
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -283,9 +284,17 @@ jobs:
           repository: ${{ env.LABS_OPENJDK_REPOSITORY }}
           ref: ${{ env.COSMO_JDK_REF }}
           path: cosmo-jdk-src
+      - name: Check out the Rote platform producer
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: elide-dev/rote
+          ref: 1456a2ac15871052b8cff90436f64fba70e88b21
+          path: rote
+          sparse-checkout: experiments/17-intellij-index/full
+          persist-credentials: false
       - name: Record source revisions
         run: |
-          for r in graal graaljs graalpython labs-openjdk cosmo-jdk-src; do
+          for r in graal graaljs graalpython rote labs-openjdk cosmo-jdk-src; do
             [ -d "${r}" ] || continue
             echo "${r}: $(git -C "${r}" rev-parse HEAD)" | tee -a "${GITHUB_STEP_SUMMARY}"
           done
@@ -432,6 +441,11 @@ jobs:
           tar -xf toolchain.tar.xz elide-toolchain/bin/lld
           rm toolchain.tar.xz
           echo "ELIDE_MACOS_LLD=${dest}/elide-toolchain/bin/lld" >> "${GITHUB_ENV}"
+      - name: Check missing CPU feature diagnostics
+        if: matrix.platform == 'linux-amd64'
+        run: |
+          cc -O2 -Igraal/substratevm/src/com.oracle.svm.native.libchelper/include graal/ci/elide/check-missing-cpu-features.c -o "${RUNNER_TEMP}/missing-cpu-features"
+          "${RUNNER_TEMP}/missing-cpu-features" 2>&1 | grep -Fx 'Missing required CPU features: AVX2 AVX512_VBMI'
       - name: Build GraalVM (Unix)
         if: runner.os != 'Windows'
         env:
@@ -451,6 +465,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "mx build failed ($LASTEXITCODE)" }
           $gvmHome = (Get-Content graalvm-home.txt | Select-Object -Last 1).Trim()
           "GVM_HOME=$gvmHome" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ELIDE_VCVARS=$vcvars" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Package GraalVM (Windows)
         if: runner.os == 'Windows'
         run: ./graal/ci/elide/build-dist.sh "${VERSION}" "${PLATFORM}" "${WS}/out/dist" --package-only | tee build-dist.out
@@ -532,6 +547,11 @@ jobs:
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
           python3 graal/ci/elide/build-ee.py "${VERSION}" "${PLATFORM}" "${home}" "${WS}/out/dist" | tee build-ee.out
+      - name: Verify Crema linkage with installed JIT graphs
+        if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
+        run: |
+          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
+          python3 graal/ci/elide/test-native-linkage.py "${home}" --platform-jit
       - name: Smoke test EE (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
         run: |
@@ -763,7 +783,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython rote labs-openjdk cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:

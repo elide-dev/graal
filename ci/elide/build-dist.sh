@@ -76,6 +76,11 @@ if [ -d "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" ]; then
   echo "llvm_backend_addon=${OUT}/${ADDON_NAME}.tar.gz"
 fi
 
+if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
+  staged_home="${STAGE}/${NAME}${HOME_DIR#"${ROOT}"}"
+  "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/platform-facts.py" "${staged_home}" "${WORKSPACE}/${ROTE_PLATFORM_PRODUCER}"
+fi
+
 case "${PLATFORM}" in
   windows-*)
     ARCHIVE="${NAME}.zip"
