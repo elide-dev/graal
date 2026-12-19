@@ -156,6 +156,70 @@ Prioritize testing reuse of the encoded parser output, preserving current flow c
 Measure decoding and rebinding costs before estimating avoided work.
 Collect the same profile on both Elide images before replacing the coverage assumptions above.
 
+## Encoded Graph Experiment
+
+This local experiment measures how much of an optimized analysis graph survives a fresh Java VM.
+It runs the parser, host callbacks, optimizations, and encoder on every build.
+Use it to test compatibility and identify expensive misses.
+Its verification path adds work to a build.
+
+On an experimental SDK, pass `-J-Dsvm.graphProbe.write=/absolute/path/graphs.bin` to the producer build.
+Pass `-J-Dsvm.graphProbe.read=/absolute/path/graphs.bin` to a second build.
+Use a separate, trusted scratch file per producer.
+The archive format is experimental, contains application information, and has no compatibility guarantee.
+The probe defaults to off.
+
+The probe covers direct final-stage parses of original methods in points-to analysis.
+It takes a snapshot of the objects available after mandatory host checks and before graph optimization.
+The producer records how to find each final object in that snapshot and stores completed graph stage flags by value.
+It assigns node class IDs locally to each graph to avoid dependencies on parallel parsing order.
+
+The reader uses the declaring type, method name, and descriptor to find a candidate.
+This key cannot establish method identity across different class loaders.
+The reader only uses previous bytes when they match the current encoding, start offset, node dictionary, and object count.
+It uses a reconstructed object table only when every reference matches the current result by identity and the reconstructed flags match by value.
+All other graphs retain their current object table.
+The current build always supplies host metadata, assumptions, inlining information, and the node class dictionary.
+
+### Measurements on Linux AMD64
+
+The table shows graph counts from separate processes using a locally modified `25.7.0-elide.10` SDK.
+The native `javac` build enabled runtime class loading and disabled Graal JIT compilation at run time.
+The Hello World build used default settings unless specified.
+All producers used `-Ob`.
+
+| Producer | Consumer | Graphs | Matching streams | Equal object tables | Replayed tables |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Hello World | Hello World | 9,440 | 9,416 | 7,197 | 6,173 |
+| Hello World | Changed method body | 9,440 | 9,415 | 7,196 | 6,172 |
+| Hello World | Hello World with `-O3` | 9,427 | 9,358 | 7,165 | 6,151 |
+| Native `javac` | Native `javac` | 55,263 | 55,112 | 38,245 | 30,465 |
+| Native `javac` | Hello World | 9,440 | 2,474 | 1,869 | 1,818 |
+| Native `javac` | Hello World with matching class loading and JIT settings | 38,861 | 38,719 | 27,184 | 21,475 |
+
+Changing the class-loading and JIT settings also changed the reachable program.
+Keep measurements for these profiles separate.
+The native `javac` archive took 105.5 MiB.
+Its largest 10% of graphs accounted for 64.4% of encoded bytes.
+Only 30.7% of the bytes in this group belonged to graphs with complete object recipes.
+Across the archive, graphs that lacked at most ten object bindings accounted for 90.3% of bytes.
+Prioritize missing bindings by the work they prevent the builder from reusing.
+
+A further run grouped each structurally verified graph by its complete set of missing object types.
+Five kinds of references accounted for all missing slots in 8,673 of the 16,867 graphs without an equal object table.
+These were analysis methods, object stamps, stamp pairs, invocation kinds, and arrays of resolved fields.
+Together those graphs held 16.58 MiB of encoded data and spent approximately 3.74 seconds of worker CPU time in host callbacks and encoding.
+This identifies a target for symbolic binding experiments.
+It does not imply that resolving those references would eliminate the callbacks or make all of those graphs safe to reuse.
+
+The native `javac` consumer spent 15.91 seconds of aggregate worker CPU time parsing, 10.37 seconds in host callbacks and optimizations, and 2.82 seconds encoding.
+The graphs with fully replayed tables accounted for 5.80, 2.61, and 0.88 seconds respectively.
+Taking input snapshots cost 1.66 seconds and validating the object bindings cost 0.13 seconds.
+The reader also spent 202 ms of elapsed time loading the archive.
+These measurements do not establish a reduction in build time.
+Even complete bindings still depend on the parser to create the input objects.
+A fast path needs independently resolvable references and a way to preserve or replay build-specific effects before it can skip that work.
+
 ## What JDK 25 Buys
 
 Java 17 already standardizes [`PermittedSubclasses`](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.7.31).

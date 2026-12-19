@@ -45,6 +45,7 @@ import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatures;
 import com.oracle.graal.pointsto.flow.AlwaysEnabledPredicateFlow;
 import com.oracle.graal.pointsto.flow.AnyPrimitiveSourceTypeFlow;
+import com.oracle.graal.pointsto.flow.EncodedGraphProbe;
 import com.oracle.graal.pointsto.flow.FormalParamTypeFlow;
 import com.oracle.graal.pointsto.flow.InvokeTypeFlow;
 import com.oracle.graal.pointsto.flow.MethodFlowsGraph;
@@ -117,6 +118,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     protected final boolean trackTypeFlowInputs;
     private final MethodFlowProfile methodFlowProfile;
+    private final EncodedGraphProbe graphProbe = EncodedGraphProbe.open();
     protected final boolean reportAnalysisStatistics;
     protected final boolean reportTypeStateMemoryFootprint;
 
@@ -256,6 +258,10 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         return trackTypeFlowInputs;
     }
 
+    public EncodedGraphProbe getGraphProbe() {
+        return graphProbe;
+    }
+
     public MethodFlowProfile getMethodFlowProfile() {
         return methodFlowProfile;
     }
@@ -340,6 +346,9 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     @Override
     public void cleanupAfterAnalysis() {
+        if (graphProbe != null) {
+            graphProbe.finish();
+        }
         super.cleanupAfterAnalysis();
         anyPrimitiveSourceTypeFlow = null;
         alwaysEnabledPredicateFlow = null;

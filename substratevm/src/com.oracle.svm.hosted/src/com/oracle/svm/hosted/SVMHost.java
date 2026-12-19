@@ -872,6 +872,7 @@ public class SVMHost extends HostVM {
             }
             UninterruptibleAnnotationChecker.checkAfterParsing(method, graph, bb.getConstantReflectionProvider());
 
+            metadata.captureGraphInputs(graph);
             optimizeAfterParsing(bb, method, graph);
             /*
              * Do a complete Canonicalizer run once before graph encoding, to clean up any leftover
