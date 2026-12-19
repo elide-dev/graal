@@ -37,11 +37,29 @@ import org.junit.Test;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.hosted.code.RoteCompilationResult.CallPatch;
 
+import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 
 public class RoteCompilationResultTest {
     private static final String AMD64 = "AMD64";
     private static final String AARCH64 = "AArch64";
+
+    @Test
+    public void ignoresOnlyDisassemblyCommentsWhenCollectingPatches() {
+        var result = new CompilationResult(CompilationIdentifier.INVALID_COMPILATION_ID);
+        result.addAnnotation(new CompilationResult.CodeComment(0, "[method prologue]"));
+        result.addAnnotation(new CompilationResult.CodeComment(16, "[method epilogue]"));
+        Assert.assertTrue(RoteCompilationResult.callPatches(result).isEmpty());
+        var patch = new CallPatch(16, 4);
+        result.addAnnotation(patch);
+        Assert.assertEquals(Map.of(16, patch), RoteCompilationResult.callPatches(result));
+        result.addAnnotation(new CallPatch(16, 4));
+        Assert.assertNull(RoteCompilationResult.callPatches(result));
+
+        var jump = new CompilationResult(CompilationIdentifier.INVALID_COMPILATION_ID);
+        jump.addAnnotation(new CompilationResult.JumpTable(0, 1, 2, CompilationResult.JumpTable.EntryFormat.OFFSET_ONLY));
+        Assert.assertNull(RoteCompilationResult.callPatches(jump));
+    }
 
     @Test
     public void relocatesRelativeCallsAndConditionalBranchesOnAMD64() {

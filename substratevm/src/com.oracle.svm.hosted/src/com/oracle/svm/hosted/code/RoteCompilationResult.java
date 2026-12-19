@@ -110,6 +110,21 @@ final class RoteCompilationResult {
         return target;
     }
 
+    static Map<Integer, CompilationResult.CodeAnnotation> callPatches(CompilationResult result) {
+        Map<Integer, CompilationResult.CodeAnnotation> patches = new HashMap<>();
+        for (var annotation : result.getCodeAnnotations()) {
+            // AArch64 emits prologue and epilogue comments even without disassembly enabled.
+            // Comments may share a PC with a patch and have no effect on generated code.
+            if (annotation instanceof CompilationResult.CodeComment) {
+                continue;
+            }
+            if (!(annotation instanceof HostedPatcher) || patches.put(annotation.getPosition(), annotation) != null) {
+                return null;
+            }
+        }
+        return patches;
+    }
+
     static byte[] encode(HostedMethod method, CompilationResult result) throws IOException {
         String architecture = SubstrateTarget.getArchitecture().getName();
         if (!supported(architecture) || !(result instanceof SharedCompilationResult shared) || result.getTargetCodeSize() <= 0 || result.getTargetCodeSize() > LIMIT ||
@@ -147,11 +162,9 @@ final class RoteCompilationResult {
                 out.writeInt(handler.pcOffset);
                 out.writeInt(handler.handlerPos);
             }
-            Map<Integer, CompilationResult.CodeAnnotation> patches = new HashMap<>();
-            for (var annotation : result.getCodeAnnotations()) {
-                if (!(annotation instanceof HostedPatcher) || patches.put(annotation.getPosition(), annotation) != null) {
-                    return null;
-                }
+            var patches = callPatches(result);
+            if (patches == null) {
+                return null;
             }
             out.writeInt(result.getInfopoints().size());
             for (var point : result.getInfopoints()) {
