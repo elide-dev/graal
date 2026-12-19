@@ -701,15 +701,24 @@ public class RistrettoUtils {
                      * concurrent deoptimization and compilation.
                      */
                     speculationLog.collectFailedSpeculations();
-                    final StableProfileProvider profileProvider = RistrettoProfileReplaySupport.createProfileProvider(options, ristrettoMethod, entryBCI, profiles);
-                    ProfileReplaySupport profileReplay = RistrettoProfileReplaySupport.startCapture(debug, entryBCI, ristrettoMethod, profileProvider);
+                    final StableProfileProvider profileProvider;
+                    final ProfileReplaySupport profileReplay;
+                    if (RistrettoOptions.profileReplayEnabled()) {
+                        profileProvider = RistrettoProfileReplaySupport.createProfileProvider(options, ristrettoMethod, entryBCI, profiles);
+                        profileReplay = RistrettoProfileReplaySupport.startCapture(debug, entryBCI, ristrettoMethod, profileProvider);
+                    } else {
+                        RistrettoOptions.checkProfileReplayOptions(options);
+                        GraalError.guarantee(profiles == null, "Prepared profiles require an image built with -H:+JITProfileReplay");
+                        profileProvider = new StableProfileProvider();
+                        profileReplay = null;
+                    }
                     graph = new StructuredGraph.Builder(options, debug, allowAssumptions).method(method).speculationLog(speculationLog)
                                     .profileProvider(profileProvider).compilationId(compilationId).entryBCI(entryBCI).build();
                     if (!RistrettoOptions.useDeoptimization()) {
                         graph.getGraphState().configureExplicitExceptionsNoDeopt();
                     }
                     assert graph != null;
-                    boolean replay = profiles != null;
+                    boolean replay = RistrettoOptions.profileReplayEnabled() && profiles != null;
                     GraphBuilderConfiguration configuration = RistrettoCompilationManager.getGraphBuilderConfiguration(options);
                     PhaseSuite<HighTierContext> graphBuilderSuite = ristrettoGraphBuilderSuite(entryBCI, replay, configuration);
                     suites = preparePrivateSuitesForRistretto(RuntimeCompilationSupport.getMatchingSuitesForGraph(graph), options);

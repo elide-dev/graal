@@ -162,6 +162,9 @@ public final class RistrettoProfileReplay {
      * The exact file and root identity avoid selecting a different compilation from a directory.
      */
     public static RistrettoProfileReplay prepare(Path file, RistrettoMethod root, int entryBCI) throws IOException {
+        if (!RistrettoOptions.profileReplayEnabled()) {
+            throw new IllegalArgumentException("Preparing a profile requires an image built with -H:+JITProfileReplay");
+        }
         EconomicMap<String, Object> selected;
         try (Reader reader = Files.newBufferedReader(file)) {
             selected = JsonParser.parseDict(reader);
