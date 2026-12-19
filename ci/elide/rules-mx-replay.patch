@@ -1,0 +1,11 @@
+--- a/tools/generate-graal
++++ b/tools/generate-graal
+@@ -423,6 +423,8 @@
+         "VISUALVM_GRAALVM_SUPPORT",
+         "--java-dep",
+         "truffle:TRUFFLE_RUNTIME=//truffle:TRUFFLE_RUNTIME",
++        "--java-dep",
++        "truffle:TRUFFLE_REPLAY=//truffle:TRUFFLE_REPLAY",
+         *[
+             arg
+             for name in ("chromeinspector", "dap", "profiler")

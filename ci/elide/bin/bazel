@@ -23,7 +23,10 @@ SHA256 = "4e6daf49653c95b8cca3846c4dbf4c18a5539082a30ed214b16052db1990db5b"
 
 def workspace(cache, source):
     """Keep generated files and the live checkout link outside the source tree."""
-    work = cache / f"rules_mx-{RULES_MX}"
+    # The pinned generator predates the DAP dependency on Truffle Replay.
+    patch = ROOT / "ci/elide/rules-mx-replay.patch"
+    revision = hashlib.sha256(patch.read_bytes()).hexdigest()[:12]
+    work = cache / f"rules_mx-{RULES_MX}-{revision}"
     if not work.exists():
         url = f"https://codeload.github.com/elide-dev/rules_mx/tar.gz/{RULES_MX}"
         with tempfile.TemporaryDirectory(dir=cache) as stage:
@@ -33,7 +36,9 @@ def workspace(cache, source):
                 sys.exit("Unexpected rules_mx archive digest")
             with tarfile.open(archive) as tar:
                 tar.extractall(stage, filter="data")
-            (Path(stage) / work.name).rename(work)
+            checkout = Path(stage) / f"rules_mx-{RULES_MX}"
+            subprocess.run(["git", "apply", patch], cwd=checkout, check=True)
+            checkout.rename(work)
     link = cache / "graal"
     if not link.exists():
         link.symlink_to(source, target_is_directory=True)
