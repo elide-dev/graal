@@ -89,6 +89,7 @@ public class ImageCodeInfo {
      * {@code deopt} role (see {@link HostedImageCodeInfo#getFirstDeoptOnlyFrameInfoChunk}).
      */
     @UnknownPrimitiveField(availability = AfterCompilation.class) int frameInfoDeoptStart;
+    @UnknownPrimitiveField(availability = AfterCompilation.class) int frameInfoMaxSliceBytes;
     @UnknownObjectField(availability = AfterCompilation.class) Object[] objectConstants;
     @UnknownObjectField(availability = AfterCompilation.class) Class<?>[] classes;
     @UnknownObjectField(availability = AfterCompilation.class) String[] memberNames;
@@ -136,36 +137,17 @@ public class ImageCodeInfo {
         }
     }
 
-    /**
-     * The compressed frame information of the given image code info, or null if its frame
-     * information is stored uncompressed or {@code info} is not image code.
-     */
+    /** Finds the image code metadata for this layer, or null for runtime code. */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    static CompressedBlob getFrameInfoBlob(CodeInfo info) {
+    static ImageCodeInfo forCodeInfo(CodeInfo info) {
         ImageCodeInfo[] imageCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class);
         ImageCodeInfoStorage[] runtimeCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfoStorage.class);
         for (int i = 0; i < imageCodeInfos.length; i++) {
             if (runtimeCodeInfos[i].getCodeInfo().equal(info)) {
-                return imageCodeInfos[i].frameInfoBlob;
+                return imageCodeInfos[i];
             }
         }
         return null;
-    }
-
-    /**
-     * The end of the frame information that ordinary stack walks read (see
-     * {@link #frameInfoDeoptStart}), or {@link Integer#MAX_VALUE} if {@code info} is not image code.
-     */
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    static int getFrameInfoDeoptStart(CodeInfo info) {
-        ImageCodeInfo[] imageCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class);
-        ImageCodeInfoStorage[] runtimeCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfoStorage.class);
-        for (int i = 0; i < imageCodeInfos.length; i++) {
-            if (runtimeCodeInfos[i].getCodeInfo().equal(info)) {
-                return imageCodeInfos[i].frameInfoDeoptStart;
-            }
-        }
-        return Integer.MAX_VALUE;
     }
 
     /**
@@ -209,9 +191,9 @@ public class ImageCodeInfo {
         @Override
         public void record(HeapBlobProfile.Recorder recorder) {
             CodeInfo info = CodeInfoTable.getFirstImageCodeInfo();
-            CompressedBlob blob = getFrameInfoBlob(info);
-            if (blob != null) {
-                CodeInfoAccess.recordInflatedFrameInfoChunks(info, blob, recorder);
+            ImageCodeInfo image = forCodeInfo(info);
+            if (image != null && image.frameInfoBlob != null) {
+                CodeInfoAccess.recordInflatedFrameInfoChunks(info, image.frameInfoBlob, recorder);
             }
         }
     }
@@ -473,7 +455,8 @@ public class ImageCodeInfo {
                 return;
             }
             CompressedBlob blob = HeapBlobCompression.singleton().compressUniform(encodings, kind);
-            if (blob != null && maxSliceBytes <= blob.getChunkLength(0)) {
+            if (blob != null && maxSliceBytes > 0 && maxSliceBytes <= blob.getChunkLength(0)) {
+                frameInfoMaxSliceBytes = maxSliceBytes;
                 frameInfoBlob = blob;
                 frameInfoEncodings = null;
             }

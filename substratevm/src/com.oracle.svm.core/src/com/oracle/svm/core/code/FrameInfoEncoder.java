@@ -472,7 +472,10 @@ public class FrameInfoEncoder {
                                 } else {
                                     uniqueSuccessorIndex = NO_SUCCESSOR_INDEX_MARKER;
                                 }
+                                /* Readers also jump directly to individual shared frames. */
+                                long start = encodingBuffer.getBytesWritten();
                                 encodeCompressedFrame(encodingBuffer, encoders, sharedFrame, uniqueSuccessorIndex);
+                                maxSliceBytes = Math.max(maxSliceBytes, NumUtil.safeToInt(encodingBuffer.getBytesWritten() - start));
                                 recordActivity.run();
                             });
 

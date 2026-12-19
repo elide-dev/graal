@@ -490,14 +490,16 @@ public final class CodeInfoAccess {
         if (states.isNull()) {
             return;
         }
-        CompressedBlob blob = ImageCodeInfo.getFrameInfoBlob(info);
+        ImageCodeInfo image = ImageCodeInfo.forCodeInfo(info);
+        CompressedBlob blob = image.frameInfoBlob;
         int length = blob.getUncompressedLength();
         if (index < 0 || index >= length) {
             return;
         }
         int first = blob.getChunkIndex((int) index);
         ensureFrameInfoChunk(impl, blob, states, first);
-        long windowEnd = index + blob.getChunkLength(0);
+        /* Only a slice near a chunk boundary can require a second inflation. */
+        long windowEnd = index + image.frameInfoMaxSliceBytes;
         if (windowEnd > length) {
             windowEnd = length;
         }
@@ -506,7 +508,7 @@ public final class CodeInfoAccess {
              * Slices read by ordinary stack walks end before the deoptimization-entry frames, so
              * their window must not reach into outlined chunks, whose role may not be mapped.
              */
-            int deoptStart = ImageCodeInfo.getFrameInfoDeoptStart(info);
+            int deoptStart = image.frameInfoDeoptStart;
             if (index < deoptStart && windowEnd > deoptStart) {
                 windowEnd = deoptStart;
             }
