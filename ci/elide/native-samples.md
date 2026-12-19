@@ -9,7 +9,7 @@ python3 ci/elide/native_samples.py "stage/$VERSION" "$VERSION" "$GRAAL_REVISION"
 ```
 
 The command checks the archive and the GraalVM source revision before building.
-It creates _dist/graalvm-samples-VERSION-linux-amd64.tar.gz_ and a separate checksum.
+It creates _dist/graalvm-samples-v2-VERSION-linux-amd64.tar.gz_ and a separate checksum.
 The reusable workflow also accepts the dashboard's pinned input artifact from a scheduled run.
 The dashboard checks for a new published version before calling this workflow and sends the resulting artifact ID to the hardware runner.
 
@@ -19,16 +19,18 @@ Use a trusted release bundle with its checksum in an empty directory.
 Replace VERSION with the published version.
 
 ```sh
-bundle=graalvm-samples-VERSION-linux-amd64.tar.gz
+bundle=graalvm-samples-v2-VERSION-linux-amd64.tar.gz
 sha256sum -c "$bundle.sha256"
 tar xf "$bundle"
 ./js/js
 ./python/python
+(cd crema-interpreter && ./crema-interpreter)
+(cd crema-jit && ./crema-jit)
 (cd javac && ./javac -Djava.home=. -proc:none -source 8 -target 8 -Xlint:-options -bootclasspath boot Hello.java)
 sha256sum javac/Hello.class
 ```
 
-Both guest executables print `Hello, World!`.
+All four guest executables print `Hello, World!`.
 Compare the final digest with `class_sha256` in _samples.json_.
 The native Java compiler fixture uses a minimal boot class path that supports the included source file.
 A complete platform library and annotation processing are outside the scope of this sample.
@@ -36,3 +38,15 @@ A complete platform library and annotation processing are outside the scope of t
 The manifest records executable sizes, file and input digests, toolchain, flags, and elapsed build times in nanoseconds.
 Build timings come from regular CI and depend on the builder.
 The hardware runner separately measures fresh processes through exit, including compilation for the Java compiler sample.
+
+## Compare Crema Startup
+
+The two Crema launchers read the same _Greeting.class_ from their working directories.
+The build compiles this class after linking the launchers and verifies that each launcher fails without the external class.
+Both use runtime class loading.
+The interpreter build disables Graal runtime compilation and the other enables the Ristretto just-in-time (JIT) compiler.
+A single call measures startup with each configuration and does not establish whether the guest reaches a compilation threshold.
+
+The hardware job measures peak resident set size (RSS) and minor and major page faults separately from the timed launches.
+RSS includes resident shared pages and runtime overhead.
+It does not measure Java heap allocation.

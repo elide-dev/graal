@@ -8,6 +8,16 @@ import native_samples as samples
 
 
 class SampleTest(unittest.TestCase):
+    @patch('native_samples.subprocess.run')
+    def test_crema_launchers_differ_only_in_compilation_mode(self, run):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = [samples.crema_args(root, root, lang) for lang in samples.CREMA]
+            self.assertIn('-H:+RuntimeClassLoading', args[0])
+            self.assertEqual([a.replace('-H:-GraalJIT', '-H:+GraalJIT') for a in args[0]], args[1])
+            self.assertIn('-H:-GraalJITCompileAtRuntime', args[0])
+            self.assertFalse((root / 'Greeting.class').exists())
+
     def test_reject_foreign_distribution(self):
         with self.assertRaises(ValueError):
             samples.produce(Path('.'), '25.6.0-elide.1', 'a' * 40)

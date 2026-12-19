@@ -22,12 +22,36 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+CREMA = ('crema-interpreter', 'crema-jit')
+
+
+def crema_args(jdk, work, language):
+    (work / 'Launch.java').write_text("""import java.nio.file.Files;
+import java.nio.file.Path;
+
+public final class Launch extends ClassLoader {
+    public static void main(String[] args) throws Exception {
+        byte[] bytes = Files.readAllBytes(Path.of("Greeting.class"));
+        Class<?> guest = new Launch().defineClass("Greeting", bytes, 0, bytes.length);
+        var greeting = (java.util.function.Supplier<?>) guest.getConstructor().newInstance();
+        System.out.println(greeting.get());
+    }
+}
+""")
+    subprocess.run([jdk / 'bin/javac', '-proc:none', 'Launch.java'], cwd=work, check=True)
+    jit = '+' if language == 'crema-jit' else '-'
+    return ['-H:+UnlockExperimentalVMOptions', '-H:+RuntimeClassLoading',
+            f'-H:{jit}GraalJITCompileAtRuntime', '-H:-UnlockExperimentalVMOptions', 'Launch']
+
+
 def build(root, jdk, repo, version, language):
     work = root / language
     work.mkdir()
     args = [jdk / 'bin/native-image', *FLAGS]
     jars = {}
-    if language == 'javac':
+    if language in CREMA:
+        args += crema_args(jdk, work, language)
+    elif language == 'javac':
         args += ['-H:+UnlockExperimentalVMOptions', '-H:+ReportUnsupportedElementsAtRuntime',
                  '-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version',
                  '-H:-UnlockExperimentalVMOptions', 'com.sun.tools.javac.Main']
@@ -52,7 +76,34 @@ class Hello {{
     subprocess.run([*args, language], cwd=work, check=True)
     elapsed = time.perf_counter_ns() - start
     exe = work / language
-    return dict(build_ns=elapsed, bytes=exe.stat().st_size, sha256=digest(exe), jars=jars)
+    record = dict(build_ns=elapsed, bytes=exe.stat().st_size, sha256=digest(exe), jars=jars)
+    if language in CREMA:
+        record['options'] = args[1:]
+    return record
+
+
+def add_crema(root, jdk, manifest, files):
+    # Compile only after linking both launchers. No greeting class is on the image classpath.
+    source = root / 'Greeting.java'
+    source.write_text("""public final class Greeting implements java.util.function.Supplier<String> {
+    public String get() {
+        return "Hello, World!";
+    }
+}
+""")
+    subprocess.run([jdk / 'bin/javac', '-proc:none', source], check=True)
+    for lang in CREMA:
+        work = root / lang
+        with tempfile.TemporaryDirectory() as clean:
+            shutil.copy(work / lang, clean)
+            if subprocess.run(['./' + lang], cwd=clean, capture_output=True).returncode == 0:
+                raise ValueError(f'{lang} did not require external guest bytecode')
+            shutil.copy(root / 'Greeting.class', clean)
+            if subprocess.check_output(['./' + lang], cwd=clean) != HELLO:
+                raise ValueError(f'Unexpected output for {lang}')
+        shutil.copy(root / 'Greeting.class', work)
+        files.extend([f'{lang}/{lang}', f'{lang}/Greeting.class'])
+    manifest['schema'] = 'native-hello-v2'
 
 
 def package(root, jdk, dist, manifest):
@@ -79,9 +130,10 @@ def package(root, jdk, dist, manifest):
         if output != HELLO:
             raise ValueError(f'Unexpected output for {lang}')
         files.append(f'{lang}/{lang}')
+    add_crema(root, jdk, manifest, files)
     manifest['files'] = {name: digest(root / name) for name in files}
     (root / 'samples.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    output = dist / f"graalvm-samples-{manifest['version']}-linux-amd64.tar.gz"
+    output = dist / f"graalvm-samples-v2-{manifest['version']}-linux-amd64.tar.gz"
     with tarfile.open(output, 'w:gz', compresslevel=3, dereference=True) as archive:
         for name in ['samples.json', *files]:
             archive.add(root / name, arcname=name, recursive=False)
@@ -103,10 +155,10 @@ def produce(repo, version, revision):
         subprocess.run(['tar', 'xf', archive, '--strip-components=1', '-C', jdk], check=True)
         if 'substratevm:' + revision not in (jdk / 'release').read_text():
             raise ValueError('CE source revision mismatch')
-        manifest = dict(schema='native-hello-v1', version=version, revision=revision,
+        manifest = dict(version=version, revision=revision,
                         archive=checksum, flags=FLAGS, toolchain=subprocess.check_output(
                             [jdk / 'bin/native-image', '--version'], text=True), images={})
-        for language in ('js', 'python', 'javac'):
+        for language in ('js', 'python', 'javac', *CREMA):
             manifest['images'][language] = build(root, jdk, repo, version, language)
         package(root, jdk, repo / 'dist', manifest)
 
