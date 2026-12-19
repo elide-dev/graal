@@ -30,6 +30,7 @@ import static jdk.graal.compiler.asm.amd64.AVXKind.AVXSize.QWORD;
 import static jdk.graal.compiler.asm.amd64.AVXKind.AVXSize.XMM;
 import static jdk.graal.compiler.asm.amd64.AVXKind.AVXSize.YMM;
 import static jdk.graal.compiler.asm.amd64.AVXKind.AVXSize.ZMM;
+import static org.junit.Assert.assertEquals;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
@@ -95,6 +96,24 @@ public class AMD64AssemblerUtilityTest extends GraalTest {
     private static final Set<String> AMD64_BINARY_ARITHMETIC_MEMORY_READS = CollectionsUtil.setOf(
                     "ADD", "OR", "ADC", "SBB", "AND", "SUB", "XOR", "CMP");
     private static final Set<String> AMD64_SHIFT_MEMORY_READS = CollectionsUtil.setOf("ROL", "ROR", "RCL", "RCR", "SHL", "SHR", "SAR");
+
+    @Test
+    public void testAlignment() {
+        TargetDescription target = new TargetDescription(new AMD64(EnumSet.of(AMD64.CPUFeature.SSE, AMD64.CPUFeature.SSE2)), true, 16, 4096, true);
+        AMD64MacroAssembler asm = new AMD64MacroAssembler(target);
+        asm.nop();
+        asm.align(0);
+        assertEquals(1, asm.position());
+        asm.align(0, 5);
+        assertEquals(1, asm.position());
+
+        asm.align(8, 5);
+        assertEquals(4, asm.position());
+        asm.align(8);
+        assertEquals(8, asm.position());
+        asm.align(8);
+        assertEquals(8, asm.position());
+    }
 
     @Test
     public void testAVXSizeFitsWithin() {

@@ -4635,11 +4635,15 @@ public class AMD64Assembler extends AMD64BaseAssembler implements MemoryReadInte
 
     /**
      * Ensure that the code at {@code target} bytes offset from the current {@link #position()} is
-     * aligned according to {@code modulus}.
+     * aligned according to {@code modulus}. A zero modulus disables alignment.
      */
     public void align(int modulus, int target) {
-        if (target % modulus != 0) {
-            nop(modulus - (target % modulus));
+        if (modulus == 0) {
+            return;
+        }
+        int remainder = target % modulus;
+        if (remainder != 0) {
+            nop(modulus - remainder);
         }
     }
 
