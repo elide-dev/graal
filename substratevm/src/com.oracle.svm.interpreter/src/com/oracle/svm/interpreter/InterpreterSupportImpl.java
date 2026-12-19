@@ -507,6 +507,12 @@ public final class InterpreterSupportImpl extends InterpreterSupport {
 
     @Override
     @Platforms(Platform.HOSTED_ONLY.class)
+    public boolean isInterpreterBytecodeRoot(ResolvedJavaMethod method) {
+        return BYTECODE_ROOT_METHOD_NAME.equals(method.getName()) && OriginalClassProvider.getJavaClass(method.getDeclaringClass()) == Interpreter.Root.class;
+    }
+
+    @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
     public boolean isInterpreterBytecodeHandlerStub(ResolvedJavaMethod method) {
         ResolvedJavaMethod unwrapped = method;
         while (unwrapped instanceof WrappedJavaMethod wrapped) {

@@ -1355,9 +1355,18 @@ public class CompileQueue {
         return SubstrateOptions.optimizationLevel() == SubstrateOptions.OptimizationLevel.O2;
     }
 
+    private static boolean needsInterpreterOptimizations(HostedMethod method) {
+        if (!InterpreterSupport.isEnabled()) {
+            return false;
+        }
+        InterpreterSupport interpreter = InterpreterSupport.singleton();
+        /* Quick builds also leave the virtual operand stack materialized in the dispatch loop. */
+        return interpreter.isInterpreterBytecodeHandlerStub(method) || (SubstrateOptions.useEconomyCompilerConfig() && interpreter.isInterpreterBytecodeRoot(method));
+    }
+
     protected OptionValues getCustomizedOptions(HostedMethod method, DebugContext debug) {
         OptionValues customizedOptions = debug.getOptions();
-        if (InterpreterSupport.isEnabled() && InterpreterSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
+        if (needsInterpreterOptimizations(method)) {
             // Keep handler reads fixed and branch-local to avoid increasing register pressure.
             customizedOptions = new OptionValues(customizedOptions, GraalOptions.OptFloatingReads, false, GraalOptions.OptDeduplicateReadsAcrossBranches, false,
                             LinearScan.Options.LIROptLSRACallClobberAwareSpilling, true);
@@ -1728,8 +1737,8 @@ public class CompileQueue {
                     }
                 }
 
-                if (InterpreterSupport.isEnabled() && InterpreterSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
-                    // Suites are shared between compilation threads; specialize only this stub.
+                if (needsInterpreterOptimizations(method)) {
+                    // Suites are shared between compilation threads; specialize only this method.
                     suites = suites.copy();
                     if (suites.getHighTier().findPhase(FinalPartialEscapePhase.class) != null) {
                         suites.getHighTier().insertAfterPhase(FinalPartialEscapePhase.class, new TailCallDuplicationPhase(CanonicalizerPhase.create()));
