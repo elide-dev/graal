@@ -156,6 +156,7 @@ import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 import jdk.graal.compiler.phases.common.DominatorBasedGlobalValueNumberingPhase;
 import jdk.graal.compiler.phases.common.ExpandLogicPhase;
 import jdk.graal.compiler.phases.common.FixReadsPhase;
+import jdk.graal.compiler.phases.common.HighTierLoweringPhase;
 import jdk.graal.compiler.phases.common.LoweringPhase;
 import jdk.graal.compiler.phases.common.priorityinline.PriorityInliningPhase;
 import jdk.graal.compiler.phases.schedule.SchedulePhase;
@@ -164,6 +165,7 @@ import jdk.graal.compiler.phases.tiers.LowTierContext;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.virtual.phases.ea.FinalPartialEscapePhase;
+import jdk.graal.compiler.virtual.phases.ea.PartialEscapePhase;
 import jdk.graal.compiler.phases.util.GraphOrder;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.PEGraphDecoder;
@@ -1731,6 +1733,13 @@ public class CompileQueue {
                     suites = suites.copy();
                     if (suites.getHighTier().findPhase(FinalPartialEscapePhase.class) != null) {
                         suites.getHighTier().insertAfterPhase(FinalPartialEscapePhase.class, new TailCallDuplicationPhase(CanonicalizerPhase.create()));
+                    } else if (SubstrateOptions.useCodeSizeCompilerConfig() && !fallback && !method.isDeoptTarget()) {
+                        /*
+                         * Size builds skip escape analysis to avoid duplicating allocations. Handler
+                         * stubs are different: scalar replacement exposes the constant stack shape
+                         * and eliminates the paths for every other state before lowering.
+                         */
+                        suites.getHighTier().insertBeforePhase(HighTierLoweringPhase.class, new PartialEscapePhase(false, false, CanonicalizerPhase.create(), null, graph.getOptions()));
                     }
                     // Keep reloads after calls instead of extending their live ranges through GVN.
                     suites.getHighTier().removeSubTypePhases(DominatorBasedGlobalValueNumberingPhase.class);
