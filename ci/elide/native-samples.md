@@ -114,26 +114,30 @@ They do not provide full source-level debug information or guarantee names for d
 
 ## Virtual sessions with Shenandoah
 
-This standalone Linux Zen 5 experiment compares Serial GC and Shenandoah in
-the same fork EE release. Both images use native virtual thread continuations.
-It measures the collector effect with virtual threads held constant. It has
-no stock twin and stays separate from the five-image bundle and CI triggers.
+This standalone Linux Zen 5 experiment compares **Oracle GraalVM EE with G1**
+against **Elide GraalVM EE with Shenandoah**. Both images use native virtual
+thread continuations. The result measures the combined distribution and GC
+choice. It cannot attribute a difference to the collector alone. Keep these
+results distinct from the earlier fork-only Serial experiment.
 
-Use the Zen 5 build prerequisites above, a digest-verified, unpacked fork JDK,
-and a fresh destination. The build runs the short workload for PGO and BOLT
-training. Each collector gets its own profiles. Keep the working directories
-private and leave the instrumented executables alone during the build.
+Use the Zen 5 prerequisites above and a fresh destination. For each arm,
+verify the EE archive against the archive SHA-256 in its trusted dashboard
+input lock before extracting the JDK. The producer checks the edition and
+source revision against that lock. Both sides use identical bytecode, CPU
+target, clang, O2 training, user PGO and runtime settings. Only Elide supports
+the layout replay phase. Keep each image's own training profile and avoid
+launching the instrumented executables during the build.
 
 ```sh
-python3 -B ci/elide/build_sessions.py "$JAVA_HOME" "$DEST"
+python3 -B ci/elide/build_sessions.py "$ORACLE_JDK" "$DEST" --collector g1 --lock stock.json
+python3 -B ci/elide/build_sessions.py "$ELIDE_JDK" "$DEST" --collector shenandoah --lock inputs-nightly.json
 python3 -B ci/elide/test-sessions.py
 python3 ci/elide/run_sessions.py "$DEST" --pairs 4 > sessions.json
 ```
 
-For separate build jobs pass `--collector serial` or `--collector shenandoah`.
 The runner needs Python 3.11+, GNU time, lscpu and a compatible CPU. Copy
 only run_sessions.py and the two subdirectories containing manifest.json and
-sessions-serial or sessions-shenandoah. Verify the bundle against a trusted
+g1/sessions-g1 or shenandoah/sessions-shenandoah. Verify the bundle against a trusted
 checksum before execution. Local manifest checks establish consistency only.
 
 Each of 4,096 virtual threads parks between updates on a staggered 50 ms

@@ -5,19 +5,46 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import signal
 import statistics
 import subprocess
 import tempfile
 import time
 
-COLLECTORS = ('serial', 'shenandoah')
+COLLECTORS = ('g1', 'shenandoah')
+DISTRIBUTIONS = {'g1': 'stock', 'shenandoah': 'elide'}
+PLAN = ['-H:+UnlockExperimentalVMOptions', '-H:-StripDebugInfo', '-H:NativeLinkerOption=-Wl,--emit-relocs',
+        '-H:BOLTLayoutOutput=original.layout', '-H:-UnlockExperimentalVMOptions']
+REPLAY = ['-H:+UnlockExperimentalVMOptions', '-H:BOLTLayoutInput=layout.plan', '-H:-UnlockExperimentalVMOptions']
 RUNTIME = ['-Xmx384m', '-Djdk.virtualThreadScheduler.parallelism=4']
 
 
 def sha(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def comparable_commands(gc, image, peak):
+    stock = gc == 'g1'
+    phases = [('train', [])]
+    if not stock:
+        phases.append(('original', PLAN))
+    phases.append((image.name, [] if stock else REPLAY))
+    commands = []
+    for (name, layout), args in zip(phases, peak['commands'], strict=True):
+        flag = '--gc=G1' if stock else '--gc=shenandoah'
+        suffix = [*layout, '-o', name, flag, '-H:+UnlockExperimentalVMOptions', '-H:+VMContinuations',
+                  '-H:-UnlockExperimentalVMOptions', 'Sessions']
+        common = args[:-len(suffix)]
+        pgo = '--pgo-instrument' if name == 'train' else '--pgo=default.iprof'
+        if (args[-len(suffix):] != suffix or pgo not in common or
+                any(arg.startswith('--gc=') or 'VMContinuations' in arg or 'BOLTLayout' in arg for arg in common)):
+            raise ValueError(f'Unexpected Native Image arguments for {gc}')
+        commands.append(common)
+    if not stock and commands.pop(1) != commands[-1]:
+        raise ValueError('Layout planning and final build differ')
+    return commands
 
 
 def load_pair(root):
@@ -32,24 +59,28 @@ def load_pair(root):
         if (manifest['collector'] != gc or manifest['runtime'] != RUNTIME or
                 image.stat().st_size != manifest['bytes'] or sha(image) != manifest['sha256']):
             raise ValueError(f'Incorrect image or runtime for {gc}')
-        if (peak['profile'] != 'zen5-ee-pgo-v1' or peak['layout'] != 'replayed' or peak['matched'] <= 0 or
-                'libjvm.a' not in peak['thinlto_archives'] or
+        if (manifest['distribution'] != DISTRIBUTIONS[gc] or manifest['edition'] != 'ee' or
+                not manifest['version'] or not re.fullmatch('[a-f0-9]{40}', manifest['revision']) or
+                any(not re.fullmatch('[a-f0-9]{64}', manifest[k]) for k in ('archive_sha256', 'release_sha256'))):
+            raise ValueError(f'Incorrect distribution for {gc}')
+        if gc == 'g1':
+            optimized = peak['layout'] == 'unsupported'
+        else:
+            optimized = (peak['layout'] == 'replayed' and peak['matched'] > 0 and
+                         'libjvm.a' in peak['thinlto_archives'])
+        if (peak['profile'] != 'zen5-ee-pgo-v1' or not optimized or
                 peak['training_args'] != [*RUNTIME, '-Dsessions.training=true']):
             raise ValueError(f'Incomplete training or optimization evidence for {gc}')
-        commands = []
-        for name, args in zip(('train', 'original', image.name), peak['commands'], strict=True):
-            if ([arg for arg in args if arg.startswith('--gc=')] != ['--gc=' + gc] or
-                    '-H:+VMContinuations' not in args or '-H:-VMContinuations' in args or
-                    args[args.index('-o') + 1] != name or args[-1] != 'Sessions'):
-                raise ValueError(f'Unexpected Native Image arguments for {gc}')
-            commands.append(['--gc' if arg == '--gc=' + gc else 'sessions' if arg == image.name else arg
-                             for arg in args])
-        identity = ([manifest[key] for key in ('source_sha256', 'class_sha256', 'release_sha256', 'recipe_sha256')],
+        commands = comparable_commands(gc, image, peak)
+        identity = ([manifest[key] for key in ('source_sha256', 'class_sha256', 'recipe_sha256')],
                     peak['compiler'], commands)
         if reference is not None and identity != reference:
             raise ValueError('Different sample inputs or build flags')
         reference = identity
         manifests[gc], images[gc] = manifest, image
+    for key in ('release_sha256', 'archive_sha256', 'revision'):
+        if manifests['g1'][key] == manifests['shenandoah'][key]:
+            raise ValueError(f'Expected distinct EE distributions for {key}')
     return manifests, images
 
 
@@ -88,16 +119,17 @@ def run(root, pairs):
     if pairs < 1:
         raise ValueError('Expected a positive pair count')
     manifests, images = load_pair(root.resolve())
-    report = dict(workload='virtual-sessions-v1', manifests=manifests, platform=platform.platform(),
+    report = dict(workload='virtual-sessions-v1', comparison='stock-ee-g1-vs-elide-ee-shenandoah',
+                  manifests=manifests, platform=platform.platform(),
                   cpu=subprocess.check_output(['lscpu'], text=True), affinity=sorted(os.sched_getaffinity(0)),
                   start_unix_ns=time.time_ns(), load_average=os.getloadavg(), samples=[], medians={})
     for index in range(pairs):
         for gc in (COLLECTORS[::-1] if index % 2 else COLLECTORS):
-            report['samples'].append(dict(pair=index + 1, collector=gc, **measure(images[gc])))
+            report['samples'].append(dict(pair=index + 1, collector=gc, distribution=DISTRIBUTIONS[gc], **measure(images[gc])))
     for gc in COLLECTORS:
         rows = [row for row in report['samples'] if row['collector'] == gc]
         report['medians'][gc] = {key: statistics.median(row[key] for row in rows)
-                                 for key in rows[0] if key not in ('pair', 'collector')}
+                                 for key in rows[0] if key not in ('pair', 'collector', 'distribution')}
     return report
 
 
