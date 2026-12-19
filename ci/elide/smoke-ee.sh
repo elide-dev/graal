@@ -143,8 +143,15 @@ import org.graalvm.polyglot.Value;
 
 public class JsSmoke {
     public static void main(String[] args) {
-        try (Context context = Context.newBuilder("js").option("engine.CompileImmediately", "true")
-                        .option("engine.BackgroundCompilation", "false").allowExperimentalOptions(true).build()) {
+        var builder = Context.newBuilder("js").option("engine.CompileImmediately", "true")
+                        .option("engine.BackgroundCompilation", "false").allowExperimentalOptions(true);
+        if (args.length != 0) {
+            builder.option("js.bci", args[0]);
+        }
+        try (Context context = builder.build()) {
+            context.eval(org.graalvm.polyglot.Source.newBuilder("js", "export const n = 42; globalThis.n = n;", "smoke.mjs")
+                            .mimeType("application/javascript+module").buildLiteral());
+            check(42, context.eval("js", "n").asInt());
             Value fib = context.eval("js", "(function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); })");
             for (int i = 0; i < 3; i++) {
                 check(75025, fib.execute(25).asInt());
@@ -175,9 +182,16 @@ EOF
   case "${PLATFORM}" in
     linux-*)
       js_build_and_run js-g1 --gc=G1
-      js_build_and_run js-shenandoah --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:-SupportCompileInIsolates -H:ShenandoahGCMode=generational
+      ./js-g1 true
+      js_build_and_run js-shenandoah -J-Dtruffle.js.ImageInterpreter=ast --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:-SupportCompileInIsolates -H:ShenandoahGCMode=generational
       # Truffle-compiled code must call compressed image methods through the GOT (#38).
-      js_build_and_run js-compressed --gc=G1 -H:+UnlockExperimentalVMOptions -H:+EnableCodeCompression
+      js_build_and_run js-compressed -J-Dtruffle.js.ImageInterpreter=bytecode --gc=G1 -H:+UnlockExperimentalVMOptions -H:+EnableCodeCompression
+      if ./js-shenandoah true > ast-negative.log 2>&1 || ./js-compressed false > bytecode-negative.log 2>&1; then
+        echo "Fixed JavaScript image accepted an incompatible interpreter" >&2
+        exit 1
+      fi
+      grep -F 'incompatible with this ast-only JavaScript image' ast-negative.log
+      grep -F 'incompatible with this bytecode-only JavaScript image' bytecode-negative.log
       ;;
     *) js_build_and_run js-plain ;;
   esac

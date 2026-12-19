@@ -1,7 +1,8 @@
 #
 # Builds Elide's GraalVM fork for every platform Elide ships, and publishes the release to
 # https://maven.elide.dev/gvm-elide/<version>: the Maven artifacts, and two GraalVM distributions per
-# platform under dist/. graalvm-ce-* is the fork built from source. graalvm-ee-* is Oracle GraalVM
+# platform under dist/. The graaljs/<version> and graalpython/<version> repositories also contain
+# each language with its transitive GraalVM dependencies. graalvm-ce-* is the fork built from source. graalvm-ee-* is Oracle GraalVM
 # (the early-access build from the fork's upstream base, ORACLE_EE_TAG) with the fork's code in place
 # of Oracle's open-source code, for the enterprise features: G1, PGO, code compression, ...
 # On linux-amd64, Native Image can also target Cosmopolitan with --libc=cosmo.
@@ -45,9 +46,9 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  GRAALJS_REF: d2b7848b8a27106240d2cb48ae95bd0c65565c70
+  GRAALJS_REF: 9d482346ac173313fd453fc32b6d4290f9b05a6a
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 93a9ce631739020de37bc9bf58e52d53ca2b5c98
+  GRAALPYTHON_REF: 1259c97f80c9e3e702a2ca31c9189490607d4fa5
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -866,11 +867,15 @@ jobs:
         if: needs.meta.outputs.publish == 'true'
         shell: bash
         run: |
-          code=$(curl -s -o /dev/null -w '%{http_code}' "${PUBLIC_BASE}/${VERSION}/org/graalvm/polyglot/polyglot/${VERSION}/polyglot-${VERSION}.pom")
-          if [ "${code}" = "200" ]; then
-            echo "::error::${VERSION} is already published; versions are immutable, pick a new one"
-            exit 1
-          fi
+          for coordinate in "${VERSION}/org/graalvm/polyglot/polyglot" \
+                            "graaljs/${VERSION}/org/graalvm/js/js-language" \
+                            "graalpython/${VERSION}/org/graalvm/python/python-language"; do
+            code=$(curl -sSL -o /dev/null -w '%{http_code}' "${PUBLIC_BASE}/${coordinate}/${VERSION}/${coordinate##*/}-${VERSION}.pom")
+            if [ "${code}" != "404" ]; then
+              echo "::error::Expected an unused version at ${coordinate}, got HTTP ${code}"
+              exit 1
+            fi
+          done
       - name: Download Maven repository
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
         with:
@@ -917,6 +922,33 @@ jobs:
             fi
             (cd "$(dirname "${archive}")" && sha256sum -c "$(basename "${archive}").sha256")
           done
+      - name: Stage language repositories with merged native resources
+        shell: bash
+        run: |
+          python3 graal-ci/stage-language-repos.py stage "${VERSION}"
+          for repo in graaljs graalpython; do
+            python3 graal-ci/check-maven-closure.py "stage/${repo}/${VERSION}"
+          done
+      - name: Upload graaljs to R2
+        if: needs.meta.outputs.publish == 'true'
+        uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
+        with:
+          path: stage/graaljs/${{ env.VERSION }}
+          target: ${{ env.R2_ROOT }}/graaljs/${{ env.VERSION }}
+          bucket: ${{ env.R2_BUCKET }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - name: Upload graalpython to R2
+        if: needs.meta.outputs.publish == 'true'
+        uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
+        with:
+          path: stage/graalpython/${{ env.VERSION }}
+          target: ${{ env.R2_ROOT }}/graalpython/${{ env.VERSION }}
+          bucket: ${{ env.R2_BUCKET }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - name: Upload to R2
         if: needs.meta.outputs.publish == 'true'
         uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
@@ -931,6 +963,16 @@ jobs:
         if: needs.meta.outputs.publish == 'true'
         shell: bash
         run: |
+          for ga in js/js-language python/python-language python/python-resources; do
+            repo="graal${ga%/*}"
+            for ext in jar pom; do
+              file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}.${ext}"
+              for root in "${VERSION}" "${repo}/${VERSION}"; do
+                curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published.${ext}"
+                cmp "stage/${VERSION}/${file}" "${RUNNER_TEMP}/published.${ext}"
+              done
+            done
+          done
           cd "stage/${VERSION}/dist"
           for f in *.sha256; do
             remote=$(curl -sSfL "${PUBLIC_BASE}/${VERSION}/dist/${f}" | cut -d' ' -f1)
