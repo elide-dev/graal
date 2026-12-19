@@ -62,7 +62,7 @@ def training(work, jdk, lang):
     return [], b'Hello, World!\n'
 
 
-def compile_image(work, jdk, lang, args, stock, repo):
+def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
     llvm = Path(os.environ['ELIDE_TOOLCHAIN_HOME']).resolve() / 'bin'
     version = subprocess.check_output([llvm / 'clang', '--version'], text=True).splitlines()[0]
     if not re.search(r'clang version 23\.1\.6\b', version):
@@ -100,7 +100,7 @@ def compile_image(work, jdk, lang, args, stock, repo):
     build('train', ['--pgo-instrument'])
     guest = work / 'guest' if lang.startswith('crema-') else work
     guest.mkdir(exist_ok=True)
-    runtime, expected = training(guest, jdk, lang)
+    runtime, expected = training_case or training(guest, jdk, lang)
     execute('train')
     if guest != work:
         (guest / 'default.iprof').rename(work / 'default.iprof')

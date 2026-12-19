@@ -111,3 +111,52 @@ The release command that takes a staged repository, version, and revision contin
 The dashboard attaches the matching symbol table only to its disposable profiling copy.
 Local symbols identify ahead-of-time methods.
 They do not provide full source-level debug information or guarantee names for dynamically compiled methods.
+
+## Virtual sessions with Shenandoah
+
+This standalone Linux Zen 5 experiment compares Serial GC and Shenandoah in
+the same fork EE release. Both images use native virtual thread continuations.
+It measures the collector effect with virtual threads held constant. It has
+no stock twin and stays separate from the five-image bundle and CI triggers.
+
+Use the Zen 5 build prerequisites above, a digest-verified, unpacked fork JDK,
+and a fresh destination. The build runs the short workload for PGO and BOLT
+training. Each collector gets its own profiles. Keep the working directories
+private and leave the instrumented executables alone during the build.
+
+```sh
+python3 -B ci/elide/build_sessions.py "$JAVA_HOME" "$DEST"
+python3 -B ci/elide/test-sessions.py
+python3 ci/elide/run_sessions.py "$DEST" --pairs 4 > sessions.json
+```
+
+For separate build jobs pass `--collector serial` or `--collector shenandoah`.
+The runner needs Python 3.11+, GNU time, lscpu and a compatible CPU. Copy
+only run_sessions.py and the two subdirectories containing manifest.json and
+sessions-serial or sessions-shenandoah. Verify the bundle against a trusted
+checksum before execution. Local manifest checks establish consistency only.
+
+Each of 4,096 virtual threads parks between updates on a staggered 50 ms
+schedule. Four scheduler workers serve the sessions with a 384 MiB heap cap.
+Each session fills a fresh 8 KiB buffer, retains the latest two and checks
+one word per cache line after parking. That gives 64 MiB of retained payload
+and 1.75 GiB of allocation across eight warmup and 48 measured ticks.
+Training uses eight measured ticks. All sessions must finish and verify state.
+
+Compare **p99 and missed updates** first. Latency starts at the scheduled
+deadline and ends after the buffer update, including any scheduling backlog.
+An update a full period late counts as missed. This includes effects beyond
+GC pauses. Throughput uses the 196,608 measured updates from the scheduled
+warmup cutoff to the final completion latch. Offered load caps it near
+81,920 updates/s. Each fresh process also reports peak RSS in KiB via GNU
+time. External wall time includes launch, the time wrapper, setup, warmup,
+sorting and exit. Allow about three seconds per launch on an idle machine.
+
+The JSON keeps execution order, individual process summaries, build metadata,
+host details and medians across launches. Use even pair counts to balance
+order. Inspect the individual results before interpreting medians. Verify GC
+activity outside timing with the same runtime flags, for example
+
+```sh
+"$DEST/shenandoah/sessions-shenandoah" -Xmx384m -Djdk.virtualThreadScheduler.parallelism=4 -XX:+PrintGC
+```
