@@ -8,6 +8,7 @@
 # Usage: check-llvm-backend.sh <distribution.tar.gz> <llvm-backend-addon.tar.gz> <llvm-bin-dir> <work-dir>
 set -euo pipefail
 
+scripts=$(cd "$(dirname "$0")" && pwd)
 dist=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 addon=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 llvm_bin=$(cd "$3" && pwd)
@@ -40,6 +41,12 @@ grep -q "tool option 'llvm-backend@" hello-llvm.log || { echo "the image did not
 "${home}/bin/native-image" -J-Dllvm.bin.dir="${llvm_bin}" --tool:bitcode-backend -cp . Hello hello-bitcode | tee hello-bitcode.log
 grep -q "tool option 'bitcode-backend@" hello-bitcode.log || { echo "the image did not use the bitcode backend"; status=1; }
 [ "$(./hello-bitcode a b)" = "hello 2" ] || { echo "hello-bitcode printed the wrong output"; status=1; }
+
+if [ -f "${home}/lib/svm/rote/platform.properties" ]; then
+  [ -n "$(find "${home}/lib/svm/rote/llvm-v1" -type f -print -quit)" ] || { echo "missing LLVM SDK objects"; exit 1; }
+  python3 "${scripts}/check-bitcode-shenandoah.py" --sdk "${home}" --llvm-bin "${llvm_bin}"
+  python3 "${scripts}/check-bitcode-runtime.py" "${home}" --llvm-bin "${llvm_bin}" --reverse-options
+fi
 
 if [ "${status}" -ne 0 ]; then
   echo "LLVM backend check failed"

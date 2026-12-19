@@ -121,8 +121,9 @@ public class LLVMStackMapInfo {
      * Stack map format specification available at
      * https://llvm.org/docs/StackMaps.html#stack-map-format
      */
-    LLVMStackMapInfo(ByteBuffer stackMapSection, List<RelocatableObjectFile.Relocation> relocations) {
-        ByteBuffer buffer = stackMapSection.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+    LLVMStackMapInfo(RelocatableObjectFile objectFile, RelocatableObjectFile.Section stackMaps) {
+        List<RelocatableObjectFile.Relocation> relocations = objectFile.relocationsFor(stackMaps);
+        ByteBuffer buffer = stackMaps.contents().duplicate().order(ByteOrder.LITTLE_ENDIAN);
         StackMap stackMap = new StackMap();
 
         int offset = 0;
@@ -189,6 +190,10 @@ public class LLVMStackMapInfo {
 
             record.locations = new Location[buffer.getShort(offset)];
             offset += Short.BYTES;
+            if (record.locations.length >= 3 && record.patchpointID != DEFAULT_PATCHPOINT_ID) {
+                /* Statepoints have three metadata locations before the live references. */
+                record.instructionOffset = objectFile.statepointReturnOffset(stackMaps, fun, record.instructionOffset);
+            }
 
             for (int j = 0; j < record.locations.length; j++) {
                 Location location = new Location();

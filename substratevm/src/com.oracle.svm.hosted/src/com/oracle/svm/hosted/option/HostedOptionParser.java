@@ -37,6 +37,7 @@ import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.UnmodifiableEconomicMap;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValidationException;
 import com.oracle.svm.core.util.InterruptImageBuilding;
@@ -149,6 +150,7 @@ public class HostedOptionParser implements HostedOptionProvider {
             throw UserError.abort(errors);
         }
 
+        SubstrateOptions.applyCompilerBackendDefaults(hostedValues);
         return remainingArgs;
     }
 

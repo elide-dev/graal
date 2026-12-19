@@ -1194,25 +1194,27 @@ public class SubstrateOptions {
 
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
     @Option(help = "Backend used by the compiler", type = OptionType.User)//
-    public static final HostedOptionKey<String> CompilerBackend = new HostedOptionKey<>("lir") {
-        @Override
-        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
-            if (isLLVMCodegenBackend(newValue)) {
-                /* See GR-14405, https://github.com/oracle/graal/issues/1056 */
-                GraalOptions.EmitStringSubstitutions.update(values, false);
-                /*
-                 * The code information is filled before linking, which means that stripping dead
-                 * functions makes it incoherent with the executable.
-                 */
-                RemoveUnusedSymbols.update(values, false);
-                InternalSymbolsAreGlobal.update(values, true);
-                /*
-                 * The LLVM backend doesn't support speculative execution attack mitigation
-                 */
-                SpectrePHTBarriers.update(values, None);
-            }
+    public static final HostedOptionKey<String> CompilerBackend = new HostedOptionKey<>("lir");
+
+    /**
+     * Apply defaults only after all options have been parsed. The bitcode tool can precede or
+     * follow RuntimeClassLoading, which selects an LIR image and needs normal string snippets.
+     */
+    public static void applyCompilerBackendDefaults(EconomicMap<OptionKey<?>, Object> values) {
+        Object backend = values.get(CompilerBackend);
+        if ("llvm".equals(backend) || "bitcode".equals(backend) && !Boolean.TRUE.equals(values.get(RuntimeClassLoading.Options.RuntimeClassLoading))) {
+            /* See GR-14405, https://github.com/oracle/graal/issues/1056 */
+            GraalOptions.EmitStringSubstitutions.putIfAbsent(values, false);
+            /*
+             * The code information is filled before linking, which means that stripping dead
+             * functions makes it incoherent with the executable.
+             */
+            RemoveUnusedSymbols.putIfAbsent(values, false);
+            InternalSymbolsAreGlobal.putIfAbsent(values, true);
+            /* The LLVM backend does not support speculative execution attack mitigation. */
+            SpectrePHTBarriers.putIfAbsent(values, None);
         }
-    };
+    }
 
     /**
      * Backends that compile through LLVM bitcode: the original LLVM backend and the bitcode backend,
@@ -1235,17 +1237,25 @@ public class SubstrateOptions {
     }
 
     /**
-     * True when the image's code is compiled through LLVM bitcode, by either LLVM backend. Checks
-     * of what LLVM code generation supports should use this rather than a specific backend.
+     * Crema requires the LIR frame protocol for interpreter trampolines, deoptimization and JIT
+     * calls. LLVM may still supply independent arithmetic inside the hosted LIR methods.
+     */
+    @Fold
+    public static boolean useBitcodeWithLIR() {
+        return useBitcodeBackend() && RuntimeClassLoading.isSupported();
+    }
+
+    /**
+     * True when LLVM owns the image's frames, code cache and calling convention.
      */
     @Fold
     public static boolean useLLVMCodegen() {
-        return isLLVMCodegenBackend(CompilerBackend.getValue());
+        return isLLVMCodegenBackend(CompilerBackend.getValue()) && !useBitcodeWithLIR();
     }
 
     @Fold
     public static boolean useLIRBackend() {
-        return "lir".equals(CompilerBackend.getValue());
+        return "lir".equals(CompilerBackend.getValue()) || useBitcodeWithLIR();
     }
 
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//

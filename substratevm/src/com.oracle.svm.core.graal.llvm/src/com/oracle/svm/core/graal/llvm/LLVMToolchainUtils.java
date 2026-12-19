@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.graal.llvm;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,7 +39,9 @@ import com.oracle.objectfile.SectionName;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.llvm.util.LLVMOptions;
 import com.oracle.svm.core.graal.llvm.util.LLVMTargetSpecific;
+import com.oracle.svm.core.graal.llvm.util.RelocatableObjectFile;
 import com.oracle.svm.hosted.image.LLVMToolchain;
+import com.oracle.svm.hosted.image.NativeImage;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.debug.DebugContext;
@@ -139,6 +143,14 @@ public class LLVMToolchainUtils {
              */
             options.add("-max-registers-for-gc-values=" + Integer.MAX_VALUE);
             options.add("-use-registers-for-gc-values-in-landing-pad");
+            if (optimizationLevel() == 0) {
+                /*
+                 * The fast allocator can exhaust its physical registers for these statepoints,
+                 * leaving live references in registers instead of the required stack slots. Keep
+                 * O0 instruction selection but use the spilling allocator for this pipeline.
+                 */
+                options.add("-optimize-regalloc");
+            }
         }
         return options;
     }
@@ -194,6 +206,10 @@ public class LLVMToolchainUtils {
     }
 
     public static void nativeLink(DebugContext debug, String outputPath, List<String> inputPaths, Path basePath, Function<String, String> outputPathFormat) {
+        if (SubstrateOptions.useBitcodeBackend() && ObjectFile.getNativeFormat() == ObjectFile.Format.MACH_O) {
+            linkMachOBatches(outputPath, inputPaths, basePath);
+            return;
+        }
         List<String> cmd = new ArrayList<>();
         if (LLVMOptions.CustomLD.hasBeenSet()) {
             cmd.add(LLVMOptions.CustomLD.getValue());
@@ -215,9 +231,33 @@ public class LLVMToolchainUtils {
         }
     }
 
+    /*
+     * ld64.lld does not implement relocatable linking. Have the Apple linker combine the
+     * batches before SVM computes offsets, using a file list to avoid ARG_MAX on large images.
+     * llvm-objcopy cannot add Mach-O symbols. Reserve labels in a separate, empty text section
+     * so that the input for every cached batch remains independent of its position in the image.
+     */
+    private static void linkMachOBatches(String outputPath, List<String> inputPaths, Path basePath) {
+        String start = "_" + NativeImage.getTextSectionStartSymbol();
+        String end = "_" + NativeImage.getTextSectionEndSymbol();
+        String assembly = ".text\n.globl " + start + "\n" + start + ":\n.globl " + end + "\n" + end + ":\n";
+        String linker = LLVMOptions.CustomLD.hasBeenSet() ? LLVMOptions.CustomLD.getValue() : "/usr/bin/ld";
+        try {
+            Files.writeString(basePath.resolve("boundaries.s"), assembly);
+            LLVMToolchain.runLLVMCommand("llvm-mc", basePath, "-filetype=obj", "-triple=arm64-apple-darwin", "boundaries.s", "-o", "boundaries.o");
+            Files.write(basePath.resolve("batches.list"), inputPaths);
+            LLVMToolchain.runCommand(basePath, List.of(linker, "-r", "-arch", "arm64", "-o", outputPath, "boundaries.o", "-filelist", "batches.list"));
+        } catch (IOException e) {
+            throw new GraalError(e);
+        } catch (LLVMToolchain.RunFailureException e) {
+            throw new GraalError("Mach-O relocatable linking failed for " + outputPath + ": " + e.getStatus() + toolOutput(e));
+        }
+    }
+
     public static void llvmCleanupStackMaps(DebugContext debug, String inputPath, Path basePath) {
         List<String> args = new ArrayList<>();
-        args.add("--remove-section=" + SectionName.LLVM_STACKMAPS.getFormatDependentName(ObjectFile.getNativeFormat()));
+        String segment = ObjectFile.getNativeFormat() == ObjectFile.Format.MACH_O ? "__LLVM_STACKMAPS," : "";
+        args.add("--remove-section=" + segment + SectionName.LLVM_STACKMAPS.getFormatDependentName(ObjectFile.getNativeFormat()));
         args.add(inputPath);
 
         try {
@@ -248,6 +288,17 @@ public class LLVMToolchainUtils {
     public static void llvmAddTextSectionSymbols(DebugContext debug, String inputPath, String startSymbolName, String endSymbolName, long textSectionSize, Path basePath) {
         String textSectionName = SectionName.TEXT.getFormatDependentName(ObjectFile.getNativeFormat());
         String symbolPrefix = ObjectFile.getNativeFormat() == ObjectFile.Format.MACH_O ? "_" : "";
+        if (SubstrateOptions.useBitcodeBackend() && ObjectFile.getNativeFormat() == ObjectFile.Format.MACH_O) {
+            Path object = basePath.resolve(inputPath);
+            try {
+                byte[] bytes = Files.readAllBytes(object);
+                RelocatableObjectFile.resolveTextBoundaries(bytes, symbolPrefix + startSymbolName, symbolPrefix + endSymbolName, textSectionSize);
+                Files.write(object, bytes);
+                return;
+            } catch (IOException e) {
+                throw new GraalError(e);
+            }
+        }
         List<String> args = new ArrayList<>();
         args.add("--add-symbol=" + symbolPrefix + startSymbolName + "=" + textSectionName + ":0,global");
         args.add("--add-symbol=" + symbolPrefix + endSymbolName + "=" + textSectionName + ":" + textSectionSize + ",global");
