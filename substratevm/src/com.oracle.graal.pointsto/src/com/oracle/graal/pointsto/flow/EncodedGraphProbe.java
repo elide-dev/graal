@@ -43,6 +43,9 @@ import java.util.concurrent.atomic.LongAdder;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 
+import jdk.graal.compiler.core.common.type.IntegerStamp;
+import jdk.graal.compiler.core.common.type.ObjectStamp;
+import jdk.graal.compiler.core.common.type.StampPair;
 import jdk.graal.compiler.nodes.EncodedGraph;
 import jdk.graal.compiler.nodes.GraphEncoder;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
@@ -52,15 +55,48 @@ import jdk.graal.compiler.serviceprovider.GraalServices;
 
 /**
  * Diagnostic only. Compare a prior build's graph stream to a fresh encoding before substitution.
- * The current graph supplies every object, class, assumption and piece of host metadata. A match
- * establishes structural stability only, never the safety of skipping a parser or host callback.
+ * Rebuild supported value objects and check all candidate slots against the live graph. The
+ * current graph supplies node classes, assumptions and host metadata. A match establishes
+ * structural stability only, never the safety of skipping a parser or host callback.
  */
 public final class EncodedGraphProbe {
-    private static final String VERSION = "svm.graph.probe.4";
+    private static final String VERSION = "svm.graph.probe.9";
     private static final int FLAGS = -2;
     private static final StageFlag[] STAGES = StageFlag.values();
     private final Path output;
+    private final GraphSymbols symbols;
+    private final boolean standalone = Boolean.getBoolean("svm.graphProbe.early");
+    private final Totals earlyCoverage = new Totals();
+    private final Totals earlyMatch = new Totals();
+    private final LongAdder earlyTime = new LongAdder();
+    private final LongAdder symbolicSlots = new LongAdder();
+
+    record Attempt(EncodedGraphProbe probe, Object[] early, long start) {
+    }
+
+    Attempt begin(AnalysisMethod method) {
+        Object[] early = null;
+        if (standalone && symbols != null) {
+            long start = now();
+            Entry entry = records.get(GraphSymbols.key(method));
+            if (entry != null) {
+                early = symbols.bind(entry.standalone, entry.objects);
+            }
+            earlyTime.add(now() - start);
+        }
+        return new Attempt(this, early, now());
+    }
+
+    record Inputs(Object[] raw, Object[] resolved) {
+    }
+
+    public GraphSymbols symbols() {
+        return symbols;
+    }
+
     private final Map<String, Entry> records = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> lateMethods = new ConcurrentHashMap<>();
+    private final Map<String, LongAdder> equalOnly = new ConcurrentHashMap<>();
     private final Map<String, Totals> blockers = new ConcurrentHashMap<>();
     private final Map<String, LongAdder> slots = new ConcurrentHashMap<>();
     private final boolean cpu = GraalServices.isCurrentThreadCpuTimeSupported() && GraalServices.getCurrentThreadCpuTime() >= 0;
@@ -73,7 +109,7 @@ public final class EncodedGraphProbe {
     private final LongAdder bindTime = new LongAdder();
     private final LongAdder mapped = new LongAdder();
 
-    private record Entry(byte[] bytes, int offset, int objects, String dictionary, int[] recipe, long flags) {
+    private record Entry(byte[] bytes, int offset, int objects, String dictionary, int[] recipe, long flags, byte[] bindings, byte[] standalone) {
         boolean matches(Entry other) {
             return offset == other.offset && objects == other.objects && dictionary.equals(other.dictionary) && Arrays.equals(bytes, other.bytes);
         }
@@ -116,6 +152,7 @@ public final class EncodedGraphProbe {
 
     private EncodedGraphProbe(Path input, Path output) {
         this.output = output;
+        symbols = input != null && !Boolean.getBoolean("svm.graphProbe.disableSymbols") ? new GraphSymbols() : null;
         if (input != null) {
             long start = System.nanoTime();
             try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(input)))) {
@@ -136,12 +173,22 @@ public final class EncodedGraphProbe {
                     for (int j = 0; j < objects; j++) {
                         recipe[j] = in.readInt();
                     }
+                    int length = in.readInt();
+                    if (length < 0 || length > 64 * 1024 * 1024) {
+                        throw new IOException("Invalid graph binding length");
+                    }
+                    byte[] bindings = in.readNBytes(length);
+                    int earlyLength = in.readInt();
+                    if (earlyLength < 0 || earlyLength > 64 * 1024 * 1024) {
+                        throw new IOException("Invalid standalone binding length");
+                    }
+                    byte[] early = in.readNBytes(earlyLength);
                     int size = in.readInt();
                     if (size < 0 || size > 64 * 1024 * 1024 || offset < 0 || offset >= size) {
                         throw new IOException("Invalid graph length or offset");
                     }
                     byte[] bytes = in.readNBytes(size);
-                    if (bytes.length != size || records.put(name, new Entry(bytes, offset, objects, dictionary, recipe, flags)) != null) {
+                    if (bytes.length != size || records.put(name, new Entry(bytes, offset, objects, dictionary, recipe, flags, bindings, early)) != null) {
                         throw new IOException("Invalid graph record");
                     }
                 }
@@ -159,7 +206,7 @@ public final class EncodedGraphProbe {
         return cpu ? GraalServices.getCurrentThreadCpuTime() : System.nanoTime();
     }
 
-    Object[] inputs(StructuredGraph graph) {
+    Inputs inputs(StructuredGraph graph) {
         long start = now();
         GraphEncoder encoder = new GraphEncoder(AnalysisParsedGraph.HOST_ARCHITECTURE);
         encoder.prepare(graph);
@@ -169,10 +216,14 @@ public final class EncodedGraphProbe {
         for (int i = 0; i < objects.length; i++) {
             if (objects[i] == graph.getGraphState().getStageFlags()) {
                 objects[i] = graph.getGraphState().getStageFlags().clone();
+            } else if (standalone && symbols != null) {
+                symbols.observe(objects[i]);
             }
         }
+        Entry prior = symbols != null && graph.method() instanceof AnalysisMethod method ? records.get(GraphSymbols.key(method)) : null;
+        Object[] resolved = prior == null ? null : symbols.bind(prior.bindings, prior.objects);
         prepareTime.add(now() - start);
-        return objects;
+        return new Inputs(objects, resolved);
     }
 
     static long encodeFlags(EnumSet<StageFlag> flags) {
@@ -211,8 +262,9 @@ public final class EncodedGraphProbe {
         return result;
     }
 
-    EncodedGraph encode(AnalysisMethod method, StructuredGraph graph, Object[] inputs, long start, long parsed) {
+    EncodedGraph encode(AnalysisMethod method, StructuredGraph graph, Inputs snapshot, Object[] early, long start, long parsed) {
         long optimized = now();
+        Object[] inputs = snapshot.raw;
         // The global dictionary allocates IDs in concurrent discovery order across methods.
         NodeClassMap classes = new NodeClassMap();
         GraphEncoder encoder = new GraphEncoder(AnalysisParsedGraph.HOST_ARCHITECTURE, null, classes);
@@ -226,9 +278,15 @@ public final class EncodedGraphProbe {
         for (var nodeClass : classes) {
             dictionary.append(nodeClass.getClazz().getName()).append('\n');
         }
-        String key = method.getDeclaringClass().getName() + "." + method.getName() + method.getSignature().toMethodDescriptor();
+        String key = GraphSymbols.key(method);
         var flags = graph.getGraphState().getStageFlags();
-        Entry current = new Entry(bytes, offset, objects.length, dictionary.toString(), output == null ? null : recipe(inputs, objects, flags), encodeFlags(flags));
+        int[] recipe = output == null ? null : recipe(inputs, objects, flags);
+        var unsupported = output != null && standalone ? new TreeSet<String>() : null;
+        byte[] standaloneTable = unsupported == null ? null : GraphSymbols.describe(recipe, objects, flags, unsupported);
+        Entry current = new Entry(bytes, offset, objects.length, dictionary.toString(), recipe, encodeFlags(flags), output == null ? null : GraphSymbols.describe(recipe, objects), standaloneTable);
+        if (unsupported != null && !unsupported.isEmpty()) {
+            blockers.computeIfAbsent(String.join(",", unsupported), k -> new Totals()).add(current, start, parsed, optimized, encoded);
+        }
         all.add(current, start, parsed, optimized, encoded);
         if (output != null) {
             records.put(key, current);
@@ -239,6 +297,12 @@ public final class EncodedGraphProbe {
                 if (prior.matches(current)) {
                     reused.add(current, start, parsed, optimized, encoded);
                     bytes = prior.bytes;
+                    if (early != null) {
+                        earlyCoverage.add(current, start, parsed, optimized, encoded);
+                        if (GraphSymbols.matchesTable(early, objects)) {
+                            earlyMatch.add(current, start, parsed, optimized, encoded);
+                        }
+                    }
                     long bindStart = now();
                     Object[] rebound = new Object[objects.length];
                     boolean same = true;
@@ -253,15 +317,30 @@ public final class EncodedGraphProbe {
                         if (slot == FLAGS && object == flags && prior.flags == current.flags) {
                             rebound[i] = decodeFlags(prior.flags);
                             matches++;
+                        } else if (slot == -1 && snapshot.resolved != null && i < snapshot.resolved.length && GraphSymbols.matches(snapshot.resolved[i], object)) {
+                            rebound[i] = snapshot.resolved[i];
+                            symbolicSlots.increment();
+                            matches++;
                         } else if (slot < 0 || slot >= inputs.length || !Objects.equals(object, inputs[slot])) {
                             equal = false;
                             String type = object == null ? "null" : object.getClass().getName();
                             slots.computeIfAbsent(type, k -> new LongAdder()).increment();
                             missing.add(type);
+                            if (symbols != null && object instanceof AnalysisMethod target) {
+                                String name = GraphSymbols.key(target);
+                                String owner = target.getDeclaringClass().getName();
+                                String why = symbols.resolve(name) == target ? "late " : "unavailable ";
+                                lateMethods.computeIfAbsent(why + owner, k -> new LongAdder()).increment();
+                            }
                         } else {
                             matches++;
                             rebound[i] = inputs[slot];
-                            same &= object == rebound[i];
+                            // GraphEncoder interns these immutable descriptors with value equality.
+                            if (object != rebound[i] && !(symbols != null && (object instanceof StampPair || object instanceof IntegerStamp ||
+                                            object.getClass() == ObjectStamp.class) && GraphSymbols.matches(rebound[i], object))) {
+                                same = false;
+                                equalOnly.computeIfAbsent(object.getClass().getName(), k -> new LongAdder()).increment();
+                            }
                         }
                     }
                     bindTime.add(now() - bindStart);
@@ -297,6 +376,12 @@ public final class EncodedGraphProbe {
                     for (int slot : entry.recipe) {
                         out.writeInt(slot);
                     }
+                    out.writeInt(entry.bindings.length);
+                    out.write(entry.bindings);
+                    out.writeInt(entry.standalone == null ? 0 : entry.standalone.length);
+                    if (entry.standalone != null) {
+                        out.write(entry.standalone);
+                    }
                     out.writeInt(entry.bytes.length);
                     out.write(entry.bytes);
                 }
@@ -304,6 +389,19 @@ public final class EncodedGraphProbe {
                 throw new UncheckedIOException(e);
             }
         } else {
+            if (symbols != null) {
+                System.out.println("Graph probe symbol indexing ms=" + symbols.indexNanos() / 1_000_000);
+                symbols.clear();
+                System.out.println("Graph probe symbolic slots=" + symbolicSlots.sum());
+            }
+            lateMethods.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue().sum(), a.getValue().sum())).limit(16)
+                            .forEach(e -> System.out.println("Graph method " + e.getValue().sum() + " " + e.getKey()));
+            equalOnly.forEach((k, v) -> System.out.println("Graph equal-only " + v.sum() + " " + k));
+            if (standalone) {
+                earlyCoverage.report("standalone-recipes");
+                earlyMatch.report("before-parse");
+                System.out.println("Graph probe early binding CPU or worker ms=" + earlyTime.sum() / 1_000_000);
+            }
             found.report("found");
             reused.report("verified");
             bound.report("rebound");
@@ -311,9 +409,11 @@ public final class EncodedGraphProbe {
             System.out.printf("Graph probe mapped=%d prepare_ms=%d bind_ms=%d%n", mapped.sum(), prepareTime.sum() / 1_000_000, bindTime.sum() / 1_000_000);
             slots.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue().sum(), a.getValue().sum()))
                             .forEach(e -> System.out.println("Graph slot " + e.getValue().sum() + " " + e.getKey()));
-            blockers.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue().size.sum(), a.getValue().size.sum()))
-                            .forEach(e -> e.getValue().report("blocked=" + e.getKey()));
         }
+        String label = output == null ? "blocked=" : "unsupported=";
+        blockers.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue().size.sum(), a.getValue().size.sum()))
+                        .forEach(e -> e.getValue().report(label + e.getKey()));
+        blockers.clear();
         records.clear();
     }
 }

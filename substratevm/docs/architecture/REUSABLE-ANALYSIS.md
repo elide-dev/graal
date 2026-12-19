@@ -177,11 +177,13 @@ It assigns node class IDs locally to each graph to avoid dependencies on paralle
 The reader uses the declaring type, method name, and descriptor to find a candidate.
 This key cannot establish method identity across different class loaders.
 The reader only uses previous bytes when they match the current encoding, start offset, node dictionary, and object count.
-It uses a reconstructed object table only when every reference matches the current result by identity and the reconstructed flags match by value.
-All other graphs retain their current object table.
+It checks analysis elements and heap objects by identity.
+It checks supported value descriptors and reconstructed stage flags by value.
+For example, an array of fields must preserve the order and identity of every field.
+If any check fails, the graph retains its current object table.
 The current build always supplies host metadata, assumptions, inlining information, and the node class dictionary.
 
-### Measurements on Linux AMD64
+### Positional Binding Measurements on Linux AMD64
 
 The table shows graph counts from separate processes using a locally modified `25.7.0-elide.10` SDK.
 The native `javac` build enabled runtime class loading and disabled Graal JIT compilation at run time.
@@ -219,6 +221,65 @@ The reader also spent 202 ms of elapsed time loading the archive.
 These measurements do not establish a reduction in build time.
 Even complete bindings still depend on the parser to create the input objects.
 A fast path needs independently resolvable references and a way to preserve or replay build-specific effects before it can skip that work.
+
+### Symbolic Graph Bindings
+
+The reader indexes the types, methods, and fields that the current analysis has published.
+It rejects ambiguous names and never loads a missing type to satisfy a recipe.
+The writer describes supported objects that the initial parser snapshot cannot supply.
+These include method references, stamps, source positions, and selected compiler metadata.
+For the positional control, add `-J-Dsvm.graphProbe.disableSymbols=true` to the reader.
+
+Add `-J-Dsvm.graphProbe.early=true` to both builds to test how much of the table the reader can reconstruct before parsing a method.
+The writer then attempts to describe every slot, including nulls.
+The reader can resolve class literals, integer comparison operators, and named memory locations only if an earlier parser snapshot supplied those objects.
+The lookup never creates an image heap object.
+The reader checks source positions frame by frame, including substitution and placeholder markers.
+An invalid bytecode index for the current method prevents reuse.
+The reader compares the early result against the fresh graph and counts complete matches separately.
+The early result never replaces the live table.
+A match still requires separate validation of the node dictionary, substitutions, plugin configuration, and build-specific effects before the builder could skip parsing.
+
+#### Coverage Before Parsing
+
+The following Linux AMD64 runs used a native `javac` producer and a separate `javac` consumer, both with `-Ob`.
+Each row adds support for more references.
+The last column measures the share of worker CPU time spent parsing, running host callbacks and optimizations, and encoding the matching graphs.
+It excludes the cost of the probe's input snapshots and early binding.
+Parallel discovery order can affect which objects are available before a given parse.
+
+| Objects available to the reader | Matching tables | Share of graphs | Share of encoded bytes | Share of measured worker CPU time |
+| --- | ---: | ---: | ---: | ---: |
+| Published types and members, ordinary source positions, stamps, and simple values | 20,590 | 37.3% | 10.4% | 14.9% |
+| Also observed class literals | 26,087 | 47.2% | 21.7% | 21.4% |
+| Also comparison operators, named locations, and marked source positions | 34,315 | 62.1% | 37.0% | 32.5% |
+
+Of 55,263 graphs, 39,777 had a complete standalone recipe and a matching stream.
+The reader bound 34,315 of these tables before parsing and verified them against the fresh graphs afterward.
+These graphs accounted for 3.38 seconds of parsing, 3.07 seconds of callbacks and optimizations, and 1.01 seconds of encoding across worker threads.
+Symbol indexing cost 388 ms of worker CPU time and early binding cost 985 ms.
+With access to the current parser snapshot, the symbolic reader replayed 47,750 tables covering 65.5% of encoded bytes.
+The positional control read the same archive and replayed 30,465 tables covering 22.7% of encoded bytes.
+The 204.7 MiB diagnostic archive took 181 ms of elapsed time to load.
+The archive includes both positional and standalone recipes.
+These figures measure opportunities for reuse and cannot predict elapsed build time savings.
+
+Two other consumers read the same `-Ob` archive with matching class-loading and JIT settings.
+
+| Consumer | Matching tables before parsing | Share of encoded bytes | Share of measured worker CPU time |
+| --- | ---: | ---: | ---: |
+| Native `javac` with `-O3` | 34,153 of 55,249 | 36.7% | 32.1% |
+| Hello World with `-Ob` | 22,269 of 38,861 | 34.5% | 29.4% |
+
+The cross-application result measures one pair of programs.
+It does not establish the coverage of a JDK-only archive or a full Elide build.
+In a separate check, the reader consumed a Hello World archive after a method body changed without a signature change.
+The resulting executable printed the new result.
+
+In the producer, string objects in the image heap were the only unsupported references for 4,600 graphs.
+Those graphs contained 9.03 MiB of encoded bytes and accounted for 3.62 seconds of worker CPU time.
+Equal string contents alone cannot establish heap object identity.
+Measure how often a previously observed constant can supply the required identity before expanding the format.
 
 ## What JDK 25 Buys
 

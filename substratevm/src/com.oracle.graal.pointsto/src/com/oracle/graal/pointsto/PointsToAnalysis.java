@@ -347,6 +347,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
     @Override
     public void cleanupAfterAnalysis() {
         if (graphProbe != null) {
+            universe.releaseGraphSymbols();
             graphProbe.finish();
         }
         super.cleanupAfterAnalysis();
