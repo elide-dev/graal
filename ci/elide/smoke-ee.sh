@@ -57,6 +57,9 @@ public class Smoke {
         if (sum != 676500) {
             throw new AssertionError(sum);
         }
+        if (!new Throwable().getStackTrace()[0].getMethodName().equals("main")) {
+            throw new AssertionError("Missing frame information");
+        }
         System.out.println("ok " + System.getProperty("java.vendor.version"));
     }
 }
@@ -85,6 +88,13 @@ grep -q 'PGO: user-provided' smoke-pgo.log || { echo "the optimized build did no
 
 case "${PLATFORM}" in
   linux-*)
+    # No native decoder should be reachable from uncompressed frame metadata (#401).
+    build_and_run smoke-raw -Ob -H:+UnlockExperimentalVMOptions -H:-DeleteLocalSymbols -H:-CompressHeapBlobs -H:-OutlineHeapBlobs -H:-UnlockExperimentalVMOptions
+    nm smoke-raw > smoke-raw.symbols
+    if grep -E ' [tT] (ZSTD_|HUF_|FSE_|ZDICT_)' smoke-raw.symbols; then
+      echo "Uncompressed image retained the Zstandard decoder" >&2
+      exit 1
+    fi
     build_and_run smoke-g1 --gc=G1
     grep -q 'Garbage collector: G1 GC' smoke-g1.log || { echo "the image does not use G1" >&2; exit 1; }
     # EE partitions compressed methods before ordering the regular text section. Verify that

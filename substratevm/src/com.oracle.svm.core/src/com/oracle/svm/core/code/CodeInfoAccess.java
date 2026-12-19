@@ -35,8 +35,10 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.compress.CompressedBlob;
+import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.compress.HeapBlobMemory;
 import com.oracle.svm.core.compress.HeapBlobProfile;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.shared.config.ObjectLayout;
@@ -475,6 +477,14 @@ public final class CodeInfoAccess {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static void ensureFrameInfoAvailable(CodeInfo info, long index) {
+        /*
+         * A shared layer may serve an application layer with different compression settings.
+         * In a standalone image the builder never creates compressed or outlined frame chunks
+         * when compression is disabled. Fold this before analysis reaches the native decoder.
+         */
+        if (!CompressedBlobOptions.isEnabled() && !ImageLayerBuildingSupport.buildingImageLayer()) {
+            return;
+        }
         CodeInfoImpl impl = cast(info);
         NonmovableArray<Integer> states = impl.getFrameInfoChunkStates();
         if (states.isNull()) {
