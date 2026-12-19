@@ -26,6 +26,8 @@ If an archive is missing or incompatible, the builder performs the corresponding
 The default profile includes machine code for `-Ob`, `-O2`, and `-O3`.
 With runtime class loading, the SDK includes machine code for `-Ob` and an additional `-O2` profile when Ristretto is enabled.
 A Truffle application with runtime compilation enabled and runtime class loading disabled uses separate analysis graphs and machine code for `-Ob` and `-O2`.
+For language applications such as GraalJS, the builder automatically selects a matching machine code archive when ICU4J is enabled.
+The feature list and registration order must still match the recorded configuration.
 The guest compiler still runs at application runtime.
 For Elide builds that preserve the frame pointer, the SDK also records `-Ob` and `-O2` code targeting Haswell on AMD64 and Armv8.1-A on AArch64.
 The builder still requires the recorded target features, collector and layout to match.

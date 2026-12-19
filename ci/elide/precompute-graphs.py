@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,9 +26,10 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
                "-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,"
                "com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version"]
     target = ["com.sun.tools.javac.Main", "javac"]
-    if profile == "truffle":
+    truffle = profile in ("truffle", "truffle-icu")
+    if truffle:
         probe = runpy.run_path(str(Path(__file__).with_name("check-rote-truffle.py")))
-        cp = probe["prepare"](home, work, "TruffleSeed", probe["classpath"]())
+        cp = probe["prepare"](home, work, "TruffleSeed", probe["classpath"](icu=profile == "truffle-icu"))
         options.extend(["-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime", "--gc=serial", "--initialize-at-build-time=TruffleSeed"])
         target = ["-cp", cp, "-o", "probe", "TruffleSeed"]
     elif profile == "engine":
@@ -89,11 +91,13 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
             key = {"write": "captured", "verify": "verified", "read": "reused"}[mode]
             if not code or not re.search(rf"\b{key}=[1-9]\d*\b", code[0]):
                 raise RuntimeError(f"No machine code {key} for {verified.name}")
-        if profile == "truffle":
+        if truffle:
             subprocess.run([image / ("probe.exe" if windows else "probe")], cwd=image, check=True, timeout=120)
         else:
             compiler = image / ("javac.exe" if windows else "javac")
             subprocess.run([str(compiler), f"-Djava.home={home}", "-version"], cwd=image, check=True)
+        # Only the archives are inputs to later stages. Keep one executable on disk at a time.
+        shutil.rmtree(image)
     return archive, verified
 
 
@@ -146,7 +150,9 @@ def main():
                     if args.profile == "all":
                         extra_profiles["default"].extend([("engine", "b"), ("engine", "2")])
                         extra_profiles["jit"] = [("jit", "2")]
-                        extra_profiles["truffle"] = [("truffle", "2")]
+                        # ICU4J registers a Feature and reflection and resource configuration.
+                        # Share analysis graphs, but retain exact compiler option matching.
+                        extra_profiles["truffle"] = [("truffle", "2"), ("truffle-icu", "b"), ("truffle-icu", "2")]
                     for variant, level in extra_profiles.get(profile, []):
                         extra = work / (variant + level)
                         extra.mkdir()

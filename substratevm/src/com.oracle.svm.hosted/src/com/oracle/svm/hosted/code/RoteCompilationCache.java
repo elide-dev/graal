@@ -61,8 +61,10 @@ import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.thread.ContinuationShadowStack;
+import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.SafepointCheckCounter;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
+import com.oracle.svm.hosted.FeatureHandler;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedUniverse;
@@ -178,6 +180,11 @@ final class RoteCompilationCache {
         boolean explicit = write != null || read != null;
         Path home = Path.of(System.getProperty("java.home"));
         String profile = SVMHost.compilationProfile();
+        // ICU4J changes the feature list and resource options in language images. Select an
+        // independently verified archive without weakening the option check for any method.
+        if (profile.equals("-truffle") && FeatureHandler.Options.Features.getValue().values().contains("org.graalvm.shadowed.com.ibm.icu.ICU4JFeature")) {
+            profile = "-truffle-icu";
+        }
         String opt = SubstrateOptions.Optimize.getValue();
         Path archive = read == null ? home.resolve("lib/svm/rote/code-O" + opt + profile + ".bin") : Path.of(read);
         if (!explicit && profile.isEmpty() && SubstrateOptions.PreserveFramePointer.getValue()) {
@@ -239,7 +246,10 @@ final class RoteCompilationCache {
                         "/" + SubstrateOptions.SpawnIsolates.getValue() + "/" + SubstrateOptions.PreserveFramePointer.getValue() +
                         "/" + SubstrateOptions.StackOverflowCheckInPrologue.getValue() + "/" + SubstrateOptions.SafepointCheckInEpilogue.getValue() +
                         "/" + layout.getReferenceSize() + "/" + layout.getAlignment() + "/" + layout.getArrayLengthOffset() + "/" + layout.getFirstFieldOffset() +
+                        // Profiling the builder can enable recurring callbacks via JFR without
+                        // changing the method options. This changes the safepoint poll instruction.
                         "/" + VMThreadLocalOffsetProvider.getOffset(StackOverflowCheckImpl.stackBoundaryTL) + "/" + SafepointCheckCounter.getThreadLocalOffset() +
+                        "/" + RecurringCallbackSupport.isEnabled() +
                         "/" + compression.getBase() + "/" + compression.getShift() + "/" + target.isMP + "/" + layout.getHubOffset() + "/" + layout.getHubSize() + arrayBases +
                         "/" + registers.getFrameRegister() + "/" + registers.getHeapBaseRegister() + "/" + registers.getCodeBaseRegister() + "/" + registers.getThreadRegister() +
                         "/" + SubstrateOptions.useClosedTypeWorldHubLayout() + "/" + ContinuationShadowStack.enabled() + "/" + SubstrateControlFlowIntegrity.enabled() +

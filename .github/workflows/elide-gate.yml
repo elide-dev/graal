@@ -23,6 +23,10 @@ on:
         description: Run the native library and linked FFM upcall matrix only
         type: boolean
         default: false
+      rote:
+        description: Build the default Rote SDK profile and run the native library matrix with reuse
+        type: boolean
+        default: false
       upcall_runner:
         description: Platform for a targeted linked-upcall rerun
         type: choice
@@ -38,7 +42,7 @@ permissions:
 
 jobs:
   gate:
-    if: ${{ !inputs.linked_upcalls }}
+    if: ${{ !inputs.linked_upcalls && !inputs.rote }}
     name: ${{ matrix.name }}
     runs-on: linux-amd64-cipool
     container: docker.io/library/ubuntu:22.04
@@ -133,7 +137,7 @@ jobs:
           ../../mx/mx --java-home="${JAVA_HOME}" build
           ../../mx/mx --java-home="${JAVA_HOME}" unittest ${{ matrix.unittest }}
   build-graalvm-windows:
-    if: ${{ !inputs.linked_upcalls }}
+    if: ${{ !inputs.linked_upcalls && !inputs.rote }}
     name: Windows intermediate Native Image layers
     runs-on: windows-2022
     timeout-minutes: 120
@@ -183,10 +187,10 @@ jobs:
         python vm/tests/gh_workflows/NILayerTests/intermediate_layer.py
 
   linked-upcalls:
-    if: inputs.linked_upcalls
+    if: inputs.linked_upcalls || inputs.rote
     name: Native libraries and linked FFM upcalls (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.rote && 180 || 90 }}
     strategy:
       fail-fast: false
       matrix:
@@ -202,6 +206,16 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           path: graal
+          persist-credentials: false
+      - name: Check out the Rote platform producer
+        if: inputs.rote
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: elide-dev/rote
+          ref: 1456a2ac15871052b8cff90436f64fba70e88b21
+          path: rote
+          sparse-checkout: experiments/17-intellij-index/full
+          persist-credentials: false
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -226,6 +240,9 @@ jobs:
         run: |
           ../../mx/mx --java-home="${JAVA_HOME}" build --build-logs=silent
           home=$(../../mx/mx --java-home="${JAVA_HOME}" graalvm-home)
+          if [ "${{ inputs.rote }}" = true ]; then
+            python3 ../ci/elide/platform-facts.py "$home" ../../rote/experiments/17-intellij-index/full/ImageDeclarations.java --profile default
+          fi
           python3 ../ci/elide/check-linked-upcalls.py "$home"
           python3 ../ci/elide/check-static-library.py "$home"
       - name: Test native libraries and linked upcalls on Windows
@@ -239,5 +256,8 @@ jobs:
           call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" build --build-logs=silent || exit /b 1
           call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" graalvm-home > home.txt || exit /b 1
           set /p HOME_DIR=<home.txt
+          if "${{ inputs.rote }}" == "true" (
+            python ci\elide\platform-facts.py "%HOME_DIR%" ..\rote\experiments\17-intellij-index\full\ImageDeclarations.java --profile default || exit /b 1
+          )
           python ci\elide\check-linked-upcalls.py "%HOME_DIR%" || exit /b 1
           python ci\elide\check-static-library.py "%HOME_DIR%"

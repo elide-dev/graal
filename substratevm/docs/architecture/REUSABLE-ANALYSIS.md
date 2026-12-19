@@ -305,11 +305,14 @@ An application can use these archives on its first build without generating any 
 | Runtime class loading without runtime compilation | _encoded-locals.bin_ | _code-Ob-locals.bin_ |
 | Ristretto just-in-time (JIT) compilation | _encoded-jit.bin_ | _code-Ob-jit.bin_, _code-O2-jit.bin_ |
 | Truffle runtime compilation without runtime class loading | _encoded-truffle.bin_ | _code-Ob-truffle.bin_, _code-O2-truffle.bin_ |
+| The same Truffle configuration with ICU4J, used by GraalJS | _encoded-truffle.bin_ | _code-Ob-truffle-icu.bin_, _code-O2-truffle-icu.bin_ |
 
 The builder selects the profile from the image configuration before looking up individual methods.
 This keeps parallel parse order from changing the selected files under _lib/svm/rote_.
 The Truffle runtime can change optimized AOT graphs even when the application disables runtime class loading.
 The builder therefore keeps those graphs separate and checks the compilation profile in each graph key.
+ICU4J adds a feature and two resource settings to the compiler options.
+The SDK builds and independently verifies the corresponding machine code with those options enabled.
 The builder also checks each method's parser settings, including whether to retain local variables.
 It never substitutes code from another optimization level.
 Missing or incompatible installed archives leave the corresponding build stage on the ordinary path.
@@ -523,6 +526,7 @@ The code archive contains individual unpatched compilation results.
 The builder selects only the methods required by the current image.
 
 1. Check the target architecture, processor features, compiler options, garbage collector, register assignments, object layout, and relevant thread-local offsets.
+   Include the effective recurring callback setting because profiling the builder can change the safepoint poll instructions.
 2. [Fingerprint the current compilation graph](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/CompilationGraphFingerprint.java) with a fresh node dictionary.
    Include the encoded bytes, compilation stage, constants, stamps, Java method signatures, calling conventions, field offsets, and supported type-check assumptions.
 3. [Restore the compilation result](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteCompilationResult.java) only when its symbols resolve unambiguously in the current hosted universe.
@@ -563,6 +567,11 @@ The [Truffle probe](../../../ci/elide/check-rote-truffle.py) uses a different ma
 It checks that the builder restores both graphs and code, then compiles, deoptimizes, and recompiles a guest call target.
 Use `--verify` to compare the installed profile with fresh work.
 The [Crema linkage probe](../../../ci/elide/test-native-linkage.py) exercises the installed JIT profile on a JIT-capable SDK.
+
+The [Elide Gate](../../../.github/workflows/elide-gate.yml) workflow accepts a `rote` input on manual runs.
+It builds the default SDK profile on Linux AMD64, Linux AArch64, macOS AArch64, and Windows AMD64.
+Each runner checks a standalone application, changes the application and its dependencies, and links a C program against a static library with automatic reuse.
+Select a single runner with `upcall_runner` to repeat a platform check.
 The release workflow runs that check on Linux AMD64 with Oracle GraalVM.
 Run target-specific checks before drawing conclusions about other platforms.
 

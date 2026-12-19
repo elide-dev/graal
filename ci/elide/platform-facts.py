@@ -43,7 +43,7 @@ def declarations(home, work, objects, jar=None):
     return {name: put(objects, symbols) for name, symbols in groups.items()}
 
 
-def package(home, producer, dest, parallelism, graphs):
+def package(home, producer, dest, parallelism, graphs, profile="all"):
     here = Path(__file__).resolve().parent
     if graphs:
         subprocess.run([sys.executable, here / "rote-javac.py", home], check=True)
@@ -75,16 +75,20 @@ def package(home, producer, dest, parallelism, graphs):
                     owners.add("L" + symbol.replace(".", "/") + ";")
         projection = dest / "owners"
         projection.write_bytes(("\n".join(sorted(owners)) + "\n").encode())
-        subprocess.run([sys.executable, here / "precompute-graphs.py", home, "--optimized", "--machine-code", "--profile", "all",
+        subprocess.run([sys.executable, here / "precompute-graphs.py", home, "--optimized", "--machine-code", "--profile", profile,
                         "--output", dest, "--owners", projection, "--parallelism", str(parallelism)], check=True)
-        for name in ("owners", "encoded.bin", "encoded-locals.bin", "encoded-jit.bin",
-                     "code-Ob.bin", "code-Ob-locals.bin", "code-Ob-jit.bin", "code-O2.bin", "code-O3.bin",
-                     "code-Ob-engine.bin", "code-O2-engine.bin", "code-O2-jit.bin",
-                     "encoded-truffle.bin", "code-Ob-truffle.bin", "code-O2-truffle.bin"):
+        required = ["owners", "encoded.bin", "code-Ob.bin", "code-O2.bin", "code-O3.bin"]
+        if profile == "all":
+            required += ["encoded-locals.bin", "encoded-jit.bin", "code-Ob-locals.bin", "code-Ob-jit.bin",
+                         "code-Ob-engine.bin", "code-O2-engine.bin", "code-O2-jit.bin",
+                         "encoded-truffle.bin", "code-Ob-truffle.bin", "code-O2-truffle.bin",
+                         "code-Ob-truffle-icu.bin", "code-O2-truffle-icu.bin"]
+        for name in required:
             extensions[name] = digest(dest / name)
     write_catalog(dest, pin, modules, jars, inputs, extensions)
     if graphs and dest == home / "lib/svm/rote":
-        subprocess.run([sys.executable, here / "check-rote-truffle.py", home, "--parallelism", str(parallelism)], check=True)
+        if profile == "all":
+            subprocess.run([sys.executable, here / "check-rote-truffle.py", home, "--parallelism", str(parallelism)], check=True)
         subprocess.run([sys.executable, here / "check-rote-dependencies.py", home, "--parallelism", str(parallelism)], check=True)
 
 
@@ -106,7 +110,9 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--parallelism", type=int, default=4)
     parser.add_argument("--declarations-only", action="store_true")
+    parser.add_argument("--profile", choices=("default", "all"), default="all",
+                        help="Use default for a standalone Native Image check without the Truffle runtime")
     args = parser.parse_args()
     sdk = args.home.resolve(strict=True)
     package(sdk, args.producer.resolve(strict=True), args.output or sdk / "lib/svm/rote",
-            args.parallelism, not args.declarations_only)
+            args.parallelism, not args.declarations_only, args.profile)

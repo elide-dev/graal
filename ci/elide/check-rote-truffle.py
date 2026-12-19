@@ -60,7 +60,7 @@ public final class TruffleProbe extends RootNode {
 """
 
 
-def classpath(mx_output=None, explicit=None):
+def classpath(mx_output=None, explicit=None, *, icu=False):
     if explicit:
         jars = [Path(name) for name in explicit.split(os.pathsep)]
     else:
@@ -68,9 +68,10 @@ def classpath(mx_output=None, explicit=None):
             mx_output = Path(os.environ["MX_ALT_OUTPUT_ROOT"])
         root = Path(__file__).resolve().parents[2]
         jars = []
+        resources = ("truffle-xz", "truffle-icu4j") if icu else ()
         for suite, names in (
             ("sdk", ("polyglot", "nativeimage", "collections", "word", "jniutils")),
-            ("truffle", ("truffle-api", "truffle-runtime", "truffle-compiler")),
+            ("truffle", ("truffle-api", *resources, "truffle-runtime", "truffle-compiler")),
         ):
             dists = (mx_output / suite if mx_output else root / suite / "mxbuild") / "dists"
             for name in names:
