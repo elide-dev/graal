@@ -5,7 +5,6 @@ from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +44,9 @@ def declarations(home, work, objects, jar=None):
 
 
 def package(home, producer, dest, parallelism, graphs):
+    here = Path(__file__).resolve().parent
+    if graphs:
+        subprocess.run([sys.executable, here / "rote-javac.py", home], check=True)
     objects = dest / "objects"
     objects.mkdir(parents=True)
     inputs = {"lib/modules": digest(home / "lib/modules"), "release": digest(home / "release")}
@@ -63,8 +65,6 @@ def package(home, producer, dest, parallelism, graphs):
         raise ValueError("Missing Native Image SDK declarations")
     pin = put(objects, dict(inputs=inputs, producer=digest(producer), view="system-image"))
     print(f"Rote platform {pin} covers {len(modules)} modules and {len(jars)} JARs", flush=True)
-    here = Path(__file__).resolve().parent
-    shutil.copy2(here / "incremental-native-image.py", dest.parent / "incremental-native-image.py")
     extensions = {}
     if graphs:
         # Only record methods whose declaring type was found in the packaged platform.
@@ -75,11 +75,17 @@ def package(home, producer, dest, parallelism, graphs):
                     owners.add("L" + symbol.replace(".", "/") + ";")
         projection = dest / "owners"
         projection.write_bytes(("\n".join(sorted(owners)) + "\n").encode())
-        subprocess.run([sys.executable, here / "precompute-graphs.py", home, "--optimized", "--profile", "all",
+        subprocess.run([sys.executable, here / "precompute-graphs.py", home, "--optimized", "--machine-code", "--profile", "all",
                         "--output", dest, "--owners", projection, "--parallelism", str(parallelism)], check=True)
-        for name in ("owners", "encoded.bin", "encoded-locals.bin", "encoded-jit.bin"):
+        for name in ("owners", "encoded.bin", "encoded-locals.bin", "encoded-jit.bin",
+                     "code-Ob.bin", "code-Ob-locals.bin", "code-Ob-jit.bin", "code-O2.bin", "code-O3.bin",
+                     "code-Ob-engine.bin", "code-O2-engine.bin", "code-O2-jit.bin",
+                     "encoded-truffle.bin", "code-Ob-truffle.bin", "code-O2-truffle.bin"):
             extensions[name] = digest(dest / name)
     write_catalog(dest, pin, modules, jars, inputs, extensions)
+    if graphs and dest == home / "lib/svm/rote":
+        subprocess.run([sys.executable, here / "check-rote-truffle.py", home, "--parallelism", str(parallelism)], check=True)
+        subprocess.run([sys.executable, here / "check-rote-dependencies.py", home, "--parallelism", str(parallelism)], check=True)
 
 
 def write_catalog(dest, pin, modules, jars, inputs, extensions):
