@@ -177,8 +177,10 @@ final class ContinuationRootNodeImplElement extends AbstractElement {
 
         b.declaration(types.FrameWithoutBoxing, "targetFrame", "parentFrame");
 
-        b.startIf().string("CompilerDirectives.inCompiledCode()").end().startBlock();
-        b.lineComment("Create a fresh virtual frame in compiled code so frame accesses can be optimized.");
+        // First-tier compilation can fail to eliminate frame tag accesses across consecutive
+        // suspensions. Use the existing interpreter representation until the optimizing tier.
+        b.startIf().string("CompilerDirectives.inCompiledCode() && !CompilerDirectives.hasNextTier()").end().startBlock();
+        b.lineComment("Use a virtual operand stack in the last tier so frame accesses can be optimized.");
         b.lineComment("If this execution deoptimizes, continueAt syncs active stack operands back to parentFrame.");
         b.lineComment("Execution then re-enters the bytecode loop with the materialized frame.");
         b.startDeclaration(types.FrameWithoutBoxing, "virtualFrame");

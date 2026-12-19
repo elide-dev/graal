@@ -147,6 +147,9 @@ else
     [ -f "${jar}" ] || { echo "missing ${jar}" >&2; exit 1; }
     cp="${cp}:${jar}"
   done
+  await_test="${SCRIPTS}/../../../graaljs/ci/elide/ConsecutiveAwait.java"
+  "${HOME_DIR}/bin/javac" -proc:none -cp "${cp#:}" -d . "${await_test}"
+  "${HOME_DIR}/bin/java" -cp ".${cp}" ConsecutiveAwait
   cat > JsSmoke.java <<'EOF'
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Value;
