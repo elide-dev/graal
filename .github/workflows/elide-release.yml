@@ -1,8 +1,8 @@
 #
 # Builds Elide's GraalVM fork for every platform Elide ships, and publishes the release to
 # https://maven.elide.dev/gvm-elide/<version>: the Maven artifacts, and two GraalVM distributions per
-# platform under dist/. The graaljs/<version> and graalpython/<version> repositories also contain
-# each language with its transitive GraalVM dependencies. graalvm-ce-* is the fork built from source. graalvm-ee-* is Oracle GraalVM
+# platform under dist/. The graaljs, graalpython and replay repositories also contain each
+# component with its transitive GraalVM dependencies under <version>/. graalvm-ce-* is the fork built from source. graalvm-ee-* is Oracle GraalVM
 # (the early-access build from the fork's upstream base, ORACLE_EE_TAG) with the fork's code in place
 # of Oracle's open-source code, for the enterprise features: G1, PGO, code compression, ...
 # On linux-amd64, Native Image can also target Cosmopolitan with --libc=cosmo.
@@ -869,7 +869,8 @@ jobs:
         run: |
           for coordinate in "${VERSION}/org/graalvm/polyglot/polyglot" \
                             "graaljs/${VERSION}/org/graalvm/js/js-language" \
-                            "graalpython/${VERSION}/org/graalvm/python/python-language"; do
+                            "graalpython/${VERSION}/org/graalvm/python/python-language" \
+                            "replay/${VERSION}/org/graalvm/truffle/truffle-replay"; do
             code=$(curl -sSL -o /dev/null -w '%{http_code}' "${PUBLIC_BASE}/${coordinate}/${VERSION}/${coordinate##*/}-${VERSION}.pom")
             if [ "${code}" != "404" ]; then
               echo "::error::Expected an unused version at ${coordinate}, got HTTP ${code}"
@@ -922,11 +923,11 @@ jobs:
             fi
             (cd "$(dirname "${archive}")" && sha256sum -c "$(basename "${archive}").sha256")
           done
-      - name: Stage language repositories with merged native resources
+      - name: Stage component repositories with merged native resources
         shell: bash
         run: |
           python3 graal-ci/stage-language-repos.py stage "${VERSION}"
-          for repo in graaljs graalpython; do
+          for repo in graaljs graalpython replay; do
             python3 graal-ci/check-maven-closure.py "stage/${repo}/${VERSION}"
           done
       - name: Upload graaljs to R2
@@ -949,6 +950,16 @@ jobs:
           account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - name: Upload replay to R2
+        if: needs.meta.outputs.publish == 'true'
+        uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
+        with:
+          path: stage/replay/${{ env.VERSION }}
+          target: ${{ env.R2_ROOT }}/replay/${{ env.VERSION }}
+          bucket: ${{ env.R2_BUCKET }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       - name: Upload to R2
         if: needs.meta.outputs.publish == 'true'
         uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
@@ -963,8 +974,11 @@ jobs:
         if: needs.meta.outputs.publish == 'true'
         shell: bash
         run: |
-          for ga in js/js-language python/python-language python/python-resources; do
-            repo="graal${ga%/*}"
+          for ga in js/js-language python/python-language python/python-resources truffle/truffle-replay tools/dap-tool; do
+            case "${ga%/*}" in
+              js | python) repo="graal${ga%/*}" ;;
+              truffle | tools) repo=replay ;;
+            esac
             for ext in jar pom; do
               file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}.${ext}"
               for root in "${VERSION}" "${repo}/${VERSION}"; do

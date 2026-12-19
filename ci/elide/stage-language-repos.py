@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage self-contained GraalJS and GraalPy repositories from the final Maven tree."""
+"""Stage self-contained GraalJS, GraalPy and replay repositories from the final Maven tree."""
 
 import os
 import shutil
@@ -8,13 +8,10 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-def stage_language(stage, version, name, group):
+def stage_repository(stage, version, name, roots):
     source = stage / version
     target = stage / name / version
-    base = Path("org/graalvm")
-    pending = {p.relative_to(source) for p in (source / base / group).iterdir() if p.is_dir()}
-    pending.update(base / "polyglot" / artifact for artifact in (group, group + "-community"))
-    pending.add(base / group / (group + "-language"))
+    pending = set(roots)
     copied = set()
     while pending:
         coordinate = pending.pop()
@@ -36,5 +33,12 @@ def stage_language(stage, version, name, group):
 
 
 if __name__ == "__main__":
+    stage, version = Path(sys.argv[1]), sys.argv[2]
+    base = Path("org/graalvm")
     for repo, language in (("graaljs", "js"), ("graalpython", "python")):
-        stage_language(Path(sys.argv[1]), sys.argv[2], repo, language)
+        group = base / language
+        roots = {group / artifact.name for artifact in (stage / version / group).iterdir() if artifact.is_dir()}
+        roots.update(base / "polyglot" / artifact for artifact in (language, language + "-community"))
+        roots.add(group / (language + "-language"))
+        stage_repository(stage, version, repo, roots)
+    stage_repository(stage, version, "replay", [base / "truffle/truffle-replay", base / "tools/dap-tool"])
