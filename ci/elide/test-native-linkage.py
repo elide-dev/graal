@@ -8,8 +8,8 @@ import sys
 import tempfile
 
 
-def check_missing_field(java, work):
-    """A runtime-loaded class can catch a missing field and retry (elide-dev/graal#362)."""
+def check_runtime_linkage(java, work):
+    """Resolve overloaded methods and retry a missing field from a runtime-loaded class."""
     (work / "Probe.java").write_text("""
 import java.nio.file.*;
 
@@ -17,12 +17,22 @@ public class Probe extends ClassLoader {
     public static class A {
         public static Object dropped = new Object();
         public static String retained = "ok";
+
+        // Both descriptors have the same parameter kinds and use two double-slot arguments.
+        public static long select(String s, long a, double b) {
+            return s.length() + a;
+        }
+
+        public static double select(Object o, long a, double b) {
+            return o == null ? b : -b;
+        }
     }
 
     public static void main(String[] args) throws Exception {
         System.out.println(A.retained);
         byte[] bytes = Files.readAllBytes(Path.of(args[0]));
         Runnable task = (Runnable) new Probe().defineClass("Payload", bytes, 0, bytes.length).getConstructor().newInstance();
+        // A runtime-loaded class can catch a missing field and retry (elide-dev/graal#362).
         for (int i = 0; i < 2; i++) {
             try {
                 task.run();
@@ -39,12 +49,21 @@ public class Probe extends ClassLoader {
     (work / "Payload.java").write_text("""
 public class Payload implements Runnable {
     public void run() {
+        if (Probe.A.select("test", 38L, 1.5) != 42L || Probe.A.select((Object) "test", 38L, 1.5) != -1.5) {
+            throw new AssertionError("Incorrect overload or argument layout");
+        }
         if (Probe.A.dropped == null) {
             throw new AssertionError();
         }
     }
 }
 """)
+    # Retain both overloads for calls originating only in the runtime-loaded payload.
+    metadata = work / "app/META-INF/native-image/linkage"
+    metadata.mkdir(parents=True)
+    (metadata / "reachability-metadata.json").write_text(json.dumps({
+        "reflection": [{"type": "Probe$A", "methods": [{"name": "select"}]}]
+    }))
     subprocess.run([java / "javac", "-d", "app", "Probe.java"], cwd=work, check=True)
     subprocess.run([java / "javac", "-cp", "app", "-d", "payload", "Payload.java"], cwd=work, check=True)
     subprocess.run([java / "native-image", "-Ob", "-cp", "app", "-H:+UnlockExperimentalVMOptions",
@@ -96,5 +115,5 @@ public class Race {
 if __name__ == "__main__":
     java_bin = Path(sys.argv[1]).resolve() / "bin"
     with tempfile.TemporaryDirectory() as directory:
-        check_missing_field(java_bin, Path(directory))
+        check_runtime_linkage(java_bin, Path(directory))
         check_initialization(java_bin, Path(directory), 200)
