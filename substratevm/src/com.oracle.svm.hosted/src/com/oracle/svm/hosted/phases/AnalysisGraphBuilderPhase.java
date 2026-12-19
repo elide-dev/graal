@@ -31,6 +31,7 @@ import java.lang.invoke.WrongMethodTypeException;
 import java.lang.reflect.Member;
 import java.util.List;
 
+import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.bootstrap.BootstrapMethodConfiguration;
@@ -39,6 +40,7 @@ import com.oracle.svm.hosted.dynamicaccessinference.ConstantExpressionRegistry;
 import com.oracle.svm.hosted.lambda.LambdaParser;
 import com.oracle.svm.shared.util.ModuleSupport;
 
+import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.TypeReference;
 import jdk.graal.compiler.java.BciBlockMapping;
@@ -87,11 +89,32 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase {
     private static final String DIRECT_METHOD_HANDLE_STATIC_ACCESSOR_NAME = "java.lang.invoke.DirectMethodHandle$StaticAccessor";
 
     protected final SVMHost hostVM;
+    private final boolean ordinaryParse;
 
     public AnalysisGraphBuilderPhase(CoreProviders providers,
                     GraphBuilderConfiguration graphBuilderConfig, OptimisticOptimizations optimisticOpts, IntrinsicContext initialIntrinsicContext, SVMHost hostVM) {
         super(providers, graphBuilderConfig, optimisticOpts, initialIntrinsicContext);
         this.hostVM = hostVM;
+        ordinaryParse = initialIntrinsicContext == null && optimisticOpts == OptimisticOptimizations.NONE;
+    }
+
+    @Override
+    protected void run(StructuredGraph graph) {
+        if (ordinaryParse && getClass() == AnalysisGraphBuilderPhase.class && graph.method() instanceof AnalysisMethod method &&
+                        method.getUniverse().getBigbang() instanceof PointsToAnalysis analysis && !hostVM.buildingImageLayer()) {
+            var cache = analysis.getPlatformGraphCache(graphBuilderConfig.retainLocalVariables());
+            if (cache != null) {
+                cache.parse(analysis, method, graph, graphBuilderConfig, () -> super.run(graph), () -> {
+                    // This registry normally runs inside AnalysisBytecodeParser.build.
+                    var registry = hostVM.getConstantExpressionRegistry();
+                    if (registry != null) {
+                        registry.inferConstantExpressions(new ResolvedJavaMethodBytecode(method));
+                    }
+                });
+                return;
+            }
+        }
+        super.run(graph);
     }
 
     @Override

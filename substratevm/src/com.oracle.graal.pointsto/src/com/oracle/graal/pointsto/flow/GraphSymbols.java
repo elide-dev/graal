@@ -75,7 +75,7 @@ import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
- * Diagnostic graph bindings. Only refer to analysis objects already published by this builder.
+ * Graph bindings for the experimental parser cache and the encoded graph probe.
  * Resolving a recipe must never initiate class loading or add an element to the analysis universe.
  */
 public final class GraphSymbols {
@@ -142,7 +142,7 @@ public final class GraphSymbols {
         indexTime.add(now() - start);
     }
 
-    private static String key(AnalysisField field) {
+    static String key(AnalysisField field) {
         return field.getDeclaringClass().getName() + "." + field.getName() + ":" + field.getType().getName();
     }
 
@@ -492,6 +492,21 @@ public final class GraphSymbols {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    Object[] bindComplete(byte[] bytes, int length, boolean preserveNulls) {
+        Object[] values = bind(bytes, length);
+        if (values != null) {
+            for (int i = 0; i < length; i++) {
+                if (values[i] == null) {
+                    return null;
+                }
+                if (!preserveNulls && values[i] == REPRESENTED_NULL) {
+                    values[i] = null;
+                }
+            }
+        }
+        return values;
     }
 
     static boolean matchesTable(Object[] candidate, Object[] values) {

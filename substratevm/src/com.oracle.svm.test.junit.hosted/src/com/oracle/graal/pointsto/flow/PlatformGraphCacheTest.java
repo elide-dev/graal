@@ -1,0 +1,76 @@
+/*
+ * Copyright (c) 2026, 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.graal.pointsto.flow;
+
+import java.util.EnumSet;
+import java.util.TreeSet;
+
+import org.junit.Assert;
+import org.junit.Test;
+
+import jdk.graal.compiler.bytecode.Bytecodes;
+import jdk.graal.compiler.nodes.GraphState.StageFlag;
+import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
+
+public class PlatformGraphCacheTest {
+    private static boolean supported(int... instructions) {
+        byte[] code = new byte[instructions.length];
+        for (int i = 0; i < instructions.length; i++) {
+            code[i] = (byte) instructions[i];
+        }
+        return PlatformGraphCache.supportedCode(code);
+    }
+
+    @Test
+    public void recognizesInstructionsRatherThanOperands() {
+        Assert.assertTrue(supported(Bytecodes.ALOAD_0, Bytecodes.GETFIELD, 0, Bytecodes.INVOKEVIRTUAL, Bytecodes.IRETURN));
+        Assert.assertTrue(supported(Bytecodes.ILOAD_0, Bytecodes.BIPUSH, Bytecodes.NEW, Bytecodes.IADD, Bytecodes.IRETURN));
+        Assert.assertTrue(supported(Bytecodes.ALOAD_0, Bytecodes.ARRAYLENGTH, Bytecodes.IRETURN));
+        Assert.assertTrue(supported(Bytecodes.ALOAD_0, Bytecodes.LDC2_W, 0, 1, Bytecodes.PUTFIELD, 0, 3, Bytecodes.RETURN));
+    }
+
+    @Test
+    public void rejectsDynamicOrEffectfulBytecodes() {
+        Assert.assertFalse(supported());
+        for (int op : new int[]{Bytecodes.INVOKEVIRTUAL, Bytecodes.INVOKEDYNAMIC, Bytecodes.INVOKESPECIAL, Bytecodes.INVOKESTATIC, Bytecodes.INVOKEINTERFACE,
+                        Bytecodes.GETSTATIC, Bytecodes.PUTSTATIC, Bytecodes.NEW, Bytecodes.ANEWARRAY, Bytecodes.MULTIANEWARRAY, Bytecodes.MONITORENTER,
+                        Bytecodes.MONITOREXIT, Bytecodes.CHECKCAST, Bytecodes.INSTANCEOF, Bytecodes.ATHROW, Bytecodes.JSR, Bytecodes.RET}) {
+            Assert.assertFalse("opcode " + op, supported(Bytecodes.NOP, op, 0, 1, 0, 0, Bytecodes.RETURN));
+        }
+    }
+
+    @Test
+    public void verificationKeepsExplicitNullUntilComparison() {
+        var symbols = new GraphSymbols();
+        Object[] objects = {null, new LessThanOp()};
+        byte[] binding = GraphSymbols.describe(null, objects, EnumSet.noneOf(StageFlag.class), new TreeSet<>());
+        Assert.assertNull(symbols.bindComplete(binding, 2, true));
+        Assert.assertNull(symbols.bindComplete(binding, 2, false));
+        symbols.observe(objects[1]);
+        Assert.assertArrayEquals(objects, symbols.bindComplete(binding, 2, false));
+        Assert.assertTrue(GraphSymbols.matchesTable(symbols.bindComplete(binding, 2, true), objects));
+        Assert.assertNull(symbols.bindComplete(binding, 3, false));
+    }
+}

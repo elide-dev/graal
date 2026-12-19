@@ -3,7 +3,8 @@
 **Elide design draft for review.**
 The proposal adds an opt-in analysis mode.
 The [method flow profile](../../../docs/reference-manual/native-image/StaticAnalysisReports.md#method-flow-profile) measures the opportunity.
-The summary producer and consumer remain proposals.
+The [experimental platform parser cache](#experimental-platform-parser-cache) implements the first step for SDK methods.
+The general method summary producer and consumer remain proposals.
 
 ## Decision to Test
 
@@ -280,6 +281,84 @@ In the producer, string objects in the image heap were the only unsupported refe
 Those graphs contained 9.03 MiB of encoded bytes and accounted for 3.62 seconds of worker CPU time.
 Equal string contents alone cannot establish heap object identity.
 Measure how often a previously observed constant can supply the required identity before expanding the format.
+
+## Experimental Platform Parser Cache
+
+The parser cache can skip bytecode parsing for a subset of reachable methods in JDK boot modules and GraalVM core modules.
+It stores a separate, SDK-specific projection under `lib/svm/rote`.
+The current file format is private to the experimental builder.
+It does not require a change to Rote, index application dependencies, or cache a reachability result.
+
+### Prepare a Staged SDK
+
+Start with a GraalVM home that contains the experimental builder and a working Native Image toolchain.
+Run the following command from the repository root on each target platform.
+
+```shell
+python3 ci/elide/precompute-graphs.py "$JAVA_HOME"
+```
+
+The command builds a native `javac` to record parser output, checks the archive against a fresh parse, and builds again with reuse enabled.
+It runs each generated compiler with `-version`.
+Each profile must produce nonzero counts for recording, verification, and reuse before installation.
+Use `--output DIR` to stage files outside the SDK or `--parallelism N` to limit builder threads.
+
+| Profile | SDK file | Builder setting |
+| --- | --- | --- |
+| `--profile default` | `lib/svm/rote/parser.bin` | Discard dead local variables |
+| `--profile locals` | `lib/svm/rote/parser-locals.bin` | Retain local variables, including for runtime class loading |
+
+By default the command prepares both profiles.
+The builder discovers the appropriate file during analysis.
+An SDK without the files follows the ordinary parser path.
+Rebuild the archives with each SDK and keep them with that exact builder and plugin configuration.
+Use only trusted archives from the SDK build.
+The compression checksum detects accidental damage and does not authenticate input.
+
+### Use and Verify the Cache
+
+Build an application with the staged SDK as usual.
+To inspect the effect, add `-J-Dsvm.graphCache.trace=true` to the `native-image` command.
+Use `-J-Dsvm.graphCache=false` for an uncached control.
+For a separate verification build, pass `-J-Dsvm.graphCache.verify=true`.
+Verification parses each candidate normally and checks its object table, node classes, source positions, start offset, and encoded bytes.
+A mismatch fails verification.
+The diagnostic properties `-J-Dsvm.graphCache.write=<file>` and `-J-Dsvm.graphCache.read=<file>` select an explicit archive for a single profile.
+
+The builder checks the SDK release, operating system, architecture, method bytecode, frame sizes, parser configuration, and plugin class names.
+It resolves ordinary instance field accesses and primitive constants against the current constant pool.
+Calls, static field accesses, allocation, class initializers, exception handlers, synchronized methods, and layered builds use the ordinary parser.
+A missing binding, changed input, or incompatible archive also falls back to ordinary parsing.
+A hit decodes the graph before the host's parsing checks and optimizations.
+Constant-expression inference, host callbacks, graph optimizations, final encoding, and points-to analysis still run locally.
+
+The trace reports worker CPU time for binding and for either reference parsing or decoding on successful candidates.
+It reports archive loading separately in elapsed milliseconds.
+The `skipped` count measures actual avoided parses.
+It is smaller than the matching table counts from the encoded graph experiment because this cache must establish eligibility before parsing.
+Discovery order can change the number of available bindings between builds.
+
+### Initial Results on Linux AMD64
+
+These runs used a locally modified `25.7.0-elide.10` SDK on a busy shared host.
+Each profile used a native `javac` producer with `-Ob`.
+Counts in the verification and reuse columns come from separate processes.
+
+| Consumer | Archive | Entries | Verified against fresh parsing | Skipped in a reuse build |
+| --- | --- | ---: | ---: | ---: |
+| Native `javac`, default settings | 1,043,199 bytes | 3,595 | 3,592 | 3,592 |
+| Native `javac`, runtime class loading | 1,297,761 bytes | 4,949 | 4,933 | 4,944 |
+| Native `javac`, runtime class loading and `-O3` | Same retained-locals archive | 4,949 | — | 4,941 |
+| Different application, default settings | Same default archive | 3,595 | — | 864 |
+
+For the runtime class loading profile, reference parsing took 212 ms of worker CPU time on the verified candidates.
+The reader spent 427 ms binding objects and 70 ms decoding on its hits.
+A second experiment kept only methods with at least 32 bytes of bytecode.
+That reduced the archive to 324 entries and kept about 64% of the graph bytes.
+Reference parsing took 53 ms for 317 candidates, while binding and decoding took 132 ms for 319 hits.
+The candidate sets differ slightly, and these single runs include startup costs.
+The measurements do not establish an elapsed build time improvement.
+Repeat on an isolated host before using these results to make a release decision.
 
 ## What JDK 25 Buys
 

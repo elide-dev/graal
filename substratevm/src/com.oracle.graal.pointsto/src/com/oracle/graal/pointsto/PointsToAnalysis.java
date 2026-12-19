@@ -53,6 +53,7 @@ import com.oracle.graal.pointsto.flow.MethodFlowsGraphInfo;
 import com.oracle.graal.pointsto.flow.MethodTypeFlowBuilder;
 import com.oracle.graal.pointsto.flow.OffsetLoadTypeFlow.UnsafeLoadTypeFlow;
 import com.oracle.graal.pointsto.flow.OffsetStoreTypeFlow.UnsafeStoreTypeFlow;
+import com.oracle.graal.pointsto.flow.PlatformGraphCache;
 import com.oracle.graal.pointsto.flow.PreSaturatedTypeFlow;
 import com.oracle.graal.pointsto.flow.TypeFlow;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -118,6 +119,8 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     protected final boolean trackTypeFlowInputs;
     private final MethodFlowProfile methodFlowProfile;
+    private PlatformGraphCache platformGraphCache;
+    private volatile boolean graphCacheInitialized;
     private final EncodedGraphProbe graphProbe = EncodedGraphProbe.open();
     protected final boolean reportAnalysisStatistics;
     protected final boolean reportTypeStateMemoryFootprint;
@@ -258,6 +261,20 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         return trackTypeFlowInputs;
     }
 
+    public PlatformGraphCache getPlatformGraphCache(boolean retainLocals) {
+        if (!graphCacheInitialized) {
+            initializeGraphCache(retainLocals);
+        }
+        return platformGraphCache;
+    }
+
+    private synchronized void initializeGraphCache(boolean retainLocals) {
+        if (!graphCacheInitialized) {
+            platformGraphCache = PlatformGraphCache.open(retainLocals);
+            graphCacheInitialized = true;
+        }
+    }
+
     public EncodedGraphProbe getGraphProbe() {
         return graphProbe;
     }
@@ -346,6 +363,9 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     @Override
     public void cleanupAfterAnalysis() {
+        if (platformGraphCache != null) {
+            platformGraphCache.finish();
+        }
         if (graphProbe != null) {
             universe.releaseGraphSymbols();
             graphProbe.finish();
