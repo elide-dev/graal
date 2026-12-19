@@ -29,7 +29,12 @@ def comparable_commands(gc, image, peak):
     stock = gc == 'g1'
     phases = [('train', [])]
     if not stock:
-        phases.append(('original', PLAN))
+        plan = PLAN
+        if peak.get('perf_event') == 'monotonic-sigprof':
+            if not 0 < peak['mapped_samples'] <= peak['timer_samples'] or peak['perf_period'] != 50000:
+                raise ValueError('Missing timer-based BOLT samples')
+            plan = [*PLAN[:-1], '-H:NativeLinkerOption=layout_timer.o', PLAN[-1]]
+        phases.append(('original', plan))
     phases.append((image.name, [] if stock else REPLAY))
     commands = []
     for (name, layout), args in zip(phases, peak['commands'], strict=True):

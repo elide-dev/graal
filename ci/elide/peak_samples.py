@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+import training_record
+
 PROFILE = 'zen5-ee-pgo-v1'
 FEATURES = ('AES,CLMUL,ADX,SHA,SSE4A,FLUSHOPT,CLWB,RDPID,GFNI,AVX512_VPCLMULQDQ,'
             'AVX512_VAES,AVX512_VBMI,AVX512_VBMI2,AVX512_IFMA,AVX512_VNNI,AVX512_BITALG,AVX512_VPOPCNTDQ')
@@ -47,7 +49,7 @@ def digest(path):
 
 
 def recipe_digest():
-    files = ['peak_samples.py', 'bolt-layout.py', 'training/Greeting.java']
+    files = ['peak_samples.py', 'bolt-layout.py', 'training/Greeting.java', 'training_record.py', 'training/layout_timer.c']
     return hashlib.sha256(''.join(digest(Path(__file__).parent / f) for f in files).encode()).hexdigest()
 
 
@@ -72,8 +74,11 @@ def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
     durations = {}
 
     def build(name, extra):
-        cmd = [*options, *extra, '-o', name, *args]
-        commands.append([a.replace(str(llvm), '$LLVM').replace(str(repo), '$REPO') for a in cmd])
+        resolved = [('-H:NativeLinkerOption=' + str(work / 'layout_timer.o'))
+                    if arg == training_record.OPTION else arg for arg in extra]
+        cmd = [*options, *resolved, '-o', name, *args]
+        commands.append([a.replace(str(work / 'layout_timer.o'), 'layout_timer.o')
+                         .replace(str(llvm), '$LLVM').replace(str(repo), '$REPO') for a in cmd])
         start = time.perf_counter_ns()
         with (work / (name + '.log')).open('w') as out:
             result = subprocess.run([jdk / 'bin/native-image', *cmd], cwd=work, stdout=out, stderr=subprocess.STDOUT)
@@ -88,15 +93,17 @@ def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
 
     def execute(name, record=False):
         argv = [str(work / name), *runtime]
-        if record:
-            argv = ['perf', 'record', '-q', '-e', 'cycles:u', '-c', '10007', '-o', str(work / 'perf.data'), '--', *argv]
         if lang == 'javac':
             (work / 'Hello.class').unlink(missing_ok=True)
+        if record:
+            argv = ['perf', 'record', '-q', '-e', event, '-c', str(period), '-o', str(work / 'perf.data'), '--', *argv]
         output = subprocess.check_output(argv, cwd=guest, timeout=120)
         if output != expected or (lang == 'javac' and not (work / 'Hello.class').is_file()):
             raise ValueError(f'Incorrect {lang} training output')
 
     # Keep dynamic guest classes outside the image builder's classpath.
+    if not stock:
+        event, period = training_record.event()
     build('train', ['--pgo-instrument'])
     guest = work / 'guest' if lang.startswith('crema-') else work
     guest.mkdir(exist_ok=True)
@@ -111,11 +118,21 @@ def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
     if lang.startswith('crema-'):
         evidence['training_sha256'] = digest(guest / 'Greeting.class')
     if not stock:
-        build('original', [*OPT, *PLAN])
-        execute('original', record=True)
-        evidence['perf_sha256'] = digest(work / 'perf.data')
-        subprocess.run([llvm / 'perf2bolt', 'original', '--basic-events', '-p', 'perf.data',
-                        '-o', 'profile.fdata'], cwd=work, check=True)
+        evidence.update(perf_event=event, perf_period=period)
+        if event == training_record.TIMER:
+            training_record.compile_timer(work, llvm)
+            build('original', [*OPT, *PLAN[:-1], training_record.OPTION, PLAN[-1]])
+            execute('original')
+            samples = guest / 'layout.samples'
+            evidence.update(timer_sha256=digest(samples), timer_samples=samples.stat().st_size // 8,
+                            mapped_samples=training_record.convert(work, llvm, samples))
+        else:
+            build('original', [*OPT, *PLAN])
+            execute('original', record=True)
+            evidence['perf_sha256'] = digest(work / 'perf.data')
+            subprocess.run([llvm / 'perf2bolt', 'original', '--basic-events', '-p', 'perf.data',
+                            '-o', 'profile.fdata'], cwd=work, check=True)
+        evidence['fdata_sha256'] = digest(work / 'profile.fdata')
         if not (work / 'profile.fdata').stat().st_size:
             raise ValueError('No BOLT profile')
         # planning.elf lacks updated Native Image metadata. Never run or package it.
