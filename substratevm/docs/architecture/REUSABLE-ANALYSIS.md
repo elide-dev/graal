@@ -283,6 +283,29 @@ Those graphs contained 9.03 MiB of encoded bytes and accounted for 3.62 seconds 
 Equal string contents alone cannot establish heap object identity.
 Measure how often a previously observed constant can supply the required identity before expanding the format.
 
+## Precomputed JDK and SDK Facts
+
+The Elide release build runs [the platform producer](../../../ci/elide/platform-facts.py) on the final CE and EE homes for each platform.
+It uses Rote's pinned `ImageDeclarations` producer to enumerate the system image and the Java 25 view of each SDK JAR.
+The `lib/svm/rote/platform` file names a content-addressed catalog in `objects/`.
+Its module and JAR tables point to binary declaration pages.
+The producer projects declaring types from those pages into `owners` to restrict recording to platform types.
+The catalog also identifies the optimized graph archives, which use a Native Image-specific format.
+Application dependencies need no additional metadata.
+
+Opt in with `-J-Dsvm.graphCache=true` on the `native-image` command line.
+Add `-J-Dsvm.graphCache.trace=true` to see which archive loaded and how many graphs the builder reused.
+The builder validates the installed catalog, archive, release file, module image, and indexed JARs against `platform.properties`.
+When validation fails it reports the reason and continues with ordinary analysis.
+Install only trusted SDKs. File digests detect stale inputs and do not authenticate the producer.
+
+To prepare an SDK locally, use a fresh home and a checkout of the Rote revision pinned in the release workflow.
+
+```shell
+python3 ci/elide/platform-facts.py "$JAVA_HOME" \
+  ../rote/experiments/17-intellij-index/full/ImageDeclarations.java --parallelism 4
+```
+
 ## Experimental Platform Parser Cache
 
 The parser cache can skip bytecode parsing for a subset of reachable methods in JDK boot modules and GraalVM core modules.
@@ -310,7 +333,7 @@ Use `--output DIR` to stage files outside the SDK or `--parallelism N` to limit 
 | `--profile locals` | `lib/svm/rote/parser-locals.bin` | Retain local variables, including for runtime class loading |
 
 By default the command prepares both profiles.
-The builder discovers the appropriate file during analysis.
+These standalone recordings are for explicit tests. Pass `-J-Dsvm.graphCache.read=<file>` with the matching profile.
 An SDK without the files follows the ordinary parser path.
 Rebuild the archives with each SDK and keep them with that exact builder and plugin configuration.
 Use only trusted archives from the SDK build.
@@ -318,7 +341,7 @@ The compression checksum detects accidental damage and does not authenticate inp
 
 ### Use and Verify the Cache
 
-Build an application with the staged SDK as usual.
+For an installed release profile, enable reuse with `-J-Dsvm.graphCache=true`.
 To inspect the effect, add `-J-Dsvm.graphCache.trace=true` to the `native-image` command.
 Use `-J-Dsvm.graphCache=false` for an uncached control.
 For a separate verification build, pass `-J-Dsvm.graphCache.verify=true`.
@@ -372,7 +395,9 @@ python3 ci/elide/precompute-graphs.py "$JAVA_HOME" --optimized --parallelism 5
 
 The command records, verifies, and exercises the optimized graph path with a native `javac` for each profile.
 It installs `encoded.bin` and `encoded-locals.bin` in `lib/svm/rote`.
-These files take precedence over the corresponding parser archives.
+Use `--profile jit` to generate `encoded-jit.bin` for Crema with Ristretto or `--profile all` to generate all three profiles.
+The JIT profile covers ordinary AOT methods in that build. Runtime-compiled and deoptimization variants retain their own parsing and validation hooks.
+The release build adds these files to the platform catalog. Standalone recordings require an explicit path.
 Use `-J-Dsvm.graphCache.optimized=false` to select parser archives or `-J-Dsvm.graphCache=false` to disable both modes.
 When supplying a file explicitly with `read` or `write`, also pass `-J-Dsvm.graphCache.optimized=true` for this format.
 The same trusted SDK, profile, and plugin restrictions apply.
@@ -431,7 +456,7 @@ These results cover different profiles and do not compare the performance of the
 
 ## Experimental Incremental Analysis and Code Generation
 
-Use [the incremental build tool](../../../ci/elide/incremental-native-image.py) to test a stable dependency layer and a separately compiled application.
+Use [the incremental build tool](../../../ci/elide/incremental-native-image.py), also installed at `$JAVA_HOME/lib/svm/incremental-native-image.py`, to test a stable dependency layer and a separately compiled application.
 This experiment uses Native Image layers to reuse both the analysis snapshot and compiled native methods.
 It does not require an application training run.
 Unlike the graph archive experiment, it changes the runtime packaging and uses the layered compilation policy.
@@ -485,9 +510,9 @@ The experiment targets native executables with a shared library.
 It does not produce a standalone executable, a static archive, or a replacement for a normal release build.
 Native Image disables SBOM generation for layered images.
 The shared layer uses an open type world and changes inlining policy.
-The runtime class loading configuration failed during registration of `BytecodeHandlerFeature`, which explicitly disallows layers.
-Crema and other interpreter components also declare layered-build restrictions.
-The tool keeps those restrictions in place.
+Native Image rejects `-H:+RuntimeClassLoading` with `-H:LayerCreate` or `-H:LayerUse` before registering interpreter features.
+Crema requires an unlayered image and selects the retained-locals or JIT graph profile.
+That profile reuses eligible analysis graphs. Reachability and machine code generation still run for each Crema image.
 There is no claim of equivalent machine code or runtime performance.
 
 The following check builds a Java compiler front end, changes its source and reachable classes in place, rebuilds the same output, and runs both revisions.

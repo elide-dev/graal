@@ -9,25 +9,27 @@ import sys
 import tempfile
 
 
-def generate(home, work, retain, parallelism, optimized):
+def generate(home, work, profile, parallelism, optimized, owners):
     windows = sys.platform == "win32"
     builder = home / "bin" / ("native-image.cmd" if windows else "native-image")
     stage = "encoded" if optimized else "parser"
-    archive = work / (stage + ("-locals.bin" if retain else ".bin"))
+    archive = work / (stage + ("" if profile == "default" else "-" + profile) + ".bin")
     options = [str(builder), "-Ob", "-H:+UnlockExperimentalVMOptions",
                "-H:+ReportUnsupportedElementsAtRuntime",
                "-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,"
                "com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version"]
-    if retain:
-        options.extend(["-H:+RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime"])
+    if profile != "default":
+        options.extend(["-H:+RuntimeClassLoading", "-H:+GraalJITCompileAtRuntime" if profile == "jit" else "-H:-GraalJITCompileAtRuntime"])
     if parallelism:
-        options.append(f"--parallelism={parallelism}")
+        options.extend([f"--parallelism={parallelism}", f"-J-XX:ActiveProcessorCount={parallelism}"])
     options.append("-H:-UnlockExperimentalVMOptions")
     for mode in ("write", "verify", "read"):
         image = work / mode
         image.mkdir()
         flags = [f"-J-Dsvm.graphCache.{'write' if mode == 'write' else 'read'}={archive}",
                  "-J-Dsvm.graphCache.trace=true"]
+        if mode == "write" and owners:
+            flags.append(f"-J-Dsvm.graphCache.owners={owners}")
         if optimized:
             flags.append("-J-Dsvm.graphCache.optimized=true")
         if mode == "verify":
@@ -67,19 +69,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdk", type=Path, help="GraalVM home containing the experimental builder")
     parser.add_argument("--output", type=Path, help="Destination directory, defaults to SDK/lib/svm/rote")
-    parser.add_argument("--profile", choices=["default", "locals", "both"], default="both")
+    parser.add_argument("--owners", type=Path, help="Rote declaration projection for recording")
+    parser.add_argument("--profile", choices=["default", "locals", "jit", "both", "all"], default="both")
     parser.add_argument("--optimized", action="store_true", help="Store the final encoding after host optimizations")
     parser.add_argument("--parallelism", type=int)
     args = parser.parse_args()
+    if sys.platform == "win32" and "ELIDE_VCVARS" in os.environ:
+        # The packaging step runs after the mx process that initialized MSVC has exited.
+        env = subprocess.check_output('call "%ELIDE_VCVARS%" x64 >nul && set', shell=True, text=True)
+        for row in env.splitlines():
+            key, sep, value = row.partition("=")
+            if key and sep:
+                os.environ[key] = value
     home = args.sdk.resolve(strict=True)
     dest = args.output or home / "lib" / "svm" / "rote"
     with tempfile.TemporaryDirectory() as temp:
         archives = []
-        for profile in ("default", "locals"):
-            if args.profile in (profile, "both"):
+        for profile in ("default", "locals", "jit"):
+            if args.profile in (profile, "all") or (args.profile == "both" and profile != "jit"):
                 work = Path(temp) / profile
                 work.mkdir()
-                archives.append(generate(home, work, profile == "locals", args.parallelism, args.optimized))
+                archives.append(generate(home, work, profile, args.parallelism, args.optimized, args.owners))
         for archive in archives:
             install(archive, dest)
 

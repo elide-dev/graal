@@ -24,11 +24,16 @@
  */
 package com.oracle.graal.pointsto.flow;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.TreeSet;
 
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 
@@ -38,6 +43,37 @@ import jdk.graal.compiler.nodes.StartNode;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
 
 public class PlatformGraphCacheTest {
+    @Rule public final TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void installedProfileRequiresMatchingModulesBuilderAndArchive() throws IOException {
+        var home = temporary.getRoot().toPath();
+        var directory = Files.createDirectories(home.resolve("lib/svm/rote/objects")).getParent();
+        var builder = Files.createDirectories(home.resolve("lib/svm/builder"));
+        String empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        Files.writeString(directory.resolve("platform"), empty);
+        Files.createFile(directory.resolve("objects").resolve(empty));
+        var archive = Files.createFile(directory.resolve("encoded.bin"));
+        var modules = Files.createFile(home.resolve("lib/modules"));
+        Files.createFile(home.resolve("release"));
+        Files.createFile(builder.resolve("svm.jar"));
+        var pointsto = Files.createFile(builder.resolve("pointsto.jar"));
+        Files.writeString(directory.resolve("platform.properties"), """
+                        platform=%1$s
+                        release=%1$s
+                        lib/modules=%1$s
+                        lib/svm/builder/svm.jar=%1$s
+                        lib/svm/builder/pointsto.jar=%1$s
+                        encoded.bin=%1$s
+                        """.formatted(empty));
+        PlatformGraphCache.validateInstalledArchive(home, archive);
+        for (var file : new Path[]{archive, modules, pointsto}) {
+            Files.writeString(file, "changed");
+            Assert.assertThrows(IOException.class, () -> PlatformGraphCache.validateInstalledArchive(home, archive));
+            Files.writeString(file, "");
+        }
+    }
+
     private static boolean supported(int... instructions) {
         byte[] code = new byte[instructions.length];
         for (int i = 0; i < instructions.length; i++) {

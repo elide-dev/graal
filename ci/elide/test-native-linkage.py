@@ -3,12 +3,13 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 
 
-def check_runtime_linkage(java, work):
+def check_runtime_linkage(java, work, *, jit=False, platform=False):
     """Resolve overloaded methods and retry a missing field from a runtime-loaded class."""
     (work / "Probe.java").write_text("""
 import java.nio.file.*;
@@ -84,9 +85,24 @@ public class Payload extends Probe.Base implements Runnable {
     }))
     subprocess.run([java / "javac", "-d", "app", "Probe.java"], cwd=work, check=True)
     subprocess.run([java / "javac", "-cp", "app", "-d", "payload", "Payload.java"], cwd=work, check=True)
-    subprocess.run([java / "native-image", "-Ob", "-cp", "app", "-H:+UnlockExperimentalVMOptions",
-                    "-H:+RuntimeClassLoading", "-H:-UnlockExperimentalVMOptions", "Probe"], cwd=work, check=True)
-    subprocess.run([work / "probe", "payload/Payload.class"], cwd=work, check=True, timeout=30)
+    builder = java / ("native-image.cmd" if sys.platform == "win32" else "native-image")
+    options = ["-H:+RuntimeClassLoading"]
+    if jit:
+        options.append("-H:+GraalJITCompileAtRuntime")
+    if platform:
+        options.extend(["-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true"])
+    command = [builder, "-Ob", "-cp", "app", "--parallelism=4", "-J-XX:ActiveProcessorCount=4",
+               "-H:+UnlockExperimentalVMOptions", *options, "-H:-UnlockExperimentalVMOptions", "Probe"]
+    if platform:
+        result = subprocess.run(command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
+        print(result.stdout, flush=True)
+        result.check_returncode()
+        if "encoded-jit.bin loaded" not in result.stdout or not re.search(r"^Platform graph cache .* skipped=[1-9]\d* ", result.stdout, re.MULTILINE):
+            raise RuntimeError("Expected installed JIT profile reuse during Crema analysis")
+    else:
+        subprocess.run(command, cwd=work, check=True)
+    subprocess.run([work / ("probe.exe" if sys.platform == "win32" else "probe"), "payload/Payload.class"], cwd=work, check=True, timeout=30)
 
 
 def check_initialization(java, work, runs):
@@ -133,5 +149,10 @@ public class Race {
 if __name__ == "__main__":
     java_bin = Path(sys.argv[1]).resolve() / "bin"
     with tempfile.TemporaryDirectory() as directory:
-        check_runtime_linkage(java_bin, Path(directory))
-        check_initialization(java_bin, Path(directory), 200)
+        if sys.argv[2:] == ["--platform-jit"]:
+            check_runtime_linkage(java_bin, Path(directory), jit=True, platform=True)
+        elif len(sys.argv) == 2:
+            check_runtime_linkage(java_bin, Path(directory))
+            check_initialization(java_bin, Path(directory), 200)
+        else:
+            sys.exit("Expected a GraalVM home and optional --platform-jit")

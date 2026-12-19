@@ -889,6 +889,14 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         }
 
         @Override
+        public boolean canReuseEncodedGraph(AnalysisMethod method) {
+            // Ristretto installs this support even for ordinary AOT methods. Those methods use
+            // the default parser and skip macro conversion. Validation only registers deopt
+            // entries for test methods. With deoptimizeAll false it never consults the graph.
+            return SubstrateOptions.useRistretto() && method.isOriginalMethod() && !DeoptimizationUtils.canDeoptForTesting(method, false, () -> false);
+        }
+
+        @Override
         public boolean validateGraph(PointsToAnalysis bb, StructuredGraph graph) {
             PointsToAnalysisMethod aMethod = (PointsToAnalysisMethod) graph.method();
             MethodVariant.MethodVariantKey methodVariantKey = aMethod.getMethodVariantKey();

@@ -365,6 +365,11 @@ public class SVMHost extends HostVM {
     }
 
     @Override
+    public boolean useRuntimeJITGraphProfile() {
+        return SubstrateOptions.useRistretto();
+    }
+
+    @Override
     public boolean buildingImageLayer() {
         return buildingImageLayer;
     }
@@ -846,7 +851,7 @@ public class SVMHost extends HostVM {
     }
 
     public String encodedGraphConfiguration(BigBang bb, AnalysisMethod method) {
-        if (buildingImageLayer() || parsingSupport != null || !deoptsForbidden(method) ||
+        if (buildingImageLayer() || (parsingSupport != null && !parsingSupport.canReuseEncodedGraph(method)) || !deoptsForbidden(method) ||
                         SubstrateCompilationDirectives.isDeoptTarget(method) || UninterruptibleAnnotationUtils.isUninterruptible(method) ||
                         !replayListeners.keySet().containsAll(methodAfterParsingListeners)) {
             return null;

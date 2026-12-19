@@ -484,6 +484,10 @@ public abstract class HostVM {
         return false;
     }
 
+    public boolean useRuntimeJITGraphProfile() {
+        return false;
+    }
+
     public boolean buildingImageLayer() {
         return false;
     }

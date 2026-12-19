@@ -32,11 +32,15 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -80,7 +84,8 @@ import jdk.vm.ci.meta.PrimitiveConstant;
 public final class PlatformGraphCache {
     private static final String FORMAT = "svm.platform.parser.3";
     private static final String PROPERTY = "svm.graphCache";
-    private static final int LIMIT = 64 * 1024 * 1024;
+    private static final int COMPRESSED_LIMIT = 64 * 1024 * 1024;
+    private static final int EXPANDED_LIMIT = 128 * 1024 * 1024;
     private static final String FINAL_FORMAT = "svm.platform.optimized.1";
     private final Path output;
     private final boolean finalGraphs;
@@ -114,34 +119,50 @@ public final class PlatformGraphCache {
         }
     }
 
-    public static PlatformGraphCache open(boolean retainLocals) {
+    public static PlatformGraphCache open(boolean retainLocals, boolean runtimeJIT) {
         String write = System.getProperty(PROPERTY + ".write");
         String read = System.getProperty(PROPERTY + ".read");
         if (write != null && read != null) {
             throw new IllegalArgumentException("Choose a single platform graph cache mode");
         }
         var directory = Path.of(System.getProperty("java.home"), "lib", "svm", "rote");
-        Path optimized = directory.resolve(retainLocals ? "encoded-locals.bin" : "encoded.bin");
+        String suffix = runtimeJIT ? "-jit.bin" : retainLocals ? "-locals.bin" : ".bin";
+        Path optimized = directory.resolve("encoded" + suffix);
         boolean installed = read == null && write == null && Files.isRegularFile(optimized);
         boolean finalGraphs = Boolean.parseBoolean(System.getProperty(PROPERTY + ".optimized", Boolean.toString(installed)));
         if (write != null) {
-            return new PlatformGraphCache(Path.of(write), finalGraphs);
+            var cache = new PlatformGraphCache(Path.of(write), finalGraphs);
+            String declarations = System.getProperty(PROPERTY + ".owners");
+            if (declarations != null) {
+                try {
+                    cache.owners.addAll(Files.readAllLines(Path.of(declarations)));
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+                if (cache.owners.isEmpty()) {
+                    throw new IllegalArgumentException("Empty Rote platform declaration set");
+                }
+            }
+            return cache;
         }
-        if (!Boolean.parseBoolean(System.getProperty(PROPERTY, "true"))) {
+        if (!Boolean.parseBoolean(System.getProperty(PROPERTY, Boolean.toString(read != null)))) {
             return null;
         }
-        Path path = read != null ? Path.of(read) : finalGraphs ? optimized : directory.resolve(retainLocals ? "parser-locals.bin" : "parser.bin");
+        Path path = read != null ? Path.of(read) : finalGraphs ? optimized : directory.resolve("parser" + suffix);
         if (read == null && !Files.isRegularFile(path)) {
             return null;
         }
         try {
-            if (Files.size(path) > LIMIT) {
+            if (read == null) {
+                validateInstalledArchive(Path.of(System.getProperty("java.home")), path);
+            }
+            if (Files.size(path) > COMPRESSED_LIMIT) {
                 throw new IOException("Oversized platform graph archive");
             }
             long start = System.nanoTime();
             var cache = new PlatformGraphCache(null, finalGraphs);
             try (var in = new GZIPInputStream(Files.newInputStream(path))) {
-                cache.load(in.readNBytes(LIMIT + 1));
+                cache.load(in.readNBytes(EXPANDED_LIMIT + 1));
             }
             if (cache.trace) {
                 System.out.printf("Platform graph archive %s loaded in %d ms%n", path, (System.nanoTime() - start) / 1_000_000);
@@ -151,6 +172,49 @@ public final class PlatformGraphCache {
             System.out.println("Platform graph cache ignored (" + e.getMessage() + ")");
             return null;
         }
+    }
+
+    static void validateInstalledArchive(Path home, Path archive) throws IOException {
+        Path directory = home.resolve("lib/svm/rote");
+        var index = new Properties();
+        try (var in = Files.newInputStream(directory.resolve("platform.properties"))) {
+            index.load(in);
+        }
+        String catalog = Files.readString(directory.resolve("platform")).strip();
+        if (!catalog.matches("[a-f0-9]{64}") || !catalog.equals(index.getProperty("platform"))) {
+            throw new IOException("Invalid Rote platform catalog");
+        }
+        validateFile(directory.resolve("objects").resolve(catalog), catalog);
+        validateFile(archive, index.getProperty(archive.getFileName().toString()));
+        validateFile(home.resolve("release"), index.getProperty("release"));
+        validateFile(home.resolve("lib/modules"), index.getProperty("lib/modules"));
+        if (!index.containsKey("lib/svm/builder/pointsto.jar") || !index.containsKey("lib/svm/builder/svm.jar")) {
+            throw new IOException("Incomplete Rote platform index");
+        }
+        for (String name : index.stringPropertyNames()) {
+            if (name.startsWith("lib/") && name.endsWith(".jar") && !name.contains("..")) {
+                validateFile(home.resolve(name), index.getProperty(name));
+            }
+        }
+    }
+
+    private static void validateFile(Path path, String expected) throws IOException {
+        try (var in = Files.newInputStream(path)) {
+            var hash = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[65536];
+            for (int size; (size = in.read(buffer)) != -1;) {
+                hash.update(buffer, 0, size);
+            }
+            if (!HexFormat.of().formatHex(hash.digest()).equals(expected)) {
+                throw new IOException("Stale platform input " + path);
+            }
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+    }
+
+    private boolean includesOwner(AnalysisMethod method) {
+        return (output != null && owners.isEmpty()) || owners.contains(method.getDeclaringClass().getName());
     }
 
     static boolean supportedCode(byte[] code) {
@@ -377,7 +441,7 @@ public final class PlatformGraphCache {
     }
 
     Request prepare(PointsToAnalysis analysis, AnalysisMethod method, StructuredGraph graph, GraphBuilderConfiguration config, FinalGraphSupport support) {
-        if (config.insertFullInfopoints() || !config.getSkippedExceptionTypes().isEmpty() || (output == null && !owners.contains(method.getDeclaringClass().getName()))) {
+        if (config.insertFullInfopoints() || !config.getSkippedExceptionTypes().isEmpty() || !includesOwner(method)) {
             return null;
         }
         Entry prior = output == null ? entries.get(GraphSymbols.key(method)) : null;
@@ -421,7 +485,7 @@ public final class PlatformGraphCache {
     }
 
     public void parse(PointsToAnalysis bb, AnalysisMethod method, StructuredGraph graph, GraphBuilderConfiguration config, Runnable parser, Runnable onHit) {
-        if (config.insertFullInfopoints() || !config.getSkippedExceptionTypes().isEmpty() || (output == null && !owners.contains(method.getDeclaringClass().getName()))) {
+        if (config.insertFullInfopoints() || !config.getSkippedExceptionTypes().isEmpty() || !includesOwner(method)) {
             parser.run();
             return;
         }
@@ -621,15 +685,18 @@ public final class PlatformGraphCache {
                     out.writeBoolean(entry.trivial);
                 }
             }
-            if (out.size() > LIMIT) {
+            if (out.size() > EXPANDED_LIMIT) {
                 throw new IOException("Oversized platform graph archive");
             }
+        }
+        if (buffer.size() > COMPRESSED_LIMIT) {
+            throw new IOException("Oversized compressed platform graph archive");
         }
         return buffer.toByteArray();
     }
 
     private void load(byte[] data) throws IOException {
-        if (data.length < Integer.BYTES || data.length > LIMIT) {
+        if (data.length < Integer.BYTES || data.length > EXPANDED_LIMIT) {
             throw new IOException("Invalid platform graph archive size");
         }
         try (var in = new DataInputStream(new ByteArrayInputStream(data))) {
