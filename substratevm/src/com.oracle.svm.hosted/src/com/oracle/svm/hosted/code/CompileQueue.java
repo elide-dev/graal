@@ -1733,11 +1733,11 @@ public class CompileQueue {
                     suites = suites.copy();
                     if (suites.getHighTier().findPhase(FinalPartialEscapePhase.class) != null) {
                         suites.getHighTier().insertAfterPhase(FinalPartialEscapePhase.class, new TailCallDuplicationPhase(CanonicalizerPhase.create()));
-                    } else if (SubstrateOptions.useCodeSizeCompilerConfig() && !fallback && !method.isDeoptTarget()) {
+                    } else if (!fallback && !method.isDeoptTarget() && (SubstrateOptions.useCodeSizeCompilerConfig() || SubstrateOptions.useEconomyCompilerConfig())) {
                         /*
-                         * Size builds skip escape analysis to avoid duplicating allocations. Handler
-                         * stubs are different: scalar replacement exposes the constant stack shape
-                         * and eliminates the paths for every other state before lowering.
+                         * Quick and size builds skip escape analysis. For handler stubs, scalar
+                         * replacement exposes the constant stack shape and eliminates the paths
+                         * for every other state before lowering.
                          */
                         suites.getHighTier().insertBeforePhase(HighTierLoweringPhase.class, new PartialEscapePhase(false, false, CanonicalizerPhase.create(), null, graph.getOptions()));
                     }
