@@ -139,6 +139,13 @@ Native Image provides a `-march` option that works similarly to the ones in `gcc
 By default, Native Image targets `haswell` on x64, `armv8.1-a+aes` on Linux AArch64, and `apple-m1` on macOS AArch64.
 If the build machine lacks any of the default target’s required CPU features, Native Image falls back to `-march=compatibility`.
 Use `-march=list` to list all available machine types.
+
+On AMD64, `-march=znver5` selects a fixed subset of Zen 5 instructions for the Graal compiler.
+It adds `AVX512_VNNI`, `AVX512_BITALG`, and `AVX512_VPOPCNTDQ` to the Native Image `znver4` preset.
+The preset specifies the required CPU features independently of the build host.
+It does not select a scheduling model or set options for an external C compiler or linker.
+The deployment CPU must support the full selected feature set.
+
 If the generated binary is built on the same or similar machine type that it is also deployed on, use `-march=native`.
 This option instructs the compiler to use all instructions that it finds available on the machine the binary is generated on.
 If the generated binary, on the other hand, is distributed to users with many different, and potentially very old machines, use `-march=compatibility`.
