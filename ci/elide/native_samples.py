@@ -193,8 +193,6 @@ def produce(repo, version, revision, stock=False, symbols=False, optimized=True)
         raise ValueError('Distribution archive digest mismatch')
     if optimized:
         peak.check_target()
-        if not stock:
-            subprocess.run(['perf', 'stat', '-e', 'cycles:u', '--', 'true'], check=True)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         jdk = root / 'jdk'

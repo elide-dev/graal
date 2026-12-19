@@ -15,8 +15,7 @@ The dashboard checks for a new published version before calling this workflow an
 
 ## Build the Zen 5 profile
 
-Use a Zen 5 capable Linux amd64 host with GNU binutils, permission to sample
-user cycles with perf and the Elide 2026.12.3 toolchain in ELIDE_TOOLCHAIN_HOME.
+Use a Zen 5 capable Linux amd64 host with GNU binutils, a C compiler and the Elide 2026.12.3 toolchain in ELIDE_TOOLCHAIN_HOME.
 Check this on the regular CI builder before enabling release publication.
 Both CE builders lack instrumented profile-guided optimization (PGO).
 The stock lock identifies Oracle GraalVM for the corresponding stable release.
@@ -35,7 +34,7 @@ Native Image lacks a common znver5 preset. Both sides use x86-64-v4 and explicit
 features from the shared Zen 5 instruction set. Clang uses -march=znver5 with
 LLD and ThinLTO. Only archives containing LLVM bitcode take part in link-time
 optimization. Require libjvm.a in the fork resolution record. Stock lacks
-Native Image BOLT layout replay. On the fork, collect user cycles from the
+Native Image BOLT layout replay. On the fork, collect PC samples from the
 optimized image, derive layout hints with LLVM BOLT and rebuild with those hints
 before Native Image writes runtime metadata. Never run or distribute the
 intermediate ELF that BOLT rewrites.
@@ -170,3 +169,15 @@ virtual-sessions-zen5-linux-amd64 artifact. It contains a tarball of the
 matched executables, manifests and runner, its checksum, and the producer
 revision. The dashboard can replay that artifact ID without invoking the
 builder. Existing five-image artifact IDs keep their original meaning.
+
+## Layout training events
+
+Probe user-mode cycles first. When unavailable, link a Linux amd64 monotonic
+timer into the disposable planning executable. It records program counters
+inside that image at 50 microsecond intervals. Convert them to BOLT basic
+samples, discarding unmapped and ambiguous symbols. The timer can observe
+scheduler effects and signal delivery delays. Keep this profile separate
+from cycle sampling. The training hook is absent from the final link. No
+privilege or kernel setting changes are required. The manifest
+records the event and period used for each BOLT layout. Compare runs with
+the same profiling method. Neither event supplies runtime instruction counts.
