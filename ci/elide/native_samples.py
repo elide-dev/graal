@@ -50,7 +50,10 @@ public final class Launch extends ClassLoader {
 def split_symbols(exe):
     # Keep symbols private to CI. Link them only in the disposable profile copy.
     subprocess.run(['objcopy', '--only-keep-debug', exe, str(exe) + '.debug'], check=True)
-    subprocess.run(['objcopy', '--strip-all', exe], check=True)
+    # A recently launched VM can still hold the executable open (ETXTBSY).
+    stripped = exe.with_suffix('.stripped')
+    subprocess.run(['objcopy', '--strip-all', exe, stripped], check=True)
+    stripped.replace(exe)
     ids = []
     for file in (exe, str(exe) + '.debug'):
         notes = subprocess.check_output(['readelf', '-n', file], text=True, stderr=subprocess.PIPE)

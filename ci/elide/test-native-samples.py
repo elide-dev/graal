@@ -29,6 +29,13 @@ class SampleTest(unittest.TestCase):
             self.assertIn('-H:NativeLinkerOption=-flto=thin', samples.peak.FLAGS)
             self.assertNotIn('-march=native', samples.peak.FLAGS)
 
+    def test_startup_compression_policy(self):
+        for name in ('javac', *samples.CREMA):
+            self.assertIn('-H:-CompressHeapBlobs', samples.peak.image_flags(name, False))
+            self.assertEqual(samples.peak.image_flags(name, True), [])
+        for name in ('js', 'python'):
+            self.assertEqual(samples.peak.image_flags(name, False), [])
+
     def test_peak_lock_requires_pinned_oracle_host(self):
         with tempfile.TemporaryDirectory() as tmp, patch('native_samples.produce') as produce:
             root = Path(tmp)
@@ -51,8 +58,12 @@ class SampleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'sample'
             subprocess.run(['gcc', '-x', 'c', '-', '-o', exe], check=True,
-                           input=b'static int sample(void){return 0;} int main(void){return sample();}')
-            samples.split_symbols(exe)
+                           input=b'#include <stdio.h>\nstatic int sample(void){return 0;} int main(int n, char**v){if(n>1)getchar();return sample();}')
+            running = subprocess.Popen([exe, 'wait'], stdin=subprocess.PIPE)
+            try:
+                samples.split_symbols(exe)
+            finally:
+                running.communicate(input=b'x', timeout=5)
             self.assertIn(b' sample', subprocess.check_output(['nm', exe.with_suffix('.debug')]))
             self.assertNotIn(b' sample', subprocess.check_output(['nm', exe], stderr=subprocess.DEVNULL))
             subprocess.run([exe], check=True)

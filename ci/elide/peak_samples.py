@@ -24,6 +24,13 @@ PLAN = ['-H:+UnlockExperimentalVMOptions', '-H:-StripDebugInfo', '-H:NativeLinke
 REPLAY = ['-H:+UnlockExperimentalVMOptions', '-H:BOLTLayoutInput=layout.plan', '-H:-UnlockExperimentalVMOptions']
 
 
+def image_flags(lang, stock):
+    # graal#397. These workloads inflate compressed metadata on startup.
+    if not stock and lang in ('javac', 'crema-interpreter', 'crema-jit'):
+        return ['-H:+UnlockExperimentalVMOptions', '-H:-CompressHeapBlobs', '-H:-UnlockExperimentalVMOptions']
+    return []
+
+
 def check_target():
     required = set(('avx2 avx512f avx512dq avx512cd avx512bw avx512vl aes pclmulqdq adx sha_ni sse4a '
                     'clflushopt clwb rdpid gfni vpclmulqdq vaes avx512vbmi avx512_vbmi2 avx512ifma '
@@ -60,7 +67,7 @@ def compile_image(work, jdk, lang, args, stock, repo):
     version = subprocess.check_output([llvm / 'clang', '--version'], text=True).splitlines()[0]
     if not re.search(r'clang version 23\.1\.6\b', version):
         raise ValueError('Expected Elide toolchain 2026.12.3 (LLVM 23.1.6)')
-    options = [*FLAGS, '--native-compiler-path=' + str(llvm / 'clang')]
+    options = [*FLAGS, *image_flags(lang, stock), '--native-compiler-path=' + str(llvm / 'clang')]
     commands = []
     durations = {}
 

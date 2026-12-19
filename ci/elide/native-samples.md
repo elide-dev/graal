@@ -24,6 +24,10 @@ The stock lock identifies Oracle GraalVM for the corresponding stable release.
 The zen5-ee-pgo-v1 recipe passes -O2 for training. Both builders automatically
 use -O3 with the resulting user profile. Context-aware inlining keeps regular
 compilation coverage at 1.0 and optimizes cold loops to avoid [#393](https://github.com/elide-dev/graal/issues/393).
+For native javac and the Crema launchers, disable heap-blob compression
+on the fork in every phase. This avoids decompression at startup at a cost
+in file size. See [#397](https://github.com/elide-dev/graal/issues/397).
+GraalJS and GraalPy retain their defaults. Stock lacks the option.
 Train each image on its own fixture. The Crema fixtures run eight packet batches
 under a 64 MiB heap. Keep the training class outside the image classpath.
 
