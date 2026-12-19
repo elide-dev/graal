@@ -63,6 +63,11 @@ public class AMD64CPUFeatureAccessFeature extends CPUFeatureAccessFeatureBase im
          * checking is done on an E-core, even on the same machine.
          */
         ret.remove(AMD64.CPUFeature.HT);
+        // The hypervisor and invariant-clock bits describe the execution environment. Neither
+        // is an instruction requirement. Keep TSC and RDTSCP themselves in the required set.
+        ret.remove(AMD64.CPUFeature.HV);
+        ret.remove(AMD64.CPUFeature.TSCINV);
+        ret.remove(AMD64.CPUFeature.TSCINV_BIT);
         return ret;
     }
 }

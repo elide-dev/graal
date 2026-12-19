@@ -926,6 +926,22 @@ void determineCPUFeatures(void* features) {
 
 #endif
 
+#if defined(__x86_64__) || defined(_WIN64)
+static NO_INLINE void reportMissingCPUFeatures(const uint8_t *mask, const uint8_t *host) {
+#define CPU_FEATURE_NAME(name) #name,
+  static const char *const names[] = { AMD64_CPU_FEATURES(CPU_FEATURE_NAME) };
+#undef CPU_FEATURE_NAME
+  fputs("Missing required CPU features:", stderr);
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    if ((mask[i] | host[i]) != UINT8_MAX) {
+      fputc(' ', stderr);
+      fputs(names[i], stderr);
+    }
+  }
+  fputc('\n', stderr);
+}
+#endif
+
 int checkCPUFeatures(uint8_t *buildtimeFeaturesPtr)
 {
   // tri-state: -1=unchecked, 0=check ok, 1=check failed
@@ -957,6 +973,9 @@ int checkCPUFeatures(uint8_t *buildtimeFeaturesPtr)
     memmove(&host, hostFeaturesPtr + i, sizeof(uint64_t));
     if ((mask | host) != -1)
     {
+#if defined(__x86_64__) || defined(_WIN64)
+      reportMissingCPUFeatures(buildtimeFeaturesPtr, hostFeaturesPtr);
+#endif
       checked = 1;
       return checked;
     }
