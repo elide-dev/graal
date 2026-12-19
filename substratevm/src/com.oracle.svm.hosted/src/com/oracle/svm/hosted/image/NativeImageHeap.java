@@ -43,9 +43,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
-import java.util.stream.StreamSupport;
 
-import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.RelocatedPointer;
 import org.graalvm.word.UnsignedWord;
@@ -153,14 +151,46 @@ public final class NativeImageHeap implements ImageHeap {
     private final LayeredFieldValueTransformerSupport layeredFieldValueTransformerSupport = layeredBuild ? LayeredFieldValueTransformerSupport.singleton() : null;
 
     /**
-     * A Map from objects at construction-time to native image objects.
-     * <p>
-     * More than one host object may be represented by a single native image object.
-     * <p>
-     * The constants stored in the image heap are always uncompressed. The same object info is
-     * returned whenever the map is queried regardless of the compressed flag value.
+     * Constant IDs are unique within the image build and shared by the compressed and uncompressed
+     * views of each constant. Index by ID so traversing an edge does not have to materialize an
+     * uncompressed constant or hash its backing hosted object. Allocate pages on demand because
+     * analysis creates constants that never enter this heap. Keep traversal in insertion order,
+     * independently of the order in which parallel analysis allocated IDs.
      */
-    private EconomicMap<JavaConstant, ObjectInfo> objects = EconomicMap.create();
+    private static final class ObjectInfos {
+        private static final int PAGE_BITS = 10;
+        private static final int PAGE_SIZE = 1 << PAGE_BITS;
+        private final List<ObjectInfo[]> pages = new ArrayList<>();
+        private final List<ObjectInfo> ordered = new ArrayList<>();
+
+        ObjectInfo get(ImageHeapConstant constant) {
+            int id = ImageHeapConstant.getConstantID(constant);
+            int index = id >>> PAGE_BITS;
+            ObjectInfo[] page = index < pages.size() ? pages.get(index) : null;
+            ObjectInfo info = page == null ? null : page[id & (PAGE_SIZE - 1)];
+            assert info == null || info.constant.getConstantData() == constant.getConstantData();
+            return info;
+        }
+
+        void add(ObjectInfo info) {
+            int id = ImageHeapConstant.getConstantID(info.constant);
+            int index = id >>> PAGE_BITS;
+            while (index >= pages.size()) {
+                pages.add(null);
+            }
+            ObjectInfo[] page = pages.get(index);
+            if (page == null) {
+                page = new ObjectInfo[PAGE_SIZE];
+                pages.set(index, page);
+            }
+            int slot = id & (PAGE_SIZE - 1);
+            VMError.guarantee(page[slot] == null, "Found an existing object info associated to constant %s", info.constant);
+            page[slot] = info;
+            ordered.add(info);
+        }
+    }
+
+    private ObjectInfos objects = new ObjectInfos();
     private int objectCountAfterRelease = -1;
 
     /** Objects that must not be written to the native image heap. */
@@ -271,15 +301,15 @@ public final class NativeImageHeap implements ImageHeap {
 
     @Override
     public Iterable<ObjectInfo> getObjects() {
-        return requireObjectInfos().getValues();
+        return requireObjectInfos().ordered;
     }
 
     public Stream<ObjectInfo> streamObjects() {
-        return StreamSupport.stream(requireObjectInfos().getValues().spliterator(), false);
+        return requireObjectInfos().ordered.stream();
     }
 
     public int getObjectCount() {
-        return objects != null ? objects.size() : objectCountAfterRelease;
+        return objects != null ? objects.ordered.size() : objectCountAfterRelease;
     }
 
     private Stream<ObjectInfo> getCurrentLayerObjects() {
@@ -294,7 +324,7 @@ public final class NativeImageHeap implements ImageHeap {
     public ObjectInfo getObjectInfo(Object obj) {
         JavaConstant constant = hUniverse.getSnippetReflection().forObject(obj);
         VMError.guarantee(constant instanceof ImageHeapConstant, "Expected an ImageHeapConstant, found %s", constant);
-        return requireObjectInfos().get(CompressibleConstant.uncompress(constant));
+        return requireObjectInfos().get((ImageHeapConstant) constant);
     }
 
     /**
@@ -303,15 +333,15 @@ public final class NativeImageHeap implements ImageHeap {
      */
     public ObjectInfo getObjectInfoIfPresent(Object obj) {
         JavaConstant constant = hUniverse.getSnippetReflection().forObject(obj);
-        return constant instanceof ImageHeapConstant ? objects.get(CompressibleConstant.uncompress(constant)) : null;
+        return constant instanceof ImageHeapConstant imageConstant ? requireObjectInfos().get(imageConstant) : null;
     }
 
     public ObjectInfo getConstantInfo(JavaConstant constant) {
         VMError.guarantee(constant instanceof ImageHeapConstant, "Expected an ImageHeapConstant, found %s", constant);
-        return requireObjectInfos().get(CompressibleConstant.uncompress(constant));
+        return requireObjectInfos().get((ImageHeapConstant) constant);
     }
 
-    private EconomicMap<JavaConstant, ObjectInfo> requireObjectInfos() {
+    private ObjectInfos requireObjectInfos() {
         VMError.guarantee(objects != null, "Image heap object metadata was released after image writing preparation.");
         return objects;
     }
@@ -456,7 +486,7 @@ public final class NativeImageHeap implements ImageHeap {
         }
         DeadlockWatchdog watchdog = DeadlockWatchdog.singleton();
         int visited = 0;
-        for (ObjectInfo info : requireObjectInfos().getValues()) {
+        for (ObjectInfo info : requireObjectInfos().ordered) {
             if ((visited++ & 1023) == 0) {
                 watchdog.recordActivity();
             }
@@ -482,7 +512,7 @@ public final class NativeImageHeap implements ImageHeap {
         VMError.guarantee(objectReachabilityInfo == null, "Heap reachability data is only retained for connected-components reporting.");
         VMError.guarantee(objects != null, "Image heap object metadata was already released.");
 
-        objectCountAfterRelease = objects.size();
+        objectCountAfterRelease = objects.ordered.size();
         reasonSupport.releaseObjectReferences();
         heapLayouter.releaseObjectReferences();
         objects = null;
@@ -1079,8 +1109,7 @@ public final class NativeImageHeap implements ImageHeap {
         VMError.guarantee(add instanceof ImageHeapConstant, "Expected an ImageHeapConstant, found %s", add);
         VMError.guarantee(!CompressibleConstant.isCompressed(add), "Constants added to the image heap must be uncompressed.");
         ObjectInfo info = new ObjectInfo((ImageHeapConstant) add, size, clazz, identityHashCode, reason);
-        ObjectInfo previous = requireObjectInfos().putIfAbsent(add, info);
-        VMError.guarantee(previous == null, "Found an existing object info associated to constant %s", add);
+        requireObjectInfos().add(info);
         return info;
     }
 
