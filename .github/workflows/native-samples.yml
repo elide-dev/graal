@@ -6,6 +6,8 @@ on:
         required: true
         type: boolean
     outputs:
+      sessions_id:
+        value: ${{ jobs.samples.outputs.sessions_id }}
       stock_id:
         value: ${{ jobs.samples.outputs.stock_id }}
       artifact_id:
@@ -19,6 +21,7 @@ jobs:
     runs-on: linux-amd64-cipool
     timeout-minutes: 300
     outputs:
+      sessions_id: ${{ steps.sessions.outputs.artifact-id }}
       stock_id: ${{ steps.stock.outputs.artifact-id }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
@@ -74,3 +77,33 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+      - name: Build virtual sessions from the verified EE archives
+        if: inputs.build_fork
+        run: |
+          for gc in g1 shenandoah; do
+            root=community lock=stock.json
+            if [[ $gc == shenandoah ]]; then root=stage lock=inputs-nightly.json; fi
+            archive="$root/dist/graalvm-ee-$(jq -r .version "$lock")-linux-amd64.tar.gz"
+            echo "$(jq -r .archive "$lock")  $archive" | sha256sum --check -
+            jdk=$(mktemp -d "$RUNNER_TEMP/jdk.XXXXXXXX")
+            tar xf "$archive" --strip-components=1 -C "$jdk"
+            python ci/elide/build_sessions.py "$jdk" sessions --collector "$gc" --lock "$lock"
+            chmod +x "sessions/$gc/sessions-$gc"
+          done
+          cp ci/elide/run_sessions.py sessions/
+          tar -C sessions -czf virtual-sessions.tar.gz run_sessions.py \
+            g1/{manifest.json,sessions-g1} shenandoah/{manifest.json,sessions-shenandoah}
+          sha256sum virtual-sessions.tar.gz > virtual-sessions.tar.gz.sha256
+          git rev-parse HEAD > producer.txt
+      - id: sessions
+        if: inputs.build_fork
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: virtual-sessions-zen5-linux-amd64-${{ github.run_attempt }}
+          path: |
+            virtual-sessions.tar.gz
+            virtual-sessions.tar.gz.sha256
+            producer.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90

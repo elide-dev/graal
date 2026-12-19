@@ -164,3 +164,9 @@ activity outside timing with the same runtime flags, for example
 ```sh
 "$DEST/shenandoah/sessions-shenandoah" -Xmx384m -Djdk.virtualThreadScheduler.parallelism=4 -XX:+PrintGC
 ```
+
+For a fresh fork build the reusable workflow also uploads a separate
+virtual-sessions-zen5-linux-amd64 artifact. It contains a tarball of the
+matched executables, manifests and runner, its checksum, and the producer
+revision. The dashboard can replay that artifact ID without invoking the
+builder. Existing five-image artifact IDs keep their original meaning.
