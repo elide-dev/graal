@@ -24,6 +24,28 @@ The following table provides an overview of the different optimization levels an
 | `-O2` | Advanced | **Default:** Aims for good performance at a reasonable file size. |
 | `-O3` | All | Aims for the best performance at the cost of longer build times. Used automatically by Oracle GraalVM for [PGO builds](guides/optimize-native-executable-with-pgo.md) (`--pgo` option). `-O3` and `-O2` are identical in GraalVM Community Edition. |
 
+### Measure Code Size by Method
+
+Use `-H:+PrintMethodHistogram` to write a method histogram to the reports directory.
+Compare builds with the same inputs, target CPU, and optimization level.
+For profile-guided builds with layout feedback, compare the final reports from both builds.
+The two code size columns contain the ordinary method body and its deoptimization target in bytes.
+The totals exclude alignment, native libraries, and the image heap.
+Equal node counts do not establish that two compiler graphs are identical.
+
+To apply size optimizations to a specific set of classes, pass a comma-separated list of class name prefixes to `-H:OptimizeForSizePackages`.
+For example, you can test smaller generated object factories while keeping `-O3` for the rest of a native Java compiler.
+
+```shell
+native-image -O3 -H:+UnlockExperimentalVMOptions -H:+PrintMethodHistogram \
+  -H:OptimizeForSizePackages=com.oracle.svm.core.code.FactoryMethodHolder,com.oracle.svm.core.code.FactoryThrowMethodHolder \
+  -H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version \
+  -H:-UnlockExperimentalVMOptions -o native-javac com.sun.tools.javac.Main
+```
+
+Compare the stripped binary size, throughput, startup time, and peak memory use before selecting a configuration.
+The effect depends on how often the application calls these factories.
+
 ### Profile-Guided Optimization for Improved Throughput
 
 Consider using Profile-Guided Optimization (PGO) to optimize your application for improved throughput.
