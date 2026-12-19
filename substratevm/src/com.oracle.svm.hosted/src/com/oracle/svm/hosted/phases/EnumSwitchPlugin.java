@@ -118,7 +118,7 @@ final class EnumSwitchFeature implements InternalFeature {
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
         EnumSwitchSupport support = new EnumSwitchSupport();
         ImageSingletons.add(EnumSwitchSupport.class, support);
-        access.getHostVM().addMethodAfterParsingListener(support::onMethodParsed);
+        access.getHostVM().addReplayableParsingListener(support::onMethodParsed, method -> support.recordSafety(method, true));
     }
 
     @Override

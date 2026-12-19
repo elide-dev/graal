@@ -250,6 +250,7 @@ public final class AnalysisParsedGraph {
                 return EMPTY;
             }
 
+            PlatformGraphCache.Request request = null;
             graph = new StructuredGraph.Builder(options, debug)
                             .method(method)
                             .recordInlinedMethods(bb.getHostVM().recordInlinedMethods(method))
@@ -268,7 +269,18 @@ public final class AnalysisParsedGraph {
 
                     config = bb.getHostVM().updateGraphBuilderConfiguration(config, method);
 
-                    bb.getHostVM().createGraphBuilderPhase(bb.getProviders(method), config, OptimisticOptimizations.NONE, null).apply(graph);
+                    var phase = bb.getHostVM().createGraphBuilderPhase(bb.getProviders(method), config, OptimisticOptimizations.NONE, null);
+                    if (stage == Stage.OPTIMIZATIONS_APPLIED && probe == null && bb instanceof PointsToAnalysis analysis &&
+                                    phase instanceof PlatformGraphCache.FinalGraphSupport support) {
+                        var cache = analysis.getPlatformGraphCache(config.retainLocalVariables());
+                        if (cache != null && cache.isFinalGraphCache()) {
+                            request = cache.prepare(analysis, method, graph, config, support);
+                            if (request != null && request.hit() != null) {
+                                return new AnalysisParsedGraph(request.hit(), false, GraphMetadata.EMPTY);
+                            }
+                        }
+                    }
+                    phase.apply(graph);
                 } catch (PermanentBailoutException ex) {
                     bb.getUnsupportedFeatures().addMessage(method.format("%H.%n(%p)"), method, ex.getLocalizedMessage(), null, ex);
                     return EMPTY;
@@ -276,7 +288,11 @@ public final class AnalysisParsedGraph {
             } catch (Throwable e) {
                 throw debug.handle(e);
             }
-            return optimizeAndEncode(bb, method, graph, false, stage, attempt);
+            var parsed = optimizeAndEncode(bb, method, graph, false, stage, attempt);
+            if (request != null) {
+                request.complete(graph, parsed);
+            }
+            return parsed;
         }
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate and verify experimental Native Image parser archives for a staged SDK."""
+"""Generate and verify experimental Native Image graph archives for a staged SDK."""
 import argparse
 import os
 from pathlib import Path
@@ -9,10 +9,11 @@ import sys
 import tempfile
 
 
-def generate(home, work, retain, parallelism):
+def generate(home, work, retain, parallelism, optimized):
     windows = sys.platform == "win32"
     builder = home / "bin" / ("native-image.cmd" if windows else "native-image")
-    archive = work / ("parser-locals.bin" if retain else "parser.bin")
+    stage = "encoded" if optimized else "parser"
+    archive = work / (stage + ("-locals.bin" if retain else ".bin"))
     options = [str(builder), "-Ob", "-H:+UnlockExperimentalVMOptions",
                "-H:+ReportUnsupportedElementsAtRuntime",
                "-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,"
@@ -27,6 +28,8 @@ def generate(home, work, retain, parallelism):
         image.mkdir()
         flags = [f"-J-Dsvm.graphCache.{'write' if mode == 'write' else 'read'}={archive}",
                  "-J-Dsvm.graphCache.trace=true"]
+        if optimized:
+            flags.append("-J-Dsvm.graphCache.optimized=true")
         if mode == "verify":
             flags.append("-J-Dsvm.graphCache.verify=true")
         command = [*options, *flags, "com.sun.tools.javac.Main", "javac"]
@@ -39,6 +42,8 @@ def generate(home, work, retain, parallelism):
         counter = {"write": "entries", "verify": "verified", "read": "skipped"}[mode]
         if not summary or not re.search(rf"\b{counter}=[1-9]\d*\b", summary[0]):
             raise RuntimeError(f"No {counter} reported for {archive.name}")
+        if optimized and "stage=optimized" not in summary[0]:
+            raise RuntimeError(f"Expected optimized graphs for {archive.name}")
         compiler = image / ("javac.exe" if windows else "javac")
         subprocess.run([str(compiler), f"-Djava.home={home}", "-version"], cwd=image, check=True)
     return archive
@@ -63,6 +68,7 @@ def main():
     parser.add_argument("sdk", type=Path, help="GraalVM home containing the experimental builder")
     parser.add_argument("--output", type=Path, help="Destination directory, defaults to SDK/lib/svm/rote")
     parser.add_argument("--profile", choices=["default", "locals", "both"], default="both")
+    parser.add_argument("--optimized", action="store_true", help="Store the final encoding after host optimizations")
     parser.add_argument("--parallelism", type=int)
     args = parser.parse_args()
     home = args.sdk.resolve(strict=True)
@@ -73,7 +79,7 @@ def main():
             if args.profile in (profile, "both"):
                 work = Path(temp) / profile
                 work.mkdir()
-                archives.append(generate(home, work, profile == "locals", args.parallelism))
+                archives.append(generate(home, work, profile == "locals", args.parallelism, args.optimized))
         for archive in archives:
             install(archive, dest)
 

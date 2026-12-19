@@ -360,6 +360,74 @@ The candidate sets differ slightly, and these single runs include startup costs.
 The measurements do not establish an elapsed build time improvement.
 Repeat on an isolated host before using these results to make a release decision.
 
+## Experimental Optimized Graph Cache
+
+A second mode reuses the final encoded graph supplied to points-to analysis.
+Prepare it in a staged SDK with the following command.
+
+```shell
+python3 ci/elide/precompute-graphs.py "$JAVA_HOME" --optimized --parallelism 5
+```
+
+The command records, verifies, and exercises the optimized graph path with a native `javac` for each profile.
+It installs `encoded.bin` and `encoded-locals.bin` in `lib/svm/rote`.
+These files take precedence over the corresponding parser archives.
+Use `-J-Dsvm.graphCache.optimized=false` to select parser archives or `-J-Dsvm.graphCache=false` to disable both modes.
+When supplying a file explicitly with `read` or `write`, also pass `-J-Dsvm.graphCache.optimized=true` for this format.
+The same trusted SDK, profile, and plugin restrictions apply.
+
+### Reuse Boundary
+
+The builder checks for a hit after custom graph providers and intrinsic handling, before the ordinary bytecode parser runs.
+It binds the archived object table to the current analysis universe and restores the graph's node class dictionary.
+On a hit it replays constant-expression inference, trivial-method classification, and the supported post-parsing callbacks.
+It passes the final encoding directly to the analysis consumer.
+This avoids bytecode parsing, post-parsing optimization, and encoding for the method.
+The consumer still decodes the graph, constructs type flows, and computes application-specific reachability.
+The cache does not reuse compiled machine code.
+
+The optimized path also accepts ordinary virtual and interface calls and static calls within the declaring class.
+The producer requires every call to survive at its original bytecode index with the same resolved target.
+The reader checks the current constant pool and rejects unsupported invocation plugins.
+Dynamic linkage, constructors, class initialization, static field access, and unrecognized post-parsing listeners prevent direct reuse.
+Missing symbols fall back to a live parse.
+Verification runs the ordinary path and compares the fresh optimized encoding, object and node class tables, graph metadata, and trivial-method classification.
+The trace identifies this mode with `stage=optimized`.
+Use separate verification and reuse processes to compare `parse_optimize_encode_ms` with `bind_ms` and `replay_ms`.
+These are sums of thread CPU time on successful candidates.
+They exclude archive loading, failed lookups, and downstream analysis.
+
+### Direct Reuse on Linux AMD64
+
+A development build of native `javac` with runtime class loading recorded 12,205 optimized graphs in a 5,647,611-byte archive.
+Of those graphs, 7,496 contained method calls.
+A fresh build verified 10,681 graphs and spent 2,757 ms of worker CPU time parsing, optimizing, and encoding them.
+A separate build reused 10,702 final encodings comprising 5,340,266 bytes.
+Binding took 1,455 ms of worker CPU time and replay took 81 ms.
+Loading the archive took another 220 ms of elapsed time.
+The reader fell back on 1,503 unresolved entries.
+All three builds found 55,832 reachable methods, 13,733 fields, and 10,008 types.
+
+These single runs on a shared host used `-Ob` and five builder threads.
+Discovery order can change the set of bound objects.
+The timings give an estimate of the cost of individual operations.
+They do not establish an end-to-end speedup.
+
+Subsequent checks used three threads and a small application with a changed method body.
+The reader also learned to register return types and to use object stamps from ordinary parses on misses.
+
+| Consumer | Producer | Eligible | Final graphs reused |
+| --- | --- | ---: | ---: |
+| Development with `-Ob` and runtime class loading | Native `javac` with runtime class loading | 8,162 | 8,146 |
+| Release with `-O3` | Earlier application with `-Ob` and the default profile | 1,443 | 1,438 |
+
+Both executables printed the changed result.
+With runtime class loading, a separate run verified 8,147 graphs and measured 1,245 ms of worker CPU time for parsing, optimization, and encoding.
+Direct reuse spent 560 ms binding and 33 ms replaying the host effects, with another 165 ms of elapsed time to load the archive.
+A separate `-O0` verification build selected the retained-locals archive and found no eligible graphs.
+It compiled the changed application successfully through the ordinary path.
+These results cover different profiles and do not compare the performance of the optimization levels.
+
 ## What JDK 25 Buys
 
 Java 17 already standardizes [`PermittedSubclasses`](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.7.31).

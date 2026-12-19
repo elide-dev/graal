@@ -32,7 +32,9 @@ import java.lang.reflect.Member;
 import java.util.List;
 
 import com.oracle.graal.pointsto.PointsToAnalysis;
+import com.oracle.graal.pointsto.flow.PlatformGraphCache;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.bootstrap.BootstrapMethodConfiguration;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
@@ -43,6 +45,7 @@ import com.oracle.svm.shared.util.ModuleSupport;
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.TypeReference;
+import jdk.graal.compiler.graph.NodeClass;
 import jdk.graal.compiler.java.BciBlockMapping;
 import jdk.graal.compiler.java.BytecodeParser;
 import jdk.graal.compiler.java.FrameStateBuilder;
@@ -85,7 +88,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.UnresolvedJavaType;
 
-public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase {
+public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implements PlatformGraphCache.FinalGraphSupport {
     private static final String DIRECT_METHOD_HANDLE_STATIC_ACCESSOR_NAME = "java.lang.invoke.DirectMethodHandle$StaticAccessor";
 
     protected final SVMHost hostVM;
@@ -103,18 +106,48 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase {
         if (ordinaryParse && getClass() == AnalysisGraphBuilderPhase.class && graph.method() instanceof AnalysisMethod method &&
                         method.getUniverse().getBigbang() instanceof PointsToAnalysis analysis && !hostVM.buildingImageLayer()) {
             var cache = analysis.getPlatformGraphCache(graphBuilderConfig.retainLocalVariables());
-            if (cache != null) {
-                cache.parse(analysis, method, graph, graphBuilderConfig, () -> super.run(graph), () -> {
-                    // This registry normally runs inside AnalysisBytecodeParser.build.
-                    var registry = hostVM.getConstantExpressionRegistry();
-                    if (registry != null) {
-                        registry.inferConstantExpressions(new ResolvedJavaMethodBytecode(method));
-                    }
-                });
+            if (cache != null && !cache.isFinalGraphCache()) {
+                cache.parse(analysis, method, graph, graphBuilderConfig, () -> super.run(graph), () -> inferExpressions(method));
                 return;
             }
         }
         super.run(graph);
+    }
+
+    private void inferExpressions(AnalysisMethod method) {
+        var registry = hostVM.getConstantExpressionRegistry();
+        if (registry != null) {
+            registry.inferConstantExpressions(new ResolvedJavaMethodBytecode(method));
+        }
+    }
+
+    @Override
+    public String configuration(PointsToAnalysis analysis, AnalysisMethod method) {
+        if (!ordinaryParse || getClass() != AnalysisGraphBuilderPhase.class) {
+            return null;
+        }
+        return hostVM.encodedGraphConfiguration(analysis, method);
+    }
+
+    @Override
+    public NodeClass<?> callTargetClass() {
+        return SubstrateMethodCallTargetNode.TYPE;
+    }
+
+    @Override
+    public boolean canReplay(StructuredGraph graph) {
+        return SVMHost.canReplayGraph(graph);
+    }
+
+    @Override
+    public boolean isTrivial(AnalysisMethod method) {
+        return hostVM.isAnalysisTrivialMethod(method);
+    }
+
+    @Override
+    public void replay(AnalysisMethod method, boolean trivial) {
+        inferExpressions(method);
+        hostVM.replayEncodedGraph(method, trivial);
     }
 
     @Override

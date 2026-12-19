@@ -30,8 +30,11 @@ import java.util.TreeSet;
 import org.junit.Assert;
 import org.junit.Test;
 
+import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
+
 import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
+import jdk.graal.compiler.nodes.StartNode;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
 
 public class PlatformGraphCacheTest {
@@ -59,6 +62,30 @@ public class PlatformGraphCacheTest {
                         Bytecodes.MONITOREXIT, Bytecodes.CHECKCAST, Bytecodes.INSTANCEOF, Bytecodes.ATHROW, Bytecodes.JSR, Bytecodes.RET}) {
             Assert.assertFalse("opcode " + op, supported(Bytecodes.NOP, op, 0, 1, 0, 0, Bytecodes.RETURN));
         }
+    }
+
+    @Test
+    public void onlyOptimizedGraphsCanHaveOrdinaryCalls() {
+        for (int op : new int[]{Bytecodes.INVOKESTATIC, Bytecodes.INVOKEVIRTUAL, Bytecodes.INVOKEINTERFACE}) {
+            byte[] code = {(byte) op, 0, 1, 1, 0, (byte) Bytecodes.RETURN};
+            Assert.assertFalse(PlatformGraphCache.supportedCode(code));
+            Assert.assertTrue(PlatformGraphCache.supportedCode(code, true));
+        }
+        for (int op : new int[]{Bytecodes.INVOKESPECIAL, Bytecodes.INVOKEDYNAMIC, Bytecodes.GETSTATIC, Bytecodes.PUTSTATIC,
+                        Bytecodes.NEW, Bytecodes.MONITORENTER, Bytecodes.MONITOREXIT}) {
+            byte[] code = {(byte) op, 0, 1, 0, 0, (byte) Bytecodes.RETURN};
+            Assert.assertFalse(PlatformGraphCache.supportedCode(code, true));
+        }
+    }
+
+    @Test
+    public void onlyTheDeclaredHostCallTargetExtendsTheDictionary() {
+        String names = StartNode.class.getName() + "\n" + SubstrateMethodCallTargetNode.class.getName() + "\n";
+        Assert.assertNull(PlatformGraphCache.dictionary(names, null));
+        var classes = PlatformGraphCache.dictionary(names, SubstrateMethodCallTargetNode.TYPE);
+        Assert.assertSame(StartNode.TYPE, classes.get(0));
+        Assert.assertSame(SubstrateMethodCallTargetNode.TYPE, classes.get(1));
+        Assert.assertNull(PlatformGraphCache.dictionary(names + "unknown.Node\n", SubstrateMethodCallTargetNode.TYPE));
     }
 
     @Test

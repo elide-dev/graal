@@ -39,8 +39,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicSet;
@@ -71,9 +73,11 @@ import com.oracle.svm.core.MissingRegistrationSupport;
 import com.oracle.svm.core.NeverInlineTrivial;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.OptimizationLevel;
+import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.code.FactoryMethodMarker;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
@@ -223,6 +227,7 @@ public class SVMHost extends HostVM {
      * need to keep the whole graphs alive.
      */
     private final ConcurrentMap<AnalysisMethod, Boolean> containsStackValueNode = new ConcurrentHashMap<>();
+    private final Map<BiConsumer<AnalysisMethod, StructuredGraph>, Consumer<AnalysisMethod>> replayListeners = new ConcurrentHashMap<>();
     private final ConcurrentMap<AnalysisMethod, Boolean> analysisTrivialMethods = new ConcurrentHashMap<>();
 
     private final Set<AnalysisField> finalFieldsInitializedOutsideOfConstructor = ConcurrentHashMap.newKeySet();
@@ -829,6 +834,42 @@ public class SVMHost extends HostVM {
          * Runtime compiled methods can deoptimize.
          */
         return method.getMethodVariantKey() != SubstrateCompilationDirectives.RUNTIME_COMPILED_METHOD;
+    }
+
+    /**
+     * The replay action is valid only for original methods with no class initialization or
+     * static field writes. An ordinary listener without an action prevents direct reuse.
+     */
+    public void addReplayableParsingListener(BiConsumer<AnalysisMethod, StructuredGraph> listener, Consumer<AnalysisMethod> replay) {
+        replayListeners.put(listener, replay);
+        addMethodAfterParsingListener(listener);
+    }
+
+    public String encodedGraphConfiguration(BigBang bb, AnalysisMethod method) {
+        if (buildingImageLayer() || parsingSupport != null || !deoptsForbidden(method) ||
+                        SubstrateCompilationDirectives.isDeoptTarget(method) || UninterruptibleAnnotationUtils.isUninterruptible(method) ||
+                        !replayListeners.keySet().containsAll(methodAfterParsingListeners)) {
+            return null;
+        }
+        if (trackDynamicAccess && DynamicAccessMethodLookupSupport.instance().lookupDynamicAccessMethod(method) != null) {
+            return null;
+        }
+        return getClass().getName() + "/" + bb.escapeAnalysisBeforeAnalysis() + "/" + StaticFinalFieldFoldingPhase.isEnabled() +
+                        "/" + allowAnalysisSpecialization(method) + "/" + shouldIntrinsifyStringFormat(method) + "/" + SBOutliningFeature.outlineSBSequences();
+    }
+
+    public static boolean canReplayGraph(StructuredGraph graph) {
+        return graph.getNodes().filter(EnsureClassInitializedNode.class).isEmpty() &&
+                        graph.getNodes().filter(StoreFieldNode.class).stream().noneMatch(store -> store.field().isStatic());
+    }
+
+    public void replayEncodedGraph(AnalysisMethod method, boolean trivial) {
+        if (trivial) {
+            analysisTrivialMethods.put(method, true);
+        }
+        for (var listener : methodAfterParsingListeners) {
+            replayListeners.get(listener).accept(method);
+        }
     }
 
     @Override

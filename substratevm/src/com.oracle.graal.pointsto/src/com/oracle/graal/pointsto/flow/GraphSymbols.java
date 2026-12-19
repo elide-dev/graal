@@ -105,16 +105,26 @@ public final class GraphSymbols {
                     MergeNode.DuplicationHint.class, LoopBeginNode.LoopType.class, LoopBeginNode.SafepointState.class, BytecodeExceptionNode.BytecodeExceptionKind.class,
                     JavaKind.class, MemoryOrderMode.class, CanonicalCondition.class);
     private final LongAdder indexTime = new LongAdder();
-    private final boolean cpu = GraalServices.isCurrentThreadCpuTimeSupported() && GraalServices.getCurrentThreadCpuTime() >= 0;
+    private final boolean measure;
+    private final boolean cpu;
     private final Map<String, Object> symbols = new ConcurrentHashMap<>();
     private final Map<AnalysisType, Object> classLiterals = new ConcurrentHashMap<>();
+
+    public GraphSymbols() {
+        this(true);
+    }
+
+    GraphSymbols(boolean measure) {
+        this.measure = measure;
+        cpu = measure && GraalServices.isCurrentThreadCpuTimeSupported() && GraalServices.getCurrentThreadCpuTime() >= 0;
+    }
 
     long indexNanos() {
         return indexTime.sum();
     }
 
     private long now() {
-        return cpu ? GraalServices.getCurrentThreadCpuTime() : System.nanoTime();
+        return cpu ? GraalServices.getCurrentThreadCpuTime() : measure ? System.nanoTime() : 0;
     }
 
     void register(String key, Object value) {
@@ -129,7 +139,9 @@ public final class GraphSymbols {
     public void register(AnalysisType type) {
         long start = now();
         register(type.getName(), type);
-        indexTime.add(now() - start);
+        if (measure) {
+            indexTime.add(now() - start);
+        }
     }
 
     static String key(AnalysisMethod method) {
@@ -139,7 +151,9 @@ public final class GraphSymbols {
     public void register(AnalysisMethod method) {
         long start = now();
         register(key(method), method);
-        indexTime.add(now() - start);
+        if (measure) {
+            indexTime.add(now() - start);
+        }
     }
 
     static String key(AnalysisField field) {
@@ -149,7 +163,9 @@ public final class GraphSymbols {
     public void register(AnalysisField field) {
         long start = now();
         register(key(field), field);
-        indexTime.add(now() - start);
+        if (measure) {
+            indexTime.add(now() - start);
+        }
     }
 
     private static ResolvedJavaType representedType(ImageHeapConstant heap) {
