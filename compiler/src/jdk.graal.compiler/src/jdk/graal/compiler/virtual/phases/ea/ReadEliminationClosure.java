@@ -42,6 +42,7 @@ import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.FieldLocationIdentity;
+import jdk.graal.compiler.nodes.FixedGuardNode;
 import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
@@ -95,6 +96,25 @@ public class ReadEliminationClosure extends EffectsClosure<ReadEliminationBlockS
         return new ReadEliminationBlockState();
     }
 
+    /**
+     * Materialized Truffle frames check a slot's tag before a read and write the same tag on
+     * an update. Look only at guards immediately after the cached load. With frame assertions
+     * enabled the static-slot check can precede the equality check. Intervening memory kills
+     * invalidate the cache entry as usual.
+     */
+    private static boolean isGuardedByteValue(ValueNode cachedValue, ValueNode value) {
+        if (cachedValue instanceof RawLoadNode load && load.accessKind() == JavaKind.Byte &&
+                        load.isLocationForced() && load.offset().isConstant() && !load.ordersMemoryAccesses() &&
+                        value.isJavaConstant() && value.getStackKind() == JavaKind.Int) {
+            for (FixedNode next = load.next(); next instanceof FixedGuardNode guard; next = guard.next()) {
+                if (!guard.isNegated() && guard.condition() instanceof IntegerEqualsNode eq && eq.getX() == load && eq.getY() == value) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @Override
     protected boolean processNode(Node node, ReadEliminationBlockState state, GraphEffectList effects, FixedWithNextNode lastFixedNode) {
         boolean deleted = false;
@@ -138,7 +158,7 @@ public class ReadEliminationClosure extends EffectsClosure<ReadEliminationBlockS
                                         write.getKilledLocationIdentity(), write.accessKind());
                         ValueNode cachedValue = state.getCacheEntry(identifier);
                         ValueNode value = getScalarAlias(write.value());
-                        if (GraphUtil.unproxify(value) == GraphUtil.unproxify(cachedValue)) {
+                        if (GraphUtil.unproxify(value) == GraphUtil.unproxify(cachedValue) || isGuardedByteValue(cachedValue, value)) {
                             effects.deleteNode(write);
                             deleted = true;
                         }

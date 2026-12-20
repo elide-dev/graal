@@ -30,6 +30,7 @@ import org.graalvm.word.LocationIdentity;
 import org.junit.Assert;
 import org.junit.Test;
 
+import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.Truffle;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.FrameExtensions;
@@ -45,6 +46,7 @@ import com.oracle.truffle.runtime.OptimizedCallTarget;
 import jdk.graal.compiler.nodes.NamedLocationIdentity;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.memory.ReadNode;
+import jdk.graal.compiler.nodes.memory.WriteNode;
 import jdk.graal.compiler.truffle.nodes.ObjectLocationIdentity;
 import jdk.vm.ci.meta.JavaKind;
 
@@ -88,6 +90,68 @@ public class FrameTagLocationIdentityTest extends PartialEvaluationTest {
             }
         }
         return count;
+    }
+
+    @Test
+    public void guardedIntegerUpdatePreservesTag() {
+        MaterializedFrame frame = newFrame(descriptor(1));
+        frame.setInt(0, 40);
+        OptimizedCallTarget target = compileHelper("guardedIntegerUpdate", toRootNode(f -> {
+            FrameWithoutBoxing captured = incoming(f, 0);
+            int next = captured.getInt(0) + 1;
+            captured.setInt(0, next);
+            return next;
+        }), new Object[]{frame});
+        for (WriteNode write : lastCompiledGraph.getNodes(WriteNode.TYPE)) {
+            if (write.getLocationIdentity() instanceof ObjectLocationIdentity) {
+                Assert.assertNotEquals("The tag is already known on the guarded path", JavaKind.Int, write.getAccessStamp(NodeView.DEFAULT).getStackKind());
+            }
+        }
+        frame.setInt(0, 40);
+        Assert.assertEquals(41, target.call(frame));
+        Assert.assertEquals(42, target.call(frame));
+        Assert.assertEquals(42, frame.getInt(0));
+        assertTrue(target.isValid());
+    }
+
+    @Test
+    public void interveningAliasInvalidatesGuardedTag() {
+        FrameDescriptor desc = descriptor(1);
+        MaterializedFrame frame = newFrame(desc);
+        MaterializedFrame other = newFrame(desc);
+        frame.setInt(0, 40);
+        OptimizedCallTarget target = compileHelper("interveningAlias", toRootNode(f -> {
+            FrameWithoutBoxing captured = incoming(f, 0);
+            int next = captured.getInt(0) + 1;
+            incoming(f, 1).setBoolean(0, false);
+            captured.setInt(0, next);
+            return next;
+        }), new Object[]{frame, other});
+        frame.setInt(0, 40);
+        Assert.assertEquals(41, target.call(frame, other));
+        Assert.assertEquals(false, other.getBoolean(0));
+        Assert.assertEquals(42, target.call(frame, frame));
+        Assert.assertEquals(42, frame.getInt(0));
+        assertTrue(target.isValid());
+    }
+
+    @Test
+    public void negatedGuardRequiresTagChange() {
+        MaterializedFrame frame = newFrame(descriptor(1));
+        frame.setBoolean(0, false);
+        OptimizedCallTarget target = compileHelper("negatedGuard", toRootNode(f -> {
+            FrameWithoutBoxing captured = incoming(f, 0);
+            if (captured.isInt(0)) {
+                CompilerDirectives.transferToInterpreterAndInvalidate();
+                return -1;
+            }
+            captured.setInt(0, 42);
+            return 42;
+        }), new Object[]{frame});
+        frame.setBoolean(0, true);
+        Assert.assertEquals(42, target.call(frame));
+        Assert.assertEquals(42, frame.getInt(0));
+        assertTrue(target.isValid());
     }
 
     /** Checks that unrelated byte-array writes do not prevent commoning frame-tag reads. */
@@ -859,6 +923,9 @@ public class FrameTagLocationIdentityTest extends PartialEvaluationTest {
     public void withoutFrameAssertions() throws IOException, InterruptedException {
         SubprocessTestUtils.newBuilder(FrameTagLocationIdentityTest.class, () -> {
             assertFalse(FrameWithoutBoxing.class.desiredAssertionStatus());
+            guardedIntegerUpdatePreservesTag();
+            interveningAliasInvalidatesGuardedTag();
+            negatedGuardRequiresTagChange();
             bufferWriteDoesNotKillTag();
             tagWriteDoesNotKillBuffer();
             tagWriteThroughAliasedFrame();
