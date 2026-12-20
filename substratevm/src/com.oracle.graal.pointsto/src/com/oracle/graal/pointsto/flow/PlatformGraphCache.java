@@ -67,9 +67,11 @@ import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.bytecode.BytecodeStream;
 import jdk.graal.compiler.bytecode.Bytecodes;
+import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.type.ObjectStamp;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeClass;
+import jdk.graal.compiler.java.BytecodeParserOptions;
 import jdk.graal.compiler.nodes.EncodedGraph;
 import jdk.graal.compiler.nodes.GraphDecoder;
 import jdk.graal.compiler.nodes.GraphEncoder;
@@ -81,6 +83,7 @@ import jdk.graal.compiler.nodes.graphbuilderconf.NodePlugin;
 import jdk.graal.compiler.nodes.java.LoadFieldNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.nodes.java.StoreFieldNode;
+import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.serviceprovider.GraalServices;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.PrimitiveConstant;
@@ -497,11 +500,17 @@ public final class PlatformGraphCache {
         }
     }
 
+    static void appendParserOptions(StringBuilder settings, OptionValues options) {
+        // BytecodeParser reads these directly, independently of GraphBuilderConfiguration.
+        settings.append('/').append(BytecodeParserOptions.ParserCreateProxies.getValue(options)).append('/').append(GraalOptions.DeoptALot.getValue(options));
+    }
+
     private String config(PointsToAnalysis bb, StructuredGraph graph, AnalysisMethod method, GraphBuilderConfiguration config, byte[] code, FinalGraphSupport support) {
         StringBuilder settings = new StringBuilder();
         settings.append(method.getModifiers()).append('/').append(method.getMaxLocals()).append('/').append(method.getMaxStackSize()).append('/');
         settings.append(graph.isRecordingInlinedMethods()).append('/').append(config.retainLocalVariables()).append('/').append(config.trackNodeSourcePosition());
         settings.append('/').append(config.getBytecodeExceptionMode()).append('/').append(config.omitAssertions()).append('/').append(config.eagerResolving());
+        appendParserOptions(settings, graph.getOptions());
         plugins(settings, config.getPlugins().getNodePlugins(), support);
         plugins(settings, config.getPlugins().getParameterPlugins(), null);
         plugins(settings, config.getPlugins().getTypePlugins(), null);

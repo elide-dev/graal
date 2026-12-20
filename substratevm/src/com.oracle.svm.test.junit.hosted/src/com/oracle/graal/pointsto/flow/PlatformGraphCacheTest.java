@@ -42,15 +42,35 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 
 import jdk.graal.compiler.bytecode.Bytecodes;
+import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.java.BytecodeParserOptions;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
 import jdk.graal.compiler.nodes.StartNode;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
+import jdk.graal.compiler.options.OptionValues;
 
 public class PlatformGraphCacheTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
+
+    private static String parserSettings(OptionValues options) {
+        StringBuilder settings = new StringBuilder();
+        PlatformGraphCache.appendParserOptions(settings, options);
+        return settings.toString();
+    }
+
+    @Test
+    public void parserCompatibilityUsesEffectiveGraphOptions() {
+        OptionValues defaults = new OptionValues(OptionValues.newOptionMap());
+        String settings = parserSettings(defaults);
+        Assert.assertNotEquals(settings, parserSettings(defaults.derive(BytecodeParserOptions.ParserCreateProxies, false)));
+        Assert.assertNotEquals(settings, parserSettings(defaults.derive(GraalOptions.DeoptALot, true)));
+        Assert.assertEquals(settings, parserSettings(new OptionValues(defaults, BytecodeParserOptions.ParserCreateProxies, true)));
+        Assert.assertEquals(settings, parserSettings(defaults.derive(SubstrateOptions.PreserveFramePointer, true)));
+    }
 
     private Path installPlatform() throws IOException {
         var home = temporary.getRoot().toPath();

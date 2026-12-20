@@ -880,7 +880,14 @@ public class SVMHost extends HostVM {
             return null;
         }
         return getClass().getName() + compilationProfile() + "/" + bb.escapeAnalysisBeforeAnalysis() + "/" + StaticFinalFieldFoldingPhase.isEnabled() +
-                        "/" + allowAnalysisSpecialization(method) + "/" + shouldIntrinsifyStringFormat(method) + "/" + SBOutliningFeature.outlineSBSequences();
+                        "/" + allowAnalysisSpecialization(method) + "/" + shouldIntrinsifyStringFormat(method) + "/" + SBOutliningFeature.outlineSBSequences() +
+                        "/" + trivialInliningConfiguration(bb.getOptions());
+    }
+
+    static String trivialInliningConfiguration(OptionValues options) {
+        // Replaying the optimized graph also restores the decision made by InliningUtilities.isTrivialMethod.
+        return SubstrateOptions.MaxNodesInTrivialLeafMethod.getValue(options) + "/" + SubstrateOptions.MaxInvokesInTrivialMethod.getValue(options) +
+                        "/" + SubstrateOptions.MaxNodesInTrivialMethod.getValue(options);
     }
 
     public static boolean canReplayGraph(StructuredGraph graph) {
