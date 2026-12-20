@@ -174,18 +174,28 @@ public final class PlatformGraphCache {
             }
             return cache;
         }
-        if (!Boolean.parseBoolean(GraalServices.getSavedProperty(PROPERTY, Boolean.toString(installed || read != null)))) {
+        String enabled = GraalServices.getSavedProperty(PROPERTY);
+        if (enabled != null && !Boolean.parseBoolean(enabled)) {
             return null;
         }
         Path path = read != null ? Path.of(read) : finalGraphs ? optimized : directory.resolve("parser" + suffix);
-        if (read == null && !Files.isRegularFile(path)) {
-            return null;
-        }
         try {
+            // Only a selected optimized archive is automatically enabled. Keep parser archives
+            // opt-in, and never substitute another platform profile for an absent one.
+            if (read == null && !installed && (enabled == null || !Files.isRegularFile(path))) {
+                if (host.buildingImageLayer() || !Boolean.parseBoolean(GraalServices.getSavedProperty(PROPERTY + ".optimized", "true")) ||
+                                !Files.isRegularFile(directory.resolve("platform.properties"))) {
+                    return null;
+                }
+                return openDependencies(home, suffix, host.graphCacheDependencies());
+            }
+            if (read == null && !Files.isRegularFile(path)) {
+                return null;
+            }
             if (Files.size(path) > COMPRESSED_LIMIT) {
                 throw new IOException("Oversized platform graph archive");
             }
-            var installedIndex = read == null ? validatedIndex(home, path) : null;
+            var installedIndex = read == null ? validatedIndex(home, path, false) : null;
             long start = System.nanoTime();
             var cache = new PlatformGraphCache(null, finalGraphs);
             try (var in = new GZIPInputStream(Files.newInputStream(path))) {
@@ -196,7 +206,7 @@ public final class PlatformGraphCache {
                 cache.verifiedMethods = ConcurrentHashMap.newKeySet();
             }
             if (installedIndex != null && finalGraphs && !host.buildingImageLayer()) {
-                cache.discover(host.graphCacheDependencies(), installedIndex, suffix);
+                cache.discover(host.graphCacheDependencies(), home, installedIndex, suffix);
             }
             if (cache.trace) {
                 System.out.printf("Platform graph archive %s loaded in %d ms%n", path, (System.nanoTime() - start) / 1_000_000);
@@ -208,17 +218,40 @@ public final class PlatformGraphCache {
         }
     }
 
-    private void discover(List<Path> paths, InstalledIndex platform, String profile) {
+    static PlatformGraphCache openDependencies(Path home, String profile, List<Path> paths) throws IOException {
+        if (paths.isEmpty()) {
+            return null;
+        }
+        var cache = new PlatformGraphCache(null, true);
+        cache.discover(paths, home, null, profile);
+        return cache.dependencies.isEmpty() ? null : cache;
+    }
+
+    private void discover(List<Path> paths, Path home, InstalledIndex platform, String profile) throws IOException {
         var ambiguous = new HashSet<String>();
         var budget = new AtomicLong(EXPANDED_LIMIT);
         int ownersLeft = DEPENDENCY_OWNER_LIMIT;
         int archivesLeft = DEPENDENCY_ARCHIVE_LIMIT;
         for (Path path : new HashSet<>(paths)) {
+            RoteDependency index;
             try {
-                var index = RoteDependency.read(path);
-                if (index == null) {
-                    continue;
+                index = RoteDependency.read(path);
+            } catch (IOException | RuntimeException | StackOverflowError e) {
+                // Facts are optional. Malformed JSON, including pathological nesting, is a miss.
+                if (trace) {
+                    System.out.printf("Rote dependency ignored %s (%s)%n", path, e.getMessage());
                 }
+                continue;
+            }
+            if (index == null) {
+                continue;
+            }
+            if (platform == null) {
+                // With no matching platform archive, defer hashing the SDK until a JAR actually
+                // supplies facts. Validate before using the private cache, even for cold captures.
+                platform = validatedIndex(home, home.resolve("lib/svm/rote/encoded" + profile), true);
+            }
+            try {
                 ownersLeft -= index.owners().size();
                 if (ownersLeft < 0 || --archivesLeft < 0) {
                     // We cannot determine which of the remaining owners would be ambiguous.
@@ -242,8 +275,7 @@ public final class PlatformGraphCache {
                 if (trace) {
                     System.out.printf("Rote dependency %s owners=%d loaded=%d%n", path, index.owners().size(), cache.initialSize);
                 }
-            } catch (IOException | RuntimeException | StackOverflowError e) {
-                // Facts are optional. Malformed JSON, including pathological nesting, is a miss.
+            } catch (RuntimeException e) {
                 if (trace) {
                     System.out.printf("Rote dependency ignored %s (%s)%n", path, e.getMessage());
                 }
@@ -310,10 +342,10 @@ public final class PlatformGraphCache {
     }
 
     public static void validateInstalledArchive(Path home, Path archive) throws IOException {
-        validatedIndex(home, archive);
+        validatedIndex(home, archive, false);
     }
 
-    private static InstalledIndex validatedIndex(Path home, Path archive) throws IOException {
+    private static InstalledIndex validatedIndex(Path home, Path archive, boolean dependencyOnly) throws IOException {
         Path directory = home.resolve("lib/svm/rote");
         var index = new Properties();
         byte[] contents;
@@ -329,7 +361,14 @@ public final class PlatformGraphCache {
             throw new IOException("Invalid Rote platform catalog");
         }
         validateFile(directory.resolve("objects").resolve(catalog), catalog);
-        validateFile(archive, index.getProperty(archive.getFileName().toString()));
+        String expected = index.getProperty(archive.getFileName().toString());
+        if (dependencyOnly) {
+            if (expected != null || !Files.notExists(archive, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Invalid or missing Rote platform archive " + archive);
+            }
+        } else {
+            validateFile(archive, expected);
+        }
         validateFile(home.resolve("release"), index.getProperty("release"));
         validateFile(home.resolve("lib/modules"), index.getProperty("lib/modules"));
         if (!index.containsKey("lib/svm/builder/pointsto.jar") || !index.containsKey("lib/svm/builder/svm.jar")) {
