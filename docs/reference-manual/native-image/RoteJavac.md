@@ -37,6 +37,8 @@ The SDK also includes a Truffle variant for Elide's monitoring, vector API, and 
 Native Image selects a candidate automatically and checks it against the current build.
 The builder requires the recorded target features, collector, and layout to match.
 Changing the [optimization level](OptimizationsAndPerformance.md#optimization-levels), processor features, garbage collector, or compiler settings can prevent machine code reuse even when analysis graphs match.
+You can reuse eligible SDK methods with `--shared`, `--static-lib`, or both options together.
+Native Image compiles the C entry points for your application and links each output using the current build's objects.
 Builds that use Native Image layers bypass this reuse.
 
 With a valid SDK catalog, the builder can use Rote declarations in or beside dependency JARs to identify candidates for a local graph cache.

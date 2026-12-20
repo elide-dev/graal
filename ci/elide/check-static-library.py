@@ -107,7 +107,7 @@ public class Api {
             for option in ("--static", "--static-nolibc"):
                 result = subprocess.run([*build, *flags, option, "-o", "engine"], cwd=work, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True)
-                if result.returncode == 0 or "Cannot pass both options" not in result.stdout or option not in result.stdout:
+                if result.returncode == 0 or "Cannot pass both options" not in result.stdout or not re.search(re.escape(option) + r"(?![\w-])", result.stdout):
                     raise AssertionError(result.stdout)
 
     archive = "libengine.lib" if WINDOWS else "libengine.a"
@@ -122,16 +122,21 @@ public class Api {
         output.mkdir()
         command = [*build, *flags, "-o", f"{output.name}/{name}", "-H:+UnlockExperimentalVMOptions",
                    "-H:+GenerateBuildArtifactsFile", *inputs]
-        if mode == "static" and (tools.parent / "lib/svm/rote/code-Ob.bin").is_file():
-            # A packaged SDK can reuse ordinary methods while still compiling fresh entry points.
+        if (tools.parent / "lib/svm/rote/code-Ob.bin").is_file():
+            # Check the shared configuration against fresh compilation, then reuse with the
+            # opposite flag order. Entry points are always compiled for this image.
+            verify = mode == "both"
+            if verify:
+                command.append("-J-Dsvm.roteCode.verify=true")
             result = subprocess.run([*command, "-J-Dsvm.graphCache.trace=true"], cwd=work, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, errors="replace")
             print(result.stdout, flush=True)
             result.check_returncode()
             if not re.search(r"^Platform graph cache .* skipped=[1-9]\d* ", result.stdout, re.M):
-                raise AssertionError("Expected automatic SDK graph reuse in the static library")
-            if not re.search(r"^Rote machine code .* reused=[1-9]\d* ", result.stdout, re.M):
-                raise AssertionError("Expected automatic SDK method reuse in the static library")
+                raise AssertionError(f"Expected automatic SDK graph reuse in {mode}")
+            metric = "verified" if verify else "reused"
+            if not re.search(rf"^Rote machine code .* {metric}=[1-9]\d* .*changed=0$", result.stdout, re.M):
+                raise AssertionError(f"Expected {metric} SDK methods and no mismatches in {mode}")
         else:
             subprocess.run(command, cwd=work, check=True)
         static = archive if "--static-lib" in flags else None

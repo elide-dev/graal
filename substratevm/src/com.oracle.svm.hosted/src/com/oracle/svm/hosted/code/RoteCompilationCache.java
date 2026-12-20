@@ -310,10 +310,11 @@ final class RoteCompilationCache {
             }
             String name = key.getName();
             switch (name) {
-                // Static library selection affects roots, JNI registration and the final archiver.
-                // Entry points are ineligible. Ordinary methods still require identical hosted
-                // graphs and bindings, and all addresses are patched in the current image.
-                case "StaticLibrary", "GenerateBuildArtifactsFile", "IncludeSBOM", "Color", "CheckToolchain",
+                // Library builds change roots, JNI registration and linking. The shared-library
+                // restriction on method dispatch checks on Darwin only affects indirect calls.
+                // Both indirect calls and entry points are ineligible. Folded library options
+                // must still match in the hosted graph. Bind addresses in the current image.
+                case "SharedLibrary", "StaticLibrary", "GenerateBuildArtifactsFile", "IncludeSBOM", "Color", "CheckToolchain",
                                 "UnlockExperimentalVMOptions", "ImageBuildID", "Name", "Path", "Class", "Method", "NumberOfThreads", "DriverWarningsCount", "BuildOutputJSONFile",
                                 "CompilationNoProgressPeriod", "IncludeResourceBundles", "CLibraryPath", "ReachabilityMetadataResources",
                                 "ReflectionConfigurationResources", "ResourceConfigurationResources", "TempDirectory", "GenerateEmbeddedResourcesFile",
