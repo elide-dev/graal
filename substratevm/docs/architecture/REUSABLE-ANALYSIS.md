@@ -301,21 +301,29 @@ An application can use these archives on its first build without generating any 
 | Build profile | Optimized analysis graphs | Machine code by optimization level |
 | --- | --- | --- |
 | Default | _encoded.bin_ | _code-Ob.bin_, _code-O2.bin_, _code-O3.bin_ |
-| Elide CPU target with preserved frame pointers | _encoded.bin_ | _code-Ob-engine.bin_, _code-O2-engine.bin_ |
 | Runtime class loading without runtime compilation | _encoded-locals.bin_ | _code-Ob-locals.bin_ |
 | Ristretto just-in-time (JIT) compilation | _encoded-jit.bin_ | _code-Ob-jit.bin_, _code-O2-jit.bin_ |
 | Truffle runtime compilation without runtime class loading | _encoded-truffle.bin_ | _code-Ob-truffle.bin_, _code-O2-truffle.bin_ |
-| The same Truffle configuration with ICU4J, used by GraalJS | _encoded-truffle.bin_ | _code-Ob-truffle-icu.bin_, _code-O2-truffle-icu.bin_ |
+
+For each machine code archive, the full SDK includes a variant with the suffix _-fp.bin_, such as _code-Ob-truffle-fp.bin_.
+The variant uses `-H:+PreserveFramePointer` and targets Haswell on AMD64 and Armv8.1-A on AArch64.
+The two variants share the optimized analysis archive.
+The machine code stays separate because the prologue, epilogue, and stack metadata must agree.
 
 The builder selects the profile from the image configuration before looking up individual methods.
 This keeps parallel parse order from changing the selected files under _lib/svm/rote_.
 The Truffle runtime can change optimized AOT graphs even when the application disables runtime class loading.
 The builder therefore keeps those graphs separate and checks the compilation profile in each graph key.
-ICU4J adds a feature and two resource settings to the compiler options.
-The SDK builds and independently verifies the corresponding machine code with those options enabled.
+The SDK checks Truffle bodies across builds with and without ICU4J.
+It checks runtime compilation profiles with and without continuation support.
+The builder binds the ordered list of compiler extensions from the JDK and SDK.
+An application compiler extension outside those locations disables machine code reuse.
+Resources, reflection registrations, and temporary paths can vary independently of the compiler inputs.
 The builder also checks each method's parser settings, including whether to retain local variables.
 It never substitutes code from another optimization level.
 Missing or incompatible installed archives leave the corresponding build stage on the ordinary path.
+If the catalog omits the platform graph profile, Native Image can still use dependency declarations to build a local cache for that profile.
+The reader rejects an installation that advertises the profile but lacks its archive.
 
 The builder validates the installed catalog, selected archive, release file, module image, and indexed JARs against _platform.properties_.
 File digests detect stale inputs but cannot authenticate the producer.

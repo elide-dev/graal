@@ -79,10 +79,11 @@ def package(home, producer, dest, parallelism, graphs, profile="all"):
                         "--output", dest, "--owners", projection, "--parallelism", str(parallelism)], check=True)
         required = ["owners", "encoded.bin", "code-Ob.bin", "code-O2.bin", "code-O3.bin"]
         if profile == "all":
-            required += ["encoded-locals.bin", "encoded-jit.bin", "code-Ob-locals.bin", "code-Ob-jit.bin",
-                         "code-Ob-engine.bin", "code-O2-engine.bin", "code-O2-jit.bin",
-                         "encoded-truffle.bin", "code-Ob-truffle.bin", "code-O2-truffle.bin",
-                         "code-Ob-truffle-icu.bin", "code-O2-truffle-icu.bin"]
+            required += ["encoded-locals.bin", "encoded-jit.bin", "code-Ob-locals.bin", "code-Ob-jit.bin", "code-O2-jit.bin",
+                         "encoded-truffle.bin", "code-Ob-truffle.bin", "code-O2-truffle.bin"]
+            required += [name.removesuffix(".bin") + "-fp.bin" for name in required if name.startswith("code-")]
+        else:
+            required.append("code-Ob-fp.bin")
         for name in required:
             extensions[name] = digest(dest / name)
     write_catalog(dest, pin, modules, jars, inputs, extensions)

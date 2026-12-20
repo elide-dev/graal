@@ -14,32 +14,36 @@ import tempfile
 
 def generate(home, work, profile, parallelism, optimized, owners, machine_code, level="b", reuse=None):
     windows = sys.platform == "win32"
+    frame_pointer = profile.endswith("-fp")
+    profile = profile.removesuffix("-fp")
+    if frame_pointer and (not reuse or not machine_code):
+        raise ValueError("Frame pointer variants reuse the base analysis profile")
     builder = home / "bin" / ("native-image.cmd" if windows else "native-image")
     stage = "encoded" if optimized else "parser"
     archive = work / (stage + ("" if profile == "default" else "-" + profile) + ".bin")
     suffix = "" if profile == "default" else "-" + profile
     candidates = work / "graph-candidates.bin"
     raw = work / "recording.bin"
-    verified = work / f"code-O{level}{suffix}.bin"
+    frame = "-fp" if frame_pointer else ""
+    verified = work / f"code-O{level}{suffix}{frame}.bin"
     options = [str(builder), "-O" + level, "-H:+UnlockExperimentalVMOptions",
                "-H:+ReportUnsupportedElementsAtRuntime",
                "-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,"
                "com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version"]
     target = ["com.sun.tools.javac.Main", "javac"]
-    truffle = profile in ("truffle", "truffle-icu")
+    truffle = profile == "truffle"
     if truffle:
         probe = runpy.run_path(str(Path(__file__).with_name("check-rote-truffle.py")))
-        cp = probe["prepare"](home, work, "TruffleSeed", probe["classpath"](icu=profile == "truffle-icu"))
+        cp = probe["prepare"](home, work, "TruffleSeed", probe["classpath"]())
         options.extend(["-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime", "--gc=serial", "--initialize-at-build-time=TruffleSeed"])
         target = ["-cp", cp, "-o", "probe", "TruffleSeed"]
-    elif profile == "engine":
-        arch = {"x86_64": "haswell", "amd64": "haswell", "arm64": "armv8.1-a", "aarch64": "armv8.1-a"}[platform.machine().lower()]
-        options.extend(["-H:+PreserveFramePointer", "-march=" + arch, "--gc=serial"])
     elif profile != "default":
         options.extend(["-H:+RuntimeClassLoading", "-H:+GraalJITCompileAtRuntime" if profile == "jit" else "-H:-GraalJITCompileAtRuntime"])
+    if frame_pointer:
+        arch = {"x86_64": "haswell", "amd64": "haswell", "arm64": "armv8.1-a", "aarch64": "armv8.1-a"}[platform.machine().lower()]
+        options.extend(["-H:+PreserveFramePointer", "-march=" + arch])
     if parallelism:
         options.append(f"-J-XX:ActiveProcessorCount={parallelism}")
-    options.append("-H:-UnlockExperimentalVMOptions")
     for mode in ("write", "verify", "read"):
         image = work / mode
         image.mkdir()
@@ -67,7 +71,15 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
             # Vary queue order without changing the image builder's processor count.
             workers = max(1, parallelism - 1) if mode == "verify" else parallelism
             flags.append(f"--parallelism={workers}")
-        command = [*options, *flags, *target]
+        # Verify the same method bodies against different reachability inputs. Only
+        # matching graphs, compiler extensions and byte-identical code are published.
+        application = target
+        if mode == "verify" and machine_code:
+            if truffle:
+                application = ["-cp", str(work) + os.pathsep + probe["classpath"](icu=True), *target[2:]]
+            if truffle or profile == "jit":
+                flags.append("-H:+VMContinuationsWithRuntimeCompilation")
+        command = [*options, *flags, "-H:-UnlockExperimentalVMOptions", *application]
         print(f"{verified.name if machine_code else archive.name} {mode}", flush=True)
         run = subprocess.run(command, cwd=image, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, errors="replace")
@@ -146,14 +158,15 @@ def main():
                     archives.append(code)
                     # Reuse the same analysis profile. The backend must run at the exact requested
                     # optimization level before its results can be considered for that level.
-                    extra_profiles = {"default": [("default", "2"), ("default", "3")]}
+                    levels = {"default": ("2", "3"), "locals": (), "jit": ("2",), "truffle": ("2",)}
+                    extra_levels = levels[profile] if profile == "default" or args.profile == "all" else ()
+                    variants = [(profile, level) for level in extra_levels]
                     if args.profile == "all":
-                        extra_profiles["default"].extend([("engine", "b"), ("engine", "2")])
-                        extra_profiles["jit"] = [("jit", "2")]
-                        # ICU4J registers a Feature and reflection and resource configuration.
-                        # Share analysis graphs, but retain exact compiler option matching.
-                        extra_profiles["truffle"] = [("truffle", "2"), ("truffle-icu", "b"), ("truffle-icu", "2")]
-                    for variant, level in extra_profiles.get(profile, []):
+                        variants.extend((profile + "-fp", level) for level in ("b", *extra_levels))
+                    elif args.profile == "default":
+                        # Exercise frame layout on every host in the native library matrix.
+                        variants.append(("default-fp", "b"))
+                    for variant, level in variants:
                         extra = work / (variant + level)
                         extra.mkdir()
                         _, code = generate(home, extra, variant, args.parallelism, args.optimized, args.owners,

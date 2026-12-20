@@ -500,7 +500,7 @@ public class CompileQueue {
             createSuites();
             try (ProgressReporter.ReporterClosable _ = reporter.printCompiling()) {
                 notifyBeforeCompile();
-                roteCode = RoteCompilationCache.open(universe);
+                roteCode = RoteCompilationCache.open(universe, featureHandler);
                 compileAll();
                 if (roteCode != null) {
                     roteCode.finish();

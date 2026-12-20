@@ -26,15 +26,18 @@ If an archive is missing or incompatible, the builder performs the corresponding
 The default profile includes machine code for `-Ob`, `-O2`, and `-O3`.
 With runtime class loading, the SDK includes machine code for `-Ob` and an additional `-O2` profile when Ristretto is enabled.
 A Truffle application with runtime compilation enabled and runtime class loading disabled uses separate analysis graphs and machine code for `-Ob` and `-O2`.
-For language applications such as GraalJS, the builder automatically selects a matching machine code archive when ICU4J is enabled.
-The feature list and registration order must still match the recorded configuration.
+Applications can register additional resources or reflection metadata and still reuse eligible methods.
+The builder checks the active compiler extensions and their registration order.
 The guest compiler still runs at application runtime.
-For Elide builds that preserve the frame pointer, the SDK also records `-Ob` and `-O2` code targeting Haswell on AMD64 and Armv8.1-A on AArch64.
-The builder still requires the recorded target features, collector and layout to match.
+Each profile includes a variant that preserves frame pointers, targeting Haswell on AMD64 and Armv8.1-A on AArch64.
+The variants share analysis graphs and use separately compiled machine code because stack frames and unwind information differ.
+The builder requires the recorded target features, collector, and layout to match.
 Changing the [optimization level](OptimizationsAndPerformance.md#optimization-levels), processor features, garbage collector, or compiler settings can prevent machine code reuse even when analysis graphs match.
 Builds that use Native Image layers bypass this reuse.
 
-With a compatible optimized graph archive installed, the builder can use Rote declarations in or beside dependency JARs to identify candidates for a local graph cache.
+With a valid SDK catalog, the builder can use Rote declarations in or beside dependency JARs to identify candidates for a local graph cache.
+This also works when the SDK has no precomputed graph profile for your configuration.
+If the catalog lists a required archive and the file is missing or damaged, Native Image skips this cache.
 On the first build it parses eligible methods and saves their graphs.
 Later builds can reuse those graphs across application edits.
 Eligible examples include a static method that performs integer arithmetic and a getter for a primitive field declared in the same class.

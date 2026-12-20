@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -87,7 +88,7 @@ class Fixture:
             raise RuntimeError(f"Unexpected JVM output {reference!r}, expected {expected!r}")
         return cp, expected
 
-    def build(self, revision, parallelism, heap):
+    def build(self, revision, parallelism, heap, dependencies_only=False):
         cp, expected = self.application(revision)
         builder = self.bin / ("native-image.cmd" if os.name == "nt" else "native-image")
         output = self.root / revision
@@ -95,9 +96,26 @@ class Fixture:
         command = [builder, "-Ob", f"--parallelism={parallelism}", f"-J-XX:ActiveProcessorCount={parallelism}",
                    "-J-Dsvm.graphCache.trace=true", f"-J-Dsvm.rote.cacheDir={self.root / 'cache'}"]
         if revision == "warm":
+            # A public reachability feature and a new temporary path must not invalidate
+            # the entire set of SDK bodies. The hosted method inputs still have to match.
+            feature = self.root / "MetadataFeature.java"
+            feature.write_text("""import org.graalvm.nativeimage.hosted.Feature;
+                import org.graalvm.nativeimage.hosted.RuntimeReflection;
+                public class MetadataFeature implements Feature {
+                    public void beforeAnalysis(BeforeAnalysisAccess access) {
+                        RuntimeReflection.register(Runner.class);
+                    }
+                }""")
+            self.jdk("javac", "-proc:none", "--add-modules", "org.graalvm.nativeimage", "-cp", cp, "-d", "app", feature)
+            scratch = self.root / "warm-scratch"
+            scratch.mkdir()
             command += ["--gc=serial", "-H:+UnlockExperimentalVMOptions", "-H:-RuntimeClassLoading",
+                        "--features=MetadataFeature", f"-H:TempDirectory={scratch}",
                         "-H:-GraalJITCompileAtRuntime", "-H:ReduceImplicitExceptionStackTraceInformationIncludes=dep.",
                         "-H:-UnlockExperimentalVMOptions"]
+            if (self.bin.parent / "lib/svm/rote/code-Ob-fp.bin").is_file():
+                arch = {"x86_64": "haswell", "amd64": "haswell", "arm64": "armv8.1-a", "aarch64": "armv8.1-a"}[platform.machine().lower()]
+                command += ["-march=" + arch, "-H:+UnlockExperimentalVMOptions", "-H:+PreserveFramePointer", "-H:-UnlockExperimentalVMOptions"]
         if heap:
             command.append(f"-J-Xmx{heap}")
         command += ["-cp", cp, "-o", str(output / "runner"), "Runner"]
@@ -106,9 +124,14 @@ class Fixture:
                              text=True, errors="replace")
         print(run.stdout, flush=True)
         run.check_returncode()
-        if not re.search(r"^Rote machine code .* reused=[1-9]\d* ", run.stdout, re.M):
+        code = re.search(r"^Rote machine code .* reused=[1-9]\d* ", run.stdout, re.M)
+        graphs = re.search(r"^Platform graph cache entries=.* skipped=[1-9]\d* .*stage=optimized", run.stdout, re.M)
+        if dependencies_only:
+            if code or graphs:
+                raise RuntimeError("Unexpected platform reuse without a matching SDK profile")
+        elif not code:
             raise RuntimeError(f"No automatic SDK code reuse in {revision}")
-        if not re.search(r"^Platform graph cache entries=.* skipped=[1-9]\d* .*stage=optimized", run.stdout, re.M):
+        elif not graphs:
             raise RuntimeError(f"No automatic SDK graph reuse in {revision}")
         for name in ("embedded", "sibling"):
             if revision == "stale":
@@ -136,6 +159,7 @@ class Fixture:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path)
+    parser.add_argument("--dependencies-only", action="store_true", help="Check an SDK with declarations and no default profile")
     parser.add_argument("--parallelism", type=int, default=4)
     parser.add_argument("--heap")
     args = parser.parse_args()
@@ -149,7 +173,7 @@ def main():
         fixture = Fixture(args.home.resolve(strict=True), Path(temp))
         fixture.setup()
         for revision in ("cold", "warm", "stale"):
-            fixture.build(revision, args.parallelism, args.heap)
+            fixture.build(revision, args.parallelism, args.heap, args.dependencies_only)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,8 @@
 package com.oracle.svm.util;
 
 import java.lang.reflect.Method;
+import java.net.URISyntaxException;
+import java.nio.file.Path;
 
 import com.oracle.svm.shared.util.ReflectionUtil;
 import jdk.graal.compiler.vmaccess.ResolvedJavaModule;
@@ -56,6 +58,27 @@ public abstract class HostModuleUtil {
     /** Compare modules of host classes, such as compiler nodes, without resolving guest types. */
     public static boolean sameHostedModule(Class<?> first, Class<?> second) {
         return first.getModule() == second.getModule();
+    }
+
+    /** Identify a builder class by boot module or by its SDK-relative JAR, never by guest name alone. */
+    public static String hostedBuilderClassName(Class<?> type, Path home) {
+        Module module = type.getModule();
+        if (module.getLayer() == ModuleLayer.boot()) {
+            return module.getName() + "/" + type.getName();
+        }
+        // Tools such as the Truffle runtime contribute builder JARs outside the boot layer.
+        var source = type.getProtectionDomain().getCodeSource();
+        if (source != null && source.getLocation() != null && "file".equals(source.getLocation().getProtocol())) {
+            try {
+                Path path = Path.of(source.getLocation().toURI()).normalize();
+                if (path.startsWith(home.resolve("lib")) && path.getFileName().toString().endsWith(".jar")) {
+                    return home.relativize(path).toString().replace('\\', '/') + "/" + type.getName();
+                }
+            } catch (URISyntaxException | IllegalArgumentException ignored) {
+                // An unsupported origin cannot be matched to an installed tool.
+            }
+        }
+        return null;
     }
 
     /** Resolve a subclass in the same hosted module as its base, without initializing it. */

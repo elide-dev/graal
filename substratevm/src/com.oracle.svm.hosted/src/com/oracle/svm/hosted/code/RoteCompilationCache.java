@@ -72,12 +72,14 @@ import com.oracle.svm.hosted.phases.ReduceImplicitExceptionStackTraceInformation
 import com.oracle.svm.hosted.thread.VMThreadLocalCollector;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.option.MultiOptionValue;
+import com.oracle.svm.util.HostModuleUtil;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.util.Digest;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -87,7 +89,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * linker, stack map encoder and image writer. No pointer to the SDK survives the build.
  */
 final class RoteCompilationCache {
-    private static final String FORMAT = "svm.rote.code.5";
+    private static final String FORMAT = "svm.rote.code.6";
     private static final String PROPERTY = "svm.roteCode";
     private static final int MAX_BYTES = 64 * 1024 * 1024;
     private static final int MAX_METHODS = 250000;
@@ -164,13 +166,13 @@ final class RoteCompilationCache {
         }
     }
 
-    private RoteCompilationCache(Path output, boolean recording) {
+    private RoteCompilationCache(Path output, boolean recording, String features) {
         this.output = output;
         this.recording = recording;
-        configuration = configuration();
+        configuration = configuration() + "/" + features;
     }
 
-    static RoteCompilationCache open(HostedUniverse universe) {
+    static RoteCompilationCache open(HostedUniverse universe, FeatureHandler featureHandler) {
         if (ImageLayerBuildingSupport.buildingImageLayer() || !SubstrateOptions.useLIRBackend() || SubstrateOptions.useBitcodeBackend() || BOLTLayout.current() != null ||
                         !Boolean.parseBoolean(System.getProperty(PROPERTY, System.getProperty("svm.graphCache", "true")))) {
             return null;
@@ -180,24 +182,26 @@ final class RoteCompilationCache {
         boolean explicit = write != null || read != null;
         Path home = Path.of(System.getProperty("java.home"));
         String profile = SVMHost.compilationProfile();
-        // ICU4J changes the feature list and resource options in language images. Select an
-        // independently verified archive without weakening the option check for any method.
-        if (profile.equals("-truffle") && FeatureHandler.Options.Features.getValue().values().contains("org.graalvm.shadowed.com.ibm.icu.ICU4JFeature")) {
-            profile = "-truffle-icu";
-        }
         String opt = SubstrateOptions.Optimize.getValue();
-        Path archive = read == null ? home.resolve("lib/svm/rote/code-O" + opt + profile + ".bin") : Path.of(read);
-        if (!explicit && profile.isEmpty() && SubstrateOptions.PreserveFramePointer.getValue()) {
-            Path engine = archive.resolveSibling("code-O" + opt + "-engine.bin");
-            if (Files.isRegularFile(engine)) {
-                archive = engine;
-            }
-        }
+        String frame = SubstrateOptions.PreserveFramePointer.getValue() ? "-fp" : "";
+        Path archive = read == null ? home.resolve("lib/svm/rote/code-O" + opt + profile + frame + ".bin") : Path.of(read);
         if (!explicit && !Files.isRegularFile(archive)) {
             return null;
         }
         try {
-            RoteCompilationCache cache = new RoteCompilationCache(write == null ? null : Path.of(write), write != null && read == null);
+            // Use the same ordered registrations as NativeImageGenerator's Graal phases,
+            // plugins, foreign calls and lowerings. Application compiler extensions are
+            // outside the SDK index. Public reachability features still run for every image.
+            List<String> features = new ArrayList<>();
+            featureHandler.forEachGraalFeature(feature -> {
+                String name = HostModuleUtil.hostedBuilderClassName(feature.getClass(), home);
+                if (name == null) {
+                    throw new IllegalArgumentException("Compiler extension outside the SDK: " + feature.getClass().getName());
+                }
+                features.add(name);
+            });
+            String registrationOrder = Digest.digest(String.join("\0", features));
+            RoteCompilationCache cache = new RoteCompilationCache(write == null ? null : Path.of(write), write != null && read == null, registrationOrder);
             if (cache.recording) {
                 return cache;
             }
@@ -276,6 +280,15 @@ final class RoteCompilationCache {
         var cursor = options.getMap().getEntries();
         while (cursor.advance()) {
             var key = cursor.getKey();
+            if (key == FeatureHandler.Options.Features) {
+                // The effective compiler features are already part of the target key.
+                continue;
+            }
+            if (key == SubstrateOptions.VMContinuationsWithRuntimeCompilation) {
+                // Runtime compiler profiles verify both settings before installation. The
+                // shadow stack, thread offsets and method graph must still match exactly.
+                continue;
+            }
             String name = key.getName();
             switch (name) {
                 // Static library selection affects roots, JNI registration and the final archiver.
@@ -284,6 +297,8 @@ final class RoteCompilationCache {
                 case "StaticLibrary", "GenerateBuildArtifactsFile",
                                 "UnlockExperimentalVMOptions", "ImageBuildID", "Name", "Path", "Class", "Method", "NumberOfThreads", "DriverWarningsCount", "BuildOutputJSONFile",
                                 "CompilationNoProgressPeriod", "IncludeResourceBundles", "CLibraryPath", "ReachabilityMetadataResources",
+                                "ReflectionConfigurationResources", "ResourceConfigurationResources", "TempDirectory", "GenerateEmbeddedResourcesFile",
+                                "AbortOnTypeReachable", "AbortOnMethodReachable", "CopyLanguageResources", "IncludeLanguageResources", "ThrowLinkAtBuildTimeIOExceptions",
                                 "AddExports", "AddOpens", "ReportUnsupportedElementsAtRuntime", "ReportExceptionStackTraces",
                                 "ExcludeResources", "IncludeResources", "NativeLinkerOption", "NativeCompilerOptions", "CCompilerOption", "CCompilerPath",
                                 "LinkAtBuildTime", "DeleteLocalSymbols", "BuildReport", "BuildOutputColor", "DiagnosticsMode" -> {

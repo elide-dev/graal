@@ -46,6 +46,7 @@ import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SkipEpilogueSafepointCheck;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.graal.nodes.ReadReservedRegisterFloatingNode;
@@ -163,7 +164,7 @@ final class CompilationGraphFingerprint {
                     count("indirect-call", null);
                     return null;
                 }
-                if (invoke.useForInlining() && target.canBeInlined() && SubstrateOptions.AOTPriorityInline.getValue()) {
+                if (invoke.useForInlining() && target.canBeInlined() && (SubstrateOptions.AOTPriorityInline.getValue() || RuntimeCompilation.isEnabled())) {
                     count("inlineable-call", null);
                     return null;
                 }
