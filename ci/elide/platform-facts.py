@@ -5,6 +5,8 @@ from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
+import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -87,6 +89,12 @@ def package(home, producer, dest, parallelism, graphs, profile="all"):
         for name in required:
             extensions[name] = digest(dest / name)
     write_catalog(dest, pin, modules, jars, inputs, extensions)
+    # The declaration pages also serve tools that do not run Native Image.
+    reader = dest / "rote_facts.py"
+    shutil.copyfile(here / reader.name, reader)
+    symbols = runpy.run_path(str(reader))["sdk_symbols"]
+    if "java.lang.String#length()" not in symbols(dest, "java.base") or not symbols(dest, "lib/svm/builder/svm.jar"):
+        raise ValueError("Unusable Rote platform declarations")
     if graphs and dest == home / "lib/svm/rote":
         if profile == "all":
             subprocess.run([sys.executable, here / "check-rote-truffle.py", home, "--parallelism", str(parallelism)], check=True)

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -61,10 +62,12 @@ def verify(home, full=False):
         binding = out / "META-INF/rote/artifact.sha256"
         index = json.loads(facts.read_bytes())
         digest = hashlib.sha256()
-        for file in sorted(out.rglob("*.class"), key=lambda p: p.relative_to(out).as_posix()):
+        for file in sorted(out.rglob("*.class"), key=lambda p: p.relative_to(out).as_posix().encode("utf-16-be")):
             digest.update(file.relative_to(out).as_posix().encode() + b"\0")
             digest.update(hashlib.sha256(file.read_bytes()).digest())
-        if (index["format"] != "rote-jvm-native-v1" or index["artifact"] != digest.hexdigest()
+        row = index["declarations"]["example.Example|record"]
+        if (index["format"] != "rote-jvm-native-v1" or index["release"] != "25" or index["artifact"] != digest.hexdigest()
+                or row["major"] != 65 or "x:I" not in row["fields"] or "x()I" not in row["methods"]
                 or binding.read_bytes() != (index["artifact"] + "\n").encode()
                 or set(index["declarations"]) != {"example.Example|record", "example.Example$Nested|class"}):
             raise RuntimeError("javac did not generate matching class declarations")
@@ -105,14 +108,32 @@ def verify(home, full=False):
         verify_processors(root, javac, stock, source)
         verify_failures(root, javac, stock, source, plugin)
         verify_multi_release(root, home, javac, plugin)
+        read = runpy.run_path(str(HERE.with_name("rote_facts.py")))["jar_facts"]
+        # These identifiers sort in opposite order by Unicode code point and Java UTF-16 unit.
+        other.write_text(r"package example; class \uD801\uDC00 {} class \uF900 {}")
+        subprocess.run([javac, "-d", out, other], cwd=root, check=True)
+        embedded = root / "embedded.jar"
+        subprocess.run([home / "bin" / ("jar" + EXE), "cf", embedded, "-C", out, "."], check=True)
+        if read(embedded) != json.loads(facts.read_bytes()):
+            raise RuntimeError("Invalid embedded Rote declarations")
         jar = root / "library.jar"
         subprocess.run([home / "bin" / ("jar" + EXE), "cf", jar, "-C", out, "example"], check=True)
         subprocess.run([home / "bin" / ("java" + EXE), "-jar", plugin, jar], check=True)
         with zipfile.ZipFile(root / "library-rote-index.jar") as zf:
             sidecar = json.loads(zf.read("META-INF/rote/facts.json"))
-            if (sidecar["artifact"] != hashlib.sha256(jar.read_bytes()).hexdigest()
+            if (read(jar) != sidecar or sidecar["artifact"] != hashlib.sha256(jar.read_bytes()).hexdigest()
                     or sidecar["declarations"] != json.loads(facts.read_bytes())["declarations"]):
                 raise RuntimeError("Invalid Rote sidecar")
+        for binary in (jar, embedded):
+            with zipfile.ZipFile(binary, "a") as archive:
+                archive.writestr("extra.class", b"stale")
+            try:
+                read(binary)
+            except ValueError as error:
+                if str(error) == "Stale Rote binary binding":
+                    continue
+                raise
+            raise RuntimeError(f"Accepted stale declarations for {binary.name}")
 
 
 def verify_processors(root, javac, stock, source):

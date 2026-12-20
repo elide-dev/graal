@@ -126,8 +126,12 @@ esac
 case "${PLATFORM}" in
   linux-* | macos-aarch64)
     # The fork's Shenandoah libraries (svmgc), added by build-ee.py.
-    build_and_run smoke-shenandoah --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
+    build_and_run smoke-shenandoah --gc=shenandoah -J-Dsvm.graphCache.trace=true -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
     grep -q 'Garbage collector: Shenandoah GC' smoke-shenandoah.log || { echo "the image does not use Shenandoah" >&2; exit 1; }
+    if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
+      # Changing the collector can rule out precompiled methods while leaving analysis graphs valid.
+      grep -E '^Platform graph cache .* skipped=[1-9][0-9]* .*stage=optimized' smoke-shenandoah.log
+    fi
     # Regression #178: compressed-reference layout must exist before metaspace validation.
     build_and_run smoke-shenandoah-rcl --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:+RuntimeClassLoading
     "${SCRIPTS}/check-shenandoah-metaspace.sh" "${HOME_DIR}" metaspace

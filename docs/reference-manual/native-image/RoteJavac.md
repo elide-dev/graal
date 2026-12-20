@@ -44,6 +44,51 @@ Eligible examples include a static method that performs integer arithmetic and a
 Methods that make calls or access inherited fields require ordinary parsing.
 The builder never imports compiled methods or serialized graphs from dependency declarations.
 
+## Read Declarations in Other Tools
+
+You can use the declaration data for symbol lookups and dependency inventories without running a Java compiler or Native Image.
+The SDK includes _lib/svm/rote/rote_facts.py_, a standalone reader that uses only the Python 3 standard library.
+You can copy the reader and the data to another machine.
+Use trusted artifacts. The reader checks content hashes for consistency.
+
+To query a JDK module, pass the directory containing _platform_ and _objects_ and the module name.
+For an SDK JAR, use its path relative to the JDK home as the page name.
+
+```shell
+root="$JAVA_HOME/lib/svm/rote"
+python3 "$root/rote_facts.py" "$root" --page java.base --prefix 'java.lang.String#length('
+python3 "$root/rote_facts.py" "$root" --page lib/svm/builder/svm.jar --prefix 'com.oracle.svm.hosted.SVMHost#'
+```
+
+The first query returns `{"java.lang.String#length()": []}`.
+The key identifies the declaration. An empty array means the page contains no additional information for this symbol.
+To read the data in another language, use the lowercase SHA-256 digest in _platform_ to load _objects/&lt;digest&gt;_ as JSON.
+The catalog maps names in `modules` and `jars` to the digests of their JSON symbol tables in the same directory.
+You can ignore `extensions`, including the target-specific graphs and machine code.
+
+For a dependency, pass its binary JAR. The reader looks for the [sibling archive](#use-a-sibling-archive) first and then for embedded declarations.
+
+```shell
+python3 "$root/rote_facts.py" library.jar --prefix 'example.Library|'
+```
+
+To use the reader in Python, import `sdk_symbols(directory, name)` and `jar_facts(binary)` from `rote_facts`.
+The latter returns the complete _facts.json_ document.
+Check its `format` before interpreting the rows.
+For `rote-jvm-native-v1`, `release` identifies the JDK that selected the class files.
+Each row in `declarations` has a key such as `example.Library|class`.
+The row records the binary name in `path`, the declaration kind, the class file digest in `sha256`, the class file version in `major`, and the class access flags in `flags`.
+The `fields` and `methods` arrays contain names and JVM descriptors such as `x:I` and `x()I`.
+These arrays can include private and synthetic members. They do not describe public visibility.
+The full `rote-jvm-whole-v1` index has a separate schema with additional data for source tools.
+Tools that require its ABI stub cannot substitute the smaller Native Image projection.
+
+Both `artifact` in the JSON document and _META-INF/rote/artifact.sha256_ identify the binary.
+For a sibling archive, the value is the SHA-256 digest of the entire binary JAR.
+For embedded data, sort all physical _.class_ entries by name in UTF-16 code unit order.
+For each entry, feed its UTF-8 name, one zero byte, and the 32 raw bytes of its SHA-256 digest to a single SHA-256 computation.
+Both forms use lowercase hexadecimal and the digest file ends with a newline.
+
 ## Inspect or Disable Reuse
 
 To inspect an executable JAR with a main class, enable tracing for one build.
