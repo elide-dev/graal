@@ -176,13 +176,13 @@ final class RoteCompilationCache {
     }
 
     static RoteCompilationCache open(HostedUniverse universe, FeatureHandler featureHandler) {
-        if (ImageLayerBuildingSupport.buildingImageLayer() || !SubstrateOptions.useLIRBackend() || SubstrateOptions.useBitcodeBackend() || BOLTLayout.current() != null ||
-                        !Boolean.parseBoolean(System.getProperty(PROPERTY, System.getProperty("svm.graphCache", "true")))) {
-            return null;
-        }
         String write = System.getProperty(PROPERTY + ".write");
         String read = System.getProperty(PROPERTY + ".read");
         boolean explicit = write != null || read != null;
+        if (!Boolean.parseBoolean(System.getProperty(PROPERTY, System.getProperty("svm.graphCache", Boolean.toString(explicit)))) ||
+                        ImageLayerBuildingSupport.buildingImageLayer() || !SubstrateOptions.useLIRBackend() || SubstrateOptions.useBitcodeBackend() || BOLTLayout.current() != null) {
+            return null;
+        }
         Path home = Path.of(System.getProperty("java.home"));
         String profile = SVMHost.compilationProfile();
         String opt = SubstrateOptions.Optimize.getValue();

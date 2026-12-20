@@ -17,6 +17,10 @@ public class LLVMObjectCacheCheck {
         Path library = Files.writeString(Path.of("test-library"), "library1");
         Path batch = Files.writeString(Path.of("batch.o"), "compiled object");
         Path restored = Path.of("restored.o");
+        if (open(library, "target A") != null) {
+            throw new AssertionError("The LLVM cache must be off by default");
+        }
+        System.setProperty("svm.llvmCache", "true");
         var cache = open(library, "target A");
         var first = key(cache, "foo", "bar");
         var second = key(cache, "bar", "foo");

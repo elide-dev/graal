@@ -8,7 +8,7 @@ permalink: /reference-manual/native-image/optimizations-and-performance/
 # Optimizations and Performance
 
 Native Image provides different mechanisms that enable users to optimize a generated binary in terms of performance, file size, build time, debuggability, and other metrics.
-If you use the Elide GraalVM JDK, see [Rote Build-Time Reuse](RoteJavac.md) to inspect which analysis graphs and compiled methods the builder reuses.
+For experimental Elide JDKs with precomputed archives, see [Rote Build-Time Reuse](RoteJavac.md).
 
 ### Optimization Levels
 

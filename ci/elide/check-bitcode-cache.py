@@ -43,7 +43,7 @@ def build(args, work, revision, cache):
     source.write_text(PROBE.replace("REVISION", str(revision)), encoding="utf-8")
     subprocess.run([java / "javac", source], check=True, cwd=directory)
     command = [java / "native-image", "-J-Dllvm.bin.dir=" + str(args.llvm_bin),
-               "-J-Dsvm.rote.cacheDir=" + str(cache), "-J-Dsvm.llvmCache.trace=true",
+               "-J-Dsvm.rote.cacheDir=" + str(cache), "-J-Dsvm.llvmCache=true", "-J-Dsvm.llvmCache.trace=true",
                f"--parallelism={2 if revision == 1 else 1}", "-J-XX:ActiveProcessorCount=2",
                "--tool:bitcode-backend", "-O" + args.optimize, "-cp", ".", "-o", "probe", "LLVMCacheProbe"]
     result = subprocess.run(command, cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

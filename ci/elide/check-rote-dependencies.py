@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify SDK defaults across application edits, class path conflicts and stale Rote indexes."""
+"""Verify opt-in graph reuse across application edits, class path conflicts and stale Rote indexes."""
 
 import argparse
 import os
@@ -94,7 +94,7 @@ class Fixture:
         output = self.root / revision
         output.mkdir()
         command = [builder, "-Ob", f"--parallelism={parallelism}", f"-J-XX:ActiveProcessorCount={parallelism}",
-                   "-J-Dsvm.graphCache.trace=true", f"-J-Dsvm.rote.cacheDir={self.root / 'cache'}"]
+                   "-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true", f"-J-Dsvm.rote.cacheDir={self.root / 'cache'}"]
         if revision == "warm":
             # A public reachability feature and a new temporary path must not invalidate
             # the entire set of SDK bodies. The hosted method inputs still have to match.

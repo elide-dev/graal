@@ -46,7 +46,7 @@ def populate(root, payload):
         binary.with_name(binary.stem + "-javadoc.jar").write_bytes(b"ignored")
 
 
-def test(sdk, work):
+def test(sdk, work, *, index_enabled):
     source = work / "Probe.java"
     source.write_text("final class Probe { int answer() { return 42; } }")
     javac = sdk / "bin" / ("javac.exe" if os.name == "nt" else "javac")
@@ -55,7 +55,10 @@ def test(sdk, work):
     populate(stage, (work / "Probe.class").read_bytes())
     originals = {path: path.read_bytes() for path in stage.rglob("*") if path.is_file()}
     script = Path(__file__).with_name("stage-language-repos.py")
-    subprocess.run([sys.executable, script, stage, VERSION, "--rote-sdk", sdk], check=True)
+    options = ["--rote-sdk", sdk] if index_enabled else []
+    subprocess.run([sys.executable, script, stage, VERSION, *options], check=True)
+    if not index_enabled and any(stage.rglob("*-rote-index.jar*")):
+        raise RuntimeError("Ordinary staging should not publish Rote classifiers")
     for file, data in originals.items():
         if file.read_bytes() != data:
             raise RuntimeError(f"Staging changed {file}")
@@ -64,7 +67,9 @@ def test(sdk, work):
             main = artifact(stage, coordinate)
             target = artifact(stage / repo, coordinate)
             index = target.with_name(target.stem + "-rote-index.jar")
-            if not main.is_file() or coordinate == "python/python-resources":
+            if main.is_file() and not target.samefile(main):
+                raise RuntimeError(f"Binary diverged in {repo} for {coordinate}")
+            if not index_enabled or not main.is_file() or coordinate == "python/python-resources":
                 if index.exists():
                     raise RuntimeError(f"Unexpected classifier for {coordinate}")
                 continue
@@ -81,5 +86,9 @@ def test(sdk, work):
 
 
 if __name__ == "__main__":
+    sdk = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory() as scratch:
-        test(Path(sys.argv[1]).resolve(strict=True), Path(scratch))
+        test(sdk, Path(scratch), index_enabled=False)
+    if (sdk / "lib/svm/rote-javac.jar").is_file():
+        with tempfile.TemporaryDirectory() as scratch:
+            test(sdk, Path(scratch), index_enabled=True)

@@ -1,6 +1,7 @@
 # Reusable Native Image Analysis
 
-The experimental Elide builder automatically checks for [installed JDK and software development kit (SDK) archives](#precomputed-jdk-and-sdk-facts).
+Elide releases disable Rote by default.
+In an experimental SDK, pass `-J-Dsvm.graphCache=true` to check for [installed JDK and software development kit (SDK) archives](#precomputed-jdk-and-sdk-facts).
 It can reuse [optimized analysis graphs](#experimental-optimized-graph-cache), [local graphs for indexed dependencies](#dependency-graph-cache), and [compiled platform methods](#precompiled-platform-methods).
 All three paths preserve ordinary image packaging and require no runtime companion library.
 See [Rote Build-Time Reuse](../../../docs/reference-manual/native-image/RoteJavac.md) for usage and [verification and diagnostics](#verification-and-diagnostics) for release checks.
@@ -289,8 +290,9 @@ Measure how often a previously observed constant can supply the required identit
 
 ## Precomputed JDK and SDK Facts
 
-The [Elide release workflow](../../../.github/workflows/elide-release.yml) runs [the platform producer](../../../ci/elide/platform-facts.py) on each staged GraalVM Community Edition and Oracle GraalVM home that it packages.
-It uses Rote's pinned `ImageDeclarations` producer to enumerate the system image and the Java 25 view of each SDK JAR.
+The [Elide release workflow](../../../.github/workflows/elide-release.yml) skips graph and machine code generation for Rote.
+You can run [the platform producer](../../../ci/elide/platform-facts.py) separately on a staged GraalVM Community Edition or Oracle GraalVM home.
+The platform producer uses Rote's pinned `ImageDeclarations` producer to enumerate the system image and the Java 25 view of each SDK JAR.
 The _lib/svm/rote/platform_ file names a content-addressed catalog in _objects/_.
 Its module and JAR tables point to JSON declaration pages.
 The producer projects declaring types from those pages into _owners_ to restrict graph recording to platform types.
@@ -330,7 +332,8 @@ File digests detect stale inputs but cannot authenticate the producer.
 Use a trusted SDK and protect your local cache from writes by other users.
 The explicit archive paths used by the producer bypass installed-index validation and must refer only to trusted files.
 
-To prepare an SDK locally, use a fresh home and a checkout of the Rote revision pinned in the release workflow.
+To prepare an SDK locally, use a fresh home and a checkout of the Rote revision pinned in the [Elide Gate workflow](../../../.github/workflows/elide-gate.yml).
+The full experiment runs 54 Native Image builds per SDK for the profile matrix alone.
 
 ```shell
 python3 ci/elide/platform-facts.py "$JAVA_HOME" \
@@ -376,7 +379,7 @@ The compression checksum detects accidental damage and does not authenticate inp
 
 ### Use and Verify the Cache
 
-The release producer installs optimized graphs.
+The experimental platform producer installs optimized graphs.
 Use an explicit parser file for this experiment and pass `-J-Dsvm.roteCode=false` to isolate the parser.
 To inspect the effect, add `-J-Dsvm.graphCache.trace=true` to the `native-image` command.
 For an uncached control, omit the explicit file and pass `-J-Dsvm.graphCache=false -J-Dsvm.roteCode=false`.
@@ -435,7 +438,7 @@ Use `--profile jit` to generate `encoded-jit.bin` for Crema with Ristretto or `-
 Use `--profile all` to generate all four graph profiles.
 The JIT profile covers ordinary ahead-of-time (AOT) methods in that build.
 Runtime-compiled and deoptimization variants retain their own parsing and validation hooks.
-The release build adds these files to the platform catalog.
+The experimental platform producer adds these files to the platform catalog.
 Standalone recordings require an explicit path.
 Use `-J-Dsvm.graphCache.optimized=false` to select the parser format.
 When supplying a file explicitly with `read` or `write`, also pass `-J-Dsvm.graphCache.optimized=true` for this format.
@@ -578,9 +581,9 @@ The [Crema linkage probe](../../../ci/elide/test-native-linkage.py) exercises th
 
 The [Elide Gate](../../../.github/workflows/elide-gate.yml) workflow accepts a `rote` input on manual runs.
 It builds the default SDK profile on Linux AMD64, Linux AArch64, macOS AArch64, and Windows AMD64.
-Each runner checks a standalone application, changes the application and its dependencies, and links a C program against a static library with automatic reuse.
+Each runner checks a standalone application, changes the application and its dependencies, and links a C program against a static library with reuse explicitly enabled.
 Select a single runner with `upcall_runner` to repeat a platform check.
-The release workflow runs that check on Linux AMD64 with Oracle GraalVM.
+The release workflow checks Crema linkage with runtime compilation on Linux AMD64 with Oracle GraalVM, without requiring cached graphs.
 Run target-specific checks before drawing conclusions about other platforms.
 
 Use `-J-Dsvm.graphCache.trace=true` to see graph and code counts, or `-J-Dsvm.roteCode.trace=true` for code alone.

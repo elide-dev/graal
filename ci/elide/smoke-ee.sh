@@ -126,7 +126,11 @@ esac
 case "${PLATFORM}" in
   linux-* | macos-aarch64)
     # The fork's Shenandoah libraries (svmgc), added by build-ee.py.
-    build_and_run smoke-shenandoah --gc=shenandoah -J-Dsvm.graphCache.trace=true -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
+    graph_options=()
+    if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
+      graph_options=(-J-Dsvm.graphCache=true -J-Dsvm.graphCache.trace=true)
+    fi
+    build_and_run smoke-shenandoah --gc=shenandoah "${graph_options[@]}" -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
     grep -q 'Garbage collector: Shenandoah GC' smoke-shenandoah.log || { echo "the image does not use Shenandoah" >&2; exit 1; }
     if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
       # Changing the collector can rule out precompiled methods while leaving analysis graphs valid.
@@ -170,7 +174,8 @@ public class JsSmoke {
             builder.option("js.bci", args[0]);
         }
         try (Context context = builder.build()) {
-            context.eval(org.graalvm.polyglot.Source.newBuilder("js", "export const n = 42; globalThis.n = n;", "smoke.mjs")
+            context.eval("js", "let fromScript = 41;");
+            context.eval(org.graalvm.polyglot.Source.newBuilder("js", "export const n = ++fromScript; globalThis.n = n;", "smoke.mjs")
                             .mimeType("application/javascript+module").buildLiteral());
             check(42, context.eval("js", "n").asInt());
             Value fib = context.eval("js", "(function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); })");
@@ -202,7 +207,7 @@ EOF
   }
   if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
     # Test automatic selection against the language JARs after the SDK has moved.
-    js_build_and_run js-rote -Ob --gc=serial -J-Dsvm.graphCache.trace=true
+    js_build_and_run js-rote -Ob --gc=serial -J-Dsvm.graphCache=true -J-Dsvm.graphCache.trace=true
     grep -E '^Platform graph cache .* skipped=[1-9][0-9]* .*stage=optimized' js-rote.log
     grep -E '^Rote machine code .* reused=[1-9][0-9]* ' js-rote.log
     ./js-rote false
@@ -211,7 +216,7 @@ EOF
   case "${PLATFORM}" in
     linux-*)
       js_build_and_run js-g1 --gc=G1
-      ./js-g1 true
+      ./js-g1 true await
       js_build_and_run js-shenandoah -J-Dtruffle.js.ImageInterpreter=ast --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:-SupportCompileInIsolates -H:ShenandoahGCMode=generational
       # Truffle-compiled code must call compressed image methods through the GOT (#38).
       js_build_and_run js-compressed -J-Dtruffle.js.ImageInterpreter=bytecode --gc=G1 -H:+UnlockExperimentalVMOptions -H:+EnableCodeCompression
