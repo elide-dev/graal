@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 
@@ -96,11 +97,15 @@ def prepare(home, root, name, cp):
 def check(args, root):
     binary = args.home.resolve(strict=True) / "bin"
     suffix = ".exe" if os.name == "nt" else ""
-    cp = prepare(binary.parent, root, "TruffleProbe", classpath(args.mx_output, args.classpath))
+    cp = prepare(binary.parent, root, "TruffleProbe", classpath(args.mx_output, args.classpath, icu=args.monitored))
     command = [binary / ("native-image.cmd" if os.name == "nt" else "native-image"),
                "-Ob", "--gc=serial", "--initialize-at-build-time=TruffleProbe", f"--parallelism={args.parallelism}", f"-J-XX:ActiveProcessorCount={args.parallelism}",
-               "-H:+UnlockExperimentalVMOptions", "-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime",
-               "-H:-UnlockExperimentalVMOptions", "-J-Dsvm.graphCache.trace=true"]
+               "-H:+UnlockExperimentalVMOptions", "-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime"]
+    if args.monitored:
+        profiles = runpy.run_path(str(Path(__file__).with_name("precompute-graphs.py")))
+        command.extend(profiles["frame_options"](monitored=True))
+        command.append("-H:+SharedArenaSupport")
+    command.extend(["-H:-UnlockExperimentalVMOptions", "-J-Dsvm.graphCache.trace=true"])
     if args.heap:
         command.append(f"-J-Xmx{args.heap}")
     if args.verify:
@@ -128,6 +133,7 @@ def main():
     source.add_argument("--classpath", help="Truffle API, runtime, compiler and SDK dependencies")
     parser.add_argument("--parallelism", type=int, default=4)
     parser.add_argument("--heap")
+    parser.add_argument("--monitored", action="store_true", help="Check automatic selection with Elide monitoring, shared arenas and frame pointers")
     parser.add_argument("--verify", action="store_true", help="reparse and compare matching graphs instead of skipping")
     args = parser.parse_args()
     if os.name == "nt" and "ELIDE_VCVARS" in os.environ:

@@ -79,15 +79,8 @@ def package(home, producer, dest, parallelism, graphs, profile="all"):
         projection.write_bytes(("\n".join(sorted(owners)) + "\n").encode())
         subprocess.run([sys.executable, here / "precompute-graphs.py", home, "--optimized", "--machine-code", "--profile", profile,
                         "--output", dest, "--owners", projection, "--parallelism", str(parallelism)], check=True)
-        required = ["owners", "encoded.bin", "code-Ob.bin", "code-O2.bin", "code-O3.bin"]
-        if profile == "all":
-            required += ["encoded-locals.bin", "encoded-jit.bin", "code-Ob-locals.bin", "code-Ob-jit.bin", "code-O2-jit.bin",
-                         "encoded-truffle.bin", "code-Ob-truffle.bin", "code-O2-truffle.bin"]
-            required += [name.removesuffix(".bin") + "-fp.bin" for name in required if name.startswith("code-")]
-            required += ["code-Ob-truffle-fp-monitored.bin", "code-O2-truffle-fp-monitored.bin"]
-        else:
-            required.append("code-Ob-fp.bin")
-        for name in required:
+        profiles = runpy.run_path(str(here / "precompute-graphs.py"))
+        for name in ("owners", *profiles["sdk_archives"](profile)):
             extensions[name] = digest(dest / name)
     write_catalog(dest, pin, modules, jars, inputs, extensions)
     # The declaration pages also serve tools that do not run Native Image.
@@ -97,8 +90,9 @@ def package(home, producer, dest, parallelism, graphs, profile="all"):
     if "java.lang.String#length()" not in symbols(dest, "java.base") or not symbols(dest, "lib/svm/builder/svm.jar"):
         raise ValueError("Unusable Rote platform declarations")
     if graphs and dest == home / "lib/svm/rote":
-        if profile == "all":
-            subprocess.run([sys.executable, here / "check-rote-truffle.py", home, "--parallelism", str(parallelism)], check=True)
+        if profile in ("all", "matrix"):
+            extra = ["--monitored"] if profile == "matrix" else []
+            subprocess.run([sys.executable, here / "check-rote-truffle.py", home, "--parallelism", str(parallelism), *extra], check=True)
         subprocess.run([sys.executable, here / "check-rote-dependencies.py", home, "--parallelism", str(parallelism)], check=True)
 
 
@@ -120,8 +114,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--parallelism", type=int, default=4)
     parser.add_argument("--declarations-only", action="store_true")
-    parser.add_argument("--profile", choices=("default", "all"), default="all",
-                        help="Use default for a standalone Native Image check without the Truffle runtime")
+    parser.add_argument("--profile", choices=("default", "matrix", "all"), default="all",
+                        help="Use default for standalone checks or matrix to also exercise monitored Truffle builds")
     args = parser.parse_args()
     sdk = args.home.resolve(strict=True)
     package(sdk, args.producer.resolve(strict=True), args.output or sdk / "lib/svm/rote",

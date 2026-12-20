@@ -36,8 +36,22 @@ def monitored_options(arch, system):
     return options
 
 
+def frame_options(monitored):
+    arch = {"x86_64": "haswell", "amd64": "haswell", "arm64": "armv8.1-a", "aarch64": "armv8.1-a"}[platform.machine().lower()]
+    options = ["-H:+PreserveFramePointer", "-march=" + arch]
+    if monitored:
+        options.extend(monitored_options(arch, sys.platform))
+    return options
+
+
+def archive_name(prefix, profile):
+    suffix = ("-" + profile).removeprefix("-default")
+    return prefix + suffix + ".bin"
+
+
 def generate(home, work, profile, parallelism, optimized, owners, machine_code, level="b", reuse=None):
     windows = sys.platform == "win32"
+    verified = work / archive_name("code-O" + level, profile)
     monitored = profile == "truffle-fp-monitored"
     profile = profile.removesuffix("-monitored")
     frame_pointer = profile.endswith("-fp")
@@ -46,12 +60,9 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
         raise ValueError("Frame pointer variants reuse the base analysis profile")
     builder = home / "bin" / ("native-image.cmd" if windows else "native-image")
     stage = "encoded" if optimized else "parser"
-    archive = work / (stage + ("" if profile == "default" else "-" + profile) + ".bin")
-    suffix = "" if profile == "default" else "-" + profile
+    archive = work / archive_name(stage, profile)
     candidates = work / "graph-candidates.bin"
     raw = work / "recording.bin"
-    frame = "-fp-monitored" if monitored else "-fp" if frame_pointer else ""
-    verified = work / f"code-O{level}{suffix}{frame}.bin"
     options = [str(builder), "-O" + level, "-H:+UnlockExperimentalVMOptions",
                "-H:+ReportUnsupportedElementsAtRuntime",
                "-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,"
@@ -66,10 +77,7 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
     elif profile != "default":
         options.extend(["-H:+RuntimeClassLoading", "-H:+GraalJITCompileAtRuntime" if profile == "jit" else "-H:-GraalJITCompileAtRuntime"])
     if frame_pointer:
-        arch = {"x86_64": "haswell", "amd64": "haswell", "arm64": "armv8.1-a", "aarch64": "armv8.1-a"}[platform.machine().lower()]
-        options.extend(["-H:+PreserveFramePointer", "-march=" + arch])
-        if monitored:
-            options.extend(monitored_options(arch, sys.platform))
+        options.extend(frame_options(monitored))
     if parallelism:
         options.append(f"-J-XX:ActiveProcessorCount={parallelism}")
     for mode in ("write", "verify", "read"):
@@ -106,6 +114,8 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
             if truffle:
                 application = ["-cp", str(work) + os.pathsep + probe["classpath"](icu=True), *target[2:]]
             if monitored:
+                # The Python embedding explicitly enables shared arenas on native targets.
+                flags.append("-H:+SharedArenaSupport")
                 metadata = image / "metadata"
                 metadata.mkdir()
                 (metadata / "reflect-config.json").write_text("[]", encoding="utf-8")
@@ -160,12 +170,46 @@ def install(archive, dest):
     print(f"Installed {target} ({target.stat().st_size:,} bytes)")
 
 
+def analysis_profiles(selection):
+    return {
+        "all": ("default", "locals", "jit", "truffle"),
+        "both": ("default", "locals"),
+        "matrix": ("default", "truffle"),
+    }.get(selection, (selection,))
+
+
+def code_variants(selection, profile):
+    # Reuse the same analysis graph. Each level and frame layout needs its own compiled code.
+    levels = {"default": ("2", "3"), "locals": (), "jit": ("2",), "truffle": ("2",)}
+    if profile == "default" or selection == "all":
+        for level in levels[profile]:
+            yield profile, level
+    if selection == "all":
+        for level in ("b", *levels[profile]):
+            yield profile + "-fp", level
+        if profile == "truffle":
+            for level in ("b", *levels[profile]):
+                yield "truffle-fp-monitored", level
+    elif selection == "matrix" and profile == "truffle":
+        yield "truffle-fp-monitored", "b"
+    elif selection in ("default", "matrix") and profile == "default":
+        yield "default-fp", "b"
+
+
+def sdk_archives(selection):
+    for profile in analysis_profiles(selection):
+        yield archive_name("encoded", profile)
+        yield archive_name("code-Ob", profile)
+        for variant, level in code_variants(selection, profile):
+            yield archive_name("code-O" + level, variant)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdk", type=Path, help="GraalVM home containing the experimental builder")
     parser.add_argument("--output", type=Path, help="Destination directory, defaults to SDK/lib/svm/rote")
     parser.add_argument("--owners", type=Path, help="Rote declaration projection for recording")
-    parser.add_argument("--profile", choices=["default", "locals", "jit", "truffle", "both", "all"], default="both")
+    parser.add_argument("--profile", choices=["default", "locals", "jit", "truffle", "both", "matrix", "all"], default="both")
     parser.add_argument("--optimized", action="store_true", help="Store the final encoding after host optimizations")
     parser.add_argument("--machine-code", action="store_true", help="Record, independently verify and consume SDK machine code")
     parser.add_argument("--parallelism", type=int)
@@ -181,32 +225,19 @@ def main():
     dest = args.output or home / "lib" / "svm" / "rote"
     with tempfile.TemporaryDirectory() as temp:
         archives = []
-        for profile in ("default", "locals", "jit", "truffle"):
-            if args.profile in (profile, "all") or (args.profile == "both" and profile in ("default", "locals")):
-                work = Path(temp) / profile
-                work.mkdir()
-                graph, code = generate(home, work, profile, args.parallelism, args.optimized, args.owners, args.machine_code)
-                archives.append(graph)
-                if args.machine_code:
+        for profile in analysis_profiles(args.profile):
+            work = Path(temp) / profile
+            work.mkdir()
+            graph, code = generate(home, work, profile, args.parallelism, args.optimized, args.owners, args.machine_code)
+            archives.append(graph)
+            if args.machine_code:
+                archives.append(code)
+                for variant, level in code_variants(args.profile, profile):
+                    extra = work / (variant + level)
+                    extra.mkdir()
+                    _, code = generate(home, extra, variant, args.parallelism, args.optimized, args.owners,
+                                       True, level, graph)
                     archives.append(code)
-                    # Reuse the same analysis profile. The backend must run at the exact requested
-                    # optimization level before its results can be considered for that level.
-                    levels = {"default": ("2", "3"), "locals": (), "jit": ("2",), "truffle": ("2",)}
-                    extra_levels = levels[profile] if profile == "default" or args.profile == "all" else ()
-                    variants = [(profile, level) for level in extra_levels]
-                    if args.profile == "all":
-                        variants.extend((profile + "-fp", level) for level in ("b", *extra_levels))
-                        if profile == "truffle":
-                            variants.extend(("truffle-fp-monitored", level) for level in ("b", *extra_levels))
-                    elif args.profile == "default":
-                        # Exercise frame layout on every host in the native library matrix.
-                        variants.append(("default-fp", "b"))
-                    for variant, level in variants:
-                        extra = work / (variant + level)
-                        extra.mkdir()
-                        _, code = generate(home, extra, variant, args.parallelism, args.optimized, args.owners,
-                                           True, level, graph)
-                        archives.append(code)
         for archive in archives:
             install(archive, dest)
 
