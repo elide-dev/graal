@@ -9,6 +9,7 @@ import java.lang.invoke.MethodType;
 import java.nio.file.Path;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +21,7 @@ import com.oracle.truffle.api.source.Source;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 
@@ -28,12 +30,13 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 
 /**
  * A host-side experiment for elide-dev/graalpython#54. A real C call reenters Python through
- * FFM and Python calls JS, which reenters C. A inner platform-thread control uses ctypes.
+ * FFM and Python calls JS, which reenters C. A platform-thread control uses ctypes.
  * The bridge is specific to these synchronous, owner-initiated calls. It does not enable
  * C extensions on virtual threads or support callbacks from unrelated native threads.
  */
 public final class NativeTwinProbe implements AutoCloseable {
     private static final Runnable STOP = () -> {};
+    private static final int CANCELLED = -4;
     private static final FunctionDescriptor CALL = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT);
     private static final FunctionDescriptor CALLBACK = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
 
@@ -59,6 +62,9 @@ public final class NativeTwinProbe implements AutoCloseable {
     private int checkpoints;
     private boolean carrierChecked;
     private int callbacks;
+    private FutureTask<Void> cancel;
+    private TruffleContext parent;
+    private int drained;
 
     private NativeTwinProbe(Path library, Arena arena, int cookie) throws ReflectiveOperationException {
         this.cookie = cookie;
@@ -108,6 +114,17 @@ public final class NativeTwinProbe implements AutoCloseable {
     private int upcall(int value, int level) {
         try {
             require(Thread.currentThread() == twin && !twin.isVirtual());
+            if (level == 2 && cancel != null) {
+                // Hold an actual nested C stack until another platform thread starts closing
+                // Python. Do not dispatch a new callback into a cancelling guest.
+                Thread.ofPlatform().daemon().start(cancel);
+                long start = System.nanoTime();
+                while (!parent.isCancelling()) {
+                    require(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(20));
+                    Thread.sleep(1);
+                }
+                return CANCELLED;
+            }
             return exchange(() -> {
                 require(Thread.currentThread() == owner);
                 callbacks++;
@@ -115,7 +132,11 @@ public final class NativeTwinProbe implements AutoCloseable {
             }, nativeCalls, guest);
         } catch (Throwable t) {
             // Java exceptions must never unwind across a C upcall stub.
-            failure = t;
+            Throwable cause = t instanceof ExecutionException ? t.getCause() : t;
+            if (cancel != null && cause instanceof PolyglotException pe && pe.isCancelled()) {
+                return CANCELLED;
+            }
+            failure = cause;
             return -3;
         }
     }
@@ -133,7 +154,11 @@ public final class NativeTwinProbe implements AutoCloseable {
                     carrierChecked = true;
                 }
                 try {
-                    return (int) downcall.invokeExact(upcall, cookie, value, level);
+                    int status = (int) downcall.invokeExact(upcall, cookie, value, level);
+                    if (cancel != null && status == CANCELLED) {
+                        drained++;
+                    }
+                    return status;
                 } catch (Throwable t) {
                     throw new AssertionError(t);
                 }
@@ -175,6 +200,9 @@ public final class NativeTwinProbe implements AutoCloseable {
         python.enter();
         try (TruffleContext child = inner ? PythonContext.get(null).getEnv().newInnerContextBuilder("js")
                         .inheritAllAccess(true).initializeCreatorContext(false).build() : null) {
+            if (cancel != null) {
+                parent = PythonContext.get(null).getEnv().getContext();
+            }
             Value function = inner ? python.asValue(child.evalPublic(null, Source.newBuilder("js", source, "nested.js").build())) : python.eval("js", source);
             python.getBindings("python").putMember("native_call", (ProxyExecutable) args -> call(args[0].asInt(), 1));
             python.getBindings("python").putMember("enter_js", (ProxyExecutable) args -> {
@@ -214,6 +242,12 @@ public final class NativeTwinProbe implements AutoCloseable {
             }
             callback = python.getBindings("python").getMember("callback");
             Value run = python.getBindings("python").getMember("run");
+            if (cancel != null) {
+                // Cancellation is cooperative. A short callback can unwind all the way
+                // to the host before the next safepoint. Only accept the C abort sentinel.
+                require(run.execute(40).asInt() == CANCELLED);
+                return;
+            }
             for (int i = 0; i < 32; i++) {
                 require(run.execute(40 + i).asInt() == 42 + i);
             }
@@ -251,21 +285,64 @@ public final class NativeTwinProbe implements AutoCloseable {
         }
     }
 
+    private static void cancelDuringNestedCall(Path library) throws Exception {
+        try (Arena arena = Arena.ofShared();
+                        NativeTwinProbe bridge = new NativeTwinProbe(library, arena, 3)) {
+            try (Context python = Context.newBuilder("python", "js").allowAllAccess(true).build()) {
+                bridge.cancel = new FutureTask<>(() -> {
+                    python.close(true);
+                    return null;
+                });
+                bridge.test(python, true, null);
+            } catch (PolyglotException ex) {
+                if (!ex.isCancelled()) {
+                    throw ex;
+                }
+                // Closing the already cancelled context can itself report cancellation.
+                for (Throwable suppressed : ex.getSuppressed()) {
+                    if (!(suppressed instanceof PolyglotException pe && pe.isCancelled())) {
+                        throw ex;
+                    }
+                }
+            }
+            bridge.cancel.get(30, TimeUnit.SECONDS);
+            require(bridge.drained == 2 && bridge.failure == null && bridge.callbacks == 1 && bridge.parent.isClosed());
+            System.out.println("cancelled=true innerJS=true drained=true");
+        }
+    }
+
+    private static void onVirtualThread(Callable<Void> test) throws Exception {
+        FutureTask<Void> request = new FutureTask<>(test);
+        Thread.startVirtualThread(request);
+        request.get(120, TimeUnit.SECONDS);
+    }
+
     public static void main(String[] args) throws Exception {
         Path library = Path.of(args[0]).toAbsolutePath();
         if (args.length > 1) {
             // Each ctypes run gets a fresh process because GraalPy owns process-wide native state.
-            run(library, Boolean.parseBoolean(args[1]), 1, true);
+            onVirtualThread(() -> {
+                // The virtual caller never enters the context. Even construction and teardown
+                // of the extension-capable guest belong to its one platform owner.
+                FutureTask<Void> turn = new FutureTask<>(() -> {
+                    run(library, Boolean.parseBoolean(args[1]), 1, true);
+                    return null;
+                });
+                Thread.ofPlatform().start(turn);
+                return turn.get(90, TimeUnit.SECONDS);
+            });
             return;
         }
         for (boolean inner : new boolean[]{false, true}) {
             run(library, inner, 1, false);
-            FutureTask<Void> probe = new FutureTask<>(() -> {
+            onVirtualThread(() -> {
                 run(library, inner, 2, false);
                 return null;
             });
-            Thread.startVirtualThread(probe);
-            probe.get(90, TimeUnit.SECONDS);
         }
+        onVirtualThread(() -> {
+            cancelDuringNestedCall(library);
+            return null;
+        });
     }
 }
