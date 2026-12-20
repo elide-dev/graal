@@ -46,10 +46,11 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  ROTE_PLATFORM_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
-  GRAALJS_REF: 5de0188f84c500dfe7bd93e8de4b3fdbaee2bf65
+  # Keep SDK precomputation out of release builds, including on persistent runners.
+  ROTE_PLATFORM_PRODUCER: ""
+  GRAALJS_REF: 9b0c373eea050bde706e943c03ae7dc0a3b141b0
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 12cb645eae0f2657014f7877f123646c230f4889
+  GRAALPYTHON_REF: 8032c71427b4b244afdf913f8b2cdd9d00790802
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -284,17 +285,9 @@ jobs:
           repository: ${{ env.LABS_OPENJDK_REPOSITORY }}
           ref: ${{ env.COSMO_JDK_REF }}
           path: cosmo-jdk-src
-      - name: Check out the Rote platform producer
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
-        with:
-          repository: elide-dev/rote
-          ref: 1456a2ac15871052b8cff90436f64fba70e88b21
-          path: rote
-          sparse-checkout: experiments/17-intellij-index/full
-          persist-credentials: false
       - name: Record source revisions
         run: |
-          for r in graal graaljs graalpython rote labs-openjdk cosmo-jdk-src; do
+          for r in graal graaljs graalpython labs-openjdk cosmo-jdk-src; do
             [ -d "${r}" ] || continue
             echo "${r}: $(git -C "${r}" rev-parse HEAD)" | tee -a "${GITHUB_STEP_SUMMARY}"
           done
@@ -588,11 +581,11 @@ jobs:
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
           python3 graal/ci/elide/build-ee.py "${VERSION}" "${PLATFORM}" "${home}" "${WS}/out/dist" | tee build-ee.out
-      - name: Verify Crema linkage with installed JIT graphs
+      - name: Verify Crema linkage with runtime compilation
         if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
-          python3 graal/ci/elide/test-native-linkage.py "${home}" --platform-jit
+          python3 graal/ci/elide/test-native-linkage.py "${home}" --jit
       - name: Smoke test EE (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
         run: |
@@ -718,7 +711,7 @@ jobs:
           "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies TRUFFLE_JS_TESTS
           for bci in false true; do
             "${MX}" --java-home "${JAVA_HOME}" unittest "-Dpolyglot.js.bci=${bci}" \
-              JSClockTest StringPrototypeTest PromiseReactionTest PreinitializationOptionalGlobalsTest \
+              com.oracle.truffle.js.test.ModuleTest JSClockTest StringPrototypeTest PromiseReactionTest PreinitializationOptionalGlobalsTest \
               PromiseHookTest PromiseRejectionTrackerTest PromiseRejectionHandlerTest \
               UnhandledPromiseRejectionTest PromiseLibraryTest AsyncInteropTest \
               CommonJSRequireTest CommonJSWithCustomFsTest GH1147 \
@@ -839,7 +832,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython rote labs-openjdk cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:
@@ -1010,12 +1003,9 @@ jobs:
       - name: Stage component repositories with merged native resources
         shell: bash
         run: |
-          sdk=$(mktemp -d)
-          trap 'rm -r "$sdk"' EXIT
           archive="graalvm-ce-${VERSION}-linux-amd64.tar.gz"
           (cd "stage/${VERSION}/dist" && sha256sum -c "$archive.sha256")
-          tar -xzf "stage/${VERSION}/dist/$archive" -C "$sdk" --strip-components=1
-          python3 graal-ci/stage-language-repos.py stage "${VERSION}" --rote-sdk "$sdk"
+          python3 graal-ci/stage-language-repos.py stage "${VERSION}"
           for repo in graaljs graalpython replay; do
             python3 graal-ci/check-maven-closure.py "stage/${repo}/${VERSION}"
           done
@@ -1068,11 +1058,7 @@ jobs:
               js | python) repo="graal${ga%/*}" ;;
               truffle | tools) repo=replay ;;
             esac
-            suffixes=(.jar .pom)
-            case "${ga}" in
-              js/js-language | python/python-language) suffixes+=(-rote-index.jar -rote-index.jar.sha256) ;;
-            esac
-            for suffix in "${suffixes[@]}"; do
+            for suffix in .jar .pom; do
               file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}${suffix}"
               for root in "${VERSION}" "${repo}/${VERSION}"; do
                 curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published${suffix}"

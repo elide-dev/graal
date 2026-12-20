@@ -128,12 +128,12 @@ public class Api {
             verify = mode == "both"
             if verify:
                 command.append("-J-Dsvm.roteCode.verify=true")
-            result = subprocess.run([*command, "-J-Dsvm.graphCache.trace=true"], cwd=work, stdout=subprocess.PIPE,
+            result = subprocess.run([*command, "-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true"], cwd=work, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, errors="replace")
             print(result.stdout, flush=True)
             result.check_returncode()
             if not re.search(r"^Platform graph cache .* skipped=[1-9]\d* ", result.stdout, re.M):
-                raise AssertionError(f"Expected automatic SDK graph reuse in {mode}")
+                raise AssertionError(f"Expected SDK graph reuse in {mode}")
             metric = "verified" if verify else "reused"
             if not re.search(rf"^Rote machine code .* {metric}=[1-9]\d* .*changed=0$", result.stdout, re.M):
                 raise AssertionError(f"Expected {metric} SDK methods and no mismatches in {mode}")

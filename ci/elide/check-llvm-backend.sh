@@ -44,9 +44,9 @@ grep -q "tool option 'bitcode-backend@" hello-bitcode.log || { echo "the image d
 
 if [ -f "${home}/lib/svm/rote/platform.properties" ]; then
   [ -n "$(find "${home}/lib/svm/rote/llvm-v1" -type f -print -quit)" ] || { echo "missing LLVM SDK objects"; exit 1; }
-  python3 "${scripts}/check-bitcode-shenandoah.py" --sdk "${home}" --llvm-bin "${llvm_bin}"
-  python3 "${scripts}/check-bitcode-runtime.py" "${home}" --llvm-bin "${llvm_bin}" --reverse-options
 fi
+python3 "${scripts}/check-bitcode-shenandoah.py" --sdk "${home}" --llvm-bin "${llvm_bin}"
+python3 "${scripts}/check-bitcode-runtime.py" "${home}" --llvm-bin "${llvm_bin}" --reverse-options
 
 if [ "${status}" -ne 0 ]; then
   echo "LLVM backend check failed"

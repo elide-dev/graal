@@ -37,7 +37,9 @@ The object cache and `libLLVM-C` are build-time inputs and add no companion libr
 
 ## Reusing Machine Code
 
-The in-process backend automatically looks for reusable relocatable objects in _lib/svm/rote/llvm-v1_ under the GraalVM home, then in the local build cache.
+The LLVM object cache is disabled by default.
+Pass `-J-Dsvm.llvmCache=true` to enable it for one build.
+When enabled, the in-process backend looks for reusable relocatable objects in _lib/svm/rote/llvm-v1_ under the GraalVM home, then in the local build cache.
 It writes new entries to _graalvm/native-image/llvm-v1_ under `XDG_CACHE_HOME`, which defaults to _~/.cache_.
 You can select a different cache root with `-J-Dsvm.rote.cacheDir=<directory>`.
 Use a private directory that only trusted builders can write to.

@@ -158,11 +158,16 @@ public final class PlatformGraphCache {
         if (write != null && read != null) {
             throw new IllegalArgumentException("Choose a single platform graph cache mode");
         }
+        // Do not probe the SDK or enumerate application dependencies on ordinary builds.
+        boolean explicit = read != null || write != null;
+        if (!Boolean.parseBoolean(GraalServices.getSavedProperty(PROPERTY, Boolean.toString(explicit)))) {
+            return null;
+        }
         var home = Path.of(GraalServices.getSavedProperty("java.home"));
         var directory = home.resolve("lib/svm/rote");
         String suffix = host.platformGraphProfile(retainLocals) + ".bin";
         Path optimized = directory.resolve("encoded" + suffix);
-        boolean installed = read == null && write == null && Files.isRegularFile(optimized);
+        boolean installed = !explicit && Files.isRegularFile(optimized);
         boolean finalGraphs = Boolean.parseBoolean(GraalServices.getSavedProperty(PROPERTY + ".optimized", Boolean.toString(installed)));
         if (write != null) {
             var cache = new PlatformGraphCache(Path.of(write), finalGraphs);
@@ -179,15 +184,10 @@ public final class PlatformGraphCache {
             }
             return cache;
         }
-        String enabled = GraalServices.getSavedProperty(PROPERTY);
-        if (enabled != null && !Boolean.parseBoolean(enabled)) {
-            return null;
-        }
         Path path = read != null ? Path.of(read) : finalGraphs ? optimized : directory.resolve("parser" + suffix);
         try {
-            // Only a selected optimized archive is automatically enabled. Keep parser archives
-            // opt-in, and never substitute another platform profile for an absent one.
-            if (read == null && !installed && (enabled == null || !Files.isRegularFile(path))) {
+            // Never substitute another platform profile for an absent one.
+            if (read == null && !installed && !Files.isRegularFile(path)) {
                 if (host.buildingImageLayer() || !Boolean.parseBoolean(GraalServices.getSavedProperty(PROPERTY + ".optimized", "true")) ||
                                 !Files.isRegularFile(directory.resolve("platform.properties"))) {
                     return null;

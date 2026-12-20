@@ -63,7 +63,7 @@ public final class LLVMObjectCache {
     }
 
     public static LLVMObjectCache open(Path library, Class<?> backend, List<String> settings) {
-        if (!Boolean.parseBoolean(System.getProperty("svm.llvmCache", "true"))) {
+        if (!Boolean.getBoolean("svm.llvmCache")) {
             return null;
         }
         try {

@@ -90,7 +90,7 @@ public class Payload extends Probe.Base implements Runnable {
     if jit:
         options.append("-H:+GraalJITCompileAtRuntime")
     if platform:
-        options.append("-J-Dsvm.graphCache.trace=true")
+        options.extend(["-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true"])
     command = [builder, "-Ob", "-cp", "app", "--parallelism=4", "-J-XX:ActiveProcessorCount=4",
                "-H:+UnlockExperimentalVMOptions", *options, "-H:-UnlockExperimentalVMOptions", "Probe"]
     if platform:
@@ -151,10 +151,10 @@ public class Race {
 if __name__ == "__main__":
     java_bin = Path(sys.argv[1]).resolve() / "bin"
     with tempfile.TemporaryDirectory() as directory:
-        if sys.argv[2:] == ["--platform-jit"]:
-            check_runtime_linkage(java_bin, Path(directory), jit=True, platform=True)
+        if sys.argv[2:] in (["--jit"], ["--platform-jit"]):
+            check_runtime_linkage(java_bin, Path(directory), jit=True, platform=sys.argv[2] == "--platform-jit")
         elif len(sys.argv) == 2:
             check_runtime_linkage(java_bin, Path(directory))
             check_initialization(java_bin, Path(directory), 200)
         else:
-            sys.exit("Expected a GraalVM home and optional --platform-jit")
+            sys.exit("Expected a GraalVM home and optional --jit or --platform-jit")

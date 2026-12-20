@@ -105,7 +105,7 @@ def check(args, root):
         profiles = runpy.run_path(str(Path(__file__).with_name("precompute-graphs.py")))
         command.extend(profiles["frame_options"](monitored=True))
         command.append("-H:+SharedArenaSupport")
-    command.extend(["-H:-UnlockExperimentalVMOptions", "-J-Dsvm.graphCache.trace=true"])
+    command.extend(["-H:-UnlockExperimentalVMOptions", "-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true"])
     if args.heap:
         command.append(f"-J-Xmx{args.heap}")
     if args.verify:
