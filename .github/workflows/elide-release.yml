@@ -1062,11 +1062,15 @@ jobs:
               js | python) repo="graal${ga%/*}" ;;
               truffle | tools) repo=replay ;;
             esac
-            for ext in jar pom; do
-              file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}.${ext}"
+            suffixes=(.jar .pom)
+            case "${ga}" in
+              js/js-language | python/python-language) suffixes+=(-rote-index.jar -rote-index.jar.sha256) ;;
+            esac
+            for suffix in "${suffixes[@]}"; do
+              file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}${suffix}"
               for root in "${VERSION}" "${repo}/${VERSION}"; do
-                curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published.${ext}"
-                cmp "stage/${VERSION}/${file}" "${RUNNER_TEMP}/published.${ext}"
+                curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published${suffix}"
+                cmp "stage/${VERSION}/${file}" "${RUNNER_TEMP}/published${suffix}"
               done
             done
           done
