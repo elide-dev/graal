@@ -192,6 +192,11 @@ Therefore, consider freeing up memory if your machine is slow during a build, fo
 It is possible to override the default behavior and set relative or absolute memory limits, for example with `-J-XX:MaxRAMPercentage=60.0` or `-J-Xmx16g`.
 `Xms` (for example, `-J-Xms9g`) can also be used to ensure a minimum for the limit, if you know the image needs at least that much memory to build.
 
+On HotSpot with tiered compilation, the builder reserves 1 GiB of virtual address space for its JIT code cache by default.
+HotSpot commits memory as needed.
+This reservation reduces full garbage collections during large builds and applies only to the builder JVM.
+You can override it with `-J-XX:ReservedCodeCacheSize`, for example `-J-XX:ReservedCodeCacheSize=512m`.
+
 By default, the build process uses all available processors to maximize speed, but not more than 32 threads.
 Use the `--parallelism` option to set the number of threads explicitly (for example, `--parallelism=4`).
 Use fewer threads to reduce load on your system as well as memory consumption (at the cost of a slower build process).
