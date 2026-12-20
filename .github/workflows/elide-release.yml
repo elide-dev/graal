@@ -47,9 +47,9 @@ concurrency:
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   ROTE_PLATFORM_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
-  GRAALJS_REF: 3f425f7a622d744282946b884007e06002ab753a
+  GRAALJS_REF: 5de0188f84c500dfe7bd93e8de4b3fdbaee2bf65
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 65f930637b3c67db761ef8f78cb31664d497cc60
+  GRAALPYTHON_REF: 12cb645eae0f2657014f7877f123646c230f4889
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -721,6 +721,7 @@ jobs:
               JSClockTest StringPrototypeTest PromiseReactionTest PreinitializationOptionalGlobalsTest \
               PromiseHookTest PromiseRejectionTrackerTest PromiseRejectionHandlerTest \
               UnhandledPromiseRejectionTest PromiseLibraryTest AsyncInteropTest \
+              CommonJSRequireTest CommonJSWithCustomFsTest GH1147 \
               AtomicsBuiltinsTest ArrayBufferViewTest ArrayPrototypeBuiltinsTest BigIntTest
           done
 
@@ -730,7 +731,7 @@ jobs:
         run: |
           "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies GRAALPYTHON_UNIT_TESTS
           "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest \
-            ElidePosixBackendTest ElidePosixSupportTest ElidePosixThreadsTest PythonClockTest
+            ElidePosixBackendTest ElidePosixSupportTest ElidePosixThreadsTest ElidePythonSessionTest PythonClockTest
 
       - name: Collect natives (Unix)
         if: runner.os != 'Windows'

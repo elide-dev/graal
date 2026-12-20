@@ -14,6 +14,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
+import com.oracle.graal.python.runtime.ElidePythonSession;
 import com.oracle.graal.python.runtime.PythonContext;
 import com.oracle.truffle.api.TruffleContext;
 import com.oracle.truffle.api.source.Source;
@@ -178,12 +179,15 @@ public final class NativeTwinProbe implements AutoCloseable {
         }
     }
 
-    private void test(Context python, boolean inner, Path ctypes) {
+    private void test(Context python, boolean inner, Path ctypes, ElidePythonSession session) {
         require(Thread.currentThread() == owner);
         ProxyExecutable nested = args -> {
             require(Thread.currentThread() == owner);
             int value = args[0].asInt();
-            return ctypes == null ? call(value, 2) : python.getBindings("python").getMember("native_call").execute(value, 2).asInt();
+            if (session != null) {
+                return session.call(context -> context.getBindings("python").getMember("native_call").execute(value, 2).asInt());
+            }
+            return call(value, 2);
         };
         ProxyExecutable checkpoint = args -> {
             require(Thread.currentThread() == owner);
@@ -198,8 +202,9 @@ public final class NativeTwinProbe implements AutoCloseable {
                         """;
         python.initialize("python");
         python.enter();
-        try (TruffleContext child = inner ? PythonContext.get(null).getEnv().newInnerContextBuilder("js")
+        try (TruffleContext local = inner && session == null ? PythonContext.get(null).getEnv().newInnerContextBuilder("js")
                         .inheritAllAccess(true).initializeCreatorContext(false).build() : null) {
+            TruffleContext child = inner && session != null ? session.javaScript() : local;
             if (cancel != null) {
                 parent = PythonContext.get(null).getEnv().getContext();
             }
@@ -277,11 +282,11 @@ public final class NativeTwinProbe implements AutoCloseable {
         }
     }
 
-    private static void run(Path path, boolean inner, int cookie, boolean ctypes) throws Exception {
+    private static void run(Path path, boolean inner, int cookie) throws Exception {
         try (Arena arena = Arena.ofShared();
                         NativeTwinProbe bridge = new NativeTwinProbe(path, arena, cookie);
                         Context python = Context.newBuilder("python", "js").allowAllAccess(true).build()) {
-            bridge.test(python, inner, ctypes ? path : null);
+            bridge.test(python, inner, null, null);
         }
     }
 
@@ -293,7 +298,7 @@ public final class NativeTwinProbe implements AutoCloseable {
                     python.close(true);
                     return null;
                 });
-                bridge.test(python, true, null);
+                bridge.test(python, true, null, null);
             } catch (PolyglotException ex) {
                 if (!ex.isCancelled()) {
                     throw ex;
@@ -322,21 +327,39 @@ public final class NativeTwinProbe implements AutoCloseable {
         if (args.length > 1) {
             // Each ctypes run gets a fresh process because GraalPy owns process-wide native state.
             onVirtualThread(() -> {
-                // The virtual caller never enters the context. Even construction and teardown
-                // of the extension-capable guest belong to its one platform owner.
-                FutureTask<Void> turn = new FutureTask<>(() -> {
-                    run(library, Boolean.parseBoolean(args[1]), 1, true);
-                    return null;
-                });
-                Thread.ofPlatform().start(turn);
-                return turn.get(90, TimeUnit.SECONDS);
+                boolean inner = Boolean.parseBoolean(args[1]);
+                try (ElidePythonSession session = ElidePythonSession.open(() -> Context.newBuilder("python", "js").allowAllAccess(true).build())) {
+                    Thread owner = session.call(context -> {
+                        require(!Thread.currentThread().isVirtual());
+                        try (Arena arena = Arena.ofShared();
+                                        NativeTwinProbe bridge = new NativeTwinProbe(library, arena, 1)) {
+                            bridge.test(context, inner, library, session);
+                            if (inner) {
+                                session.javaScript().evalPublic(null, Source.newBuilder("js", "globalThis.cookie = 41", "first.js").build());
+                            }
+                        } catch (ReflectiveOperationException e) {
+                            throw new AssertionError(e);
+                        }
+                        return Thread.currentThread();
+                    });
+                    session.call(context -> {
+                        require(Thread.currentThread() == owner);
+                        if (inner) {
+                            Object value = session.javaScript().evalPublic(null, Source.newBuilder("js", "cookie + 1", "second.js").build());
+                            require(context.asValue(value).asInt() == 42);
+                        }
+                        require(context.eval("python", "run(40)").asInt() == 42);
+                        return null;
+                    });
+                }
+                return null;
             });
             return;
         }
         for (boolean inner : new boolean[]{false, true}) {
-            run(library, inner, 1, false);
+            run(library, inner, 1);
             onVirtualThread(() -> {
-                run(library, inner, 2, false);
+                run(library, inner, 2);
                 return null;
             });
         }
