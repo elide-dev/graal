@@ -222,8 +222,8 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         if (block == graph.getLastSchedule().getCFG().getStartBlock()) {
             assert block.getPredecessorCount() == 0;
 
-            long startPatchpointID = BitcodeGenerator.nextPatchpointId.getAndIncrement();
-            builder.buildStackmap(builder.constantLong(startPatchpointID));
+            long startPatchpointID = gen.patchpoints.next();
+            builder.buildStackmap(builder.constantLong(gen.patchpoints.encodedId(startPatchpointID)));
             gen.getCompilationResult().recordInfopoint(NumUtil.safeToInt(startPatchpointID), null, InfopointReason.METHOD_START);
 
             if (gen.isEntryPoint()) {
@@ -528,7 +528,7 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         LLVMValueRef callee;
         boolean isVoid;
         LLVMValueRef[] args = getCallArguments(arguments);
-        long patchpointId = BitcodeGenerator.nextPatchpointId.getAndIncrement();
+        long patchpointId = gen.patchpoints.next();
         if (callTarget instanceof DirectCallTargetNode) {
             callee = gen.getFunction(targetMethod);
             isVoid = gen.isVoidReturnType(gen.getLLVMFunctionReturnType(targetMethod, false));
@@ -671,7 +671,7 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         anchor = builder.buildIntToPtr(anchor, builder.rawPointerType());
 
         if (!nativeABI) {
-            int anchorPatchpointId = NumUtil.safeToInt(BitcodeGenerator.nextPatchpointId.getAndIncrement());
+            int anchorPatchpointId = gen.patchpoints.next();
             gen.getCompilationResult().recordCall(anchorPatchpointId, 0, null, debugInfo, false);
             gen.recordJavaFrameAnchorReferenceMapSource(anchorPatchpointId, NumUtil.safeToInt(patchpointId));
 
@@ -748,7 +748,7 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         LLVMValueRef retrieveExceptionFunction = gen.getFunction(LLVMExceptionUnwind.getRetrieveExceptionMethod(gen.getMetaAccess()));
         LLVMValueRef[] args = new LLVMValueRef[0];
         SubstrateCallingConventionKind.Java.toType(true);
-        LLVMValueRef exception = gen.buildStatepointCall(retrieveExceptionFunction, false, BitcodeGenerator.nextPatchpointId.getAndIncrement(), args);
+        LLVMValueRef exception = gen.buildStatepointCall(retrieveExceptionFunction, false, gen.patchpoints.next(), args);
         setResult(node, exception);
     }
 

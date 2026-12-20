@@ -112,6 +112,8 @@ In this stage, the Native Image build process is set up and [`Features`](https:/
 
 #### <a name="glossary-imagekind"></a>Native Image Kind
 By default, Native Image generates *executables* but it can also generate [*native shared libraries*](InteropWithNativeCode.md), [*static libraries*](guides/build-native-shared-library.md#build-a-static-library), and [*static executables*](guides/build-static-and-mostly-static-executable.md).
+When you [build both libraries](guides/build-native-shared-library.md#build-both-libraries-in-one-invocation) with `--shared --static-lib`, the size breakdown describes the shared library.
+The list of generated artifacts includes both files.
 
 #### <a name="glossary-java-info"></a>Java Version Info
 The Java and vendor version of the Native Image process.
@@ -191,6 +193,11 @@ If less than 8GiB of memory are available, the build process falls back to the d
 Therefore, consider freeing up memory if your machine is slow during a build, for example, by closing applications that you do not need.
 It is possible to override the default behavior and set relative or absolute memory limits, for example with `-J-XX:MaxRAMPercentage=60.0` or `-J-Xmx16g`.
 `Xms` (for example, `-J-Xms9g`) can also be used to ensure a minimum for the limit, if you know the image needs at least that much memory to build.
+
+On HotSpot with tiered compilation, the builder reserves 1 GiB of virtual address space for its JIT code cache by default.
+HotSpot commits memory as needed.
+This reservation reduces full garbage collections during large builds and applies only to the builder JVM.
+You can override it with `-J-XX:ReservedCodeCacheSize`, for example `-J-XX:ReservedCodeCacheSize=512m`.
 
 By default, the build process uses all available processors to maximize speed, but not more than 32 threads.
 Use the `--parallelism` option to set the number of threads explicitly (for example, `--parallelism=4`).

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -201,7 +201,10 @@ public abstract class NativeImageCodeCache {
         this.dataSection = new DataSection();
         this.targetPlatform = targetPlatform;
         this.orderedCompilations = layoutCompilations();
-        this.deterministicCompilationUnitOrderForConstantLayout = doLayoutCompilations(compilationsMap, new SortByMethodNameCodeSectionLayouter());
+        if (deterministicCompilationUnitOrderForConstantLayout == null) {
+            /* Custom layouters and subclasses can choose a different code order. */
+            deterministicCompilationUnitOrderForConstantLayout = doLayoutCompilations(compilationsMap, new SortByMethodNameCodeSectionLayouter());
+        }
     }
 
     public abstract int getCodeCacheSize();
@@ -244,7 +247,23 @@ public abstract class NativeImageCodeCache {
 
     protected List<Pair<HostedMethod, CompilationResult>> layoutCompilations() {
         HostedMethod invalid = getInvalidCodeAddressHandler(imageHeap.hMetaAccess);
-        return doLayoutCompilations(compilationsMap, ImageSingletons.lookup(CodeSectionLayouter.class), invalid);
+        CodeSectionLayouter layouter = ImageSingletons.lookup(CodeSectionLayouter.class);
+        if (layouter.getClass() == SortByMethodNameCodeSectionLayouter.class) {
+            /*
+             * The two orders start with the same stable sort. Share immutable pairs, but keep
+             * the constant order independent of the offset-zero handler and BOLT feedback.
+             */
+            deterministicCompilationUnitOrderForConstantLayout = doLayoutCompilations(compilationsMap, layouter);
+            var ordered = new ArrayList<>(deterministicCompilationUnitOrderForConstantLayout);
+            if (invalid != null) {
+                var first = Pair.create(invalid, compilationsMap.get(invalid));
+                ordered.remove(first);
+                ordered.addFirst(first);
+                assert ordered.size() == compilationsMap.size();
+            }
+            return applyBOLTLayout(ordered, invalid);
+        }
+        return doLayoutCompilations(compilationsMap, layouter, invalid);
     }
 
     /**
@@ -257,7 +276,10 @@ public abstract class NativeImageCodeCache {
          * list of compressed clusters. Apply the plan here so the emitted order and the manifest
          * both describe the regular code section.
          */
-        var ordered = orderCompilations(compilationMap, layouter, invalidMethod);
+        return applyBOLTLayout(orderCompilations(compilationMap, layouter, invalidMethod), invalidMethod);
+    }
+
+    private static List<Pair<HostedMethod, CompilationResult>> applyBOLTLayout(List<Pair<HostedMethod, CompilationResult>> ordered, HostedMethod invalidMethod) {
         BOLTLayout layout = BOLTLayout.current();
         if (layout != null) {
             layout.apply(ordered.subList(invalidMethod == null ? 0 : 1, ordered.size()));

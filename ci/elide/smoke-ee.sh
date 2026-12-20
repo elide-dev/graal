@@ -126,8 +126,12 @@ esac
 case "${PLATFORM}" in
   linux-* | macos-aarch64)
     # The fork's Shenandoah libraries (svmgc), added by build-ee.py.
-    build_and_run smoke-shenandoah --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
+    build_and_run smoke-shenandoah --gc=shenandoah -J-Dsvm.graphCache.trace=true -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
     grep -q 'Garbage collector: Shenandoah GC' smoke-shenandoah.log || { echo "the image does not use Shenandoah" >&2; exit 1; }
+    if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
+      # Changing the collector can rule out precompiled methods while leaving analysis graphs valid.
+      grep -E '^Platform graph cache .* skipped=[1-9][0-9]* .*stage=optimized' smoke-shenandoah.log
+    fi
     # Regression #178: compressed-reference layout must exist before metaspace validation.
     build_and_run smoke-shenandoah-rcl --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:+RuntimeClassLoading
     "${SCRIPTS}/check-shenandoah-metaspace.sh" "${HOME_DIR}" metaspace
@@ -140,9 +144,9 @@ esac
 else
   cp=""
   for ga in org/graalvm/polyglot/polyglot org/graalvm/sdk/collections org/graalvm/sdk/word org/graalvm/sdk/nativeimage \
-            org/graalvm/sdk/jniutils org/graalvm/truffle/truffle-api org/graalvm/truffle/truffle-runtime \
-            org/graalvm/truffle/truffle-compiler org/graalvm/js/js-language org/graalvm/regex/regex \
-            org/graalvm/shadowed/icu4j org/graalvm/shadowed/xz; do
+            org/graalvm/sdk/jniutils org/graalvm/truffle/truffle-api org/graalvm/shadowed/xz org/graalvm/shadowed/icu4j \
+            org/graalvm/regex/regex org/graalvm/js/js-language org/graalvm/truffle/truffle-runtime \
+            org/graalvm/truffle/truffle-compiler; do
     jar="${MAVEN_REPO}/${ga}/${VERSION}/$(basename "${ga}")-${VERSION}.jar"
     [ -f "${jar}" ] || { echo "missing ${jar}" >&2; exit 1; }
     cp="${cp}:${jar}"
@@ -156,6 +160,10 @@ import org.graalvm.polyglot.Value;
 
 public class JsSmoke {
     public static void main(String[] args) {
+        if (args.length == 2) {
+            ConsecutiveAwait.main(new String[0]);
+            System.out.println("ok consecutive await");
+        }
         var builder = Context.newBuilder("js").option("engine.CompileImmediately", "true")
                         .option("engine.BackgroundCompilation", "false").allowExperimentalOptions(true);
         if (args.length != 0) {
@@ -185,13 +193,21 @@ public class JsSmoke {
     }
 }
 EOF
-  "${HOME_DIR}/bin/javac" -cp "${cp#:}" JsSmoke.java
+  "${HOME_DIR}/bin/javac" -cp ".${cp}" JsSmoke.java
   js_build_and_run() { # <name> <native-image args...>
     local name=$1
     shift
     "${NI}" -cp ".${cp}" "$@" -o "${name}" JsSmoke > "${name}.log" 2>&1 || build_failed "${name}"
     "./${name}"
   }
+  if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
+    # Test automatic selection against the language JARs after the SDK has moved.
+    js_build_and_run js-rote -Ob --gc=serial -J-Dsvm.graphCache.trace=true
+    grep -E '^Platform graph cache .* skipped=[1-9][0-9]* .*stage=optimized' js-rote.log
+    grep -E '^Rote machine code .* reused=[1-9][0-9]* ' js-rote.log
+    ./js-rote false
+    ./js-rote true await
+  fi
   case "${PLATFORM}" in
     linux-*)
       js_build_and_run js-g1 --gc=G1

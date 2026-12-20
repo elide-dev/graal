@@ -44,7 +44,6 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 
 import org.graalvm.collections.Pair;
@@ -52,6 +51,8 @@ import org.graalvm.nativeimage.c.constant.CEnum;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.word.WordBase;
 
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahBitcodeBarrierSupport;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateTarget;
@@ -71,6 +72,7 @@ import com.oracle.svm.core.graal.bitcode.ir.BitcodeIRBuilder.InlineAssemblyConst
 import com.oracle.svm.core.graal.bitcode.ir.BitcodeIRBuilder.InlineAssemblyConstraint.Type;
 import com.oracle.svm.core.graal.bitcode.ir.BitcodeIRBuilder.LLVMCallingConvention;
 import com.oracle.svm.core.graal.bitcode.ir.BitcodeIRBuilder.LinkageType;
+import com.oracle.svm.core.graal.llvm.util.LLVMPatchpoints;
 import com.oracle.svm.core.graal.llvm.util.LLVMStackMapInfo;
 import com.oracle.svm.core.graal.llvm.util.LLVMTargetSpecific;
 import com.oracle.svm.core.graal.bitcode.ir.BitcodeUtils;
@@ -132,11 +134,13 @@ import jdk.graal.compiler.lir.gen.BarrierSetLIRGeneratorTool;
 import jdk.graal.compiler.lir.gen.LIRGenerationResult;
 import jdk.graal.compiler.lir.gen.LIRGeneratorTool;
 import jdk.graal.compiler.lir.gen.MoveFactory;
+import jdk.graal.compiler.lir.gen.ShenandoahBarrierSetLIRGeneratorTool;
 import jdk.graal.compiler.nodes.AbstractBeginNode;
 import jdk.graal.compiler.nodes.ParameterNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.cfg.HIRBlock;
+import jdk.graal.compiler.nodes.gc.shenandoah.ShenandoahLoadRefBarrierNode;
 import jdk.graal.compiler.nodes.spi.CoreProvidersDelegate;
 import jdk.graal.compiler.nodes.type.NarrowOopStamp;
 import jdk.graal.compiler.phases.util.Providers;
@@ -174,6 +178,7 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
     private final DebugInfoPrinter debugInfoPrinter;
 
     private final String functionName;
+    final LLVMPatchpoints patchpoints;
     private final boolean isEntryPoint;
     private final boolean modifiesSpecialRegisters;
     private final boolean returnsEnum;
@@ -196,6 +201,7 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
         this.debugInfoPrinter = new DebugInfoPrinter(this, debugLevel);
 
         this.functionName = ((HostedMethod) method).getUniqueShortName();
+        this.patchpoints = new LLVMPatchpoints(functionName);
         this.isEntryPoint = isEntryPoint(method);
         this.modifiesSpecialRegisters = modifiesSpecialRegisters(graph);
 
@@ -208,7 +214,53 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
 
     @Override
     public BarrierSetLIRGeneratorTool getBarrierSet() {
-        return null;
+        return SubstrateOptions.useShenandoahGC() ? new ShenandoahBarriers() : null;
+    }
+
+    private LLVMVariable word(Value address) {
+        LLVMValueRef value = getVal(address);
+        return new LLVMVariable(BitcodeIRBuilder.isPointerType(typeOf(value)) ? builder.buildPtrToInt(value) : value);
+    }
+
+    private Variable barrier(SnippetRuntime.SubstrateForeignCallDescriptor descriptor, Value... arguments) {
+        return emitForeignCall(getForeignCalls().lookupForeignCall(descriptor), null, arguments);
+    }
+
+    private final class ShenandoahBarriers implements ShenandoahBarrierSetLIRGeneratorTool {
+        @Override
+        public Value emitLoadReferenceBarrier(LIRGeneratorTool tool, Value obj, Value address, ShenandoahLoadRefBarrierNode.ReferenceStrength strength, boolean narrow, boolean notNull) {
+            var descriptor = switch (strength) {
+                case STRONG -> ShenandoahBitcodeBarrierSupport.STRONG;
+                case WEAK -> ShenandoahBitcodeBarrierSupport.WEAK;
+                case PHANTOM -> ShenandoahBitcodeBarrierSupport.PHANTOM;
+            };
+            LLVMValueRef input = getVal(obj);
+            Value uncompressed = new LLVMVariable(buildReferenceValue(input, builder.objectType(false), notNull));
+            Value resolved = barrier(descriptor, uncompressed, word(address));
+            return new LLVMVariable(buildReferenceValue(getVal(resolved), typeOf(input), false));
+        }
+
+        @Override
+        public void emitPreWriteBarrier(LIRGeneratorTool tool, Value address, AllocatableValue expectedObject, boolean narrow, boolean nonNull) {
+            if (Value.ILLEGAL.equals(expectedObject)) {
+                barrier(narrow ? ShenandoahBitcodeBarrierSupport.PRE_NARROW : ShenandoahBitcodeBarrierSupport.PRE_WIDE, word(address));
+            } else {
+                // CAS and referent reads must enqueue the supplied value, never a racy reload.
+                LLVMValueRef previous = buildReferenceValue(getVal(expectedObject), builder.objectType(false), nonNull);
+                barrier(ShenandoahBitcodeBarrierSupport.PRE_VALUE, new LLVMVariable(builder.buildPtrToInt(previous)));
+            }
+        }
+
+        @Override
+        public void emitCardBarrier(LIRGeneratorTool tool, Value address) {
+            barrier(ShenandoahBitcodeBarrierSupport.CARD, word(address));
+        }
+    }
+
+    private void healBeforeCAS(Value address, BarrierType barrierType) {
+        if (SubstrateOptions.useShenandoahGC() && barrierType != BarrierType.NONE) {
+            barrier(ShenandoahBitcodeBarrierSupport.HEAL, word(address));
+        }
     }
 
     @Override
@@ -920,6 +972,7 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
     @Override
     public Variable emitLogicCompareAndSwap(LIRKind accessKind, Value address, Value expectedValue, Value newValue, Value trueValue, Value falseValue, MemoryOrderMode memoryOrder,
                     BarrierType barrierType) {
+        healBeforeCAS(address, barrierType);
         LLVMValueRef success = buildCmpxchg(accessKind, getVal(address), getVal(expectedValue), getVal(newValue), memoryOrder, false);
         LLVMValueRef result = builder.buildSelect(success, getVal(trueValue), getVal(falseValue));
         return new LLVMVariable(result);
@@ -927,6 +980,7 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
 
     @Override
     public Value emitValueCompareAndSwap(LIRKind accessKind, Value address, Value expectedValue, Value newValue, MemoryOrderMode memoryOrder, BarrierType barrierType) {
+        healBeforeCAS(address, barrierType);
         LLVMValueRef result = buildCmpxchg(accessKind, getVal(address), getVal(expectedValue), getVal(newValue), memoryOrder, true);
         return new LLVMVariable(result);
     }
@@ -1232,8 +1286,6 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
 
     /* Control flow */
 
-    static final AtomicLong nextPatchpointId = new AtomicLong(0);
-
     LLVMValueRef buildStatepointCall(LLVMValueRef callee, boolean nativeABI, long statepointId, LLVMValueRef... args) {
         LLVMValueRef savedThread = nativeABI ? saveSpecialRegister(builder, ReservedRegisters.singleton().getThreadRegister()) : null;
         LLVMValueRef savedHeapBase = nativeABI ? saveSpecialRegister(builder, ReservedRegisters.singleton().getHeapBaseRegister()) : null;
@@ -1241,7 +1293,7 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
 
         LLVMValueRef result = builder.buildCall(callee, args);
         setCallInstructionCallingConvention(result, nativeABI);
-        builder.setCallSiteAttribute(result, Attribute.StatepointID, Long.toString(statepointId));
+        builder.setCallSiteAttribute(result, Attribute.StatepointID, Long.toString(patchpoints.encodedId(statepointId)));
 
         if (nativeABI) {
             restoreSpecialRegister(builder, ReservedRegisters.singleton().getThreadRegister(), savedThread);
@@ -1267,7 +1319,7 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
 
         LLVMValueRef result = builder.buildInvoke(callee, successorBlock, handlerBlock, args);
         setCallInstructionCallingConvention(result, nativeABI);
-        builder.setCallSiteAttribute(result, Attribute.StatepointID, Long.toString(statepointId));
+        builder.setCallSiteAttribute(result, Attribute.StatepointID, Long.toString(patchpoints.encodedId(statepointId)));
 
         builder.positionAtEnd(handlerBlock);
         builder.buildLandingPad();
@@ -1309,7 +1361,7 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
             debugInfo = state.debugInfo();
         }
 
-        long patchpointId = nextPatchpointId.getAndIncrement();
+        long patchpointId = patchpoints.next();
         compilationResult.recordCall(NumUtil.safeToInt(patchpointId), 0, targetMethod, debugInfo, true);
 
         CallingConvention.Type callType = ((SubstrateCallingConvention) linkage.getOutgoingCallingConvention()).getType();
@@ -1412,7 +1464,7 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
          * LLVM cannot rewrite an inline-assembly call into a GC statepoint. Emit a raw stackmap at
          * the same code position and use the real Java call's statepoint for the reference map.
          */
-        builder.buildStackmap(builder.constantLong(anchorPatchpointId));
+        builder.buildStackmap(builder.constantLong(patchpoints.encodedId(anchorPatchpointId)));
         return call;
     }
 
@@ -1435,8 +1487,8 @@ public class BitcodeGenerator extends CoreProvidersDelegate implements LIRGenera
         LLVMBasicBlockRef block = builder.appendBasicBlock("main");
         builder.positionAtEnd(block);
 
-        long startPatchpointId = BitcodeGenerator.nextPatchpointId.getAndIncrement();
-        builder.buildStackmap(builder.constantLong(startPatchpointId));
+        long startPatchpointId = patchpoints.next();
+        builder.buildStackmap(builder.constantLong(patchpoints.encodedId(startPatchpointId)));
         compilationResult.recordInfopoint(NumUtil.safeToInt(startPatchpointId), null, InfopointReason.METHOD_START);
 
         buildInlineLoad(threadArg.getRegister().name, LLVMTargetSpecific.get().getScratchRegister(), threadIsolateOffset);

@@ -234,18 +234,6 @@ public class ObjectScanner {
         return bb.getUniverse().getHostedValuesProvider().readFieldValueWithReplacement(field, receiver);
     }
 
-    /**
-     * Must unwrap the receiver if it is an ImageHeapConstant to scan the hosted value, if any, for
-     * verification, otherwise the verification just compares shadow heap with shadow heap for
-     * embedded roots, which is completely useless.
-     */
-    private static JavaConstant maybeUnwrap(JavaConstant receiver) {
-        if (receiver instanceof ImageHeapConstant heapConstant && heapConstant.getHostedObject() != null) {
-            return heapConstant.getHostedObject();
-        }
-        return receiver;
-    }
-
     private static boolean isUnwrapped(JavaConstant receiver) {
         if (receiver instanceof ImageHeapConstant heapConstant) {
             // Non hosted backed ImageHeapConstant is considered unwrapped
@@ -318,11 +306,13 @@ public class ObjectScanner {
         if (type == null || type.isWordType()) {
             return;
         }
-        JavaConstant unwrappedValue = maybeUnwrap(value);
+        // Verify embedded roots against the hosted object whenever one backs the heap constant.
+        JavaConstant hosted = value instanceof ImageHeapConstant heap ? heap.getHostedObject() : null;
+        JavaConstant unwrappedValue = hosted == null ? value : hosted;
         AtomicInteger claim = scannedObjects.acquire(unwrappedValue);
         if (claim != null) {
             // A hosted object can have a different type from its simulated heap constant.
-            AnalysisType knownType = value == unwrappedValue ? type : null;
+            AnalysisType knownType = hosted == null ? type : null;
             try {
                 scanningObserver.forScannedConstant(unwrappedValue, knownType, reason);
             } finally {

@@ -203,8 +203,32 @@ On Windows, use the MSVC linker with `/FILEALIGN:4096` to align the image heap.
 Keep the generated headers for compiling your C code.
 You can discard the archive after linking.
 
-Use only one of `--static-lib`, `--shared`, `--static`, and `--static-nolibc` per build.
+The `--static` and `--static-nolibc` options select executable output and cannot be combined with `--static-lib`.
 To build a fully static executable directly, see [Build a Statically Linked or Mostly-Statically Linked Native Executable](build-static-and-mostly-static-executable.md).
+
+## Build Both Libraries in One Invocation
+
+Combine `--shared` and `--static-lib` in either order to run analysis and compilation once.
+Native Image uses the same position-independent objects and C headers for both libraries.
+You can omit the main class when you specify the output name.
+
+```shell
+native-image --shared --static-lib -cp . -o engine
+```
+
+| Platform | Shared library | Static archive | Import library |
+| --- | --- | --- | --- |
+| Linux | _engine.so_ | _libengine.a_ | None |
+| macOS | _engine.dylib_ | _libengine.a_ | None |
+| Windows | _engine.dll_ | _libengine.lib_ | _engine.lib_ |
+
+On Windows, if the two `.lib` names would collide, Native Image appends `.dll.lib` to the requested name for the import library.
+For example, `-o libengine` produces _libengine.dll_, _libengine.dll.lib_, and the static archive _libengine.lib_.
+Link your application against the archive to run it independently of the shared library.
+
+Both outputs must support the same configuration.
+For example, if a JNI dependency needs a shim library, use static JNI linkage or build only the shared library.
+The build artifacts manifest lists both outputs under `shared_libraries` and `static_libraries`.
 
 ## Related Documentation
 

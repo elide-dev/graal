@@ -47,9 +47,9 @@ concurrency:
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   ROTE_PLATFORM_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
-  GRAALJS_REF: 3138754fffa4365d55a11a2d1857db09019494ff
+  GRAALJS_REF: 5de0188f84c500dfe7bd93e8de4b3fdbaee2bf65
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: b4d0b60784e9e895f9ba133fcf25ce02976f4c17
+  GRAALPYTHON_REF: 12cb645eae0f2657014f7877f123646c230f4889
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -63,7 +63,7 @@ env:
   DIST_IMPORTS: /web-image
   DIST_COMPONENTS: cmp,gvm,lg,ni,nic,nil,sdkni,svm,svmjdwp,svmt,svmsl,tflc,tflsm,niwasm
   DIST_NATIVE_IMAGES: lib:jvmcicompiler,native-image,lib:native-image-agent,lib:native-image-diagnostics-agent
-  # The LLVM backend, on Linux only: upstream registers svml on neither Windows nor macOS aarch64.
+  # Linux has the full LLVM backend. macOS arm64 and Windows x64 use svml's support JAR for svmbc.
   # linux-aarch64 needs the source fixes of #287 (#282). The add-on is for CE: EE's enterprise code needs its own backend factory
   # (EnterpriseSubstrateBackendFactory), which the LLVM backend replaces.
   # build-dist.sh packages it as the graalvm-llvm-backend-<version>-<platform>.tar.gz add-on, without
@@ -432,13 +432,17 @@ jobs:
       - name: Fetch the macOS 11 Mach-O linker
         if: runner.os == 'macOS'
         run: |
-          # Only extract lld. Keep the runner's Apple compiler and SDK on PATH.
+          # Keep the runner's Apple compiler and SDK on PATH. llc is used by the Crema path.
           bundle="elide-toolchain-${ELIDE_TOOLCHAIN_VERSION}-darwin-arm64.tar.xz"
           dest=$(mktemp -d "${RUNNER_TEMP}/elide-lld.XXXXXX")
           cd "${dest}"
           curl -fLsS --retry 3 -o toolchain.tar.xz "https://github.com/elide-dev/toolchain/releases/download/v${ELIDE_TOOLCHAIN_VERSION}/${bundle}"
           echo "6645ec886c0c9e044ea53348f36100d9d9813592c3a5f11ef19f0551428a5d07  toolchain.tar.xz" | shasum -a 256 -c -
-          tar -xf toolchain.tar.xz elide-toolchain/bin/lld
+          tar -xf toolchain.tar.xz elide-toolchain/bin
+          if tar -tf toolchain.tar.xz | grep 'elide-toolchain/lib/libLLVM-C.*dylib$' > llvm-libraries; then
+            tar -xf toolchain.tar.xz -T llvm-libraries
+          fi
+          echo "ELIDE_TOOLCHAIN_HOME=${dest}/elide-toolchain" >> "${GITHUB_ENV}"
           rm toolchain.tar.xz
           echo "ELIDE_MACOS_LLD=${dest}/elide-toolchain/bin/lld" >> "${GITHUB_ENV}"
       - name: Check missing CPU feature diagnostics
@@ -451,11 +455,13 @@ jobs:
         env:
           COSMO_STATIC_JDK_LIBS: ${{ matrix.platform == 'linux-amd64' && format('{0}/cosmo-static-libs', env.WS) || '' }}
           DIST_IMPORTS: ${{ env.DIST_IMPORTS }},${{ env.SVMGC_IMPORTS }}
-          DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }}${{ runner.os == 'Linux' && format(',{0}', env.LLVM_BACKEND_COMPONENTS) || '' }}
+          DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }},${{ env.LLVM_BACKEND_COMPONENTS }}
         run: ./graal/ci/elide/build-dist.sh "${VERSION}" "${PLATFORM}" "${WS}/out/dist" | tee build-dist.out
       - name: Build GraalVM (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.LLVM_BACKEND_COMPONENTS }}
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $vs) { throw "no Visual Studio with the C++ x64 tools found" }
@@ -542,6 +548,41 @@ jobs:
           addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
           [ -n "${addon}" ] || { echo "::error::build-dist.sh packaged no LLVM backend add-on"; exit 1; }
           ./graal/ci/elide/check-llvm-backend.sh "${archive}" "${addon}" "${ELIDE_TOOLCHAIN_HOME}/bin" llvm-backend-check
+      - name: Verify the Apple Silicon bitcode add-on
+        if: runner.os == 'macOS'
+        run: |
+          archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
+          addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
+          mkdir llvm-backend-check
+          tar -C llvm-backend-check -xzf "${archive}"
+          home="$(pwd)/llvm-backend-check/graalvm-ce-${VERSION}-${PLATFORM}/Contents/Home"
+          tar -C "${home}" -xzf "${addon}"
+          python3 graal/ci/elide/check-bitcode-objects.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+          python3 graal/ci/elide/check-bitcode-runtime.py "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+          if [ -f "${ELIDE_TOOLCHAIN_HOME}/lib/libLLVM-C.dylib" ]; then
+            python3 graal/ci/elide/check-bitcode-shenandoah.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+          fi
+      - name: Verify the Windows x64 bitcode add-on and run Crema with an installed llc.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tar = "$env:SystemRoot\System32\tar.exe"
+          $suffix = "$env:VERSION-$env:PLATFORM"
+          $work = New-Item -ItemType Directory llvm-backend-check
+          $sdk = Join-Path $work.FullName "graalvm-ce-$suffix"
+          & $tar -xf "out\dist\graalvm-ce-$suffix.zip" -C $work.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Cannot unpack Windows distribution" }
+          foreach ($path in @("lib/llvm", "lib/svm/tools/llvm-backend", "lib/svm/tools/bitcode-backend")) {
+            if (Test-Path "$sdk/$path") { throw "Unexpected $path in Windows distribution" }
+          }
+          & $tar -xzf "out\dist\graalvm-llvm-backend-$suffix.tar.gz" -C $sdk
+          if ($LASTEXITCODE -ne 0) { throw "Cannot unpack Windows LLVM add-on" }
+          foreach ($path in @("llvm-backend/builder/svm-llvm.jar", "bitcode-backend/builder/svm-bitcode.jar", "bitcode-backend/native-image.properties")) {
+            if (-not (Test-Path "$sdk/lib/svm/tools/$path" -PathType Leaf)) { throw "Missing $path in Windows LLVM add-on" }
+          }
+          # The SDK's LLVM 22 is too old and this Elide toolchain release has no Windows archive.
+          cmd /c "call `"$env:ELIDE_VCVARS`" x64 && python graal\ci\elide\check-bitcode-runtime.py `"$sdk`" --installed-windows-llvm $env:LTO_LLVM_MAJOR"
+          if ($LASTEXITCODE -ne 0) { throw "Windows bitcode Crema smoke test failed ($LASTEXITCODE)" }
       - name: Build EE distribution (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
         run: |
@@ -670,12 +711,27 @@ jobs:
           cmd /c "call `"$vcvars`" x64 && cd graal\vm && `"$env:MX`" $mxArgs build --dependencies $env:NATIVES_DISTS"
           if ($LASTEXITCODE -ne 0) { throw "mx build failed ($LASTEXITCODE)" }
 
-      - name: Test Python instrumentation metadata
+      - name: Test JavaScript builtins and promise jobs in both interpreters
+        if: matrix.maven
+        working-directory: graaljs/graal-js
+        run: |
+          "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies TRUFFLE_JS_TESTS
+          for bci in false true; do
+            "${MX}" --java-home "${JAVA_HOME}" unittest "-Dpolyglot.js.bci=${bci}" \
+              JSClockTest StringPrototypeTest PromiseReactionTest PreinitializationOptionalGlobalsTest \
+              PromiseHookTest PromiseRejectionTrackerTest PromiseRejectionHandlerTest \
+              UnhandledPromiseRejectionTest PromiseLibraryTest AsyncInteropTest \
+              CommonJSRequireTest CommonJSWithCustomFsTest GH1147 \
+              AtomicsBuiltinsTest ArrayBufferViewTest ArrayPrototypeBuiltinsTest BigIntTest
+          done
+
+      - name: Test Python instrumentation metadata and redirected streams
         if: matrix.maven
         working-directory: graalpython
         run: |
           "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies GRAALPYTHON_UNIT_TESTS
-          "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest
+          "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest \
+            ElidePosixBackendTest ElidePosixSupportTest ElidePosixThreadsTest ElidePythonSessionTest PythonClockTest
 
       - name: Collect natives (Unix)
         if: runner.os != 'Windows'
@@ -938,11 +994,11 @@ jobs:
           else
             [ -z "$(ls stage/${VERSION}/dist/graalvm-ee-* 2>/dev/null)" ] || { echo "::error::EE distributions present with BUILD_EE=false"; exit 1; }
           fi
-          for platform in linux-amd64 linux-aarch64; do
+          for platform in linux-amd64 linux-aarch64 macos-aarch64 windows-amd64; do
             archive="stage/${VERSION}/dist/graalvm-llvm-backend-${VERSION}-${platform}.tar.gz"
             [ -f "${archive}" ] && [ -f "${archive}.sha256" ] || { echo "::error::missing the ${platform} LLVM backend add-on"; exit 1; }
           done
-          [ "$(ls stage/${VERSION}/dist/graalvm-llvm-backend-*.sha256 | wc -l)" = "2" ] || { echo "::error::expected 2 LLVM backend add-ons"; exit 1; }
+          [ "$(ls stage/${VERSION}/dist/graalvm-llvm-backend-*.sha256 | wc -l)" = "4" ] || { echo "::error::expected 4 LLVM backend add-ons"; exit 1; }
           for sanitizer in asan tsan msan; do
             archive="stage/${VERSION}/dist/graalvm-natives-${VERSION}-linux-amd64-sanitizer-${sanitizer}.tar.xz"
             if [ ! -f "${archive}" ] || [ ! -f "${archive}.sha256" ]; then
@@ -954,7 +1010,12 @@ jobs:
       - name: Stage component repositories with merged native resources
         shell: bash
         run: |
-          python3 graal-ci/stage-language-repos.py stage "${VERSION}"
+          sdk=$(mktemp -d)
+          trap 'rm -r "$sdk"' EXIT
+          archive="graalvm-ce-${VERSION}-linux-amd64.tar.gz"
+          (cd "stage/${VERSION}/dist" && sha256sum -c "$archive.sha256")
+          tar -xzf "stage/${VERSION}/dist/$archive" -C "$sdk" --strip-components=1
+          python3 graal-ci/stage-language-repos.py stage "${VERSION}" --rote-sdk "$sdk"
           for repo in graaljs graalpython replay; do
             python3 graal-ci/check-maven-closure.py "stage/${repo}/${VERSION}"
           done
@@ -1007,11 +1068,15 @@ jobs:
               js | python) repo="graal${ga%/*}" ;;
               truffle | tools) repo=replay ;;
             esac
-            for ext in jar pom; do
-              file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}.${ext}"
+            suffixes=(.jar .pom)
+            case "${ga}" in
+              js/js-language | python/python-language) suffixes+=(-rote-index.jar -rote-index.jar.sha256) ;;
+            esac
+            for suffix in "${suffixes[@]}"; do
+              file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}${suffix}"
               for root in "${VERSION}" "${repo}/${VERSION}"; do
-                curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published.${ext}"
-                cmp "stage/${VERSION}/${file}" "${RUNNER_TEMP}/published.${ext}"
+                curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published${suffix}"
+                cmp "stage/${VERSION}/${file}" "${RUNNER_TEMP}/published${suffix}"
               done
             done
           done

@@ -26,12 +26,25 @@ package com.oracle.svm.hosted;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.common.meta.MethodVariant;
+
+import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
+import jdk.graal.compiler.nodes.graphbuilderconf.NodePlugin;
 import jdk.graal.compiler.replacements.MethodHandleWithExceptionPlugin;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.MethodHandleAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public interface ForeignHostedSupport {
+
+    /** Only forward invokes while parsing non-original method variants. */
+    record RuntimeInvokePlugin(NodePlugin delegate) implements NodePlugin {
+        @Override
+        public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod method, ValueNode[] args) {
+            return !MethodVariant.isOriginalMethod(b.getMethod()) && delegate.handleInvoke(b, method, args);
+        }
+    }
 
     static boolean isAvailable() {
         return ImageSingletons.contains(ForeignHostedSupport.class);

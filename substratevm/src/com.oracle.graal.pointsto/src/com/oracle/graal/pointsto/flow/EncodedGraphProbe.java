@@ -42,6 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.ObjectStamp;
@@ -65,7 +66,7 @@ public final class EncodedGraphProbe {
     private static final StageFlag[] STAGES = StageFlag.values();
     private final Path output;
     private final GraphSymbols symbols;
-    private final boolean standalone = Boolean.getBoolean("svm.graphProbe.early");
+    private final boolean standalone = Boolean.parseBoolean(GraalServices.getSavedProperty("svm.graphProbe.early"));
     private final Totals earlyCoverage = new Totals();
     private final Totals earlyMatch = new Totals();
     private final LongAdder earlyTime = new LongAdder();
@@ -139,8 +140,8 @@ public final class EncodedGraphProbe {
     }
 
     public static EncodedGraphProbe open() {
-        String read = System.getProperty("svm.graphProbe.read");
-        String write = System.getProperty("svm.graphProbe.write");
+        String read = GraalServices.getSavedProperty("svm.graphProbe.read");
+        String write = GraalServices.getSavedProperty("svm.graphProbe.write");
         if (read == null && write == null) {
             return null;
         }
@@ -152,7 +153,7 @@ public final class EncodedGraphProbe {
 
     private EncodedGraphProbe(Path input, Path output) {
         this.output = output;
-        symbols = input != null && !Boolean.getBoolean("svm.graphProbe.disableSymbols") ? new GraphSymbols() : null;
+        symbols = input != null && !Boolean.parseBoolean(GraalServices.getSavedProperty("svm.graphProbe.disableSymbols")) ? new GraphSymbols() : null;
         if (input != null) {
             long start = System.nanoTime();
             try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(input)))) {
@@ -328,8 +329,8 @@ public final class EncodedGraphProbe {
                             missing.add(type);
                             if (symbols != null && object instanceof AnalysisMethod target) {
                                 String name = GraphSymbols.key(target);
-                                String owner = target.getDeclaringClass().getName();
-                                String why = symbols.resolve(name) == target ? "late " : "unavailable ";
+                                String owner = JVMCIReflectionUtil.getTypeDescriptor(target.getDeclaringClass());
+                                String why = target.equals(symbols.resolve(name)) ? "late " : "unavailable ";
                                 lateMethods.computeIfAbsent(why + owner, k -> new LongAdder()).increment();
                             }
                         } else {

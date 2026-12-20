@@ -359,7 +359,8 @@ public class NativeImage {
                     boolean hasExitOnOutOfMemoryError,
                     boolean hasMaximumHeapSizePercent,
                     boolean hasUseParallelGC,
-                    boolean hasUseCompressedOops) {
+                    boolean hasUseCompressedOops,
+                    boolean hasReservedCodeCacheSize) {
 
         public List<String> defaultMemoryFlags() {
             List<String> flags = new ArrayList<>();
@@ -539,6 +540,7 @@ public class NativeImage {
             boolean hasExitOnOutOfMemoryError = false;
             boolean hasUseParallelGC = false;
             boolean hasUseCompressedOops = false;
+            boolean hasReservedCodeCacheSize = false;
 
             ProcessBuilder pb = new ProcessBuilder();
             sanitizeJVMEnvironment(pb.environment(), Map.of());
@@ -571,6 +573,8 @@ public class NativeImage {
                             hasUseParallelGC = true;
                         } else if (line.contains(" UseCompressedOops ")) {
                             hasUseCompressedOops = true;
+                        } else if (line.contains(" ReservedCodeCacheSize ")) {
+                            hasReservedCodeCacheSize = true;
                         }
                     }
                 }
@@ -591,7 +595,8 @@ public class NativeImage {
                             hasExitOnOutOfMemoryError,
                             hasMaximumHeapSizePercent,
                             hasUseParallelGC,
-                            hasUseCompressedOops);
+                            hasUseCompressedOops,
+                            hasReservedCodeCacheSize);
         }
 
         /**
@@ -1413,6 +1418,9 @@ public class NativeImage {
         config.addBuilderJavaArgs(args);
         disableJarGraalJIT(args, hostFlags, imageBuilderJavaArgs);
         args.addAll(imageBuilderJavaArgs);
+        if (hostFlags.hasReservedCodeCacheSize()) {
+            configureBuilderCodeCache(args, imageBuilderEnvironment);
+        }
         List<String> finalImageBuilderJavaArgs = Collections.unmodifiableList(args);
 
         try {
@@ -1466,6 +1474,33 @@ public class NativeImage {
         } catch (IOException e) {
             throw showError("Unable to read class identity hash codes from Native Image layer " + layerFile, e);
         }
+    }
+
+    /**
+     * The builder JIT compiles different sets of methods during analysis, compilation and image
+     * writing. Repeated code cache threshold collections with Parallel GC compact the entire
+     * analysis heap. Reserve address space for the successive phases. HotSpot commits the code
+     * heaps on demand. Leave explicit cache layouts, VM option files and custom compilation
+     * modes alone.
+     */
+    static void configureBuilderCodeCache(List<String> args, Map<String, String> environment) {
+        for (var entry : environment.entrySet()) {
+            EnvironmentVariable variable = EnvironmentVariable.of(entry);
+            if (variable.keyEquals("JAVA_TOOL_OPTIONS") || variable.keyEquals("JDK_JAVA_OPTIONS") || variable.keyEquals("_JAVA_OPTIONS")) {
+                return;
+            }
+        }
+        for (String arg : args) {
+            if (arg.equals("-Xint") || arg.equals("-XX:-UseCompiler") || arg.equals("-XX:-TieredCompilation") || arg.startsWith("-XX:TieredStopAtLevel=") ||
+                            arg.startsWith("-XX:CompilationMode=") || arg.startsWith("-XX:CompileThresholdScaling=") ||
+                            arg.startsWith("-XX:VMOptionsFile=") || arg.startsWith("-XX:Flags=") ||
+                            arg.startsWith("-XX:ReservedCodeCacheSize=") || arg.startsWith("-XX:InitialCodeCacheSize=") ||
+                            arg.startsWith("-XX:NonNMethodCodeHeapSize=") || arg.startsWith("-XX:ProfiledCodeHeapSize=") || arg.startsWith("-XX:NonProfiledCodeHeapSize=") ||
+                            arg.equals("-XX:+SegmentedCodeCache") || arg.equals("-XX:-SegmentedCodeCache")) {
+                return;
+            }
+        }
+        args.add("-XX:ReservedCodeCacheSize=1g");
     }
 
     /**

@@ -39,6 +39,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -63,11 +64,10 @@ import com.oracle.svm.core.graal.llvm.objectfile.LLVMObjectFile;
 import com.oracle.svm.core.graal.llvm.util.LLVMObjectFileReader;
 import com.oracle.svm.core.graal.llvm.util.LLVMObjectFileReader.LLVMTextSectionInfo;
 import com.oracle.svm.core.graal.llvm.util.LLVMOptions;
+import com.oracle.svm.core.graal.llvm.util.LLVMPatchpoints;
 import com.oracle.svm.core.graal.llvm.util.LLVMStackMapInfo;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
 import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
-import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils.AtomicInteger;
-import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.image.NativeImage;
 import com.oracle.svm.hosted.image.NativeImage.NativeTextSectionImpl;
 import com.oracle.svm.hosted.image.NativeImageCodeCache;
@@ -87,9 +87,14 @@ import jdk.vm.ci.code.site.DataSectionReference;
 
 @Platforms(Platform.HOSTED_ONLY.class)
 public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
+    // Small groups keep changes to layout-dependent IR local. Running a separate LLVM process
+    // per group would cost more than it saves, so only use this policy in process.
+    private static final int AVERAGE_METHODS_PER_BATCH = 8;
+
     private HostedMethod[] methodIndex;
     private final Path basePath;
-    private int batchSize;
+    private final List<Integer> batchStarts = new ArrayList<>();
+    private boolean individual;
     private final LLVMObjectFileReader objectFileReader;
     private final List<ObjectFile.Symbol> globalSymbols = new ArrayList<>();
     private final StackMapDumper stackMapDumper;
@@ -135,7 +140,7 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
         try (Indent indent = debug.logAndIndent("layout methods")) {
             BatchExecutor executor = new BatchExecutor(debug, bb);
             try (StopTimer t = TimerCollection.createTimerAndStart("(bitcode)")) {
-                writeBitcode(executor);
+                indexBitcode();
             }
             int numBatches;
             try (StopTimer t = TimerCollection.createTimerAndStart("(prelink)")) {
@@ -150,52 +155,73 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
         }
     }
 
-    private void writeBitcode(BatchExecutor executor) {
-        methodIndex = new HostedMethod[getOrderedCompilations().size()];
-        AtomicInteger num = new AtomicInteger(-1);
-        executor.forEach(getOrderedCompilations(), pair -> _ -> {
-            int id = num.incrementAndGet();
-            methodIndex[id] = pair.getLeft();
-
-            try (FileOutputStream fos = new FileOutputStream(getBitcodePath(id).toString())) {
-                fos.write(pair.getRight().getTargetCode());
-            } catch (IOException e) {
-                throw new GraalError(e);
-            }
-        });
+    private void indexBitcode() {
+        // Keep the code layouter's order, including its reserved method at index zero. Worker
+        // scheduling must not affect function numbers or LLVM's choice of optimization peers.
+        methodIndex = getOrderedCompilations().stream().map(Pair::getLeft).toArray(HostedMethod[]::new);
     }
 
     private int createBitcodeBatches() {
-        batchSize = LLVMOptions.LLVMMaxFunctionsPerBatch.getValue();
-        int numThreads = NativeImageOptions.getActualNumberOfThreads();
-        int idealSize = NumUtil.divideAndRoundUp(methodIndex.length, numThreads);
-        if (idealSize < batchSize) {
-            batchSize = idealSize;
+        int maximum = LLVMOptions.LLVMMaxFunctionsPerBatch.getValue();
+        individual = maximum == 1;
+        boolean automatic = batchCompiler != LLVMBatchCompiler.EXTERNAL_TOOLS && !LLVMOptions.LLVMMaxFunctionsPerBatch.hasBeenSet();
+        var used = new HashSet<Long>();
+        int start = 0;
+        for (int i = 0; i < methodIndex.length; i++) {
+            long base = LLVMPatchpoints.baseFor(methodIndex[i].getUniqueShortName());
+            /*
+             * Cut on stable symbols so a new method only perturbs its own neighborhood. Respect
+             * an explicit batch size. A hash collision always forces a new object, because the
+             * stack map reader resolves IDs within one object at a time.
+             */
+            boolean boundary = automatic && (base >>> 32) % AVERAGE_METHODS_PER_BATCH == 0;
+            if (i != start && (boundary || i - start == maximum || used.contains(base))) {
+                batchStarts.add(start);
+                start = i;
+                used.clear();
+            }
+            used.add(base);
         }
-
-        if (batchSize == 0) {
-            batchSize = methodIndex.length;
-        }
-        int numBatches = NumUtil.divideAndRoundUp(methodIndex.length, batchSize);
-        if (batchSize > 1) {
-            /* Avoid empty batches with small batch sizes */
-            numBatches -= (numBatches * batchSize - methodIndex.length) / batchSize;
-        }
-
-        return numBatches;
+        batchStarts.add(start);
+        batchStarts.add(methodIndex.length);
+        return batchStarts.size() - 1;
     }
 
     private void compileBitcodeBatches(BatchExecutor executor, DebugContext debug, int numBatches) {
         stackMapDumper.startDumpingFunctions();
-
+        LLVMObjectCache cache = batchCompiler.objectCache();
         executor.forEach(numBatches, batchId -> _ -> {
-            List<String> batchInputs = IntStream.range(getBatchStart(batchId), getBatchEnd(batchId)).mapToObj(this::getBitcodeFilename).collect(Collectors.toList());
-            batchCompiler.compileBatch(debug, batchInputs, getBatchBitcodeFilename(batchId), getBatchOptimizedFilename(batchId), getBatchCompiledFilename(batchId), basePath,
-                            this::getFunctionName);
+            int start = getBatchStart(batchId);
+            int end = getBatchEnd(batchId);
+            Path objectPath = getBatchCompiledPath(batchId);
+            var key = cache == null ? null : cache.key(start, end, id -> compilationResultFor(methodIndex[id]).getTargetCode());
+            boolean restored = cache != null && cache.restore(key, objectPath, end - start);
+            if (!restored) {
+                List<String> batchInputs = new ArrayList<>(end - start);
+                for (int id = start; id < end; id++) {
+                    try (FileOutputStream fos = new FileOutputStream(getBitcodePath(id).toString())) {
+                        fos.write(compilationResultFor(methodIndex[id]).getTargetCode());
+                    } catch (IOException e) {
+                        throw new GraalError(e);
+                    }
+                    batchInputs.add(getBitcodeFilename(id));
+                }
+                batchCompiler.compileBatch(debug, batchInputs, getBatchBitcodeFilename(batchId), getBatchOptimizedFilename(batchId), getBatchCompiledFilename(batchId), basePath,
+                                this::getFunctionName);
+            }
 
-            LLVMStackMapInfo stackMap = objectFileReader.parseStackMap(getBatchCompiledPath(batchId));
-            IntStream.range(getBatchStart(batchId), getBatchEnd(batchId)).forEach(id -> objectFileReader.readStackMap(stackMap, compilationResultFor(methodIndex[id]), methodIndex[id], id));
+            // Always join the object's stack maps to this build's call sites and debug info.
+            LLVMStackMapInfo stackMap = objectFileReader.parseStackMap(objectPath);
+            for (int id = start; id < end; id++) {
+                objectFileReader.readStackMap(stackMap, compilationResultFor(methodIndex[id]), methodIndex[id], id);
+            }
+            if (cache != null && !restored) {
+                cache.save(key, objectPath);
+            }
         });
+        if (cache != null) {
+            cache.report(numBatches, methodIndex.length);
+        }
     }
 
     private void linkCompiledBatches(DebugContext debug, BatchExecutor executor, int numBatches) {
@@ -244,11 +270,11 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
     }
 
     private String getBatchBitcodeFilename(int id) {
-        return ((batchSize == 1) ? "f" : "b") + id + ".bc";
+        return (individual ? "f" : "b") + id + ".bc";
     }
 
     private String getBatchOptimizedFilename(int id) {
-        return ((batchSize == 1) ? "f" : "b") + id + "o.bc";
+        return (individual ? "f" : "b") + id + "o.bc";
     }
 
     private Path getBatchCompiledPath(int id) {
@@ -256,7 +282,7 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
     }
 
     private String getBatchCompiledFilename(int id) {
-        return ((batchSize == 1) ? "f" : "b") + id + ".o";
+        return (individual ? "f" : "b") + id + ".o";
     }
 
     private Path getLinkedPath() {
@@ -268,11 +294,11 @@ public class LLVMNativeImageCodeCache extends NativeImageCodeCache {
     }
 
     private int getBatchStart(int id) {
-        return id * batchSize;
+        return batchStarts.get(id);
     }
 
     private int getBatchEnd(int id) {
-        return Math.min((id + 1) * batchSize, methodIndex.length);
+        return batchStarts.get(id + 1);
     }
 
     private String getFunctionName(String fileName) {

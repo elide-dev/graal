@@ -30,6 +30,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Set;
@@ -37,6 +38,7 @@ import java.util.Set;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.RuntimeClassInitialization;
+import org.graalvm.nativeimage.hosted.RuntimeResourceAccess;
 import org.junit.Assume;
 import org.junit.Test;
 
@@ -80,12 +82,15 @@ public class HeapBlobProfileTest {
         @Override
         public void beforeAnalysis(BeforeAnalysisAccess access) {
             RuntimeClassInitialization.initializeAtBuildTime(Blobs.class);
+            byte[] data = createData();
+            for (int i = 0; i < CHUNK_COUNT; i++) {
+                RuntimeResourceAccess.addResource(HeapBlobProfileTest.class.getModule(), "blob-test/entry-" + i, resourceBytes(data, i));
+            }
             if (!BlobCompressor.isEnabled()) {
                 /* zstd-jni is not available on this platform: nothing is compressed. */
                 ImageSingletons.add(Blobs.class, new Blobs(null, null, null));
                 return;
             }
-            byte[] data = createData();
             int[] chunkStarts = new int[CHUNK_COUNT + 1];
             for (int chunk = 0; chunk <= CHUNK_COUNT; chunk++) {
                 chunkStarts[chunk] = chunk * CHUNK_SIZE;
@@ -114,6 +119,23 @@ public class HeapBlobProfileTest {
             sb.append(words[(int) ((seed >>> 33) % words.length)]).append(' ').append(sb.length() / CHUNK_SIZE).append(' ');
         }
         return Arrays.copyOf(sb.toString().getBytes(StandardCharsets.US_ASCII), CHUNK_COUNT * CHUNK_SIZE);
+    }
+
+    private static byte[] resourceBytes(byte[] data, int index) {
+        /* Mix small raw files with distinct compressed files of varying lengths. */
+        int length = index % 5 == 0 ? 256 : CHUNK_SIZE - index;
+        return Arrays.copyOfRange(data, index * CHUNK_SIZE, index * CHUNK_SIZE + length);
+    }
+
+    @Test
+    public void embeddedResourcesKeepTheirContents() throws IOException {
+        byte[] expected = createData();
+        for (int i = CHUNK_COUNT - 1; i >= 0; i--) {
+            try (var in = HeapBlobProfileTest.class.getResourceAsStream("/blob-test/entry-" + i)) {
+                assertNotNull(in);
+                assertArrayEquals("resource " + i, resourceBytes(expected, i), in.readAllBytes());
+            }
+        }
     }
 
     private static Blobs blobs() {

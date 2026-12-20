@@ -84,15 +84,17 @@ public class LLVMObjectFileReader {
     public LLVMStackMapInfo parseStackMap(Path path) {
         RelocatableObjectFile objectFile = readObjectFile(path);
         RelocatableObjectFile.Section stackMaps = findSection(objectFile, SectionName.LLVM_STACKMAPS, path);
-        return new LLVMStackMapInfo(stackMaps.contents(), objectFile.relocationsFor(stackMaps));
+        return new LLVMStackMapInfo(objectFile, stackMaps);
     }
 
     public void readStackMap(LLVMStackMapInfo info, CompilationResult compilation, ResolvedJavaMethod method, int id) {
-        String methodSymbolName = SYMBOL_PREFIX + ((HostedMethod) method).getUniqueShortName();
+        String name = ((HostedMethod) method).getUniqueShortName();
+        String methodSymbolName = SYMBOL_PREFIX + name;
+        long base = LLVMPatchpoints.baseFor(name);
 
         long startPatchpointID = compilation.getInfopoints().stream().filter(ip -> ip.reason == InfopointReason.METHOD_START).findFirst()
                         .orElseThrow(() -> new GraalError("No method start infopoint: " + methodSymbolName)).pcOffset;
-        long frameSize = info.getFunctionStackSize(startPatchpointID) + LLVMTargetSpecific.get().getCallFrameSeparation();
+        long frameSize = info.getFunctionStackSize(base + startPatchpointID) + LLVMTargetSpecific.get().getCallFrameSeparation();
         int totalFrameSize = NumUtil.safeToInt(frameSize == 0 ? SubstrateTarget.singleton().stackAlignment : frameSize);
         compilation.setTotalFrameSize(totalFrameSize);
         stackMapDumper.startDumpingFunction(methodSymbolName, id, totalFrameSize);
@@ -104,8 +106,8 @@ public class LLVMObjectFileReader {
                 Integer referenceMapSourcePatchpointId = JavaFrameAnchorReferenceMapSource.lookup(compilation, call.pcOffset);
 
                 /* Optimizations might have duplicated some calls. */
-                for (int actualPcOffset : info.getPatchpointOffsets(call.pcOffset)) {
-                    int referenceMapPatchpointId = referenceMapSourcePatchpointId == null ? call.pcOffset : referenceMapSourcePatchpointId;
+                for (int actualPcOffset : info.getPatchpointOffsets(base + call.pcOffset)) {
+                    long referenceMapPatchpointId = base + (referenceMapSourcePatchpointId == null ? call.pcOffset : referenceMapSourcePatchpointId);
                     /* JavaFrameAnchor IP stackmaps reuse the following Java call's statepoint map. */
                     int referenceMapPcOffset = referenceMapSourcePatchpointId == null ? actualPcOffset : getReferenceMapPcOffset(info, referenceMapPatchpointId, actualPcOffset);
                     SubstrateReferenceMap referenceMap = new SubstrateReferenceMap();
@@ -121,7 +123,7 @@ public class LLVMObjectFileReader {
         newInfopoints.forEach(compilation::addInfopoint);
     }
 
-    private static int getReferenceMapPcOffset(LLVMStackMapInfo info, int referenceMapPatchpointId, int anchorPcOffset) {
+    private static int getReferenceMapPcOffset(LLVMStackMapInfo info, long referenceMapPatchpointId, int anchorPcOffset) {
         int[] referenceMapPcOffsets = info.getPatchpointOffsets(referenceMapPatchpointId);
         if (referenceMapPcOffsets.length == 0) {
             throw new GraalError("Missing LLVM statepoint stack map record for JavaFrameAnchor reference map source: patchpointID=%s, anchorOffset=%s", referenceMapPatchpointId, anchorPcOffset);

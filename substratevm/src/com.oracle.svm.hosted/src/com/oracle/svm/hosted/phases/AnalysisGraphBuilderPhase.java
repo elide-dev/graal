@@ -35,6 +35,8 @@ import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.flow.PlatformGraphCache;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
+import com.oracle.svm.hosted.BytecodeHandlerInvokePlugin;
+import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.bootstrap.BootstrapMethodConfiguration;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
@@ -79,6 +81,7 @@ import jdk.graal.compiler.nodes.java.NewArrayNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.phases.OptimisticOptimizations;
+import jdk.graal.compiler.phases.util.BytecodeInterpreterAnnotations;
 import jdk.vm.ci.meta.ConstantPool.BootstrapMethodInvocation;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -123,10 +126,19 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
 
     @Override
     public String configuration(PointsToAnalysis analysis, AnalysisMethod method) {
-        if (!ordinaryParse || getClass() != AnalysisGraphBuilderPhase.class) {
+        if (!ordinaryParse || getClass() != AnalysisGraphBuilderPhase.class || BytecodeInterpreterAnnotations.hasBytecodeInterpreterHandlerConfig(method)) {
             return null;
         }
         return hostVM.encodedGraphConfiguration(analysis, method);
+    }
+
+    @Override
+    public boolean isInactiveNodePlugin(NodePlugin plugin) {
+        // Truffle and Crema install this plugin. Both handler dispatch and switch extensions
+        // require a handler config on the enclosing method. Such methods are excluded above,
+        // so handleInvoke registers neither stubs nor graph-local exception dispatch metadata.
+        // The foreign invoke wrapper only runs on non-original variants, also excluded.
+        return plugin instanceof BytecodeHandlerInvokePlugin || plugin instanceof ForeignHostedSupport.RuntimeInvokePlugin;
     }
 
     @Override

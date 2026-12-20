@@ -24,7 +24,11 @@
  */
 package com.oracle.svm.util;
 
+import java.io.IOException;
 import java.lang.reflect.Method;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import com.oracle.svm.shared.util.ReflectionUtil;
 import jdk.graal.compiler.vmaccess.ResolvedJavaModule;
@@ -51,6 +55,51 @@ public abstract class HostModuleUtil {
         if (addReadsMethod != null) {
             ReflectionUtil.invokeMethod(addReadsMethod, runtimeModule, hostedModule);
         }
+    }
+
+    /** Compare modules of host classes, such as compiler nodes, without resolving guest types. */
+    public static boolean sameHostedModule(Class<?> first, Class<?> second) {
+        return first.getModule() == second.getModule();
+    }
+
+    /** Identify a builder class by boot module or by its SDK-relative JAR, never by guest name alone. */
+    public static String hostedBuilderClassName(Class<?> type, Path home) {
+        Module module = type.getModule();
+        if (module.getLayer() == ModuleLayer.boot()) {
+            return module.getName() + "/" + type.getName();
+        }
+        // Tools such as the Truffle runtime contribute builder JARs outside the boot layer.
+        var source = type.getProtectionDomain().getCodeSource();
+        if (source != null && source.getLocation() != null && "file".equals(source.getLocation().getProtocol())) {
+            try {
+                Path path = Path.of(source.getLocation().toURI());
+                if (path.getFileName() == null || !path.getFileName().toString().endsWith(".jar") || !Files.isRegularFile(path)) {
+                    return null;
+                }
+                if ("org.graalvm.truffle.runtime.svm".equals(module.getName())) {
+                    // A module-path dependency can supply the same builder as the SDK. Bind only
+                    // an exact copy to the installed JAR, which the SDK index validates separately.
+                    Path installed = home.resolve("lib/truffle/builder/truffle-runtime-svm.jar");
+                    if (!Files.isRegularFile(installed) || Files.mismatch(path, installed) != -1) {
+                        return null;
+                    }
+                    path = installed;
+                }
+                path = path.normalize();
+                if (path.startsWith(home.resolve("lib"))) {
+                    return home.relativize(path).toString().replace('\\', '/') + "/" + type.getName();
+                }
+            } catch (IOException | URISyntaxException | IllegalArgumentException ignored) {
+                // An unsupported origin cannot be matched to an installed tool.
+            }
+        }
+        return null;
+    }
+
+    /** Resolve a subclass in the same hosted module as its base, without initializing it. */
+    public static <T> Class<? extends T> findHostedSubclass(Class<T> base, String name) {
+        Class<?> type = Class.forName(base.getModule(), name);
+        return type != null && base.isAssignableFrom(type) ? type.asSubclass(base) : null;
     }
 
     private HostModuleUtil() {
