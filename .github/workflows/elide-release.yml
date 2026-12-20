@@ -47,9 +47,9 @@ concurrency:
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   ROTE_PLATFORM_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
-  GRAALJS_REF: 015e9ef64b6b3e8f525f3ddfe230217e1f76bf78
+  GRAALJS_REF: 7c110608fc481084c191c02290ba2b92d82727dd
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 8c74686bb896b2d8d918517fff9566f84a8e1d31
+  GRAALPYTHON_REF: 91f478630c8c1174b64ea91a8e7a0deccd3a2eeb
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -717,7 +717,11 @@ jobs:
         run: |
           "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies TRUFFLE_JS_TESTS
           for bci in false true; do
-            "${MX}" --java-home "${JAVA_HOME}" unittest "-Dpolyglot.js.bci=${bci}" StringPrototypeTest PromiseReactionTest PreinitializationOptionalGlobalsTest
+            "${MX}" --java-home "${JAVA_HOME}" unittest "-Dpolyglot.js.bci=${bci}" \
+              JSClockTest StringPrototypeTest PromiseReactionTest PreinitializationOptionalGlobalsTest \
+              PromiseHookTest PromiseRejectionTrackerTest PromiseRejectionHandlerTest \
+              UnhandledPromiseRejectionTest PromiseLibraryTest AsyncInteropTest \
+              ArrayBufferViewTest ArrayPrototypeBuiltinsTest BigIntTest
           done
 
       - name: Test Python instrumentation metadata and redirected streams
@@ -725,7 +729,8 @@ jobs:
         working-directory: graalpython
         run: |
           "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies GRAALPYTHON_UNIT_TESTS
-          "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest ElidePosixBackendTest
+          "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest \
+            ElidePosixBackendTest ElidePosixSupportTest ElidePosixThreadsTest PythonClockTest
 
       - name: Collect natives (Unix)
         if: runner.os != 'Windows'
