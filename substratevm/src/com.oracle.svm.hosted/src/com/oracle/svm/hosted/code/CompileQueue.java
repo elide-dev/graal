@@ -42,6 +42,7 @@ import java.util.Map.Entry;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -227,6 +228,7 @@ public class CompileQueue {
     protected final GlobalMetrics metricValues = new GlobalMetrics();
     private final AnalysisToHostedGraphTransplanter graphTransplanter;
     private final ParseHooks defaultParseHooks;
+    private final MethodOptionCache methodOptions;
 
     private volatile boolean inliningProgress;
 
@@ -444,6 +446,7 @@ public class CompileQueue {
         this.policies = policies;
         this.executor = new CompletionExecutor(debug, universe.getBigBang());
         this.featureHandler = featureHandler;
+        this.methodOptions = new MethodOptionCache(universe.getBigBang().getOptions());
         this.graphTransplanter = createGraphTransplanter();
         this.defaultParseHooks = new ParseHooks(this);
 
@@ -1371,13 +1374,59 @@ public class CompileQueue {
     }
 
     protected OptionValues getCustomizedOptions(HostedMethod method, DebugContext debug) {
-        OptionValues customizedOptions = debug.getOptions();
-        if (needsInterpreterOptimizations(method)) {
+        OptionValues options = debug.getOptions();
+        boolean interpreter = needsInterpreterOptimizations(method);
+        boolean optimizeForSize = SubstrateOptions.isOptimizedForSize(method.getDeclaringClass().toJavaName()) || (method.isDeoptTarget() && SubstrateOptions.OptimizeDeoptTargetsForSize.getValue());
+        InliningTuning tuning = InliningTuning.DEFAULT;
+        if (omitPriorityInliningTuning()) {
+            tuning = InliningTuning.OMIT;
+        } else if (!PriorityInliningPhase.Options.TuneInlinerExploration.hasBeenSet(options) && reduceInlinerExploration()) {
+            tuning = InliningTuning.REDUCED;
+        }
+        return methodOptions.get(options, interpreter, optimizeForSize, tuning);
+    }
+
+    enum InliningTuning {
+        OMIT,
+        DEFAULT,
+        REDUCED
+    }
+
+    /**
+     * Parsing, trivial inlining and compilation use the same immutable options for many methods.
+     * Only cache customizations of the queue's own options. A debug or retry context can provide
+     * its own options, which must neither reuse nor replace the ordinary entries.
+     */
+    static final class MethodOptionCache {
+        private final OptionValues base;
+        private final AtomicReferenceArray<OptionValues> entries = new AtomicReferenceArray<>(InliningTuning.values().length * 4);
+
+        MethodOptionCache(OptionValues base) {
+            this.base = base;
+        }
+
+        OptionValues get(OptionValues options, boolean interpreter, boolean optimizeForSize, InliningTuning tuning) {
+            if (options != base) {
+                return customizeOptions(options, interpreter, optimizeForSize, tuning);
+            }
+            int index = tuning.ordinal() * 4 + (interpreter ? 2 : 0) + (optimizeForSize ? 1 : 0);
+            OptionValues result = entries.get(index);
+            if (result != null) {
+                return result;
+            }
+            OptionValues created = customizeOptions(options, interpreter, optimizeForSize, tuning);
+            OptionValues existing = entries.compareAndExchange(index, null, created);
+            return existing == null ? created : existing;
+        }
+    }
+
+    private static OptionValues customizeOptions(OptionValues customizedOptions, boolean interpreter, boolean optimizeForSize, InliningTuning tuning) {
+        if (interpreter) {
             // Keep handler reads fixed and branch-local to avoid increasing register pressure.
             customizedOptions = new OptionValues(customizedOptions, GraalOptions.OptFloatingReads, false, GraalOptions.OptDeduplicateReadsAcrossBranches, false,
                             LinearScan.Options.LIROptLSRACallClobberAwareSpilling, true);
         }
-        if (SubstrateOptions.isOptimizedForSize(method.getDeclaringClass().toJavaName()) || (method.isDeoptTarget() && SubstrateOptions.OptimizeDeoptTargetsForSize.getValue())) {
+        if (optimizeForSize) {
             /*
              * Cold packages and deoptimization targets get the -Os settings while the rest of the
              * image keeps its level. The -Os settings only disable optimizations, so deoptimization
@@ -1387,7 +1436,7 @@ public class CompileQueue {
             SubstrateOptions.configureOptimizeForCodeSize(sizeOptions, true, true, true);
             customizedOptions = new OptionValues(customizedOptions, sizeOptions);
         }
-        if (omitPriorityInliningTuning()) {
+        if (tuning == InliningTuning.OMIT) {
             return customizedOptions;
         }
 
@@ -1396,7 +1445,7 @@ public class CompileQueue {
          * automatic tuning over representative benchmark suites and can be overridden explicitly.
          */
         EconomicMap<OptionKey<?>, Object> extraOptions = OptionValues.newOptionMap();
-        if (!PriorityInliningPhase.Options.TuneInlinerExploration.hasBeenSet(customizedOptions) && reduceInlinerExploration()) {
+        if (tuning == InliningTuning.REDUCED) {
             extraOptions.put(PriorityInliningPhase.Options.TuneInlinerExploration, -1.0);
         }
 
