@@ -47,9 +47,9 @@ concurrency:
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   ROTE_PLATFORM_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
-  GRAALJS_REF: 3138754fffa4365d55a11a2d1857db09019494ff
+  GRAALJS_REF: 015e9ef64b6b3e8f525f3ddfe230217e1f76bf78
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: b4d0b60784e9e895f9ba133fcf25ce02976f4c17
+  GRAALPYTHON_REF: 8c74686bb896b2d8d918517fff9566f84a8e1d31
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -711,12 +711,21 @@ jobs:
           cmd /c "call `"$vcvars`" x64 && cd graal\vm && `"$env:MX`" $mxArgs build --dependencies $env:NATIVES_DISTS"
           if ($LASTEXITCODE -ne 0) { throw "mx build failed ($LASTEXITCODE)" }
 
-      - name: Test Python instrumentation metadata
+      - name: Test JavaScript builtins and promise jobs in both interpreters
+        if: matrix.maven
+        working-directory: graaljs/graal-js
+        run: |
+          "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies TRUFFLE_JS_TESTS
+          for bci in false true; do
+            "${MX}" --java-home "${JAVA_HOME}" unittest "-Dpolyglot.js.bci=${bci}" StringPrototypeTest PromiseReactionTest PreinitializationOptionalGlobalsTest
+          done
+
+      - name: Test Python instrumentation metadata and redirected streams
         if: matrix.maven
         working-directory: graalpython
         run: |
           "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies GRAALPYTHON_UNIT_TESTS
-          "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest
+          "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest ElidePosixBackendTest
 
       - name: Collect natives (Unix)
         if: runner.os != 'Windows'
