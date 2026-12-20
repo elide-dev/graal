@@ -56,6 +56,7 @@ public class RoteCompilationResultTest {
         String baseline = RoteCompilationCache.options(defaults);
         Assert.assertNotNull(baseline);
         Assert.assertEquals(baseline, RoteCompilationCache.options(providers));
+        Assert.assertNotEquals(baseline, RoteCompilationCache.options(new OptionValues(providers, SubstrateOptions.SharedArenaSupport, false)));
         Assert.assertNotEquals(baseline, RoteCompilationCache.options(new OptionValues(providers, SubstrateOptions.UseLibC, "musl")));
         Assert.assertNotEquals(baseline, RoteCompilationCache.options(new OptionValues(providers, FutureDefaultsOptions.FutureDefaults, Strings.buildWithCommaDelimiter("all"))));
     }

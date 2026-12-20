@@ -1992,6 +1992,11 @@ public class SubstrateOptions {
         if (SubstrateOptions.SharedArenaSupport.hasBeenSet()) {
             return true;
         }
+        return supportsSharedArenasByDefault();
+    }
+
+    @Fold
+    public static boolean supportsSharedArenasByDefault() {
         return Platform.includedIn(PLATFORM_JNI.class) && Platform.includedIn(NATIVE_ONLY.class);
     }
 

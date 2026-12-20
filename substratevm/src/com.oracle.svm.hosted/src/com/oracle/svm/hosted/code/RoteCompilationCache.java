@@ -292,6 +292,12 @@ final class RoteCompilationCache {
                 // The effective compiler features are already part of the target key.
                 continue;
             }
+            if (key == SubstrateOptions.SharedArenaSupport && Boolean.TRUE.equals(cursor.getValue()) &&
+                            SubstrateOptions.SharedArenaSupport.getDefaultValue() && SubstrateOptions.supportsSharedArenasByDefault()) {
+                // GraalPy explicitly enables the native target's default. Keep overrides on
+                // other platforms, explicit disabling and the foreign API setting distinct.
+                continue;
+            }
             if (key == SecurityServicesFeature.Options.AdditionalSecurityProviders) {
                 // Provider discovery and registration always run for the current application.
                 // Only SDK methods with matching hosted graphs and bindings can be restored.
