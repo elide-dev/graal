@@ -112,6 +112,8 @@ In this stage, the Native Image build process is set up and [`Features`](https:/
 
 #### <a name="glossary-imagekind"></a>Native Image Kind
 By default, Native Image generates *executables* but it can also generate [*native shared libraries*](InteropWithNativeCode.md), [*static libraries*](guides/build-native-shared-library.md#build-a-static-library), and [*static executables*](guides/build-static-and-mostly-static-executable.md).
+When you [build both libraries](guides/build-native-shared-library.md#build-both-libraries-in-one-invocation) with `--shared --static-lib`, the size breakdown describes the shared library.
+The list of generated artifacts includes both files.
 
 #### <a name="glossary-java-info"></a>Java Version Info
 The Java and vendor version of the Native Image process.

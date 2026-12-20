@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -746,10 +746,7 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
             };
         }
 
-        Path outputFile = outputDirectory.resolve(imageKind.getOutputFilename(imageName));
-        UserError.guarantee(!Files.isDirectory(outputFile), "Cannot write image to %s. Path exists as directory (use '-o /path/to/image').", outputFile);
-        inv.setOutputFile(outputFile);
-        inv.setTempDirectory(tempDirectory);
+        inv.configureOutput(outputDirectory, tempDirectory, imageName);
 
         inv.addLibPath(tempDirectory.toString());
         for (String libraryPath : nativeLibs.getLibraryPaths()) {
@@ -777,5 +774,12 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
         }
 
         return inv;
+    }
+
+    final void configureOutput(Path outputDirectory, Path directory, String imageName) {
+        Path output = outputDirectory.resolve(imageKind.getOutputFilename(imageName));
+        UserError.guarantee(!Files.isDirectory(output), "Cannot write image to %s. Path exists as directory (use '-o /path/to/image').", output);
+        setOutputFile(output);
+        setTempDirectory(directory);
     }
 }
