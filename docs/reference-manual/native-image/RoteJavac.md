@@ -33,6 +33,8 @@ Repackaging this JAR can prevent machine code reuse even when eligible analysis 
 The guest compiler still runs at application runtime.
 Each profile includes a variant that preserves frame pointers, targeting Haswell on AMD64 and Armv8.1-A on AArch64.
 The variants share analysis graphs and use separately compiled machine code because stack frames and unwind information differ.
+The SDK also includes a Truffle variant for Elide's monitoring, vector API, and runtime CPU checks with frame pointers.
+Native Image selects a candidate automatically and checks it against the current build.
 The builder requires the recorded target features, collector, and layout to match.
 Changing the [optimization level](OptimizationsAndPerformance.md#optimization-levels), processor features, garbage collector, or compiler settings can prevent machine code reuse even when analysis graphs match.
 Builds that use Native Image layers bypass this reuse.
@@ -45,6 +47,9 @@ Later builds can reuse those graphs across application edits.
 Eligible examples include a static method that performs integer arithmetic and a getter for a primitive field declared in the same class.
 Methods that make calls or access inherited fields require ordinary parsing.
 The builder never imports compiled methods or serialized graphs from dependency declarations.
+Provider JARs can supply the same declarations as other dependencies.
+Native Image always discovers and registers providers for the current application.
+A provider without declarations can still be analyzed from bytecode while unrelated SDK methods reuse compiled code.
 
 ## Read Declarations in Other Tools
 

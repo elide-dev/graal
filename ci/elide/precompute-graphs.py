@@ -12,8 +12,34 @@ import sys
 import tempfile
 
 
+def monitored_options(arch, system):
+    """Match the monitored, vector-enabled Truffle embedding target in Elide."""
+    monitoring = "jfr,jvmstat,heapdump" + ("" if system == "win32" else ",jcmd")
+    options = ["--enable-monitoring=" + monitoring, "--add-modules=jdk.incubator.vector",
+               "--future-defaults=run-time-initialize-security-providers",
+               "-H:+RelativeCodePointers", "-H:+VMContinuationsWithRuntimeCompilation",
+               "-H:+TrackPrimitiveValues", "-H:+TrackAccessChain", "-H:-ReduceCodeSize",
+               "-H:-CompressHeapBlobs", "-H:+TrackJavaHomeAccess", "-H:+UseApplicationCodeSourceLocation",
+               "-H:+UsePredicates", "-H:-InitializeVM", "-H:-UseSystemLocale", "-H:+ForeignAPISupport",
+               "-H:+InstallExitHandlers", "-H:+ParseRuntimeOptions", "-H:+VectorAPISupport",
+               "-H:CStandard=C11", "-H:DefaultCharset=UTF-8", "-H:+AddAllCharsets",
+               "-H:+AllowJRTFileSystem", "-H:+UseServiceLoaderFeature", "-H:+LayerOptionVerification",
+               "-H:InitialCollectionPolicy=BySpaceAndTime", "-H:AlignedHeapChunkSize=262144",
+               "-H:LargeArrayThreshold=65536", "-H:MaxReservedAddressSpaceSize=0"]
+    if system == "linux":
+        options.append("--libc=glibc")
+    if arch == "haswell":
+        # Elide applies the optimization level last. It determines whether long
+        # jumps are optimized, including disabling the pass at -Ob.
+        options.append("-H:RuntimeCheckedCPUFeatures=AVX,AVX2,AVX512F,AVX512DQ,AVX512BW,AVX512VL,"
+                       "AVX512_VPCLMULQDQ,AVX512_VAES,AVX512_VBMI")
+    return options
+
+
 def generate(home, work, profile, parallelism, optimized, owners, machine_code, level="b", reuse=None):
     windows = sys.platform == "win32"
+    monitored = profile == "truffle-fp-monitored"
+    profile = profile.removesuffix("-monitored")
     frame_pointer = profile.endswith("-fp")
     profile = profile.removesuffix("-fp")
     if frame_pointer and (not reuse or not machine_code):
@@ -24,7 +50,7 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
     suffix = "" if profile == "default" else "-" + profile
     candidates = work / "graph-candidates.bin"
     raw = work / "recording.bin"
-    frame = "-fp" if frame_pointer else ""
+    frame = "-fp-monitored" if monitored else "-fp" if frame_pointer else ""
     verified = work / f"code-O{level}{suffix}{frame}.bin"
     options = [str(builder), "-O" + level, "-H:+UnlockExperimentalVMOptions",
                "-H:+ReportUnsupportedElementsAtRuntime",
@@ -42,6 +68,8 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
     if frame_pointer:
         arch = {"x86_64": "haswell", "amd64": "haswell", "arm64": "armv8.1-a", "aarch64": "armv8.1-a"}[platform.machine().lower()]
         options.extend(["-H:+PreserveFramePointer", "-march=" + arch])
+        if monitored:
+            options.extend(monitored_options(arch, sys.platform))
     if parallelism:
         options.append(f"-J-XX:ActiveProcessorCount={parallelism}")
     for mode in ("write", "verify", "read"):
@@ -77,7 +105,12 @@ def generate(home, work, profile, parallelism, optimized, owners, machine_code, 
         if mode == "verify" and machine_code:
             if truffle:
                 application = ["-cp", str(work) + os.pathsep + probe["classpath"](icu=True), *target[2:]]
-            if truffle or profile == "jit":
+            if monitored:
+                metadata = image / "metadata"
+                metadata.mkdir()
+                (metadata / "reflect-config.json").write_text("[]", encoding="utf-8")
+                flags.append("-H:ConfigurationFileDirectories=" + str(metadata))
+            if (truffle or profile == "jit") and not monitored:
                 flags.append("-H:+VMContinuationsWithRuntimeCompilation")
         command = [*options, *flags, "-H:-UnlockExperimentalVMOptions", *application]
         print(f"{verified.name if machine_code else archive.name} {mode}", flush=True)
@@ -163,6 +196,8 @@ def main():
                     variants = [(profile, level) for level in extra_levels]
                     if args.profile == "all":
                         variants.extend((profile + "-fp", level) for level in ("b", *extra_levels))
+                        if profile == "truffle":
+                            variants.extend(("truffle-fp-monitored", level) for level in ("b", *extra_levels))
                     elif args.profile == "default":
                         # Exercise frame layout on every host in the native library matrix.
                         variants.append(("default-fp", "b"))

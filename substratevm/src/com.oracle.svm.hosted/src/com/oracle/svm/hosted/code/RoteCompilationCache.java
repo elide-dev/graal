@@ -55,6 +55,7 @@ import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
@@ -66,6 +67,7 @@ import com.oracle.svm.core.thread.SafepointCheckCounter;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
 import com.oracle.svm.hosted.FeatureHandler;
 import com.oracle.svm.hosted.SVMHost;
+import com.oracle.svm.hosted.SecurityServicesFeature;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.phases.ReduceImplicitExceptionStackTraceInformationPhase;
@@ -107,6 +109,7 @@ final class RoteCompilationCache {
     private final LongAdder eligible = new LongAdder();
     private final LongAdder restored = new LongAdder();
     private final LongAdder matched = new LongAdder();
+    private final LongAdder changed = new LongAdder();
     private final LongAdder rejected = new LongAdder();
     private final LongAdder installedBytes = new LongAdder();
     private final Predicate<ResolvedJavaMethod> reduceExceptions = ReduceImplicitExceptionStackTraceInformationPhase.reductionPolicy();
@@ -184,6 +187,11 @@ final class RoteCompilationCache {
         String profile = SVMHost.compilationProfile();
         String opt = SubstrateOptions.Optimize.getValue();
         String frame = SubstrateOptions.PreserveFramePointer.getValue() ? "-fp" : "";
+        if (!explicit && profile.equals("-truffle") && !frame.isEmpty() && VMInspectionOptions.EnableMonitoringFeatures.getValue().values().contains("jfr")) {
+            // The monitored embedding profile has different thread offsets and runtime CPU
+            // checks. This only selects a candidate. The target and method keys must still match.
+            frame += "-monitored";
+        }
         Path archive = read == null ? home.resolve("lib/svm/rote/code-O" + opt + profile + frame + ".bin") : Path.of(read);
         if (!explicit && !Files.isRegularFile(archive)) {
             return null;
@@ -272,7 +280,7 @@ final class RoteCompilationCache {
         return null;
     }
 
-    private static String options(OptionValues options) {
+    static String options(OptionValues options) {
         // Exclude resource packaging, reporting, link paths and settings already bound to
         // effective values by configuration() or prepare(). Keep compiler options including
         // method-specific overrides. Unknown values and profiles must miss.
@@ -282,6 +290,11 @@ final class RoteCompilationCache {
             var key = cursor.getKey();
             if (key == FeatureHandler.Options.Features) {
                 // The effective compiler features are already part of the target key.
+                continue;
+            }
+            if (key == SecurityServicesFeature.Options.AdditionalSecurityProviders) {
+                // Provider discovery and registration always run for the current application.
+                // Only SDK methods with matching hosted graphs and bindings can be restored.
                 continue;
             }
             if (key == SubstrateOptions.VMContinuationsWithRuntimeCompilation) {
@@ -294,7 +307,7 @@ final class RoteCompilationCache {
                 // Static library selection affects roots, JNI registration and the final archiver.
                 // Entry points are ineligible. Ordinary methods still require identical hosted
                 // graphs and bindings, and all addresses are patched in the current image.
-                case "StaticLibrary", "GenerateBuildArtifactsFile",
+                case "StaticLibrary", "GenerateBuildArtifactsFile", "IncludeSBOM", "Color", "CheckToolchain",
                                 "UnlockExperimentalVMOptions", "ImageBuildID", "Name", "Path", "Class", "Method", "NumberOfThreads", "DriverWarningsCount", "BuildOutputJSONFile",
                                 "CompilationNoProgressPeriod", "IncludeResourceBundles", "CLibraryPath", "ReachabilityMetadataResources",
                                 "ReflectionConfigurationResources", "ResourceConfigurationResources", "TempDirectory", "GenerateEmbeddedResourcesFile",
@@ -302,6 +315,12 @@ final class RoteCompilationCache {
                                 "AddExports", "AddOpens", "ReportUnsupportedElementsAtRuntime", "ReportExceptionStackTraces",
                                 "ExcludeResources", "IncludeResources", "NativeLinkerOption", "NativeCompilerOptions", "CCompilerOption", "CCompilerPath",
                                 "LinkAtBuildTime", "DeleteLocalSymbols", "BuildReport", "BuildOutputColor", "DiagnosticsMode" -> {
+                    continue;
+                }
+                // These inputs select registrations, resources and validation during image
+                // building. Always process them for the current application.
+                case "ConfigurationFileDirectories", "EnableNativeAccess", "EnableURLProtocols",
+                                "IncludeLocales", "ServiceLoaderFeatureExcludeServiceProviders", "TruffleCheckPreinitializedFiles" -> {
                     continue;
                 }
                 // Class initialization decisions are bound per type in the compilation graph.
@@ -386,7 +405,10 @@ final class RoteCompilationCache {
                 byte[] bytes = RoteCompilationResult.encode(method, result);
                 if (previous != null) {
                     if (!Arrays.equals(previous.data, bytes)) {
-                        if (trace && rejected.sum() < 5) {
+                        // Configuration and graph misses can precede verification. Keep
+                        // differences in independently generated code visible in the trace.
+                        changed.increment();
+                        if (trace && changed.sum() <= 5) {
                             System.out.println("Rote compilation changed " + key);
                         }
                         rejected.increment();
@@ -510,8 +532,8 @@ final class RoteCompilationCache {
             }
         }
         if (trace || verify || recording) {
-            System.out.printf("Rote machine code entries=%d eligible=%d captured=%d verified=%d reused=%d bytes=%d rejected=%d%n",
-                            entries.size(), eligible.sum(), accepted.size(), matched.sum(), restored.sum(), installedBytes.sum(), rejected.sum());
+            System.out.printf("Rote machine code entries=%d eligible=%d captured=%d verified=%d reused=%d bytes=%d rejected=%d changed=%d%n",
+                            entries.size(), eligible.sum(), accepted.size(), matched.sum(), restored.sum(), installedBytes.sum(), rejected.sum(), changed.sum());
         }
         CompilationGraphFingerprint.report();
         owners.clear();

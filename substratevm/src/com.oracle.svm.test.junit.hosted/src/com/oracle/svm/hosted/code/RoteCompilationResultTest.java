@@ -34,15 +34,31 @@ import java.util.Map;
 import org.junit.Assert;
 import org.junit.Test;
 
+import com.oracle.svm.core.FutureDefaultsOptions;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
+import com.oracle.svm.hosted.SecurityServicesFeature;
 import com.oracle.svm.hosted.code.RoteCompilationResult.CallPatch;
+import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue.Strings;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
+import jdk.graal.compiler.options.OptionValues;
 
 public class RoteCompilationResultTest {
     private static final String AMD64 = "AMD64";
     private static final String AARCH64 = "AArch64";
+
+    @Test
+    public void registrationDoesNotMaskTargetOrInitializationChanges() {
+        OptionValues defaults = new OptionValues(OptionValues.newOptionMap());
+        var providers = new OptionValues(defaults, SecurityServicesFeature.Options.AdditionalSecurityProviders, Strings.buildWithCommaDelimiter("example.Provider"));
+        String baseline = RoteCompilationCache.options(defaults);
+        Assert.assertNotNull(baseline);
+        Assert.assertEquals(baseline, RoteCompilationCache.options(providers));
+        Assert.assertNotEquals(baseline, RoteCompilationCache.options(new OptionValues(providers, SubstrateOptions.UseLibC, "musl")));
+        Assert.assertNotEquals(baseline, RoteCompilationCache.options(new OptionValues(providers, FutureDefaultsOptions.FutureDefaults, Strings.buildWithCommaDelimiter("all"))));
+    }
 
     @Test
     public void ignoresOnlyDisassemblyCommentsWhenCollectingPatches() {

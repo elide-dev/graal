@@ -84,6 +84,7 @@ def package(home, producer, dest, parallelism, graphs, profile="all"):
             required += ["encoded-locals.bin", "encoded-jit.bin", "code-Ob-locals.bin", "code-Ob-jit.bin", "code-O2-jit.bin",
                          "encoded-truffle.bin", "code-Ob-truffle.bin", "code-O2-truffle.bin"]
             required += [name.removesuffix(".bin") + "-fp.bin" for name in required if name.startswith("code-")]
+            required += ["code-Ob-truffle-fp-monitored.bin", "code-O2-truffle-fp-monitored.bin"]
         else:
             required.append("code-Ob-fp.bin")
         for name in required:
