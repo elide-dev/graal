@@ -47,9 +47,9 @@ concurrency:
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   ROTE_PLATFORM_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
-  GRAALJS_REF: 7c110608fc481084c191c02290ba2b92d82727dd
+  GRAALJS_REF: 7acfca91c55647f9233793c2548d0bd8ebd8a751
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 91f478630c8c1174b64ea91a8e7a0deccd3a2eeb
+  GRAALPYTHON_REF: 65f930637b3c67db761ef8f78cb31664d497cc60
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -721,7 +721,7 @@ jobs:
               JSClockTest StringPrototypeTest PromiseReactionTest PreinitializationOptionalGlobalsTest \
               PromiseHookTest PromiseRejectionTrackerTest PromiseRejectionHandlerTest \
               UnhandledPromiseRejectionTest PromiseLibraryTest AsyncInteropTest \
-              ArrayBufferViewTest ArrayPrototypeBuiltinsTest BigIntTest
+              AtomicsBuiltinsTest ArrayBufferViewTest ArrayPrototypeBuiltinsTest BigIntTest
           done
 
       - name: Test Python instrumentation metadata and redirected streams
