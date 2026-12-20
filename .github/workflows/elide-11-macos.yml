@@ -1,0 +1,491 @@
+# Only produce the macOS artifacts for the existing release. This workflow cannot publish.
+name: Elide 25.7.0-elide.11 macOS distributions
+on:
+  push:
+    branches: [release/continue-11-mac]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  VERSION: 25.7.0-elide.11
+  PLATFORM: macos-aarch64
+  MACOSX_DEPLOYMENT_TARGET: '11.0'
+  NATIVE_IMAGE_OPTIONS: -EMACOSX_DEPLOYMENT_TARGET
+  PYTHONIOENCODING: utf-8
+  LANG: en_US.UTF-8
+  GRAALJS_REPOSITORY: elide-dev/graaljs
+  ROTE_PLATFORM_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
+  GRAALJS_REF: 5de0188f84c500dfe7bd93e8de4b3fdbaee2bf65
+  GRAALPYTHON_REPOSITORY: elide-dev/graalpython
+  GRAALPYTHON_REF: 12cb645eae0f2657014f7877f123646c230f4889
+  DIST_IMPORTS: /web-image
+  DIST_COMPONENTS: cmp,gvm,lg,ni,nic,nil,sdkni,svm,svmjdwp,svmt,svmsl,tflc,tflsm,niwasm
+  DIST_NATIVE_IMAGES: lib:jvmcicompiler,native-image,lib:native-image-agent,lib:native-image-diagnostics-agent
+  LLVM_BACKEND_COMPONENTS: svml,svmbc
+  LANGUAGE_IMPORTS: /graal-js,/graalpython,/wasm
+  NATIVES_DISTS: TRUFFLE_API,TRUFFLE_NFI_LIBFFI,GRAALPYTHON_RESOURCES
+  GLIBC_FLOOR: "2.35"
+  MACOS_FLOOR: "11.0"
+  LTO_LLVM_MAJOR: "23"
+  ELIDE_TOOLCHAIN_VERSION: "2026.12.3"
+  CET_STATIC_LIBS: "true"
+  ORACLE_EE_REPOSITORY: graalvm/oracle-graalvm-ea-builds
+  ORACLE_EE_TAG: jdk-25i7-25.0.5.1-ea.03
+  BUILD_EE: "true"
+  LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
+  LABS_OPENJDK_REF: 20d10d9c5a949613b02b87c8eee093426130849d  # 25.7-b28, ABI 250700, Cosmo and Shenandoah 25u fixes
+  COSMO_JDK_REF: 29ce7799a7eca2d44d4e432550ea48d8b5cc4d25  # jvmci-25.7-b28 with Cosmopolitan static libraries
+  SVMGC_IMPORTS: substratevm-gcs
+  SVMGC_COMPONENTS: svmgc
+
+jobs:
+  prepare:
+    name: Build the tagged CE and EE homes and language resources
+    runs-on: macos-15
+    timeout-minutes: 360
+    steps:
+      - name: Checkout graal
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: 81c40320715e106e8d3b23f5a80831d6acb5afc8
+          path: graal
+      - name: Checkout graaljs
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: ${{ env.GRAALJS_REPOSITORY }}
+          ref: ${{ env.GRAALJS_REF }}
+          path: graaljs
+      - name: Checkout graalpython
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: ${{ env.GRAALPYTHON_REPOSITORY }}
+          ref: ${{ env.GRAALPYTHON_REF }}
+          path: graalpython
+      - name: Checkout labs-openjdk (Unix)
+        if: runner.os != 'Windows'
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: ${{ env.LABS_OPENJDK_REPOSITORY }}
+          ref: ${{ env.LABS_OPENJDK_REF }}
+          path: labs-openjdk
+      - name: Remove previous output
+        run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt cet-work cet-static-libs "${RUNNER_TEMP}"/graalvm-ee-*
+      - name: Check free disk space
+        run: |
+          # Checked after the checkouts, whose git clean removes a previous run's build output.
+          # A GraalVM build with GraalJS, GraalPy and GraalWasm needs about 30 GB of work space.
+          avail_kb=$(df -Pk . | awk 'NR==2 {print $4}')
+          echo "free: $((avail_kb / 1024 / 1024)) GB on $(df -Pk . | awk 'NR==2 {print $1}') (runner ${RUNNER_NAME})"
+          if [ "${avail_kb}" -lt $((30 * 1024 * 1024)) ]; then
+            echo "::error::runner ${RUNNER_NAME} has less than 30 GB free"
+            exit 1
+          fi
+      - name: Check Python
+        id: python
+        run: |
+          for py in python3 python; do
+            if command -v "${py}" >/dev/null 2>&1 && "${py}" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)'; then
+              echo "found=true" >> "${GITHUB_OUTPUT}"
+              "${py}" --version
+              exit 0
+            fi
+          done
+          echo "found=false" >> "${GITHUB_OUTPUT}"
+      - name: Set up Python
+        if: steps.python.outputs.found != 'true'
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405  # v6.2.0
+        with:
+          python-version: "3.12"
+      - name: Check out the Rote platform producer
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: elide-dev/rote
+          ref: 1456a2ac15871052b8cff90436f64fba70e88b21
+          path: rote
+          sparse-checkout: experiments/17-intellij-index/full
+          persist-credentials: false
+      - name: Record source revisions
+        run: |
+          for r in graal graaljs graalpython rote labs-openjdk cosmo-jdk-src; do
+            [ -d "${r}" ] || continue
+            echo "${r}: $(git -C "${r}" rev-parse HEAD)" | tee -a "${GITHUB_STEP_SUMMARY}"
+          done
+          py=python3; command -v python3 >/dev/null 2>&1 || py=python
+          echo "MX_VERSION=$(${py} -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
+      - name: Checkout mx
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: graalvm/mx
+          ref: ${{ env.MX_VERSION }}
+          path: mx
+      - name: Set up environment
+        run: |
+          {
+            echo "MX=$PWD/mx/mx"
+            echo "MX_PYTHON=python3"
+            echo "WS=$PWD"
+            echo "JAVA_HOME=$PWD/labsjdk"
+            echo "MX_GIT_CACHE=refcache"
+          } >> "$GITHUB_ENV"
+      - name: Fetch LabsJDK
+        working-directory: graal
+        run: |
+          mkdir -p "${RUNNER_TEMP}/jdks"
+          # GitHub sometimes answers release-asset downloads with 504 for minutes at a time; retry.
+          for attempt in 1 2 3 4 5; do
+            if "${WS}/mx/mx" --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to "${RUNNER_TEMP}/jdks" --alias "${JAVA_HOME}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              echo "::error::fetch-jdk failed 5 times"
+              exit 1
+            fi
+            echo "fetch-jdk failed (attempt ${attempt}); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
+          # On macOS, the JDK is a bundle whose home is Contents/Home.
+          if [ -d "${JAVA_HOME}/Contents/Home" ]; then
+            JAVA_HOME="${JAVA_HOME}/Contents/Home"
+            echo "JAVA_HOME=${JAVA_HOME}" >> "${GITHUB_ENV}"
+          fi
+          "${JAVA_HOME}/bin/java" -version
+      - name: Fetch the macOS 11 Mach-O linker
+        if: runner.os == 'macOS'
+        run: |
+          # Keep the runner's Apple compiler and SDK on PATH. llc is used by the Crema path.
+          bundle="elide-toolchain-${ELIDE_TOOLCHAIN_VERSION}-darwin-arm64.tar.xz"
+          dest=$(mktemp -d "${RUNNER_TEMP}/elide-lld.XXXXXX")
+          cd "${dest}"
+          curl -fLsS --retry 3 -o toolchain.tar.xz "https://github.com/elide-dev/toolchain/releases/download/v${ELIDE_TOOLCHAIN_VERSION}/${bundle}"
+          echo "6645ec886c0c9e044ea53348f36100d9d9813592c3a5f11ef19f0551428a5d07  toolchain.tar.xz" | shasum -a 256 -c -
+          tar -xf toolchain.tar.xz elide-toolchain/bin
+          if tar -tf toolchain.tar.xz | grep 'elide-toolchain/lib/libLLVM-C.*dylib$' > llvm-libraries; then
+            tar -xf toolchain.tar.xz -T llvm-libraries
+          fi
+          echo "ELIDE_TOOLCHAIN_HOME=${dest}/elide-toolchain" >> "${GITHUB_ENV}"
+          rm toolchain.tar.xz
+          echo "ELIDE_MACOS_LLD=${dest}/elide-toolchain/bin/lld" >> "${GITHUB_ENV}"
+      - name: Check out the macOS packaging steps
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: jobs
+          sparse-checkout: ci/elide
+          persist-credentials: false
+      - name: Build GraalVM (Unix)
+        if: runner.os != 'Windows'
+        env:
+          DIST_IMPORTS: ${{ env.DIST_IMPORTS }},${{ env.SVMGC_IMPORTS }}
+          DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }},${{ env.LLVM_BACKEND_COMPONENTS }}
+        run: ./jobs/ci/elide/build-dist.sh "${VERSION}" "${PLATFORM}" "${WS}/out/dist" | tee build-dist.out
+      - name: Build EE distribution (Unix)
+        if: runner.os != 'Windows' && env.BUILD_EE == 'true'
+        run: |
+          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
+          python3 jobs/ci/elide/build-ee.py "${VERSION}" "${PLATFORM}" "${home}" "${WS}/out/dist" | tee build-ee.out
+      - name: Preserve the Truffle probe class paths from this build
+        run: |
+          mkdir -p fixtures/{sdk,truffle}/dists
+          copy_jar() {
+            local suite="$1" jar="$2" base="graal/$1/mxbuild/dists"
+            if [ -f "$base/$jar.jar" ]; then
+              cp -L "$base/$jar.jar" "fixtures/$suite/dists/"
+            else
+              local paths=("$base"/*/"$jar.jar")
+              [ "${#paths[@]}" = 1 ]
+              cp -L "${paths[0]}" "fixtures/$suite/dists/"
+            fi
+          }
+          for jar in polyglot nativeimage collections word jniutils; do
+            copy_jar sdk "$jar"
+          done
+          for jar in truffle-api truffle-runtime truffle-compiler truffle-xz truffle-icu4j; do
+            copy_jar truffle "$jar"
+          done
+          (cd out/dist && shasum -a 256 -c ./*.sha256)
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: mx-jars
+          path: fixtures
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: input-ce
+          path: out/dist/graalvm-ce-*
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: input-ee
+          path: out/dist/graalvm-ee-*
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: input-llvm-backend
+          path: out/dist/graalvm-llvm-backend-*
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Build languages (Unix)
+        if: runner.os != 'Windows'
+        env:
+          MAVEN: "false"
+        run: |
+          cd graal/vm
+          mx_args=(--java-home "${JAVA_HOME}" --env ni-ce --dynamicimports "${LANGUAGE_IMPORTS}")
+          if [ "${MAVEN}" = true ]; then
+            "${MX}" "${mx_args[@]}" build
+          else
+            "${MX}" "${mx_args[@]}" build --build-logs=silent --dependencies "${NATIVES_DISTS}"
+          fi
+      - name: Collect natives (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          # This platform's native resources, which the publish job merges into the Maven jars.
+          cd graal/vm
+          mx_args=(--java-home "${JAVA_HOME}" --env ni-ce --dynamicimports "${LANGUAGE_IMPORTS}")
+          jars=()
+          for spec in truffle-api=TRUFFLE_API truffle-nfi-libffi=TRUFFLE_NFI_LIBFFI python-resources=GRAALPYTHON_RESOURCES; do
+            jars+=("${spec%%=*}=$("${MX}" "${mx_args[@]}" paths "${spec#*=}" | tail -1)")
+          done
+          python3 ../ci/elide/natives.py collect "${PLATFORM}" "${WS}/out/natives" "${jars[@]}"
+      - name: Check macOS floor of the natives (macOS)
+        if: runner.os == 'macOS'
+        run: python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" "${WS}/out/natives"
+      - name: Upload natives
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: natives-macos-aarch64
+          path: out/natives
+          if-no-files-found: error
+          retention-days: 7
+
+  generate:
+    name: Verify ${{ matrix.edition }} ${{ matrix.profile }} graphs and code
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [ce, ee]
+        profile: [default, locals, jit, truffle]
+    env:
+      EDITION: ${{ matrix.edition }}
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - name: Check out the macOS packaging steps
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: jobs
+          sparse-checkout: ci/elide
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: input-${{ matrix.edition }}
+          path: inputs
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mx-jars
+          path: fixtures
+      - name: Restore the staged SDK
+        run: |
+          (cd inputs && shasum -a 256 -c ./*.sha256)
+          name="graalvm-${EDITION}-${VERSION}-${PLATFORM}"
+          tar -xzf "inputs/$name.tar.gz"
+          home="$PWD/$name/Contents/Home"
+          test -s "$home/lib/svm/rote/pending.json"
+          {
+            echo "HOME_DIR=$home"
+            echo "MX_ALT_OUTPUT_ROOT=$PWD/fixtures"
+            echo "WS=$PWD"
+            echo "MX_PYTHON=python3"
+            echo "NAME=$name"
+          } >> "$GITHUB_ENV"
+      - name: Write, independently verify and consume every variant of this profile
+        run: |
+          python3 jobs/ci/elide/precompute-graphs.py "$HOME_DIR" --optimized --machine-code \
+            --profile all --only "$PROFILE" --parallelism 4 --owners "$HOME_DIR/lib/svm/rote/owners" --output "$PWD/parts"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: parts-${{ matrix.edition }}-${{ matrix.profile }}
+          path: parts
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  qualify:
+    name: Assemble and test macOS ${{ matrix.edition }}
+    needs: generate
+    runs-on: macos-15
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [ce, ee]
+    env:
+      EDITION: ${{ matrix.edition }}
+    steps:
+      - name: Checkout graal
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: 81c40320715e106e8d3b23f5a80831d6acb5afc8
+          path: graal
+      - name: Check out the macOS packaging steps
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: jobs
+          sparse-checkout: ci/elide
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: input-${{ matrix.edition }}
+          path: inputs
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: mx-jars
+          path: fixtures
+      - name: Restore the staged SDK
+        run: |
+          (cd inputs && shasum -a 256 -c ./*.sha256)
+          name="graalvm-${EDITION}-${VERSION}-${PLATFORM}"
+          tar -xzf "inputs/$name.tar.gz"
+          home="$PWD/$name/Contents/Home"
+          test -s "$home/lib/svm/rote/pending.json"
+          {
+            echo "HOME_DIR=$home"
+            echo "MX_ALT_OUTPUT_ROOT=$PWD/fixtures"
+            echo "WS=$PWD"
+            echo "MX_PYTHON=python3"
+            echo "NAME=$name"
+          } >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: parts-${{ matrix.edition }}-*
+          path: parts
+          merge-multiple: true
+      - name: Fetch the macOS 11 Mach-O linker
+        if: matrix.edition == 'ce'
+        run: |
+          # Keep the runner's Apple compiler and SDK on PATH. llc is used by the Crema path.
+          bundle="elide-toolchain-${ELIDE_TOOLCHAIN_VERSION}-darwin-arm64.tar.xz"
+          dest=$(mktemp -d "${RUNNER_TEMP}/elide-lld.XXXXXX")
+          cd "${dest}"
+          curl -fLsS --retry 3 -o toolchain.tar.xz "https://github.com/elide-dev/toolchain/releases/download/v${ELIDE_TOOLCHAIN_VERSION}/${bundle}"
+          echo "6645ec886c0c9e044ea53348f36100d9d9813592c3a5f11ef19f0551428a5d07  toolchain.tar.xz" | shasum -a 256 -c -
+          tar -xf toolchain.tar.xz elide-toolchain/bin
+          if tar -tf toolchain.tar.xz | grep 'elide-toolchain/lib/libLLVM-C.*dylib$' > llvm-libraries; then
+            tar -xf toolchain.tar.xz -T llvm-libraries
+          fi
+          echo "ELIDE_TOOLCHAIN_HOME=${dest}/elide-toolchain" >> "${GITHUB_ENV}"
+          rm toolchain.tar.xz
+          echo "ELIDE_MACOS_LLD=${dest}/elide-toolchain/bin/lld" >> "${GITHUB_ENV}"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        if: matrix.edition == 'ce'
+        with:
+          name: input-llvm-backend
+          path: out/dist
+      - name: Finish the catalog, run installed SDK probes and package the bundle
+        run: |
+          python3 - "$HOME_DIR" "$PWD/parts" <<'PY'
+          import runpy, sys
+          from pathlib import Path
+          runpy.run_path('jobs/ci/elide/platform-facts.py')['complete'](Path(sys.argv[1]), Path(sys.argv[2]))
+          PY
+          mkdir -p out/dist
+          tar -czf "out/dist/$NAME.tar.gz" "$NAME"
+          (cd out/dist && shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256" && shasum -a 256 -c ./*.sha256)
+          if [ "$EDITION" = ce ]; then
+            result=build-dist.out
+            echo "llvm_backend_addon=$PWD/out/dist/graalvm-llvm-backend-$VERSION-$PLATFORM.tar.gz" > "$result"
+          else
+            result=build-ee.out
+          fi
+          echo "archive=$PWD/out/dist/$NAME.tar.gz" >> "$result"
+          echo "home=$HOME_DIR" >> "$result"
+      - name: Smoke test (Unix)
+        if: matrix.edition == 'ce'
+        run: |
+          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
+          "${home}/bin/java" --version
+          # The JVM compiles with libgraal, as Oracle GraalVM's does, not jargraal.
+          "${home}/bin/java" -XX:+PrintFlagsFinal -version | grep -E 'UseJVMCINativeLibrary +=.* true'
+          "${home}/bin/native-image" --version
+          python3 graal/ci/elide/check-static-library.py "${home}"
+          mkdir -p smoke && cd smoke
+          # Reading memory pool usage pulls the GC MXBeans into the image (elide-dev/graal#320).
+          printf 'public class Hello { public static void main(String[] a) { for (java.lang.management.MemoryPoolMXBean p : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) { p.getUsage(); } System.out.println("hello from " + System.getProperty("java.vendor.version")); } }\n' > Hello.java
+          "${home}/bin/javac" Hello.java
+          "${home}/bin/native-image" -cp . Hello hello
+          ./hello
+          # The svmgc component: an image with the Shenandoah GC (generational mode).
+          "${home}/bin/native-image" --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions -cp . Hello hello-shenandoah | tee hello-shenandoah.log
+          grep -q 'Garbage collector: Shenandoah GC' hello-shenandoah.log
+          ./hello-shenandoah
+          "${home}/bin/native-image" --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:+RuntimeClassLoading -cp . Hello hello-shenandoah-rcl
+          ./hello-shenandoah-rcl
+          "${WS}/graal/ci/elide/check-shenandoah-metaspace.sh" "${home}" "${WS}/smoke/metaspace"
+          # CVE-2026-91403: build-dist.sh installs ci/elide/blocked.certs.
+          "${MX_PYTHON}" "${WS}/graal/ci/elide/test-blocked-certs.py"
+          "${WS}/graal/ci/elide/check-blocked-certs.sh" "${home}" blocked-certs
+          ls -la "${WS}/out/dist"
+      - name: Check Native Image JDWP (Unix)
+        if: matrix.edition == 'ce'
+        run: |
+          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
+          ./graal/ci/elide/check-jdwp.sh "${home}" jdwp-check
+      - name: Check macOS floor (macOS)
+        if: matrix.edition == 'ce'
+        run: |
+          archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
+          python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" "${archive}" smoke/hello smoke/hello-shenandoah
+      - name: Verify the Apple Silicon bitcode add-on
+        if: matrix.edition == 'ce'
+        run: |
+          archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
+          addon=$(grep '^llvm_backend_addon=' build-dist.out | cut -d= -f2-)
+          mkdir llvm-backend-check
+          tar -C llvm-backend-check -xzf "${archive}"
+          home="$(pwd)/llvm-backend-check/graalvm-ce-${VERSION}-${PLATFORM}/Contents/Home"
+          tar -C "${home}" -xzf "${addon}"
+          python3 graal/ci/elide/check-bitcode-objects.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+          python3 graal/ci/elide/check-bitcode-runtime.py "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+          if [ -f "${ELIDE_TOOLCHAIN_HOME}/lib/libLLVM-C.dylib" ]; then
+            python3 graal/ci/elide/check-bitcode-shenandoah.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+          fi
+      - name: Smoke test EE (Unix)
+        if: matrix.edition == 'ee'
+        run: |
+          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
+          ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee
+          python3 graal/ci/elide/check-static-library.py "${home}"
+      - name: Check Native Image JDWP EE (Unix)
+        if: matrix.edition == 'ee'
+        run: |
+          home=$(grep '^home=' build-ee.out | cut -d= -f2-)
+          ./graal/ci/elide/check-jdwp.sh "${home}" jdwp-check-ee
+      - name: Check macOS floor EE (macOS)
+        if: matrix.edition == 'ee'
+        run: |
+          # Oracle's prebuilt binaries, which build-ee.py keeps, need macOS 14.0 (jdk-25i7 ea.03);
+          # the native-image launcher and lib/svm/clibraries are the fork's, built here.
+          archive=$(grep '^archive=' build-ee.out | cut -d= -f2-)
+          python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" \
+            --allow bin/native-image-inspect=14.0 \
+            --allow lib/libjvmcicompiler.dylib=14.0 \
+            --allow lib/libnative-image-agent.dylib=14.0 \
+            --allow lib/libnative-image-diagnostics-agent.dylib=14.0 \
+            "${archive}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: dist-macos-aarch64-${{ matrix.edition }}
+          path: out/dist
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

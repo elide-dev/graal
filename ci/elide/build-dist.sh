@@ -88,7 +88,7 @@ if [ -d "${staged_home}/lib/svm/tools/llvm-backend" ]; then
 fi
 
 if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
-  "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/platform-facts.py" "${staged_home}" "${WORKSPACE}/${ROTE_PLATFORM_PRODUCER}"
+  "${MX_PYTHON:-python3}" "${WORKSPACE}/jobs/ci/elide/platform-facts.py" "${staged_home}" "${WORKSPACE}/${ROTE_PLATFORM_PRODUCER}"
 fi
 
 case "${PLATFORM}" in

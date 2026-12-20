@@ -77,11 +77,36 @@ def package(home, producer, dest, parallelism, graphs, profile="all"):
                     owners.add("L" + symbol.replace(".", "/") + ";")
         projection = dest / "owners"
         projection.write_bytes(("\n".join(sorted(owners)) + "\n").encode())
-        subprocess.run([sys.executable, here / "precompute-graphs.py", home, "--optimized", "--machine-code", "--profile", profile,
-                        "--output", dest, "--owners", projection, "--parallelism", str(parallelism)], check=True)
-        profiles = runpy.run_path(str(here / "precompute-graphs.py"))
-        for name in ("owners", *profiles["sdk_archives"](profile)):
-            extensions[name] = digest(dest / name)
+        # The macOS runners receive these same JDK and SDK bytes, including the owners projection.
+        state = dict(pin=pin, modules=modules, jars=jars, inputs=inputs, owners=digest(projection))
+        (dest / "pending.json").write_text(json.dumps(state), encoding="utf-8")
+        return
+    finish_catalog(home, dest, pin, modules, jars, inputs, extensions, graphs, profile, parallelism)
+
+
+def complete(home, parts):
+    dest = home / "lib/svm/rote"
+    checkpoint = dest / "pending.json"
+    state = json.loads(checkpoint.read_bytes())
+    for name, expected in state["inputs"].items():
+        if digest(home / name) != expected:
+            raise ValueError("Changed SDK input " + name)
+    if digest(dest / "owners") != state["owners"]:
+        raise ValueError("Changed SDK owners")
+    profiles = runpy.run_path(str(Path(__file__).with_name("precompute-graphs.py")))
+    names = list(profiles["sdk_archives"]("all"))
+    if len(names) != 22 or set(names) != {item.name for item in parts.iterdir()}:
+        raise ValueError("Incomplete archive set")
+    for name in names:
+        profiles["install"](parts / name, dest)
+    extensions = {name: digest(dest / name) for name in ("owners", *names)}
+    checkpoint.unlink()
+    finish_catalog(home, dest, state["pin"], state["modules"], state["jars"], state["inputs"],
+                   extensions, True, "all", 4)
+
+
+def finish_catalog(home, dest, pin, modules, jars, inputs, extensions, graphs, profile, parallelism):
+    here = Path(__file__).resolve().parent
     write_catalog(dest, pin, modules, jars, inputs, extensions)
     # The declaration pages also serve tools that do not run Native Image.
     reader = dest / "rote_facts.py"

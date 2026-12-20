@@ -213,6 +213,7 @@ def main():
     parser.add_argument("--optimized", action="store_true", help="Store the final encoding after host optimizations")
     parser.add_argument("--machine-code", action="store_true", help="Record, independently verify and consume SDK machine code")
     parser.add_argument("--parallelism", type=int)
+    parser.add_argument("--only", choices=analysis_profiles("all"), required=True)
     args = parser.parse_args()
     if sys.platform == "win32" and "ELIDE_VCVARS" in os.environ:
         # The packaging step runs after the mx process that initialized MSVC has exited.
@@ -226,6 +227,8 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         archives = []
         for profile in analysis_profiles(args.profile):
+            if profile != args.only:
+                continue
             work = Path(temp) / profile
             work.mkdir()
             graph, code = generate(home, work, profile, args.parallelism, args.optimized, args.owners, args.machine_code)
