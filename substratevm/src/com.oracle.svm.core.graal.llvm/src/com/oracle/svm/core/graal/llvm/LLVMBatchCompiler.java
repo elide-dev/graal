@@ -44,6 +44,11 @@ public interface LLVMBatchCompiler {
     LLVMBatchCompiler EXTERNAL_TOOLS = new LLVMBatchCompiler() {
     };
 
+    /** Only compilers that can identify every code generation input may cache objects. */
+    default LLVMObjectCache objectCache() {
+        return null;
+    }
+
     default void link(DebugContext debug, String outputPath, List<String> inputPaths, Path basePath, Function<String, String> nameFormat) {
         LLVMToolchainUtils.llvmLink(debug, outputPath, inputPaths, basePath, nameFormat);
     }

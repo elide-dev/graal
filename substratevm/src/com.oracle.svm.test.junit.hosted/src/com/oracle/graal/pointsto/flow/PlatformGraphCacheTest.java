@@ -25,39 +25,74 @@
 package com.oracle.graal.pointsto.flow;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.EnumSet;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.TreeSet;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 
 import jdk.graal.compiler.bytecode.Bytecodes;
+import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.java.BytecodeParserOptions;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
 import jdk.graal.compiler.nodes.StartNode;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
+import jdk.graal.compiler.options.OptionValues;
 
 public class PlatformGraphCacheTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
 
     @Test
-    public void installedProfileRequiresMatchingModulesBuilderAndArchive() throws IOException {
+    public void hostProfileRequiresAnExactDelimitedMatch() {
+        Assert.assertTrue(PlatformGraphCache.matchesHost("host-jit|parser|pool", "host-jit"));
+        Assert.assertFalse(PlatformGraphCache.matchesHost("host-jit|parser|pool", "host"));
+        Assert.assertFalse(PlatformGraphCache.matchesHost("host-jit|parser", "host-locals"));
+        Assert.assertFalse(PlatformGraphCache.matchesHost("host-jit", "host-jit"));
+        Assert.assertFalse(PlatformGraphCache.matchesHost("host", "host-jit"));
+    }
+
+    private static String parserSettings(OptionValues options) {
+        StringBuilder settings = new StringBuilder();
+        PlatformGraphCache.appendParserOptions(settings, options);
+        return settings.toString();
+    }
+
+    @Test
+    public void parserCompatibilityUsesEffectiveGraphOptions() {
+        OptionValues defaults = new OptionValues(OptionValues.newOptionMap());
+        String settings = parserSettings(defaults);
+        Assert.assertNotEquals(settings, parserSettings(defaults.derive(BytecodeParserOptions.ParserCreateProxies, false)));
+        Assert.assertNotEquals(settings, parserSettings(defaults.derive(GraalOptions.DeoptALot, true)));
+        Assert.assertEquals(settings, parserSettings(new OptionValues(defaults, BytecodeParserOptions.ParserCreateProxies, true)));
+        Assert.assertEquals(settings, parserSettings(defaults.derive(SubstrateOptions.PreserveFramePointer, true)));
+    }
+
+    private Path installPlatform() throws IOException {
         var home = temporary.getRoot().toPath();
         var directory = Files.createDirectories(home.resolve("lib/svm/rote/objects")).getParent();
         var builder = Files.createDirectories(home.resolve("lib/svm/builder"));
         String empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         Files.writeString(directory.resolve("platform"), empty);
         Files.createFile(directory.resolve("objects").resolve(empty));
-        var archive = Files.createFile(directory.resolve("encoded.bin"));
-        var modules = Files.createFile(home.resolve("lib/modules"));
+        Files.createFile(directory.resolve("encoded.bin"));
+        Files.createFile(home.resolve("lib/modules"));
         Files.createFile(home.resolve("release"));
         Files.createFile(builder.resolve("svm.jar"));
-        var pointsto = Files.createFile(builder.resolve("pointsto.jar"));
+        Files.createFile(builder.resolve("pointsto.jar"));
         Files.writeString(directory.resolve("platform.properties"), """
                         platform=%1$s
                         release=%1$s
@@ -66,12 +101,71 @@ public class PlatformGraphCacheTest {
                         lib/svm/builder/pointsto.jar=%1$s
                         encoded.bin=%1$s
                         """.formatted(empty));
+        return home;
+    }
+
+    @Test
+    public void installedProfileRequiresMatchingModulesBuilderAndArchive() throws IOException {
+        Path home = installPlatform();
+        Path archive = home.resolve("lib/svm/rote/encoded.bin");
+        Path modules = home.resolve("lib/modules");
+        Path pointsto = home.resolve("lib/svm/builder/pointsto.jar");
         PlatformGraphCache.validateInstalledArchive(home, archive);
         for (var file : new Path[]{archive, modules, pointsto}) {
             Files.writeString(file, "changed");
             Assert.assertThrows(IOException.class, () -> PlatformGraphCache.validateInstalledArchive(home, archive));
             Files.writeString(file, "");
         }
+    }
+
+    private static Path indexedJar(Path home) throws IOException, NoSuchAlgorithmException {
+        Path jar = home.resolve("dependency.jar");
+        try (var out = new ZipOutputStream(Files.newOutputStream(jar))) {
+            out.putNextEntry(new ZipEntry("dep/Choice.class"));
+            out.write(1);
+        }
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(jar)));
+        try (var out = new ZipOutputStream(Files.newOutputStream(home.resolve("dependency-rote-index.jar")))) {
+            out.putNextEntry(new ZipEntry("META-INF/rote/artifact.sha256"));
+            out.write((digest + "\n").getBytes(StandardCharsets.US_ASCII));
+            out.putNextEntry(new ZipEntry("META-INF/rote/facts.json"));
+            out.write("""
+                            {"format":"rote-jvm-native-v1","release":"%d","artifact":"%s","declarations":{
+                                "dep.Choice|class":{"kind":"class","path":"dep.Choice"}
+                            }}
+                            """.formatted(Runtime.version().feature(), digest).getBytes(StandardCharsets.UTF_8));
+        }
+        return jar;
+    }
+
+    @Test
+    public void missingProfileOnlyEnablesBoundDependencies() throws IOException, NoSuchAlgorithmException {
+        Path home = installPlatform();
+        Path jar = indexedJar(home);
+        String profile = "-truffle-locals.bin";
+        var cache = PlatformGraphCache.openDependencies(home, profile, List.of(jar));
+        Assert.assertNotNull(cache);
+        Assert.assertTrue(cache.isFinalGraphCache());
+        cache.finish();
+        Assert.assertNull(PlatformGraphCache.openDependencies(home, profile, List.of(home)));
+        Files.writeString(jar, "stale");
+        Assert.assertNull(PlatformGraphCache.openDependencies(home, profile, List.of(jar)));
+    }
+
+    @Test
+    public void dependencyOnlyRejectsDamagedInstallations() throws IOException, NoSuchAlgorithmException {
+        Path home = installPlatform();
+        List<Path> paths = List.of(indexedJar(home));
+        // The default profile is declared. Removing its archive cannot enable a fallback.
+        Files.delete(home.resolve("lib/svm/rote/encoded.bin"));
+        Assert.assertThrows(IOException.class, () -> PlatformGraphCache.openDependencies(home, ".bin", paths));
+        for (String file : List.of("release", "lib/modules", "lib/svm/builder/svm.jar", "lib/svm/builder/pointsto.jar")) {
+            Files.writeString(home.resolve(file), "changed");
+            Assert.assertThrows(IOException.class, () -> PlatformGraphCache.openDependencies(home, "-locals.bin", paths));
+            Files.writeString(home.resolve(file), "");
+        }
+        Files.writeString(home.resolve("lib/svm/rote/platform"), "stale");
+        Assert.assertThrows(IOException.class, () -> PlatformGraphCache.openDependencies(home, "-locals.bin", paths));
     }
 
     private static boolean supported(int... instructions) {

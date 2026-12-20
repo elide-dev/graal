@@ -33,6 +33,7 @@ import org.junit.Test;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.HostedOptimisticAliasingAnalysis;
+import com.oracle.svm.hosted.code.CompileQueue.InliningTuning;
 
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.phases.EconomyHighTier;
@@ -55,6 +56,7 @@ import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.common.FixReadsPhase;
+import jdk.graal.compiler.phases.common.priorityinline.PriorityInliningPhase;
 import jdk.graal.compiler.phases.schedule.PartialRedundancySchedulePhase;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.vector.phases.ConditionalMoveOptimizationPhase;
@@ -64,6 +66,39 @@ import jdk.graal.compiler.vector.replacements.VectorIntrinsics;
 
 /// Verifies CE compile-queue suite and code-size configuration policies.
 public class CompileQueueConfigurationTest {
+
+    @Test
+    public void methodOptionsSeparateInterpreterSizeAndInliningPolicies() {
+        OptionValues defaults = new OptionValues(OptionValues.newOptionMap());
+        var cache = new CompileQueue.MethodOptionCache(defaults);
+        for (InliningTuning tuning : InliningTuning.values()) {
+            for (boolean interpreter : List.of(false, true)) {
+                for (boolean size : List.of(false, true)) {
+                    OptionValues options = cache.get(defaults, interpreter, size, tuning);
+                    Assert.assertSame(options, cache.get(defaults, interpreter, size, tuning));
+                    Assert.assertEquals(!interpreter, GraalOptions.OptFloatingReads.getValue(options));
+                    Assert.assertEquals(size, GraalOptions.ReduceCodeSize.getValue(options));
+                    Assert.assertEquals(tuning != InliningTuning.OMIT, PriorityInliningPhase.Options.TypicalGraphSize.hasBeenSet(options));
+                    Assert.assertEquals(tuning == InliningTuning.REDUCED, PriorityInliningPhase.Options.TuneInlinerExploration.hasBeenSet(options));
+                }
+            }
+        }
+        Assert.assertTrue(defaults.getMap().isEmpty());
+    }
+
+    @Test
+    public void methodOptionsPreserveOverridesAndIsolateDebugContexts() {
+        OptionValues base = new OptionValues(OptionValues.asMap(PriorityInliningPhase.Options.TypicalGraphSize, 1200));
+        var cache = new CompileQueue.MethodOptionCache(base);
+        OptionValues ordinary = cache.get(base, false, false, InliningTuning.DEFAULT);
+        Assert.assertEquals(1200, PriorityInliningPhase.Options.TypicalGraphSize.getValue(ordinary).intValue());
+        OptionValues debug = base.derive(PriorityInliningPhase.Options.TypicalGraphSize, 2000);
+        OptionValues overridden = cache.get(debug, false, false, InliningTuning.DEFAULT);
+        Assert.assertEquals(2000, PriorityInliningPhase.Options.TypicalGraphSize.getValue(overridden).intValue());
+        Assert.assertNotSame(overridden, cache.get(debug, false, false, InliningTuning.DEFAULT));
+        Assert.assertSame(ordinary, cache.get(base, false, false, InliningTuning.DEFAULT));
+        Assert.assertNotSame(ordinary, new CompileQueue.MethodOptionCache(base).get(base, false, false, InliningTuning.DEFAULT));
+    }
 
     @Test
     public void hostedSuitesUseNonDeoptimizingAliasingGuards() {

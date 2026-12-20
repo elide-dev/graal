@@ -890,10 +890,11 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
 
         @Override
         public boolean canReuseEncodedGraph(AnalysisMethod method) {
-            // Ristretto installs this support even for ordinary AOT methods. Those methods use
-            // the default parser and skip macro conversion. Validation only registers deopt
-            // entries for test methods. With deoptimizeAll false it never consults the graph.
-            return SubstrateOptions.useRistretto() && method.isOriginalMethod() && !DeoptimizationUtils.canDeoptForTesting(method, false, () -> false);
+            // Both Truffle and Ristretto use the default parser and inlining policy for the
+            // original AOT variant. Keep runtime compilations and deoptimization targets on
+            // their own parsing paths. For originals, validateGraph only has side effects for
+            // deoptimization tests and, with deoptimizeAll false, never consults the graph.
+            return method.isOriginalMethod() && !DeoptimizationUtils.canDeoptForTesting(method, false, () -> false);
         }
 
         @Override

@@ -5,6 +5,7 @@ from collections import defaultdict
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -44,7 +45,10 @@ def declarations(home, work, objects, jar=None):
     return {name: put(objects, symbols) for name, symbols in groups.items()}
 
 
-def package(home, producer, dest, parallelism, graphs):
+def package(home, producer, dest, parallelism, graphs, profile="all"):
+    here = Path(__file__).resolve().parent
+    if graphs:
+        subprocess.run([sys.executable, here / "rote-javac.py", home], check=True)
     objects = dest / "objects"
     objects.mkdir(parents=True)
     inputs = {"lib/modules": digest(home / "lib/modules"), "release": digest(home / "release")}
@@ -63,8 +67,6 @@ def package(home, producer, dest, parallelism, graphs):
         raise ValueError("Missing Native Image SDK declarations")
     pin = put(objects, dict(inputs=inputs, producer=digest(producer), view="system-image"))
     print(f"Rote platform {pin} covers {len(modules)} modules and {len(jars)} JARs", flush=True)
-    here = Path(__file__).resolve().parent
-    shutil.copy2(here / "incremental-native-image.py", dest.parent / "incremental-native-image.py")
     extensions = {}
     if graphs:
         # Only record methods whose declaring type was found in the packaged platform.
@@ -75,11 +77,23 @@ def package(home, producer, dest, parallelism, graphs):
                     owners.add("L" + symbol.replace(".", "/") + ";")
         projection = dest / "owners"
         projection.write_bytes(("\n".join(sorted(owners)) + "\n").encode())
-        subprocess.run([sys.executable, here / "precompute-graphs.py", home, "--optimized", "--profile", "all",
+        subprocess.run([sys.executable, here / "precompute-graphs.py", home, "--optimized", "--machine-code", "--profile", profile,
                         "--output", dest, "--owners", projection, "--parallelism", str(parallelism)], check=True)
-        for name in ("owners", "encoded.bin", "encoded-locals.bin", "encoded-jit.bin"):
+        profiles = runpy.run_path(str(here / "precompute-graphs.py"))
+        for name in ("owners", *profiles["sdk_archives"](profile)):
             extensions[name] = digest(dest / name)
     write_catalog(dest, pin, modules, jars, inputs, extensions)
+    # The declaration pages also serve tools that do not run Native Image.
+    reader = dest / "rote_facts.py"
+    shutil.copyfile(here / reader.name, reader)
+    symbols = runpy.run_path(str(reader))["sdk_symbols"]
+    if "java.lang.String#length()" not in symbols(dest, "java.base") or not symbols(dest, "lib/svm/builder/svm.jar"):
+        raise ValueError("Unusable Rote platform declarations")
+    if graphs and dest == home / "lib/svm/rote":
+        if profile in ("all", "matrix"):
+            extra = ["--monitored"] if profile == "matrix" else []
+            subprocess.run([sys.executable, here / "check-rote-truffle.py", home, "--parallelism", str(parallelism), *extra], check=True)
+        subprocess.run([sys.executable, here / "check-rote-dependencies.py", home, "--parallelism", str(parallelism)], check=True)
 
 
 def write_catalog(dest, pin, modules, jars, inputs, extensions):
@@ -100,7 +114,9 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--parallelism", type=int, default=4)
     parser.add_argument("--declarations-only", action="store_true")
+    parser.add_argument("--profile", choices=("default", "matrix", "all"), default="all",
+                        help="Use default for standalone checks or matrix to also exercise monitored Truffle builds")
     args = parser.parse_args()
     sdk = args.home.resolve(strict=True)
     package(sdk, args.producer.resolve(strict=True), args.output or sdk / "lib/svm/rote",
-            args.parallelism, not args.declarations_only)
+            args.parallelism, not args.declarations_only, args.profile)

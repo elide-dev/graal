@@ -1,11 +1,13 @@
 # Reusable Native Image Analysis
 
-**Elide design draft for review.**
-The proposal adds an opt-in analysis mode.
-The [method flow profile](../../../docs/reference-manual/native-image/StaticAnalysisReports.md#method-flow-profile) measures the opportunity.
-The [experimental platform parser cache](#experimental-platform-parser-cache) implements the first step for SDK methods.
-The [incremental build experiment](#experimental-incremental-analysis-and-code-generation) reuses analysis and native code through a shared library.
-The general method summary producer and consumer remain proposals.
+The experimental Elide builder automatically checks for [installed JDK and software development kit (SDK) archives](#precomputed-jdk-and-sdk-facts).
+It can reuse [optimized analysis graphs](#experimental-optimized-graph-cache), [local graphs for indexed dependencies](#dependency-graph-cache), and [compiled platform methods](#precompiled-platform-methods).
+All three paths preserve ordinary image packaging and require no runtime companion library.
+See [Rote Build-Time Reuse](../../../docs/reference-manual/native-image/RoteJavac.md) for usage and [verification and diagnostics](#verification-and-diagnostics) for release checks.
+
+General method summaries and incremental propagation remain research proposals.
+The [method flow profile](../../../docs/reference-manual/native-image/StaticAnalysisReports.md#method-flow-profile) measures that opportunity.
+The [separate layer experiment](#separate-native-image-layer-experiment) changes deployment and runs only from a source checkout.
 
 ## Decision to Test
 
@@ -21,7 +23,9 @@ Measure the value of restricting application bytecode separately from the value 
 
 ## Estimated Build Time
 
-Precomputing every library's method summaries could cut about 10% from both development and release builds.
+The following estimates model a future implementation that precomputes every library's method summaries.
+The model projects a reduction of about 10% for both development and release builds.
+Measure the installed graph and machine code paths independently before estimating their effect on a workload.
 The proposed longer-term goal is **2× faster end-to-end Native Image builds** with the same output quality.
 Achieving it requires savings outside analysis.
 
@@ -285,19 +289,46 @@ Measure how often a previously observed constant can supply the required identit
 
 ## Precomputed JDK and SDK Facts
 
-The Elide release build runs [the platform producer](../../../ci/elide/platform-facts.py) on the final CE and EE homes for each platform.
+The [Elide release workflow](../../../.github/workflows/elide-release.yml) runs [the platform producer](../../../ci/elide/platform-facts.py) on each staged GraalVM Community Edition and Oracle GraalVM home that it packages.
 It uses Rote's pinned `ImageDeclarations` producer to enumerate the system image and the Java 25 view of each SDK JAR.
-The `lib/svm/rote/platform` file names a content-addressed catalog in `objects/`.
-Its module and JAR tables point to binary declaration pages.
-The producer projects declaring types from those pages into `owners` to restrict recording to platform types.
-The catalog also identifies the optimized graph archives, which use a Native Image-specific format.
-Application dependencies need no additional metadata.
+The _lib/svm/rote/platform_ file names a content-addressed catalog in _objects/_.
+Its module and JAR tables point to JSON declaration pages.
+The producer projects declaring types from those pages into _owners_ to restrict graph recording to platform types.
+The catalog also lists private Native Image archives produced while building a native `javac` and a Truffle application.
+The workload limits coverage to a subset of platform methods.
+An application can use these archives on its first build without generating any dependency metadata.
 
-Opt in with `-J-Dsvm.graphCache=true` on the `native-image` command line.
-Add `-J-Dsvm.graphCache.trace=true` to see which archive loaded and how many graphs the builder reused.
-The builder validates the installed catalog, archive, release file, module image, and indexed JARs against `platform.properties`.
-When validation fails it reports the reason and continues with ordinary analysis.
-Install only trusted SDKs. File digests detect stale inputs and do not authenticate the producer.
+| Build profile | Optimized analysis graphs | Machine code by optimization level |
+| --- | --- | --- |
+| Default | _encoded.bin_ | _code-Ob.bin_, _code-O2.bin_, _code-O3.bin_ |
+| Runtime class loading without runtime compilation | _encoded-locals.bin_ | _code-Ob-locals.bin_ |
+| Ristretto just-in-time (JIT) compilation | _encoded-jit.bin_ | _code-Ob-jit.bin_, _code-O2-jit.bin_ |
+| Truffle runtime compilation without runtime class loading | _encoded-truffle.bin_ | _code-Ob-truffle.bin_, _code-O2-truffle.bin_ |
+
+For each machine code archive, the full SDK includes a variant with the suffix _-fp.bin_, such as _code-Ob-truffle-fp.bin_.
+The variant uses `-H:+PreserveFramePointer` and targets Haswell on AMD64 and Armv8.1-A on AArch64.
+The two variants share the optimized analysis archive.
+The machine code stays separate because the prologue, epilogue, and stack metadata must agree.
+
+The builder selects the profile from the image configuration before looking up individual methods.
+This keeps parallel parse order from changing the selected files under _lib/svm/rote_.
+The Truffle runtime can change optimized AOT graphs even when the application disables runtime class loading.
+The builder therefore keeps those graphs separate and checks the compilation profile in each graph key.
+The SDK checks Truffle bodies across builds with and without ICU4J.
+It checks runtime compilation profiles with and without continuation support.
+The builder binds the ordered list of compiler extensions from the JDK and SDK.
+An application compiler extension outside those locations disables machine code reuse.
+Resources, reflection registrations, and temporary paths can vary independently of the compiler inputs.
+The builder also checks each method's parser settings, including whether to retain local variables.
+It never substitutes code from another optimization level.
+Missing or incompatible installed archives leave the corresponding build stage on the ordinary path.
+If the catalog omits the platform graph profile, Native Image can still use dependency declarations to build a local cache for that profile.
+The reader rejects an installation that advertises the profile but lacks its archive.
+
+The builder validates the installed catalog, selected archive, release file, module image, and indexed JARs against _platform.properties_.
+File digests detect stale inputs but cannot authenticate the producer.
+Use a trusted SDK and protect your local cache from writes by other users.
+The explicit archive paths used by the producer bypass installed-index validation and must refer only to trusted files.
 
 To prepare an SDK locally, use a fresh home and a checkout of the Rote revision pinned in the release workflow.
 
@@ -306,9 +337,13 @@ python3 ci/elide/platform-facts.py "$JAVA_HOME" \
   ../rote/experiments/17-intellij-index/full/ImageDeclarations.java --parallelism 4
 ```
 
+This command installs and checks the [`javac` declaration producer](../../../ci/elide/rote-javac.py), then runs [the archive generator](../../../ci/elide/precompute-graphs.py) with `--optimized --machine-code --profile all`.
+It requires a native toolchain and a fresh SDK home because it installs the launcher and creates the catalog.
+Use `--declarations-only` to generate declaration pages without installing the launcher or recording graphs and code.
+
 ## Experimental Platform Parser Cache
 
-The parser cache can skip bytecode parsing for a subset of reachable methods in JDK boot modules and GraalVM core modules.
+The earlier parser-only experiment can skip bytecode parsing for a subset of reachable methods in JDK boot modules and GraalVM core modules.
 It stores a separate, SDK-specific projection under `lib/svm/rote`.
 The current file format is private to the experimental builder.
 It does not require a change to Rote, index application dependencies, or cache a reachability result.
@@ -330,7 +365,7 @@ Use `--output DIR` to stage files outside the SDK or `--parallelism N` to limit 
 | Profile | SDK file | Builder setting |
 | --- | --- | --- |
 | `--profile default` | `lib/svm/rote/parser.bin` | Discard dead local variables |
-| `--profile locals` | `lib/svm/rote/parser-locals.bin` | Retain local variables, including for runtime class loading |
+| `--profile locals` | `lib/svm/rote/parser-locals.bin` | Retain local variables, including |
 
 By default the command prepares both profiles.
 These standalone recordings are for explicit tests. Pass `-J-Dsvm.graphCache.read=<file>` with the matching profile.
@@ -341,9 +376,10 @@ The compression checksum detects accidental damage and does not authenticate inp
 
 ### Use and Verify the Cache
 
-For an installed release profile, enable reuse with `-J-Dsvm.graphCache=true`.
+The release producer installs optimized graphs.
+Use an explicit parser file for this experiment and pass `-J-Dsvm.roteCode=false` to isolate the parser.
 To inspect the effect, add `-J-Dsvm.graphCache.trace=true` to the `native-image` command.
-Use `-J-Dsvm.graphCache=false` for an uncached control.
+For an uncached control, omit the explicit file and pass `-J-Dsvm.graphCache=false -J-Dsvm.roteCode=false`.
 For a separate verification build, pass `-J-Dsvm.graphCache.verify=true`.
 Verification parses each candidate normally and checks its object table, node classes, source positions, start offset, and encoded bytes.
 A mismatch fails verification.
@@ -386,7 +422,7 @@ Repeat on an isolated host before using these results to make a release decision
 
 ## Experimental Optimized Graph Cache
 
-A second mode reuses the final encoded graph supplied to points-to analysis.
+The installed default reuses the final encoded graph supplied to points-to analysis.
 Prepare it in a staged SDK with the following command.
 
 ```shell
@@ -395,10 +431,13 @@ python3 ci/elide/precompute-graphs.py "$JAVA_HOME" --optimized --parallelism 5
 
 The command records, verifies, and exercises the optimized graph path with a native `javac` for each profile.
 It installs `encoded.bin` and `encoded-locals.bin` in `lib/svm/rote`.
-Use `--profile jit` to generate `encoded-jit.bin` for Crema with Ristretto or `--profile all` to generate all three profiles.
-The JIT profile covers ordinary AOT methods in that build. Runtime-compiled and deoptimization variants retain their own parsing and validation hooks.
-The release build adds these files to the platform catalog. Standalone recordings require an explicit path.
-Use `-J-Dsvm.graphCache.optimized=false` to select parser archives or `-J-Dsvm.graphCache=false` to disable both modes.
+Use `--profile jit` to generate `encoded-jit.bin` for Crema with Ristretto or `--profile truffle` to build a Truffle seed application against the matching mx distributions.
+Use `--profile all` to generate all four graph profiles.
+The JIT profile covers ordinary ahead-of-time (AOT) methods in that build.
+Runtime-compiled and deoptimization variants retain their own parsing and validation hooks.
+The release build adds these files to the platform catalog.
+Standalone recordings require an explicit path.
+Use `-J-Dsvm.graphCache.optimized=false` to select the parser format.
 When supplying a file explicitly with `read` or `write`, also pass `-J-Dsvm.graphCache.optimized=true` for this format.
 The same trusted SDK, profile, and plugin restrictions apply.
 
@@ -410,7 +449,7 @@ On a hit it replays constant-expression inference, trivial-method classification
 It passes the final encoding directly to the analysis consumer.
 This avoids bytecode parsing, post-parsing optimization, and encoding for the method.
 The consumer still decodes the graph, constructs type flows, and computes application-specific reachability.
-The cache does not reuse compiled machine code.
+The [machine code check](#precompiled-platform-methods) runs independently after analysis.
 
 The optimized path also accepts ordinary virtual and interface calls and static calls within the declaring class.
 The producer requires every call to survive at its original bytecode index with the same resolved target.
@@ -454,14 +493,110 @@ A separate `-O0` verification build selected the retained-locals archive and fou
 It compiled the changed application successfully through the ordinary path.
 These results cover different profiles and do not compare the performance of the optimization levels.
 
-## Experimental Incremental Analysis and Code Generation
+## Dependency Graph Cache
 
-Use [the incremental build tool](../../../ci/elide/incremental-native-image.py), also installed at `$JAVA_HOME/lib/svm/incremental-native-image.py`, to test a stable dependency layer and a separately compiled application.
-This experiment uses Native Image layers to reuse both the analysis snapshot and compiled native methods.
-It does not require an application training run.
-Unlike the graph archive experiment, it changes the runtime packaging and uses the layered compilation policy.
-The executable loads a companion shared library.
-Keep the ordinary single-image build for deployment until you have measured the size, performance, and compatibility of your workload.
+After loading an installed optimized profile for a single image, [`PlatformGraphCache`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/PlatformGraphCache.java) scans application class path and module path entries.
+For _library.jar_, [`RoteDependency`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteDependency.java) checks _library-rote-index.jar_ first.
+If that sibling is absent, it checks the JAR itself for _META-INF/rote/facts.json_ and _META-INF/rote/artifact.sha256_.
+The [SDK producer](../../../docs/reference-manual/native-image/RoteJavac.md#produce-jar-declarations) emits `rote-jvm-native-v1`.
+The reader also accepts type declarations from `rote-jvm-whole-v1`.
+The declared release must match the builder JDK, with a compatibility exception for Java 21 declarations on ordinary, single-release JARs.
+
+The sibling digest covers every byte of the final JAR.
+Embedded metadata binds all physical class entries, including versioned entries, in sorted name order.
+The local key also covers the complete container and the declaration bytes.
+The [language repository staging tool](../../../ci/elide/stage-language-repos.py) generates sibling indexes after merging native resources and copies them with the corresponding artifacts.
+Consumers must make those siblings available beside the actual JARs.
+
+Declarations only nominate classes to consider.
+The reader checks for a corresponding class entry, removes ambiguous owners, and compares the loaded class's code source with the actual JAR path.
+Malformed, oversized, or stale inputs are cache misses.
+The builder never imports graph encodings, method implementations, or machine code from these declarations.
+
+On a cold build the ordinary parser produces the graphs.
+The builder can save graphs for static and instance methods with primitive parameters and a primitive or `void` return type on classes that directly extend `Object` and implement no interfaces.
+An instance field access must resolve to a primitive field declared on that same class.
+The reader checks the method bytecode, field identity and modifiers, parser configuration, and host bindings again.
+Methods that depend on calls, constant pool loads, inherited fields, or unsupported bytecodes use ordinary parsing.
+This restriction lets unrelated dependencies change without requiring a digest of the entire application class path.
+
+The builder writes the local archive atomically under _graalvm/native-image/rote-v2_ in the cache root.
+The root is `svm.rote.cacheDir`, then `XDG_CACHE_HOME`, then _.cache_ under the user's home directory.
+The reader checks the dependency key, profile, SDK index, and runtime identity inside the archive.
+Several dependencies share a 128 MiB budget for expanded local archives and new graph records.
+An unavailable or unwritable cache leaves the application build usable.
+
+## Precompiled Platform Methods
+
+The [compilation queue](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/CompileQueue.java) considers reachable methods after graph preparation and trivial inlining, immediately before the Graal compiler would compile them.
+[`RoteCompilationCache`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteCompilationCache.java) restricts reuse to supported SDK methods and the ordinary low-level intermediate representation (LIR) backend.
+The code archive contains individual unpatched compilation results.
+The builder selects only the methods required by the current image.
+
+1. Check the target architecture, processor features, compiler options, garbage collector, register assignments, object layout, and relevant thread-local offsets.
+   Include the effective recurring callback setting because profiling the builder can change the safepoint poll instructions.
+2. [Fingerprint the current compilation graph](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/CompilationGraphFingerprint.java) with a fresh node dictionary.
+   Include the encoded bytes, compilation stage, constants, stamps, Java method signatures, calling conventions, field offsets, and supported type-check assumptions.
+3. [Restore the compilation result](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteCompilationResult.java) only when its symbols resolve unambiguously in the current hosted universe.
+   Check direct branch instructions, target provenance and storage kinds, frame data, exception handlers, and reference maps.
+4. Schedule callees and use the ordinary image layout, trampoline selection, call patching, stack map encoding, and linking paths.
+   A failed binding discards the partial result and invokes the compiler on the current graph.
+
+The codec handles selected AMD64 and AArch64 instructions and frame values.
+Examples of exclusions include application methods, indirect calls, calls that can still undergo priority inlining, image heap constants, unsupported relocations, and deoptimization targets.
+Layered builds and builds with active BOLT layout feedback bypass this code cache.
+Runtime compilation and dynamically loaded bytecode remain outside the AOT archive.
+This format adds no files to the deployed application.
+
+## Verification and Diagnostics
+
+The archive generator runs separate recording, verification, and reuse builds.
+It executes each generated compiler with `-version` and checks guest compilation and deoptimization in each Truffle executable.
+It requires nonzero counts at each stage.
+The default profile reuses the same optimized analysis archive when recording code separately at `-O2` and `-O3`.
+The graph verifier compares a fresh parse and encoding with each bound candidate and fails on a mismatch.
+It writes a separate output archive containing only the graphs it verified.
+Unreached and unresolved entries stay out of the SDK, even if a later application could resolve them.
+The code verifier compiles candidates again and writes only matching serialized results to the verified archive.
+This verifies the sampled workload and does not establish the speedup or coverage for a different application.
+
+Use these checks against a staged SDK from the repository root.
+
+```shell
+python3 ci/elide/rote-javac.py "$JAVA_HOME" --test
+python3 ci/elide/check-rote-dependencies.py "$JAVA_HOME" --parallelism 4
+python3 ci/elide/test-native-linkage.py "$JAVA_HOME" --platform-jit
+python3 ci/elide/check-rote-truffle.py "$JAVA_HOME"
+```
+
+The [dependency probe](../../../ci/elide/check-rote-dependencies.py) exercises embedded and sibling declarations, class path reordering, duplicate owners, edited classes, and stale metadata.
+It runs the executable from an isolated directory and checks the installed graph and machine code counters.
+The [Truffle probe](../../../ci/elide/check-rote-truffle.py) uses a different main class from the seed.
+It checks that the builder restores both graphs and code, then compiles, deoptimizes, and recompiles a guest call target.
+Use `--verify` to compare the installed profile with fresh work.
+The [Crema linkage probe](../../../ci/elide/test-native-linkage.py) exercises the installed JIT profile on a JIT-capable SDK.
+
+The [Elide Gate](../../../.github/workflows/elide-gate.yml) workflow accepts a `rote` input on manual runs.
+It builds the default SDK profile on Linux AMD64, Linux AArch64, macOS AArch64, and Windows AMD64.
+Each runner checks a standalone application, changes the application and its dependencies, and links a C program against a static library with automatic reuse.
+Select a single runner with `upcall_runner` to repeat a platform check.
+The release workflow runs that check on Linux AMD64 with Oracle GraalVM.
+Run target-specific checks before drawing conclusions about other platforms.
+
+Use `-J-Dsvm.graphCache.trace=true` to see graph and code counts, or `-J-Dsvm.roteCode.trace=true` for code alone.
+The diagnostic property `-J-Dsvm.roteCode.explain=true` counts compilation graph rejection reasons.
+To compare bound candidates against fresh results, use `-J-Dsvm.graphCache.verify=true -J-Dsvm.roteCode.verify=true`.
+To isolate graph savings, use `-J-Dsvm.roteCode=false`.
+For a control build, omit explicit archives and use `-J-Dsvm.graphCache=false -J-Dsvm.roteCode=false`.
+Compare actual elapsed time, memory use, artifact size, and application behavior separately from counts.
+
+## Separate Native Image Layer Experiment
+
+The [layer experiment](../../../ci/elide/incremental-native-image.py) runs from a source checkout.
+The SDK does not install the script or invoke it during Rote reuse.
+This experiment uses Native Image layers to reuse an analysis snapshot and compiled methods from a stable dependency set.
+It changes the compilation policy and requires a companion shared library at run time.
+The measurements below apply only to this experiment.
 
 ### Build and Edit an Application
 
@@ -512,7 +647,7 @@ Native Image disables SBOM generation for layered images.
 The shared layer uses an open type world and changes inlining policy.
 Native Image rejects `-H:+RuntimeClassLoading` with `-H:LayerCreate` or `-H:LayerUse` before registering interpreter features.
 Crema requires an unlayered image and selects the retained-locals or JIT graph profile.
-That profile reuses eligible analysis graphs. Reachability and machine code generation still run for each Crema image.
+In a normal Crema build, compatible platform methods can also reuse the matching `-Ob` code archive.
 There is no claim of equivalent machine code or runtime performance.
 
 The following check builds a Java compiler front end, changes its source and reachable classes in place, rebuilds the same output, and runs both revisions.
@@ -599,13 +734,14 @@ A blanket transitive minimum would exclude even the local distribution.
    Compare identical sources targeting 17 and 25 on one JDK 25 host, with reuse on and off in each pair.
    Keep a transitive minimum only if it enables a measurable improvement or removes a concrete unsupported case.
 
-## Reuse Contract
+## Proposed Reuse Contract for Method Summaries
 
 Use [Rote extensions](https://github.com/elide-dev/rote/blob/1456a2ac15871052b8cff90436f64fba70e88b21/spec/index.bs#L989-L1003) to publish an independently versioned, [linked layer of facts](https://github.com/elide-dev/rote/blob/1456a2ac15871052b8cff90436f64fba70e88b21/spec/index.bs#L1319-L1363).
 Give the layer its own `SpecId`, producer recipe, coverage, dependencies, and conflict rules.
 Keep [JVM release and multi-release selection](https://github.com/elide-dev/rote/blob/1456a2ac15871052b8cff90436f64fba70e88b21/spec/index.bs#L1611) separate from Native Image settings.
 The current [`ReleaseIndex` prototype](https://github.com/elide-dev/rote/blob/1456a2ac15871052b8cff90436f64fba70e88b21/jvm/src/rote/jvm/ReleaseIndex.java#L24-L38) targets Java 21 and exposes declaration, prefix, and reference queries.
-Producing Java 25 facts and consuming method summaries both require new work.
+The SDK's Java 25 declaration producer identifies candidate classes for the graph cache.
+The flow summaries described below still require a separate producer and consumer.
 
 | Stage | Reusable data | Work in each image |
 | --- | --- | --- |

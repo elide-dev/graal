@@ -589,7 +589,7 @@ public final class ImageClassLoader {
         if (SubstrateOptions.EnableJVMCIGuest.getValue(HostedOptionValues.singleton().get())) {
             HostedModuleSupport.JVMCI_GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));
         }
-        if (SubstrateOptions.useLLVMCodegen()) {
+        if (SubstrateOptions.useLLVMBackend() || SubstrateOptions.useBitcodeBackend()) {
             String llvmBackendModule = SubstrateOptions.useBitcodeBackend() ? "org.graalvm.nativeimage.bitcode" : "org.graalvm.nativeimage.llvm";
             String llvmBackendTool = SubstrateOptions.useBitcodeBackend() ? "bitcode-backend" : "llvm-backend";
             modules.add(guestAccess.bootModuleLayer().findModule(llvmBackendModule)

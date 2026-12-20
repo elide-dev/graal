@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,9 +24,11 @@
  */
 package com.oracle.svm.hosted.code;
 
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -40,8 +42,17 @@ public class SortByMethodNameCodeSectionLayouter implements CodeSectionLayouter 
 
     @Override
     public List<HostedMethod> layout(Map<HostedMethod, CompilationResult> compilations) {
-        return compilations.keySet().stream()
-                        .sorted(Comparator.comparing(hm -> hm.format("%H.%n(%P):%R")))
+        return sortByName(compilations.keySet(), method -> method.format("%H.%n(%P):%R"));
+    }
+
+    /** Format each signature once. The stable sort preserves input order for equal signatures. */
+    static <T> List<T> sortByName(Collection<T> methods, Function<T, String> format) {
+        record NamedMethod<M>(M method, String name) {
+        }
+        return methods.stream()
+                        .map(method -> new NamedMethod<>(method, format.apply(method)))
+                        .sorted(Comparator.comparing(NamedMethod::name))
+                        .map(NamedMethod::method)
                         .toList();
     }
 }

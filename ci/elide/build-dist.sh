@@ -58,26 +58,36 @@ mkdir -p "${OUT}"
 STAGE=$(mktemp -d)
 cp -R "${ROOT}" "${STAGE}/${NAME}"
 
-# The LLVM backend (svml, on Linux) ships as an add-on archive that unpacks over a distribution's
+# The LLVM tools ship as an add-on archive that unpacks over a distribution's
 # home: graalvm-llvm-backend-<version>-<platform>.tar.gz, holding lib/svm/tools/llvm-backend (CE only),
 # and lib/svm/tools/bitcode-backend (svmbc) when built, which uses llvm-backend's svm-llvm.jar. Its
 # bytedeco LLVM jar alone is ~100 MB. svml depends on the LLVM.org toolchain component (lib/llvm,
 # ~400 MB), which no archive ships: the backend runs any LLVM 20+ opt/llc/llvm-link/lld, e.g.
 # elide-toolchain's, named with -J-Dllvm.bin.dir=<dir> (ci/elide/check-llvm-backend.sh).
 ADDON_NAME="graalvm-llvm-backend-${VERSION}-${PLATFORM}"
-if [ -d "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" ]; then
+staged_home="${STAGE}/${NAME}${HOME_DIR#"${ROOT}"}"
+if [ -d "${staged_home}/lib/svm/tools/llvm-backend" ]; then
   mkdir -p "${STAGE}/addon/lib/svm/tools"
-  mv "${STAGE}/${NAME}/lib/svm/tools/llvm-backend" "${STAGE}/addon/lib/svm/tools/"
-  if [ -d "${STAGE}/${NAME}/lib/svm/tools/bitcode-backend" ]; then
-    mv "${STAGE}/${NAME}/lib/svm/tools/bitcode-backend" "${STAGE}/addon/lib/svm/tools/"
+  if [ -d "${staged_home}/lib/svm/tools/bitcode-backend" ] && [ -n "${ROTE_PLATFORM_PRODUCER:-}" ] &&
+      { [[ "${PLATFORM}" == linux-* ]] || { [[ "${PLATFORM}" == macos-* ]] && [ -f "${ELIDE_TOOLCHAIN_HOME:-}/lib/libLLVM-C.dylib" ]; }; }; then
+    # Keep LLVM objects with the optional backend. Seed and consume before splitting the archives.
+    for level in b 2; do
+      "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/check-bitcode-cache.py" --sdk "${staged_home}" \
+        --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin" --install -O "${level}"
+    done
+    mkdir -p "${STAGE}/addon/lib/svm/rote"
+    mv "${staged_home}/lib/svm/rote/llvm-v1" "${STAGE}/addon/lib/svm/rote/"
   fi
-  tar -C "${STAGE}/addon" -czf "${OUT}/${ADDON_NAME}.tar.gz" lib
+  mv "${staged_home}/lib/svm/tools/llvm-backend" "${STAGE}/addon/lib/svm/tools/"
+  if [ -d "${staged_home}/lib/svm/tools/bitcode-backend" ]; then
+    mv "${staged_home}/lib/svm/tools/bitcode-backend" "${STAGE}/addon/lib/svm/tools/"
+  fi
+  (cd "${OUT}" && tar -C "${STAGE}/addon" -czf "${ADDON_NAME}.tar.gz" lib)
   (cd "${OUT}" && { sha256sum "${ADDON_NAME}.tar.gz" 2>/dev/null || shasum -a 256 "${ADDON_NAME}.tar.gz"; } > "${ADDON_NAME}.tar.gz.sha256")
   echo "llvm_backend_addon=${OUT}/${ADDON_NAME}.tar.gz"
 fi
 
 if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
-  staged_home="${STAGE}/${NAME}${HOME_DIR#"${ROOT}"}"
   "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/platform-facts.py" "${staged_home}" "${WORKSPACE}/${ROTE_PLATFORM_PRODUCER}"
 fi
 

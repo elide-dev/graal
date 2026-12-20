@@ -40,7 +40,9 @@ import java.util.function.Function;
 
 import org.graalvm.nativeimage.Platform;
 
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.llvm.LLVMBatchCompiler;
+import com.oracle.svm.core.graal.llvm.LLVMObjectCache;
 import com.oracle.svm.core.graal.llvm.LLVMToolchainUtils;
 import com.oracle.svm.core.graal.llvm.util.LLVMTargetSpecific;
 
@@ -71,8 +73,9 @@ public final class LLVMInProcessCompiler implements LLVMBatchCompiler {
     private final String triple;
     private final boolean framePointerAll;
     private final int optLevel;
+    private final LLVMObjectCache objectCache;
 
-    public LLVMInProcessCompiler() {
+    public LLVMInProcessCompiler(Path library) {
         List<String> targetOptions = LLVMTargetSpecific.get().getLLCAdditionalOptions();
         this.framePointerAll = targetOptions.contains(FRAME_POINTER_ALL);
         this.triple = targetOptions.stream().filter(o -> o.startsWith(TRIPLE_OPTION)).map(o -> o.substring(TRIPLE_OPTION.length())).findFirst()
@@ -93,6 +96,32 @@ public final class LLVMInProcessCompiler implements LLVMBatchCompiler {
         }
         options.addAll(LLVMToolchainUtils.statepointCodegenOptions());
         parseCommandLineOptions(options);
+
+        List<String> settings = new ArrayList<>(List.of(llvmVersion(), triple, Integer.toString(optLevel), Boolean.toString(framePointerAll), LLVMToolchainUtils.optimizationPipeline()));
+        /*
+         * Fingerprint resolved features, including -march=native and runtime feature checks.
+         * The same triple can identify several incompatible image targets on one builder.
+         */
+        SubstrateTarget target = SubstrateTarget.singleton();
+        settings.add(target.arch.getFeatures().stream().map(Object::toString).sorted().toList().toString());
+        settings.add(target.getRuntimeCheckedCPUFeatures().stream().map(Enum::name).sorted().toList().toString());
+        settings.addAll(options);
+        objectCache = LLVMObjectCache.open(library, LLVMInProcessCompiler.class, settings);
+    }
+
+    @Override
+    public LLVMObjectCache objectCache() {
+        return objectCache;
+    }
+
+    private static String llvmVersion() {
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment major = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment minor = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment patch = arena.allocate(ValueLayout.JAVA_INT);
+            run(() -> LLVMFFM.getVersion(major, minor, patch));
+            return major.get(ValueLayout.JAVA_INT, 0) + "." + minor.get(ValueLayout.JAVA_INT, 0) + "." + patch.get(ValueLayout.JAVA_INT, 0);
+        }
     }
 
     private static void initializeTarget() {
@@ -114,16 +143,17 @@ public final class LLVMInProcessCompiler implements LLVMBatchCompiler {
         }
     }
 
-    private static boolean commandLineParsed;
+    private static List<String> parsedOptions;
 
     /*
      * The code generator options are process-wide LLVM settings (cl::opt), so they are set once.
      */
     private static synchronized void parseCommandLineOptions(List<String> options) {
-        if (commandLineParsed) {
+        if (parsedOptions != null) {
+            GraalError.guarantee(parsedOptions.equals(options), "Cannot change LLVM code generation options after initialization");
             return;
         }
-        commandLineParsed = true;
+        parsedOptions = List.copyOf(options);
         if (options.isEmpty()) {
             return;
         }

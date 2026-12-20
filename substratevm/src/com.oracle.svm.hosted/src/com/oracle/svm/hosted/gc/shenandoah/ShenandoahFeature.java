@@ -59,6 +59,7 @@ import com.oracle.svm.core.gc.shenandoah.ShenandoahPinnedObjectSupport;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahRelatedMXBeans;
 import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahAllocationSupport;
 import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahBarrierSupport;
+import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahBitcodeBarrierSupport;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibraryDependencies;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.ObjectScanner;
@@ -203,7 +204,7 @@ public class ShenandoahFeature implements InternalFeature {
          * therefore not reachable through any analyzed graph. Register them as roots explicitly
          * (mirrors StubForeignCallsFeatureBase).
          */
-        for (SubstrateForeignCallDescriptor descriptor : ShenandoahBarrierSupport.FOREIGN_CALLS) {
+        for (SubstrateForeignCallDescriptor descriptor : barrierCalls()) {
             AnalysisMethod method = (AnalysisMethod) descriptor.findMethod(accessImpl.getMetaAccess());
             accessImpl.registerAsRoot(method, true, "Shenandoah barrier foreign call, registered in " + ShenandoahFeature.class);
         }
@@ -276,7 +277,11 @@ public class ShenandoahFeature implements InternalFeature {
     @Override
     public void registerForeignCalls(SubstrateForeignCallsProvider foreignCalls) {
         ShenandoahAllocationSupport.registerForeignCalls(foreignCalls);
-        ShenandoahBarrierSupport.registerForeignCalls(foreignCalls);
+        foreignCalls.register(barrierCalls());
+    }
+
+    private static SubstrateForeignCallDescriptor[] barrierCalls() {
+        return SubstrateOptions.useLLVMCodegen() && SubstrateOptions.useBitcodeBackend() ? ShenandoahBitcodeBarrierSupport.FOREIGN_CALLS : ShenandoahBarrierSupport.FOREIGN_CALLS;
     }
 
     @Override
@@ -300,8 +305,9 @@ public class ShenandoahFeature implements InternalFeature {
         }
 
         UserError.guarantee(!SubstrateOptions.SupportCompileInIsolates.getValue(), "The Shenandoah garbage collector ('--gc=shenandoah') does not support isolated compilation.");
-        /* The Shenandoah barriers are LIR operations, which the LLVM-based backends do not emit. */
-        UserError.guarantee(!SubstrateOptions.useLLVMCodegen(), "The Shenandoah garbage collector ('--gc=shenandoah') is not supported with the LLVM or bitcode backend.");
+        /* Only the in-process bitcode generator lowers the Shenandoah barrier nodes. */
+        UserError.guarantee(!SubstrateOptions.useLLVMCodegen() || SubstrateOptions.useBitcodeBackend(),
+                        "The Shenandoah garbage collector ('--gc=shenandoah') requires the Graal or bitcode backend.");
 
         SubstrateGCOptions.validateMaxMetaspaceSize(ShenandoahOptions.ShenandoahRegionSize.getValue(), ShenandoahHeap.getNullRegionSize());
     }

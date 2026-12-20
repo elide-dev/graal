@@ -44,7 +44,6 @@ import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 
 import org.graalvm.collections.Pair;
@@ -71,6 +70,7 @@ import com.oracle.svm.core.graal.llvm.util.LLVMIRBuilder.InlineAssemblyConstrain
 import com.oracle.svm.core.graal.llvm.util.LLVMIRBuilder.InlineAssemblyConstraint.Type;
 import com.oracle.svm.core.graal.llvm.util.LLVMIRBuilder.LLVMCallingConvention;
 import com.oracle.svm.core.graal.llvm.util.LLVMIRBuilder.LinkageType;
+import com.oracle.svm.core.graal.llvm.util.LLVMPatchpoints;
 import com.oracle.svm.core.graal.llvm.util.LLVMStackMapInfo;
 import com.oracle.svm.core.graal.llvm.util.LLVMTargetSpecific;
 import com.oracle.svm.core.graal.llvm.util.LLVMUtils;
@@ -173,6 +173,7 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
     private final DebugInfoPrinter debugInfoPrinter;
 
     private final String functionName;
+    final LLVMPatchpoints patchpoints;
     private final boolean isEntryPoint;
     private final boolean modifiesSpecialRegisters;
     private final boolean returnsEnum;
@@ -195,6 +196,7 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
         this.debugInfoPrinter = new DebugInfoPrinter(this, debugLevel);
 
         this.functionName = ((HostedMethod) method).getUniqueShortName();
+        this.patchpoints = new LLVMPatchpoints(functionName);
         this.isEntryPoint = isEntryPoint(method);
         this.modifiesSpecialRegisters = modifiesSpecialRegisters(graph);
 
@@ -1231,8 +1233,6 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
 
     /* Control flow */
 
-    static final AtomicLong nextPatchpointId = new AtomicLong(0);
-
     LLVMValueRef buildStatepointCall(LLVMValueRef callee, boolean nativeABI, long statepointId, LLVMValueRef... args) {
         LLVMValueRef savedThread = nativeABI ? saveSpecialRegister(builder, ReservedRegisters.singleton().getThreadRegister()) : null;
         LLVMValueRef savedHeapBase = nativeABI ? saveSpecialRegister(builder, ReservedRegisters.singleton().getHeapBaseRegister()) : null;
@@ -1240,7 +1240,7 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
 
         LLVMValueRef result = builder.buildCall(callee, args);
         setCallInstructionCallingConvention(result, nativeABI);
-        builder.setCallSiteAttribute(result, Attribute.StatepointID, Long.toString(statepointId));
+        builder.setCallSiteAttribute(result, Attribute.StatepointID, Long.toString(patchpoints.encodedId(statepointId)));
 
         if (nativeABI) {
             restoreSpecialRegister(builder, ReservedRegisters.singleton().getThreadRegister(), savedThread);
@@ -1266,7 +1266,7 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
 
         LLVMValueRef result = builder.buildInvoke(callee, successorBlock, handlerBlock, args);
         setCallInstructionCallingConvention(result, nativeABI);
-        builder.setCallSiteAttribute(result, Attribute.StatepointID, Long.toString(statepointId));
+        builder.setCallSiteAttribute(result, Attribute.StatepointID, Long.toString(patchpoints.encodedId(statepointId)));
 
         builder.positionAtEnd(handlerBlock);
         builder.buildLandingPad();
@@ -1308,7 +1308,7 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
             debugInfo = state.debugInfo();
         }
 
-        long patchpointId = nextPatchpointId.getAndIncrement();
+        long patchpointId = patchpoints.next();
         compilationResult.recordCall(NumUtil.safeToInt(patchpointId), 0, targetMethod, debugInfo, true);
 
         CallingConvention.Type callType = ((SubstrateCallingConvention) linkage.getOutgoingCallingConvention()).getType();
@@ -1410,7 +1410,7 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
          * LLVM cannot rewrite an inline-assembly call into a GC statepoint. Emit a raw stackmap at
          * the same code position and use the real Java call's statepoint for the reference map.
          */
-        builder.buildStackmap(builder.constantLong(anchorPatchpointId));
+        builder.buildStackmap(builder.constantLong(patchpoints.encodedId(anchorPatchpointId)));
         return call;
     }
 
@@ -1433,8 +1433,8 @@ public class LLVMGenerator extends CoreProvidersDelegate implements LIRGenerator
         LLVMBasicBlockRef block = builder.appendBasicBlock("main");
         builder.positionAtEnd(block);
 
-        long startPatchpointId = LLVMGenerator.nextPatchpointId.getAndIncrement();
-        builder.buildStackmap(builder.constantLong(startPatchpointId));
+        long startPatchpointId = patchpoints.next();
+        builder.buildStackmap(builder.constantLong(patchpoints.encodedId(startPatchpointId)));
         compilationResult.recordInfopoint(NumUtil.safeToInt(startPatchpointId), null, InfopointReason.METHOD_START);
 
         buildInlineLoad(threadArg.getRegister().name, LLVMTargetSpecific.get().getScratchRegister(), threadIsolateOffset);

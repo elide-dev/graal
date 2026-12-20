@@ -1,0 +1,189 @@
+---
+layout: docs
+toc_group: optimizations-and-performance
+link_title: Rote Build-Time Reuse
+permalink: /reference-manual/native-image/rote-javac/
+---
+
+# Rote Build-Time Reuse in Native Image
+
+Rote is an experimental build-time feature of Native Image in the Elide GraalVM JDK.
+If your installation contains compatible Rote archives, run `native-image` with your existing build options.
+The builder can reuse analysis graphs and precompiled methods from the JDK and GraalVM libraries on your first build.
+Deploy the resulting executable or library as usual.
+Rote adds no companion library, runtime cache, or dependency on the build machine.
+
+## What the Builder Reuses
+
+Native Image still determines which methods your application can reach.
+For eligible methods, the builder can skip parsing and optimizing bytecode for analysis.
+It checks each compilation separately before reusing machine code.
+The builder still lays out the image and patches calls for the current build.
+With `--static-lib`, Native Image compiles your C entry points, reuses eligible JDK and SDK methods, and packages the objects in the usual static archive.
+Link that archive into your application as usual.
+If an archive is missing or incompatible, the builder performs the corresponding work locally.
+
+The default profile includes machine code for `-Ob`, `-O2`, and `-O3`.
+With runtime class loading, the SDK includes machine code for `-Ob` and an additional `-O2` profile when Ristretto is enabled.
+A Truffle application with runtime compilation enabled and runtime class loading disabled uses separate analysis graphs and machine code for `-Ob` and `-O2`.
+Applications can register additional resources or reflection metadata and still reuse eligible methods.
+The builder checks the active compiler extensions and their registration order.
+If the module path supplies `org.graalvm.truffle.runtime.svm`, its JAR must match the SDK copy byte for byte for machine code reuse.
+Repackaging this JAR can prevent machine code reuse even when eligible analysis graphs still match.
+The guest compiler still runs at application runtime.
+Each profile includes a variant that preserves frame pointers, targeting Haswell on AMD64 and Armv8.1-A on AArch64.
+The variants share analysis graphs and use separately compiled machine code because stack frames and unwind information differ.
+The SDK also includes a Truffle variant for Elide's monitoring, vector API, and runtime CPU checks with frame pointers.
+Native Image selects a candidate automatically and checks it against the current build.
+The builder requires the recorded target features, collector, and layout to match.
+Changing the [optimization level](OptimizationsAndPerformance.md#optimization-levels), processor features, garbage collector, or compiler settings can prevent machine code reuse even when analysis graphs match.
+You can reuse eligible SDK methods with `--shared`, `--static-lib`, or both options together.
+Native Image compiles the C entry points for your application and links each output using the current build's objects.
+Builds that use Native Image layers bypass this reuse.
+
+With a valid SDK catalog, the builder can use Rote declarations in or beside dependency JARs to identify candidates for a local graph cache.
+This also works when the SDK has no precomputed graph profile for your configuration.
+If the catalog lists a required archive and the file is missing or damaged, Native Image skips this cache.
+On the first build it parses eligible methods and saves their graphs.
+Later builds can reuse those graphs across application edits.
+Eligible examples include a static method that performs integer arithmetic and a getter for a primitive field declared in the same class.
+Methods that make calls or access inherited fields require ordinary parsing.
+The builder never imports compiled methods or serialized graphs from dependency declarations.
+Provider JARs can supply the same declarations as other dependencies.
+Native Image always discovers and registers providers for the current application.
+A provider without declarations can still be analyzed from bytecode while unrelated SDK methods reuse compiled code.
+
+## Read Declarations in Other Tools
+
+You can use the declaration data for symbol lookups and dependency inventories without running a Java compiler or Native Image.
+The SDK includes _lib/svm/rote/rote_facts.py_, a standalone reader that uses only the Python 3 standard library.
+You can copy the reader and the data to another machine.
+Use trusted artifacts. The reader checks content hashes for consistency.
+
+To query a JDK module, pass the directory containing _platform_ and _objects_ and the module name.
+For an SDK JAR, use its path relative to the JDK home as the page name.
+
+```shell
+root="$JAVA_HOME/lib/svm/rote"
+python3 "$root/rote_facts.py" "$root" --page java.base --prefix 'java.lang.String#length('
+python3 "$root/rote_facts.py" "$root" --page lib/svm/builder/svm.jar --prefix 'com.oracle.svm.hosted.SVMHost#'
+```
+
+The first query returns `{"java.lang.String#length()": []}`.
+The key identifies the declaration. An empty array means the page contains no additional information for this symbol.
+To read the data in another language, use the lowercase SHA-256 digest in _platform_ to load _objects/&lt;digest&gt;_ as JSON.
+The catalog maps names in `modules` and `jars` to the digests of their JSON symbol tables in the same directory.
+You can ignore `extensions`, including the target-specific graphs and machine code.
+
+For a dependency, pass its binary JAR. The reader looks for the [sibling archive](#use-a-sibling-archive) first and then for embedded declarations.
+
+```shell
+python3 "$root/rote_facts.py" library.jar --prefix 'example.Library|'
+```
+
+To use the reader in Python, import `sdk_symbols(directory, name)` and `jar_facts(binary)` from `rote_facts`.
+The latter returns the complete _facts.json_ document.
+Check its `format` before interpreting the rows.
+For `rote-jvm-native-v1`, `release` identifies the JDK that selected the class files.
+Each row in `declarations` has a key such as `example.Library|class`.
+The row records the binary name in `path`, the declaration kind, the class file digest in `sha256`, the class file version in `major`, and the class access flags in `flags`.
+The `fields` and `methods` arrays contain names and JVM descriptors such as `x:I` and `x()I`.
+These arrays can include private and synthetic members. They do not describe public visibility.
+The full `rote-jvm-whole-v1` index has a separate schema with additional data for source tools.
+Tools that require its ABI stub cannot substitute the smaller Native Image projection.
+
+Both `artifact` in the JSON document and _META-INF/rote/artifact.sha256_ identify the binary.
+For a sibling archive, the value is the SHA-256 digest of the entire binary JAR.
+For embedded data, sort all physical _.class_ entries by name in UTF-16 code unit order.
+For each entry, feed its UTF-8 name, one zero byte, and the 32 raw bytes of its SHA-256 digest to a single SHA-256 computation.
+Both forms use lowercase hexadecimal and the digest file ends with a newline.
+
+## Inspect or Disable Reuse
+
+To inspect an executable JAR with a main class, enable tracing for one build.
+
+```shell
+"$JAVA_HOME/bin/native-image" -Ob -J-Dsvm.graphCache.trace=true -jar application.jar
+```
+
+In the build output, `Platform graph cache` and `Rote dependency` report the number of parses avoided as `skipped`.
+The `Rote machine code` line reports the number of restored compilations as `reused`.
+These counts describe work avoided, and the elapsed build time depends on your application.
+
+| Goal | Options for `native-image` |
+| --- | --- |
+| Trace only machine code reuse | `-J-Dsvm.roteCode.trace=true` |
+| Count reasons for rejecting compilation graphs | `-J-Dsvm.roteCode.explain=true` |
+| Compare graph candidates with fresh parses and code candidates with fresh compilations | `-J-Dsvm.graphCache.verify=true -J-Dsvm.roteCode.verify=true` |
+| Keep graph reuse and compile every method locally | `-J-Dsvm.roteCode=false` |
+| Disable graph and machine code reuse | `-J-Dsvm.graphCache=false -J-Dsvm.roteCode=false` |
+
+Use a trusted JDK installation and a private, writable cache directory.
+The builder checks installed archives and JDK inputs against the shipped index.
+These checks detect changes but cannot establish who supplied your installation.
+The dependency graph cache lives under _graalvm/native-image/rote-v2_ in `XDG_CACHE_HOME`, or in _.cache_ in your home directory if that variable is unset.
+Use `-J-Dsvm.rote.cacheDir=/absolute/path` to select a different cache root, for example on a continuous integration worker.
+You can remove the local cache between builds to force the builder to parse dependency methods again.
+
+## Produce JAR Declarations
+
+The `javac` launcher loads a compiler plugin that reads the final class files after successful compilation.
+This includes classes generated by annotation processors.
+The plugin preserves the compiler's normal processor selection and class path.
+
+### Embed Declarations
+
+Use `-d` to specify a dedicated class output directory.
+Package the directory with the standard `jar` tool.
+
+```shell
+"$JAVA_HOME/bin/javac" -d classes src/example/Library.java
+"$JAVA_HOME/bin/jar" --create --file library.jar -C classes .
+```
+
+The archive includes _META-INF/rote/facts.json_ and _META-INF/rote/artifact.sha256_.
+The `rote-jvm-native-v1` projection records binary names, class file hashes, versions, access flags, and field and method descriptors.
+It contains no executable code.
+Native Image checks the class entries before using these declarations as hints for graph caching.
+When classes change during packaging, Native Image can discard stale hints and process the dependency normally.
+
+The compiler refreshes the projection from all classes in the output directory after an incremental compilation.
+It skips source directories, the working directory, symbolic links within the output tree, and unsupported layouts such as several modules compiled into a single directory.
+It also skips multi-release output trees with a _META-INF/versions_ directory and individual version directories within them.
+For multi-release JARs, generate a sibling archive after packaging.
+The plugin also skips `-proc:none` and `-proc:only`.
+To disable only the plugin, pass `-J-Dsvm.rote.javac=false` to `javac`.
+Use `-J-Dsvm.rote.javac.trace=true` to report errors while writing declarations.
+
+### Use a Sibling Archive
+
+For a signed, shaded, or third-party JAR, run the producer on the finished artifact.
+
+```shell
+"$JAVA_HOME/bin/java" -jar "$JAVA_HOME/lib/svm/rote-javac.jar" library.jar
+```
+
+This creates _library-rote-index.jar_ next to _library.jar_ and leaves the original archive unchanged.
+The producer refuses to replace an existing index.
+For multi-release JARs it indexes the class versions selected by the JDK running the producer.
+Run the producer with the same JDK version as Native Image.
+Distribute the two files together and put only _library.jar_ on your class path or module path.
+Native Image checks the SHA-256 digest of the entire original JAR before using the sibling archive.
+If both forms are present, the sibling takes precedence.
+After replacing a JAR, remove the old sibling before generating a new one.
+If your build tool downloads a `rote-index` classifier, make sure it places the index beside the corresponding JAR.
+
+### Configure Annotation Processing
+
+Build tools that invoke the Java Compiler API directly bypass the SDK launcher.
+With JDK 25, you can register `dev.elide.javac.RoteProcessor` explicitly for a class path compilation.
+Include the producer alongside your other processors and configure a dedicated output directory.
+
+```shell
+javac -processorpath "$JAVA_HOME/lib/svm/rote-javac.jar" \
+    -processor dev.elide.javac.RoteProcessor \
+    -d classes src/example/Library.java
+```
+
+The processor observes generated classes and claims no annotations.
+For modular builds, use the SDK launcher or generate a sibling archive after packaging.

@@ -27,6 +27,7 @@ package com.oracle.svm.hosted;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Modifier;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -80,6 +81,7 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.code.FactoryMethodMarker;
 import com.oracle.svm.core.encoder.SymbolEncoder;
+import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
@@ -87,6 +89,7 @@ import com.oracle.svm.core.heap.Target_java_lang_ref_Reference;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
@@ -365,8 +368,25 @@ public class SVMHost extends HostVM {
     }
 
     @Override
-    public boolean useRuntimeJITGraphProfile() {
-        return SubstrateOptions.useRistretto();
+    public List<Path> graphCacheDependencies() {
+        var paths = new ArrayList<>(loader.applicationClassPath());
+        paths.addAll(loader.applicationModulePath());
+        return paths;
+    }
+
+    @Override
+    public String platformGraphProfile(boolean retainLocals) {
+        // The first method to reach analysis can vary between builds. Select the archive by
+        // image configuration, then check each method's actual parser settings independently.
+        return compilationProfile();
+    }
+
+    public static String compilationProfile() {
+        if (SubstrateOptions.useRistretto()) {
+            return "-jit";
+        }
+        String locals = RuntimeClassLoading.isSupported() ? "-locals" : "";
+        return RuntimeCompilation.isEnabled() ? "-truffle" + locals : locals;
     }
 
     @Override
@@ -859,8 +879,15 @@ public class SVMHost extends HostVM {
         if (trackDynamicAccess && DynamicAccessMethodLookupSupport.instance().lookupDynamicAccessMethod(method) != null) {
             return null;
         }
-        return getClass().getName() + "/" + bb.escapeAnalysisBeforeAnalysis() + "/" + StaticFinalFieldFoldingPhase.isEnabled() +
-                        "/" + allowAnalysisSpecialization(method) + "/" + shouldIntrinsifyStringFormat(method) + "/" + SBOutliningFeature.outlineSBSequences();
+        return getClass().getName() + compilationProfile() + "/" + bb.escapeAnalysisBeforeAnalysis() + "/" + StaticFinalFieldFoldingPhase.isEnabled() +
+                        "/" + allowAnalysisSpecialization(method) + "/" + shouldIntrinsifyStringFormat(method) + "/" + SBOutliningFeature.outlineSBSequences() +
+                        "/" + trivialInliningConfiguration(bb.getOptions());
+    }
+
+    static String trivialInliningConfiguration(OptionValues options) {
+        // Replaying the optimized graph also restores the decision made by InliningUtilities.isTrivialMethod.
+        return SubstrateOptions.MaxNodesInTrivialLeafMethod.getValue(options) + "/" + SubstrateOptions.MaxInvokesInTrivialMethod.getValue(options) +
+                        "/" + SubstrateOptions.MaxNodesInTrivialMethod.getValue(options);
     }
 
     public static boolean canReplayGraph(StructuredGraph graph) {

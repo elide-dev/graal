@@ -90,7 +90,7 @@ public class Payload extends Probe.Base implements Runnable {
     if jit:
         options.append("-H:+GraalJITCompileAtRuntime")
     if platform:
-        options.extend(["-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true"])
+        options.append("-J-Dsvm.graphCache.trace=true")
     command = [builder, "-Ob", "-cp", "app", "--parallelism=4", "-J-XX:ActiveProcessorCount=4",
                "-H:+UnlockExperimentalVMOptions", *options, "-H:-UnlockExperimentalVMOptions", "Probe"]
     if platform:
@@ -100,6 +100,8 @@ public class Payload extends Probe.Base implements Runnable {
         result.check_returncode()
         if "encoded-jit.bin loaded" not in result.stdout or not re.search(r"^Platform graph cache .* skipped=[1-9]\d* ", result.stdout, re.MULTILINE):
             raise RuntimeError("Expected installed JIT profile reuse during Crema analysis")
+        if not re.search(r"^Rote machine code .* reused=[1-9]\d* ", result.stdout, re.MULTILINE):
+            raise RuntimeError("Expected SDK machine code reuse with runtime compilation enabled")
     else:
         subprocess.run(command, cwd=work, check=True)
     subprocess.run([work / ("probe.exe" if sys.platform == "win32" else "probe"), "payload/Payload.class"], cwd=work, check=True, timeout=30)

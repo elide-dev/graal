@@ -30,6 +30,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.graalvm.nativeimage.Platform;
+
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.objectfile.macho.MachOSymtab;
 import com.oracle.svm.hosted.c.NativeLibraries;
@@ -85,6 +87,15 @@ final class StaticLibraryInvocation extends CCLinkerInvocation {
             script.append(archive ? "ADDLIB " : "ADDMOD ").append(alias).append('\n');
         }
         Path instructions = Files.writeString(directory.resolve("archive.mri"), script.append("SAVE\nEND\n"));
+        // GNU ar may load an older LLVMgold plugin to index fat LTO members. If the plugin
+        // cannot read the embedded bitcode it silently omits native symbols from the index.
+        // Select the native ELF reader while preserving the complete member for LTO links.
+        // llvm-ar accepts only -M in MRI mode and ignores the BFD environment setting.
+        if (Platform.includedIn(Platform.AMD64.class)) {
+            command.environment().putIfAbsent("GNUTARGET", "elf64-x86-64");
+        } else if (Platform.includedIn(Platform.AARCH64.class)) {
+            command.environment().putIfAbsent("GNUTARGET", "elf64-littleaarch64");
+        }
         command.directory(directory.toFile()).redirectInput(instructions.toFile());
         return directory.resolve("image.a");
     }

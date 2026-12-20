@@ -56,8 +56,9 @@ public class BuildTimeSupport {
      * @param moduleName name of the module used to resolve {@code className}. If it's empty, then
      *            the image class loader is used.
      * @param methodName name of the main entry point method
+     * @param optionalMain whether a library class can supply only C entry points
      */
-    static MainEntryPointInfo getMainEntryPointInfo(String className, String moduleName, String methodName) throws ClassNotFoundException {
+    static MainEntryPointInfo getMainEntryPointInfo(String className, String moduleName, String methodName, boolean optionalMain) throws ClassNotFoundException {
         Class<?> mainClass;
         String nonEmptyClassName = className;
         try {
@@ -99,7 +100,7 @@ public class BuildTimeSupport {
         }
 
         Method main = getCMainFunction(methodName, mainClass);
-        return new MainEntryPointInfo(mainClass, main != null ? main : getJavaMainMethod(methodName, mainClass));
+        return new MainEntryPointInfo(mainClass, main != null ? main : getJavaMainMethod(methodName, mainClass, optionalMain));
     }
 
     /**
@@ -122,13 +123,16 @@ public class BuildTimeSupport {
      * Otherwise, the {@code public static} method named {@code methodName} with a signature of
      * {@code void (String[])} is returned.
      *
-     * @throws Error if the main method cannot be found
+     * @throws Error if a required main method cannot be found
      */
-    private static Method getJavaMainMethod(String methodName, Class<?> declaringClass) {
+    private static Method getJavaMainMethod(String methodName, Class<?> declaringClass, boolean optionalMain) {
         Method javaMainMethod;
         if ("main".equals(methodName)) {
             javaMainMethod = MethodFinder.findMainMethod(declaringClass);
             if (javaMainMethod == null) {
+                if (optionalMain) {
+                    return null;
+                }
                 throw new Error("""
                                 Method '%s.%s' is declared as the main entry point but it cannot be found.
                                 Make sure that class '%s' is on the classpath and that it declares a non-private

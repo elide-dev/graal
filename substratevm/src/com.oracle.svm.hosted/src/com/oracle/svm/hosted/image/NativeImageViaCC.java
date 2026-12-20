@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -106,10 +106,23 @@ public abstract class NativeImageViaCC extends NativeImage {
              * the executable, but avoiding clobbering will help debugging.
              */
 
+            List<ObjectFile.Symbol> symbols = codeCache.getSymbols(getObjectFile());
             LinkerInvocation inv = CCLinkerInvocation.getLinkerInvocation(imageKind, nativeLibs, codeCache.getCCInputFiles(tempDirectory, imageName),
-                            outputDirectory, tempDirectory, imageName, codeCache.getSymbols(getObjectFile()));
+                            outputDirectory, tempDirectory, imageName, symbols);
             for (Function<LinkerInvocation, LinkerInvocation> fn : config.getLinkerInvocationTransformers()) {
                 inv = fn.apply(inv);
+            }
+
+            if (imageKind == NativeImageKind.SHARED_LIBRARY && SubstrateOptions.StaticLibrary.getValue()) {
+                /*
+                 * Feature transformers can add objects and are not necessarily repeatable. Archive
+                 * their final inputs before the shared link, without forwarding linker flags.
+                 * The shared library remains the image for afterImageWrite and size reporting.
+                 */
+                StaticLibraryInvocation archive = new StaticLibraryInvocation(nativeLibs, symbols);
+                archive.configureOutput(outputDirectory, tempDirectory, imageName);
+                inv.getInputFiles().forEach(archive::addInputFile);
+                runLinkerCommand(imageName, archive, archive.getCommand(), NativeImageKind.STATIC_LIBRARY);
             }
 
             try {
@@ -176,11 +189,21 @@ public abstract class NativeImageViaCC extends NativeImage {
             if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && !kind.isExecutable && kind != NativeImageKind.STATIC_LIBRARY) {
                 /* Provide an import library for the built shared library. */
                 Path importLib = inv.getTempDirectory().resolve(imageName + ".lib");
-                Path importLibCopy = Files.copy(importLib, imagePath.resolveSibling(importLib.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                Path destination = imagePath.resolveSibling(importLib.getFileName());
+                if (SubstrateOptions.StaticLibrary.getValue() && importLib.getFileName().toString().equalsIgnoreCase(NativeImageKind.STATIC_LIBRARY.getOutputFilename(imageName))) {
+                    // Append to the requested name even if it already includes the DLL suffix.
+                    destination = imagePath.resolveSibling(imageName + ".dll.lib");
+                }
+                Path importLibCopy = Files.copy(importLib, destination, StandardCopyOption.REPLACE_EXISTING);
                 BuildArtifacts.singleton().add(ArtifactType.IMPORT_LIBRARY, importLibCopy);
             }
 
             if (SubstrateOptions.useDebugInfoGeneration()) {
+                if (kind != imageKind) {
+                    // The archive keeps its relocatable debug sections. Copy shared helpers once.
+                    BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, imagePath);
+                    return;
+                }
                 BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, SubstrateOptions.getDebugInfoSourceCacheRoot());
                 Path svmDebugHelper = Path.of(System.getProperty("java.home"), "lib", "svm", "debug", "gdb-debughelpers.py");
                 if (Files.exists(svmDebugHelper)) {

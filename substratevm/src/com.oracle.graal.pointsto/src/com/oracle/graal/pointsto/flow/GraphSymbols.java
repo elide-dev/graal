@@ -39,10 +39,13 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
+import org.graalvm.collections.Equivalence;
+
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecodeProvider;
@@ -101,9 +104,10 @@ public final class GraphSymbols {
     private static final int CLASS_LITERAL = 18;
     private static final int COMPILER_OBJECT = 19;
     private static final Object REPRESENTED_NULL = new Object();
-    private static final List<Class<? extends Enum<?>>> ENUM_TYPES = List.of(GraphState.GuardsStage.class, FrameState.StackState.class, Invoke.InlineControl.class,
-                    MergeNode.DuplicationHint.class, LoopBeginNode.LoopType.class, LoopBeginNode.SafepointState.class, BytecodeExceptionNode.BytecodeExceptionKind.class,
-                    JavaKind.class, MemoryOrderMode.class, CanonicalCondition.class);
+    // The position of each enum type is part of the on-disk graph format.
+    private static final List<Enum<?>[]> ENUM_VALUES = List.of(GraphState.GuardsStage.values(), FrameState.StackState.values(), Invoke.InlineControl.values(),
+                    MergeNode.DuplicationHint.values(), LoopBeginNode.LoopType.values(), LoopBeginNode.SafepointState.values(), BytecodeExceptionNode.BytecodeExceptionKind.values(),
+                    JavaKind.values(), MemoryOrderMode.values(), CanonicalCondition.values());
     private final LongAdder indexTime = new LongAdder();
     private final boolean measure;
     private final boolean cpu;
@@ -138,14 +142,14 @@ public final class GraphSymbols {
 
     public void register(AnalysisType type) {
         long start = now();
-        register(type.getName(), type);
+        register(JVMCIReflectionUtil.getTypeDescriptor(type), type);
         if (measure) {
             indexTime.add(now() - start);
         }
     }
 
     static String key(AnalysisMethod method) {
-        return method.getDeclaringClass().getName() + "." + method.getName() + method.getSignature().toMethodDescriptor();
+        return JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()) + "." + method.getName() + method.getSignature().toMethodDescriptor();
     }
 
     public void register(AnalysisMethod method) {
@@ -157,7 +161,7 @@ public final class GraphSymbols {
     }
 
     static String key(AnalysisField field) {
-        return field.getDeclaringClass().getName() + "." + field.getName() + ":" + field.getType().getName();
+        return JVMCIReflectionUtil.getTypeDescriptor(field.getDeclaringClass()) + "." + field.getName() + ":" + JVMCIReflectionUtil.getTypeDescriptor(field.getType());
     }
 
     public void register(AnalysisField field) {
@@ -169,7 +173,7 @@ public final class GraphSymbols {
     }
 
     private static ResolvedJavaType representedType(ImageHeapConstant heap) {
-        if (heap.isBackedByHostedObject() && heap.getType().getName().equals("Ljava/lang/Class;")) {
+        if (heap.isBackedByHostedObject() && JVMCIReflectionUtil.getTypeDescriptor(heap.getType()).equals("Ljava/lang/Class;")) {
             var reflection = heap.getType().getUniverse().getBigbang().getConstantReflectionProvider();
             return reflection.asJavaType(heap);
         }
@@ -220,7 +224,7 @@ public final class GraphSymbols {
             out.writeBoolean(integer.contains(0));
         } else if (stamp instanceof ObjectStamp object) {
             out.writeUTF("Object");
-            out.writeUTF(object.type() == null ? "" : object.type().getName());
+            out.writeUTF(object.type() == null ? "" : JVMCIReflectionUtil.getTypeDescriptor(object.type()));
             out.writeBoolean(object.isExactType());
             out.writeBoolean(object.nonNull());
             out.writeBoolean(object.alwaysNull());
@@ -287,6 +291,17 @@ public final class GraphSymbols {
         return describe(slots, objects, null, null);
     }
 
+    private static int enumIndex(Enum<?> value) {
+        int ordinal = value.ordinal();
+        for (int i = 0; i < ENUM_VALUES.size(); i++) {
+            Enum<?>[] constants = ENUM_VALUES.get(i);
+            if (ordinal < constants.length && constants[ordinal] == value) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     // A standalone table must describe every slot, including nulls, without observing this
     // method's parsed graph in the consuming VM. Unsupported tables get no early recipe.
     static byte[] describe(int[] slots, Object[] objects, EnumSet<GraphState.StageFlag> flags, Set<String> unsupported) {
@@ -302,6 +317,7 @@ public final class GraphSymbols {
                     out = new DataOutputStream(bytes);
                 }
                 Object value = objects[i];
+                int enumType = value instanceof Enum<?> e ? enumIndex(e) : -1;
                 if (value == null) {
                     out.writeInt(i);
                     out.writeByte(EMPTY_SLOT);
@@ -312,7 +328,7 @@ public final class GraphSymbols {
                 } else if (value instanceof AnalysisType type) {
                     out.writeInt(i);
                     out.writeByte(TYPE);
-                    out.writeUTF(type.getName());
+                    out.writeUTF(JVMCIReflectionUtil.getTypeDescriptor(type));
                 } else if (value instanceof AnalysisField field) {
                     out.writeInt(i);
                     out.writeByte(FIELD);
@@ -332,10 +348,10 @@ public final class GraphSymbols {
                     out.writeByte(BRANCH);
                     out.writeDouble(probability.getDesignatedSuccessorProbability());
                     out.writeUTF(probability.getProfileSource().name());
-                } else if (value instanceof Enum<?> e && ENUM_TYPES.contains(e.getDeclaringClass())) {
+                } else if (value instanceof Enum<?> e && enumType >= 0) {
                     out.writeInt(i);
                     out.writeByte(ENUM);
-                    out.writeByte(ENUM_TYPES.indexOf(e.getDeclaringClass()));
+                    out.writeByte(enumType);
                     out.writeUTF(e.name());
                 } else if (value instanceof AnalysisMethod method && method.isOriginalMethod()) {
                     out.writeInt(i);
@@ -353,7 +369,7 @@ public final class GraphSymbols {
                     if (pair.getUncheckedStamp() != null) {
                         writeStamp(out, pair.getUncheckedStamp());
                     }
-                } else if (value == JavaConstant.NULL_POINTER) {
+                } else if (JavaConstant.NULL_POINTER.equals(value)) {
                     out.writeInt(i);
                     out.writeByte(NULL);
                 } else if (value instanceof PrimitiveConstant primitive) {
@@ -396,7 +412,7 @@ public final class GraphSymbols {
                 } else if (flags != null && value instanceof ImageHeapConstant literal && representedType(literal) instanceof AnalysisType type) {
                     out.writeInt(i);
                     out.writeByte(CLASS_LITERAL);
-                    out.writeUTF(type.getName());
+                    out.writeUTF(JVMCIReflectionUtil.getTypeDescriptor(type));
                 } else if (flags != null) {
                     String compilerKey = compilerKey(value);
                     if (compilerKey != null) {
@@ -407,7 +423,7 @@ public final class GraphSymbols {
                     }
                     String name = value.getClass().getName();
                     if (value instanceof ImageHeapConstant heap) {
-                        name += "(" + heap.getType().getName() + ")";
+                        name += "(" + JVMCIReflectionUtil.getTypeDescriptor(heap.getType()) + ")";
                     }
                     unsupported.add(name);
                 }
@@ -441,10 +457,10 @@ public final class GraphSymbols {
             case ENUM -> {
                 int index = in.readUnsignedByte();
                 String name = in.readUTF();
-                if (index >= ENUM_TYPES.size()) {
+                if (index >= ENUM_VALUES.size()) {
                     throw new IOException("Unknown graph enum");
                 }
-                yield Arrays.stream(ENUM_TYPES.get(index).getEnumConstants()).filter(e -> e.name().equals(name)).findFirst().orElse(null);
+                yield Arrays.stream(ENUM_VALUES.get(index)).filter(e -> e.name().equals(name)).findFirst().orElse(null);
             }
             case INVOKE -> InvokeKind.valueOf(in.readUTF());
             case STAMP -> readStamp(in);
@@ -549,7 +565,7 @@ public final class GraphSymbols {
                 return false;
             }
             for (int i = 0; i < fields.length; i++) {
-                if (fields[i] != bound[i]) {
+                if (!Equivalence.IDENTITY.equals(fields[i], bound[i])) {
                     return false;
                 }
             }
@@ -557,7 +573,7 @@ public final class GraphSymbols {
         }
         if (value instanceof ResolvedJavaMethodBytecode bytecode) {
             var code = (ResolvedJavaMethodBytecode) candidate;
-            return code.getMethod() == bytecode.getMethod() && code.getOrigin() == bytecode.getOrigin();
+            return Equivalence.IDENTITY.equals(code.getMethod(), bytecode.getMethod()) && code.getOrigin() == bytecode.getOrigin();
         }
         if (value instanceof BranchProbabilityData data) {
             var other = (BranchProbabilityData) candidate;
@@ -570,7 +586,7 @@ public final class GraphSymbols {
                 return false;
             }
             for (var frame = position; frame != null; frame = frame.getCaller()) {
-                if (frame.getMethod() != other.getMethod() || frame.getBCI() != other.getBCI() ||
+                if (!Equivalence.IDENTITY.equals(frame.getMethod(), other.getMethod()) || frame.getBCI() != other.getBCI() ||
                                 frame.isPlaceholder() != other.isPlaceholder() || frame.isSubstitution() != other.isSubstitution()) {
                     return false;
                 }

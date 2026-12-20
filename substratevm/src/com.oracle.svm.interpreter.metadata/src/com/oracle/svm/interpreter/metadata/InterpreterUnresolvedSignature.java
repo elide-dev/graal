@@ -38,6 +38,7 @@ import com.oracle.svm.espresso.classfile.descriptors.Signature;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.interpreter.metadata.serialization.VisibleForSerialization;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
@@ -115,9 +116,9 @@ public final class InterpreterUnresolvedSignature implements jdk.vm.ci.meta.Sign
         // Normalize hidden classes and SVM stable proxy names once per descriptor.
         StringBuilder descriptor = new StringBuilder("(");
         for (JavaType parameterType : parameterTypes) {
-            descriptor.append(parameterType.getName().replace('.', '+'));
+            descriptor.append(JVMCIReflectionUtil.getTypeDescriptor(parameterType).replace('.', '+'));
         }
-        descriptor.append(')').append(returnType.getName().replace('.', '+'));
+        descriptor.append(')').append(JVMCIReflectionUtil.getTypeDescriptor(returnType).replace('.', '+'));
         return SymbolsSupport.getSignatures().getOrCreateValidSignature(ByteSequence.create(descriptor.toString()));
     }
 

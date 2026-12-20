@@ -2810,6 +2810,9 @@ mx_sdk_vm.register_graalvm_component(mx_sdk_vm.GraalVmJreComponent(
     jlink=False,
 ))
 
+# Apple Silicon and Windows x64 use only the binding-independent LLVM code.
+# The original LLVM backend (GR-34811) and its bytedeco bindings remain unavailable.
+llvm_bridge_only = (mx.is_darwin() and mx.get_arch() == "aarch64") or (mx.is_windows() and mx.get_arch() == "amd64")
 ce_llvm_backend = mx_sdk_vm.GraalVmSvmTool(
     suite=suite,
     name='Native Image LLVM Backend',
@@ -2819,22 +2822,21 @@ ce_llvm_backend = mx_sdk_vm.GraalVmSvmTool(
     third_party_license_files=[],
     dependencies=[
         'SubstrateVM',
-        'LLVM.org toolchain',
-    ],
+    ] + ([] if llvm_bridge_only else ['LLVM.org toolchain']),
     builder_jar_distributions=[
         'substratevm:SVM_LLVM',
+    ] + ([] if llvm_bridge_only else [
         'substratevm:LLVM_WRAPPER_SHADOWED',
         'substratevm:JAVACPP_SHADOWED',
         'substratevm:LLVM_PLATFORM_SPECIFIC_SHADOWED',
         'substratevm:JAVACPP_PLATFORM_SPECIFIC_SHADOWED',
-    ],
-    support_distributions=['substratevm:SVM_LLVM_GRAALVM_SUPPORT'],
+    ]),
+    support_distributions=[] if llvm_bridge_only else ['substratevm:SVM_LLVM_GRAALVM_SUPPORT'],
     stability="experimental-earlyadopter",
     jlink=False,
 )
-# GR-34811
-llvm_supported = not (mx.is_windows() or (mx.is_darwin() and mx.get_arch() == "aarch64"))
-if llvm_supported:
+llvm_supported = not (mx.is_windows() or llvm_bridge_only)
+if llvm_supported or llvm_bridge_only:
     mx_sdk_vm.register_graalvm_component(ce_llvm_backend)
 
 # The bitcode backend reuses the LLVM backend's binding-independent code from svm-llvm.jar (in the
@@ -2857,7 +2859,7 @@ ce_bitcode_backend = mx_sdk_vm.GraalVmSvmTool(
     stability="experimental",
     jlink=False,
 )
-if llvm_supported and mx.is_linux():
+if mx.is_linux() or llvm_bridge_only:
     mx_sdk_vm.register_graalvm_component(ce_bitcode_backend)
 
 # Legacy Truffle Macro

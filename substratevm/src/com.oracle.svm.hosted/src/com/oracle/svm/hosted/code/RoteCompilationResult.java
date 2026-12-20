@@ -1,0 +1,434 @@
+/*
+ * Copyright (c) 2026, 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.svm.hosted.code;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import com.oracle.svm.core.FrameAccess;
+import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.graal.code.SharedCompilationResult;
+import com.oracle.svm.core.graal.code.SubstrateBackend.SubstrateMarkId;
+import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
+import com.oracle.svm.core.heap.SubstrateReferenceMap;
+import com.oracle.svm.hosted.image.RelocatableBuffer;
+import com.oracle.svm.hosted.meta.HostedMethod;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+
+import jdk.graal.compiler.code.CompilationResult;
+import jdk.vm.ci.code.BytecodeFrame;
+import jdk.vm.ci.code.DebugInfo;
+import jdk.vm.ci.code.site.Call;
+import jdk.vm.ci.code.site.Reference;
+
+/**
+ * Relocatable representation of an ordinary hosted compilation, before Native Image assigns
+ * addresses. No serialized Java objects, class loading, or image heap pointers. An unsupported
+ * patch, debug value, or calling convention makes the entire compilation ineligible.
+ */
+final class RoteCompilationResult {
+    private static final int LIMIT = 1024 * 1024;
+    private static final int MAX_FRAMES = 64;
+
+    private RoteCompilationResult() {
+    }
+
+    static String key(HostedMethod method) {
+        return JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()) + "." + method.getName() + method.getSignature().toMethodDescriptor();
+    }
+
+    // Lowering can introduce new calls, e.g., an overflow slow path. Their ABI is not
+    // necessarily included in the encoded input graph. Word types can also have a different
+    // storage kind than the Java reference kind in the method descriptor.
+    private static String methodBinding(HostedMethod method) {
+        if (!method.isOriginalMethod() || method.isEntryPoint() || method.getCallingConventionKind().isCustom()) {
+            return null;
+        }
+        var owner = method.getDeclaringClass();
+        String module = CompilationGraphFingerprint.platformModule(owner);
+        if (module == null) {
+            return null;
+        }
+        var signature = method.getSignature();
+        var result = new StringBuilder(module).append('/').append(method.getCallingConventionKind().name()).append('/').append(method.getModifiers())
+                        .append('/').append(method.hasCalleeSavedRegisters()).append('/').append(method.getCodeSize()).append('/');
+        if (!method.isStatic()) {
+            result.append(owner.getStorageKind().getTypeChar());
+        }
+        for (int i = 0; i < signature.getParameterCount(false); i++) {
+            result.append(signature.getParameterType(i).getStorageKind().getTypeChar());
+        }
+        return result.append(')').append(signature.getReturnType().getStorageKind().getTypeChar()).toString();
+    }
+
+    private static boolean writeMethod(DataOutputStream out, HostedMethod method) throws IOException {
+        String binding = methodBinding(method);
+        if (binding == null) {
+            return false;
+        }
+        out.writeUTF(key(method));
+        out.writeUTF(binding);
+        return true;
+    }
+
+    private static HostedMethod readMethod(DataInputStream in, Map<String, HostedMethod> symbols) throws IOException {
+        var target = symbols.get(in.readUTF());
+        if (target == null || !in.readUTF().equals(methodBinding(target))) {
+            throw new IOException("Unresolved method in precompiled code");
+        }
+        return target;
+    }
+
+    static Map<Integer, CompilationResult.CodeAnnotation> callPatches(CompilationResult result) {
+        Map<Integer, CompilationResult.CodeAnnotation> patches = new HashMap<>();
+        for (var annotation : result.getCodeAnnotations()) {
+            // AArch64 emits prologue and epilogue comments even without disassembly enabled.
+            // Comments may share a PC with a patch and have no effect on generated code.
+            if (annotation instanceof CompilationResult.CodeComment) {
+                continue;
+            }
+            if (!(annotation instanceof HostedPatcher) || patches.put(annotation.getPosition(), annotation) != null) {
+                return null;
+            }
+        }
+        return patches;
+    }
+
+    static byte[] encode(HostedMethod method, CompilationResult result) throws IOException {
+        String architecture = SubstrateTarget.getArchitecture().getName();
+        if (!supported(architecture) || !(result instanceof SharedCompilationResult shared) || result.getTargetCodeSize() <= 0 || result.getTargetCodeSize() > LIMIT ||
+                        result.getEntryBCI() != -1 || result.getBytecodeSize() < 0 ||
+                        result.getAssumptions() != null || result.getSpeculationLog() != null || result.getCustomStackArea() != null ||
+                        result.hasUnsafeAccess() || !result.getSourceMappings().isEmpty() || !result.getDataPatches().isEmpty() ||
+                        result.getDataSection().iterator().hasNext() || result.getMethodDependencies() == null || result.getMethodDependencies().length != 1 ||
+                        !method.equals(result.getRootMethod()) || shared.hasDeoptSlot() || result instanceof SubstrateCompilationResult) {
+            return null;
+        }
+        var bytes = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(bytes)) {
+            out.writeInt(result.getTargetCodeSize());
+            out.write(result.getTargetCode(), 0, result.getTargetCodeSize());
+            out.writeInt(result.getEntryBCI());
+            out.writeInt(result.getBytecodeSize());
+            out.writeInt(result.getTotalFrameSize());
+            out.writeInt(result.getMaxInterpreterFrameSize());
+            out.writeInt(SharedCompilationResult.getCodeAlignment(result));
+            // The AArch64 backend does not set the separate AMD64 stack frame size.
+            if (architecture.equalsIgnoreCase("AMD64")) {
+                out.writeInt(shared.getFrameSize());
+            }
+            out.writeInt(shared.hasFramePointerSaveAreaOffset() ? shared.getFramePointerSaveAreaOffset() : -1);
+            out.writeInt(result.getMarks().size());
+            for (var mark : result.getMarks()) {
+                if (!(mark.id instanceof SubstrateMarkId id)) {
+                    return null;
+                }
+                out.writeInt(mark.pcOffset);
+                out.writeUTF(id.name());
+            }
+            out.writeInt(result.getExceptionHandlers().size());
+            for (var handler : result.getExceptionHandlers()) {
+                out.writeInt(handler.pcOffset);
+                out.writeInt(handler.handlerPos);
+            }
+            var patches = callPatches(result);
+            if (patches == null) {
+                return null;
+            }
+            out.writeInt(result.getInfopoints().size());
+            for (var point : result.getInfopoints()) {
+                if (!(point instanceof Call call) || !call.direct || !(call.target instanceof HostedMethod target) ||
+                                target.forceIndirectCall() || !directCall(patches.remove(call.pcOffset), call, result) || !writeMethod(out, target)) {
+                    return null;
+                }
+                out.writeInt(call.pcOffset);
+                out.writeInt(call.size);
+                out.writeBoolean(result.isValidCallDeoptimizationState(call));
+                out.writeBoolean(call.debugInfo != null);
+                if (call.debugInfo != null && !writeDebug(out, call.debugInfo)) {
+                    return null;
+                }
+            }
+            if (!patches.isEmpty()) {
+                return null;
+            }
+        }
+        return bytes.size() <= LIMIT ? bytes.toByteArray() : null;
+    }
+
+    private static boolean writeDebug(DataOutputStream out, DebugInfo info) throws IOException {
+        if (info.getVirtualObjectMapping() != null || info.getCalleeSaveInfo() != null || !info.hasFrame() ||
+                        !(info.getReferenceMap() instanceof SubstrateReferenceMap refs) || !refs.hasNoDerivedOffsets()) {
+            return false;
+        }
+        if (!writeFrame(out, info.frame(), 0)) {
+            return false;
+        }
+        var iterator = refs.getOffsets();
+        while (iterator.hasNext()) {
+            out.writeBoolean(true);
+            out.writeBoolean(iterator.isNextCompressed());
+            out.writeInt(iterator.nextInt());
+        }
+        out.writeBoolean(false);
+        return true;
+    }
+
+    private static boolean writeFrame(DataOutputStream out, BytecodeFrame frame, int depth) throws IOException {
+        out.writeBoolean(frame != null);
+        if (frame == null) {
+            return true;
+        }
+        if (depth >= MAX_FRAMES || !writeFrame(out, frame.caller(), depth + 1) ||
+                        !(frame.getMethod() instanceof HostedMethod owner) || !writeMethod(out, owner)) {
+            return false;
+        }
+        out.writeInt(frame.getBCI());
+        out.writeInt(frame.numLocals);
+        out.writeInt(frame.numStack);
+        out.writeBoolean(frame.rethrowException);
+        out.writeBoolean(frame.duringCall);
+        return RoteFrameValues.write(out, frame);
+    }
+
+    private static BytecodeFrame readFrame(DataInputStream in, Map<String, HostedMethod> symbols, int depth) throws IOException {
+        if (!in.readBoolean()) {
+            return null;
+        }
+        if (depth >= MAX_FRAMES) {
+            throw new IOException("Too many inlined frames");
+        }
+        var caller = readFrame(in, symbols, depth + 1);
+        return RoteFrameValues.read(in, caller, readMethod(in, symbols), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean());
+    }
+
+    private static DebugInfo readDebug(DataInputStream in, Map<String, HostedMethod> symbols) throws IOException {
+        var frame = readFrame(in, symbols, 0);
+        if (frame == null) {
+            throw new IOException("Missing bytecode frame");
+        }
+        var info = new DebugInfo(frame);
+        var refs = new SubstrateReferenceMap();
+        int nextMin = -LIMIT;
+        while (in.readBoolean()) {
+            boolean compressed = in.readBoolean();
+            int offset = in.readInt();
+            if (offset < nextMin || offset > LIMIT) {
+                throw new IOException("Invalid reference map");
+            }
+            refs.markReferenceAtOffset(offset, compressed);
+            nextMin = offset + (compressed ? ObjectLayout.singleton().getReferenceSize() : FrameAccess.uncompressedReferenceSize());
+        }
+        info.setReferenceMap(refs);
+        return info;
+    }
+
+    private static int bounded(DataInputStream in, int max) throws IOException {
+        int value = in.readInt();
+        if (value < 0 || value > max) {
+            throw new IOException("Invalid code metadata");
+        }
+        return value;
+    }
+
+    static void decode(HostedMethod method, SharedCompilationResult result, byte[] data, Map<String, HostedMethod> symbols) throws IOException {
+        readBody(result, data, symbols, SubstrateTarget.getArchitecture().getName());
+        result.setMethodDependencies(method, List.of());
+    }
+
+    static void readBody(SharedCompilationResult result, byte[] data, Map<String, HostedMethod> symbols, String architecture) throws IOException {
+        if (!supported(architecture) || data.length > LIMIT) {
+            throw new IOException("Unsupported target or oversized compilation");
+        }
+        boolean amd64 = architecture.equalsIgnoreCase("AMD64");
+        try (var in = new DataInputStream(new ByteArrayInputStream(data))) {
+            int size = in.readInt();
+            if (size <= 0 || size > in.available() || !amd64 && (size & 3) != 0) {
+                throw new IOException("Invalid target code size");
+            }
+            result.setTargetCode(in.readNBytes(size), size);
+            if (in.readInt() != -1) {
+                throw new IOException("Unexpected OSR entry in precompiled code");
+            }
+            result.setEntryBCI(-1);
+            result.setBytecodeSize(bounded(in, Integer.MAX_VALUE));
+            int totalFrameSize = bounded(in, LIMIT);
+            result.setTotalFrameSize(totalFrameSize);
+            int maxInterpreterFrameSize = in.readInt();
+            if (maxInterpreterFrameSize < -1 || maxInterpreterFrameSize > LIMIT) {
+                throw new IOException("Invalid interpreter frame size");
+            }
+            result.setMaxInterpreterFrameSize(maxInterpreterFrameSize);
+            int alignment = bounded(in, 65536);
+            if (Integer.bitCount(alignment) != 1) {
+                throw new IOException("Invalid code alignment");
+            }
+            result.setCodeAlignment(alignment);
+            if (amd64) {
+                result.setFrameSize(bounded(in, totalFrameSize));
+            }
+            int framePointer = in.readInt();
+            if (framePointer != -1) {
+                if (!amd64 || framePointer < 0 || framePointer > totalFrameSize - Long.BYTES) {
+                    throw new IOException("Invalid frame pointer save area");
+                }
+                result.setFramePointerSaveAreaOffset(framePointer);
+            }
+            boolean hasPrologue = false;
+            for (int n = bounded(in, in.available()); n > 0; n--) {
+                int pc = bounded(in, size);
+                SubstrateMarkId mark;
+                try {
+                    mark = SubstrateMarkId.valueOf(in.readUTF());
+                } catch (IllegalArgumentException e) {
+                    throw new IOException("Unknown precompiled code mark", e);
+                }
+                if (mark == SubstrateMarkId.PROLOGUE_START) {
+                    if (hasPrologue || pc == size) {
+                        throw new IOException("Invalid prologue start");
+                    }
+                    hasPrologue = true;
+                }
+                result.recordMark(pc, mark);
+            }
+            int handlerCount = bounded(in, in.available() / (2 * Integer.BYTES));
+            Map<Integer, Integer> handlers = handlerCount > 1 ? new HashMap<>() : null;
+            for (int n = handlerCount; n > 0; n--) {
+                int pc = bounded(in, size);
+                int handler = bounded(in, size - 1);
+                if (handlers != null) {
+                    Integer prior = handlers.putIfAbsent(pc, handler);
+                    if (prior != null && prior != handler) {
+                        throw new IOException("Conflicting exception handlers");
+                    }
+                }
+                result.recordExceptionHandler(pc, handler);
+            }
+            int callCount = bounded(in, size / 4);
+            BitSet patched = callCount > 1 ? new BitSet() : null;
+            for (int n = callCount; n > 0; n--) {
+                HostedMethod target = readMethod(in, symbols);
+                int pc = bounded(in, size);
+                int length = bounded(in, 6);
+                if (target.forceIndirectCall() || !validInstruction(architecture, pc, length, result.getTargetCode(), size)) {
+                    throw new IOException("Invalid direct call");
+                }
+                if (patched != null) {
+                    claimPatch(patched, pc, length);
+                }
+                boolean valid = in.readBoolean();
+                var call = result.recordCall(pc, length, target, in.readBoolean() ? readDebug(in, symbols) : null, true);
+                if (!valid) {
+                    result.recordCallInvalidForDeoptimization(call);
+                }
+                result.addAnnotation(new CallPatch(pc, length));
+            }
+            if (in.available() != 0) {
+                throw new IOException("Trailing target metadata");
+            }
+        }
+    }
+
+    private static boolean supported(String architecture) {
+        return architecture.equalsIgnoreCase("AMD64") || architecture.equalsIgnoreCase("AArch64");
+    }
+
+    static void claimPatch(BitSet patched, int pc, int length) throws IOException {
+        int next = patched.nextSetBit(pc);
+        if (next >= 0 && next < pc + length) {
+            throw new IOException("Overlapping precompiled call sites");
+        }
+        patched.set(pc, pc + length);
+    }
+
+    private static boolean directCall(CompilationResult.CodeAnnotation annotation, Call call, CompilationResult result) {
+        int pc = call.pcOffset;
+        String architecture = SubstrateTarget.getArchitecture().getName();
+        if (annotation == null || !validInstruction(architecture, pc, call.size, result.getTargetCode(), result.getTargetCodeSize())) {
+            return false;
+        }
+        if (annotation instanceof CallPatch patch) {
+            return patch.size == call.size;
+        }
+        return !architecture.equalsIgnoreCase("AMD64") || annotation instanceof HostedPatcher.ContiguousOperandPatchSite patch && patch.instructionPosition() == pc &&
+                        patch.operandSize() == 4 && patch.operandPosition() == pc + call.size - 4 && patch.nextInstructionPosition() == pc + call.size;
+    }
+
+    static boolean validInstruction(String architecture, int pc, int size, byte[] code, int limit) {
+        if (pc < 0 || size < 4 || size > 6 || limit < size || limit > code.length || pc > limit - size) {
+            return false;
+        }
+        if (architecture.equalsIgnoreCase("AMD64")) {
+            // Only rel32 CALL and near conditional branch to a slow path.
+            return (size == 5 && code[pc] == (byte) 0xe8 || size == 6 && code[pc] == 0x0f && (code[pc + 1] & 0xf0) == 0x80) &&
+                            code[pc + size - 4] == 0 && code[pc + size - 3] == 0 && code[pc + size - 2] == 0 && code[pc + size - 1] == 0;
+        }
+        return architecture.equalsIgnoreCase("AArch64") && size == 4 && (pc & 3) == 0 &&
+                        (code[pc + 3] & 0x7c) == 0x14 && code[pc] == 0 && code[pc + 1] == 0 && code[pc + 2] == 0 && (code[pc + 3] & 3) == 0;
+    }
+
+    /** Patches only a relative branch. The normal image layout code chooses any trampoline. */
+    static final class CallPatch extends CompilationResult.CodeAnnotation implements HostedPatcher {
+        private final int size;
+
+        CallPatch(int pc, int size) {
+            super(pc);
+            this.size = size;
+        }
+
+        @Override
+        public void patch(int compStart, int relative, byte[] code) {
+            int value;
+            if (size == 4) {
+                VMError.guarantee((relative & 3) == 0 && relative >= -(1 << 27) && relative < (1 << 27), "Branch out of range");
+                value = (code[getPosition() + 3] & 0xfc) << 24 | (relative >> 2 & 0x03ff_ffff);
+            } else {
+                value = relative - size;
+            }
+            for (int i = 0; i < 4; i++) {
+                code[getPosition() + size - 4 + i] = (byte) (value >>> (8 * i));
+            }
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            return obj == this;
+        }
+
+        @Override
+        public void relocate(Reference ref, RelocatableBuffer codeBuffer, int compStart) {
+            throw VMError.shouldNotReachHere("Direct calls cannot be data relocations");
+        }
+    }
+}

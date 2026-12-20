@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -236,7 +236,9 @@ public final class JNIRegistrationSupport extends JNIRegistrationUtil implements
         if (SubstrateOptions.StaticLibrary.getValue()) {
             UserError.guarantee(getLinkagePlan().getRequiredShimNames().isEmpty(),
                             "Cannot generate JNI shim libraries for a static archive: %s. Use static JNI linkage or --shared.", getLinkagePlan().getRequiredShimNames());
-            return;
+            if (!SubstrateOptions.SharedLibrary.getValue()) {
+                return;
+            }
         }
         if (SubstrateOptions.StaticExecutable.getValue()) {
             return; /* Not supported. */
@@ -285,7 +287,7 @@ public final class JNIRegistrationSupport extends JNIRegistrationUtil implements
 
     @Override
     public void afterImageWrite(AfterImageWriteAccess access) {
-        if (SubstrateOptions.StaticExecutable.getValue() || SubstrateOptions.StaticLibrary.getValue()) {
+        if (SubstrateOptions.StaticExecutable.getValue() || (SubstrateOptions.StaticLibrary.getValue() && !SubstrateOptions.SharedLibrary.getValue())) {
             return; /* Not supported. */
         }
 
