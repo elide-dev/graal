@@ -254,11 +254,13 @@ jobs:
           MX_PYTHON: python
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
-          call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" build --build-logs=silent || exit /b 1
-          call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" graalvm-home > home.txt || exit /b 1
+          set "NI_COMPONENTS=ni"
+          if "${{ inputs.rote }}" == "true" set "NI_COMPONENTS=ni,tflsm"
+          call ..\mx\mx.cmd -p substratevm --native-images=native-image --components=%NI_COMPONENTS% build --build-logs=silent || exit /b 1
+          call ..\mx\mx.cmd -p substratevm --native-images=native-image --components=%NI_COMPONENTS% graalvm-home > home.txt || exit /b 1
           set /p HOME_DIR=<home.txt
           if "${{ inputs.rote }}" == "true" (
-            call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" build --build-logs=silent --dependencies=TRUFFLE_ICU4J || exit /b 1
+            call ..\mx\mx.cmd -p substratevm --native-images=native-image --components=%NI_COMPONENTS% build --build-logs=silent --dependencies=TRUFFLE_ICU4J || exit /b 1
             python ci\elide\platform-facts.py "%HOME_DIR%" ..\rote\experiments\17-intellij-index\full\ImageDeclarations.java --profile matrix || exit /b 1
           )
           python ci\elide\check-linked-upcalls.py "%HOME_DIR%" || exit /b 1
