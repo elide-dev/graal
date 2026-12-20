@@ -24,8 +24,10 @@
  */
 package com.oracle.svm.util;
 
+import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.URISyntaxException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import com.oracle.svm.shared.util.ReflectionUtil;
@@ -70,11 +72,24 @@ public abstract class HostModuleUtil {
         var source = type.getProtectionDomain().getCodeSource();
         if (source != null && source.getLocation() != null && "file".equals(source.getLocation().getProtocol())) {
             try {
-                Path path = Path.of(source.getLocation().toURI()).normalize();
-                if (path.startsWith(home.resolve("lib")) && path.getFileName().toString().endsWith(".jar")) {
+                Path path = Path.of(source.getLocation().toURI());
+                if (path.getFileName() == null || !path.getFileName().toString().endsWith(".jar") || !Files.isRegularFile(path)) {
+                    return null;
+                }
+                if ("org.graalvm.truffle.runtime.svm".equals(module.getName())) {
+                    // A module-path dependency can supply the same builder as the SDK. Bind only
+                    // an exact copy to the installed JAR, which the SDK index validates separately.
+                    Path installed = home.resolve("lib/truffle/builder/truffle-runtime-svm.jar");
+                    if (!Files.isRegularFile(installed) || Files.mismatch(path, installed) != -1) {
+                        return null;
+                    }
+                    path = installed;
+                }
+                path = path.normalize();
+                if (path.startsWith(home.resolve("lib"))) {
                     return home.relativize(path).toString().replace('\\', '/') + "/" + type.getName();
                 }
-            } catch (URISyntaxException | IllegalArgumentException ignored) {
+            } catch (IOException | URISyntaxException | IllegalArgumentException ignored) {
                 // An unsupported origin cannot be matched to an installed tool.
             }
         }

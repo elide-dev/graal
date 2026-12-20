@@ -28,6 +28,8 @@ With runtime class loading, the SDK includes machine code for `-Ob` and an addit
 A Truffle application with runtime compilation enabled and runtime class loading disabled uses separate analysis graphs and machine code for `-Ob` and `-O2`.
 Applications can register additional resources or reflection metadata and still reuse eligible methods.
 The builder checks the active compiler extensions and their registration order.
+If the module path supplies `org.graalvm.truffle.runtime.svm`, its JAR must match the SDK copy byte for byte for machine code reuse.
+Repackaging this JAR can prevent machine code reuse even when eligible analysis graphs still match.
 The guest compiler still runs at application runtime.
 Each profile includes a variant that preserves frame pointers, targeting Haswell on AMD64 and Armv8.1-A on AArch64.
 The variants share analysis graphs and use separately compiled machine code because stack frames and unwind information differ.
