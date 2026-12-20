@@ -128,6 +128,8 @@ public final class PlatformGraphCache {
     private final LongAdder hits = new LongAdder();
     private final LongAdder bytes = new LongAdder();
     private final LongAdder missing = new LongAdder();
+    private final LongAdder hostMismatches = new LongAdder();
+    private final LongAdder parserMismatches = new LongAdder();
 
     private record Entry(String config, byte[] code, int count, byte[] bindings, String dictionary, int offset, byte[] encoding, boolean positions, boolean trivial) {
     }
@@ -687,6 +689,10 @@ public final class PlatformGraphCache {
         }
     }
 
+    static boolean matchesHost(String recorded, String host) {
+        return recorded.length() > host.length() && recorded.charAt(host.length()) == '|' && recorded.startsWith(host);
+    }
+
     Request prepare(PointsToAnalysis analysis, AnalysisMethod method, StructuredGraph graph, GraphBuilderConfiguration config, FinalGraphSupport support) {
         if (!dependencies.isEmpty()) {
             PlatformGraphCache cache = dependencies.get(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()));
@@ -714,8 +720,19 @@ public final class PlatformGraphCache {
         if (prior == null) {
             return new Request(analysis, method, support, host, config, null, null, null);
         }
+        // Reject a different host configuration before resolving the method's constant pool.
+        if (!matchesHost(prior.config, host)) {
+            if (trace) {
+                hostMismatches.increment();
+            }
+            return null;
+        }
         String settings = config(analysis, graph, method, config, code, support);
-        if (settings == null || !prior.config.equals(host + "|" + settings)) {
+        int offset = host.length() + 1;
+        if (settings == null || prior.config.length() - offset != settings.length() || !prior.config.startsWith(settings, offset)) {
+            if (trace) {
+                parserMismatches.increment();
+            }
             return null;
         }
         Object[] objects = bind(analysis, method, prior);
@@ -1044,6 +1061,9 @@ public final class PlatformGraphCache {
         } else if (output != null || verify || trace) {
             System.out.printf("Platform graph cache entries=%d eligible=%d skipped=%d bytes=%d unresolved=%d verified=%d stage=%s%n",
                             entries.size(), eligible.sum(), hits.sum(), bytes.sum(), missing.sum(), verified.sum(), finalGraphs ? "optimized" : "parser");
+        }
+        if (trace && dependency == null && (hostMismatches.sum() != 0 || parserMismatches.sum() != 0)) {
+            System.out.printf("Platform graph configuration misses host=%d parser_or_bindings=%d%n", hostMismatches.sum(), parserMismatches.sum());
         }
         if (time && output == null && dependency == null) {
             String report = finalGraphs ? "Platform optimized graph CPU bind_ms=%d parse_optimize_encode_ms=%d replay_ms=%d%n" :

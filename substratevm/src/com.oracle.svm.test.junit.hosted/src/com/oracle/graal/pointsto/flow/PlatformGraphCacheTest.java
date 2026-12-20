@@ -56,6 +56,15 @@ import jdk.graal.compiler.options.OptionValues;
 public class PlatformGraphCacheTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
 
+    @Test
+    public void hostProfileRequiresAnExactDelimitedMatch() {
+        Assert.assertTrue(PlatformGraphCache.matchesHost("host-jit|parser|pool", "host-jit"));
+        Assert.assertFalse(PlatformGraphCache.matchesHost("host-jit|parser|pool", "host"));
+        Assert.assertFalse(PlatformGraphCache.matchesHost("host-jit|parser", "host-locals"));
+        Assert.assertFalse(PlatformGraphCache.matchesHost("host-jit", "host-jit"));
+        Assert.assertFalse(PlatformGraphCache.matchesHost("host", "host-jit"));
+    }
+
     private static String parserSettings(OptionValues options) {
         StringBuilder settings = new StringBuilder();
         PlatformGraphCache.appendParserOptions(settings, options);
