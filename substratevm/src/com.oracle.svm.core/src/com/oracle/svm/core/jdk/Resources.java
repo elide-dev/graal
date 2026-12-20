@@ -46,9 +46,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
 import org.graalvm.collections.EconomicMap;
@@ -1348,6 +1351,8 @@ public final class Resources {
 final class ResourcesFeature implements InternalFeature {
     /** Upper bound on the resource bytes sampled for dictionary training. */
     private static final long MAX_DICTIONARY_SAMPLE_BYTES = 64L * 1024 * 1024;
+    /** Limit concurrent native compression workspaces, even on large build hosts. */
+    private static final int MAX_COMPRESSION_WORKERS = 8;
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
@@ -1378,10 +1383,8 @@ final class ResourcesFeature implements InternalFeature {
          * Resources are mostly small files of similar kinds, so one dictionary trained over all of
          * them lets each resource be compressed on its own and inflated on first access.
          */
-        HeapBlobCompression compression = null;
-        ZstdDictionary dictionary = null;
         if (HeapBlobCompression.isAvailable() && HeapBlobCompression.singleton().shouldCompress(Long.MAX_VALUE, HeapBlobProfile.EMBEDDED_RESOURCES)) {
-            compression = HeapBlobCompression.singleton();
+            HeapBlobCompression compression = HeapBlobCompression.singleton();
             List<byte[]> samples = new ArrayList<>();
             long sampleBytes = 0;
             for (ResourceStorageEntry storageEntry : entries) {
@@ -1392,16 +1395,27 @@ final class ResourcesFeature implements InternalFeature {
                     }
                 }
             }
-            dictionary = compression.trainDictionary(samples, "embedded resources");
+            ZstdDictionary dictionary = compression.trainDictionary(samples, "embedded resources");
             if (dictionary != null) {
                 dictionary.registerAsImmutable(access::registerAsImmutable);
             }
+
+            /*
+             * Each key owns its storage entry. Compress independent files in the builder pool,
+             * sharing the read-only dictionary. Claim work dynamically because file sizes vary.
+             * Keep both dictionary sampling and immutable registration in resource order.
+             */
+            int workers = Math.min(entries.size(), Math.min(MAX_COMPRESSION_WORKERS, ForkJoinPool.getCommonPoolParallelism()));
+            AtomicInteger next = new AtomicInteger();
+            IntStream.range(0, workers).parallel().forEach(_ -> {
+                for (int i = next.getAndIncrement(); i < entries.size(); i = next.getAndIncrement()) {
+                    Resources.ModuleResourceKey key = keys.get(i);
+                    boolean hot = compression.isHotResource(key.getModuleName(), key.resource());
+                    entries.get(i).compressForImage(compression, dictionary, hot);
+                }
+            });
         }
-        for (int i = 0; i < entries.size(); i++) {
-            ResourceStorageEntry storageEntry = entries.get(i);
-            /* Resources that a profiled run read are stored raw (-H:HeapBlobProfile). */
-            boolean hot = compression != null && compression.isHotResource(keys.get(i).getModuleName(), keys.get(i).resource());
-            storageEntry.compressForImage(compression, dictionary, hot);
+        for (ResourceStorageEntry storageEntry : entries) {
             storageEntry.registerAsImmutable(access::registerAsImmutable);
         }
     }

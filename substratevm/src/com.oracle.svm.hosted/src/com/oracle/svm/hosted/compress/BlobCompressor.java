@@ -329,25 +329,30 @@ public final class BlobCompressor implements HeapBlobCompression {
         return compress(data, chunkStarts, rawChunks, dictionary, kind);
     }
 
+    private static byte[] compressFrame(byte[] input, byte[] dict, int level, String kind) {
+        byte[] output = new byte[Math.toIntExact(ZstdJni.compressBound(input.length))];
+        long written = dict == null ? ZstdJni.compress(output, input, level) : ZstdJni.compressUsingDict(output, input, dict, level);
+        if (ZstdJni.isError(written)) {
+            throw VMError.shouldNotReachHere("zstd compression of " + kind + " failed: " + ZstdJni.getErrorName(written));
+        }
+        return Arrays.copyOf(output, (int) written);
+    }
+
     private static CompressedBlob compress(byte[] data, int[] chunkStarts, boolean[] rawChunks, ZstdDictionary dictionary, String kind) {
         int chunkCount = chunkStarts.length - 1;
         int level = CompressedBlobOptions.HeapBlobCompressionLevel.getValue();
         final byte[] dict = dictionary == null ? null : dictionary.getBytes();
 
         byte[][] frames = new byte[chunkCount][];
-        IntStream.range(0, chunkCount).parallel().forEach(chunk -> {
-            byte[] input = Arrays.copyOfRange(data, chunkStarts[chunk], chunkStarts[chunk + 1]);
-            if (rawChunks != null && rawChunks[chunk]) {
-                frames[chunk] = input;
-                return;
-            }
-            byte[] output = new byte[Math.toIntExact(ZstdJni.compressBound(input.length))];
-            long written = dict == null ? ZstdJni.compress(output, input, level) : ZstdJni.compressUsingDict(output, input, dict, level);
-            if (ZstdJni.isError(written)) {
-                throw VMError.shouldNotReachHere("zstd compression of " + kind + " failed: " + ZstdJni.getErrorName(written));
-            }
-            frames[chunk] = Arrays.copyOf(output, (int) written);
-        });
+        if (chunkCount == 1 && rawChunks == null && chunkStarts[0] == 0 && chunkStarts[1] == data.length) {
+            /* Whole resources are already processed in parallel across files. */
+            frames[0] = compressFrame(data, dict, level, kind);
+        } else {
+            IntStream.range(0, chunkCount).parallel().forEach(chunk -> {
+                byte[] input = Arrays.copyOfRange(data, chunkStarts[chunk], chunkStarts[chunk + 1]);
+                frames[chunk] = rawChunks != null && rawChunks[chunk] ? input : compressFrame(input, dict, level, kind);
+            });
+        }
 
         int[] chunkCompressedEnds = new int[chunkCount];
         long total = 0;
@@ -355,13 +360,6 @@ public final class BlobCompressor implements HeapBlobCompression {
             total += frames[chunk].length;
             chunkCompressedEnds[chunk] = Math.toIntExact(total);
         }
-        byte[] compressed = new byte[Math.toIntExact(total)];
-        int position = 0;
-        for (byte[] frame : frames) {
-            System.arraycopy(frame, 0, compressed, position, frame.length);
-            position += frame.length;
-        }
-
         Stats stats = STATS.computeIfAbsent(kind, _ -> new Stats());
         stats.uncompressed.addAndGet(data.length);
         int rawChunkCount = 0;
@@ -373,12 +371,23 @@ public final class BlobCompressor implements HeapBlobCompression {
             }
         }
         /* Raw chunks are stored as they are, so only the compressed ones must save enough. */
-        if (compressed.length - rawBytes > (data.length - rawBytes) * (1 - MIN_SAVINGS)) {
+        if (total - rawBytes > (data.length - rawBytes) * (1 - MIN_SAVINGS)) {
             /* Already compressed or incompressible data: not worth the inflation at run time. */
             stats.compressed.addAndGet(data.length);
             return null;
         }
-        stats.compressed.addAndGet(compressed.length);
+        byte[] compressed;
+        if (chunkCount == 1) {
+            compressed = frames[0];
+        } else {
+            compressed = new byte[Math.toIntExact(total)];
+            int position = 0;
+            for (byte[] frame : frames) {
+                System.arraycopy(frame, 0, compressed, position, frame.length);
+                position += frame.length;
+            }
+        }
+        stats.compressed.addAndGet(total);
         stats.blobs.incrementAndGet();
         stats.profileRawChunks.addAndGet(rawChunkCount);
         stats.profileRawBytes.addAndGet(rawBytes);
