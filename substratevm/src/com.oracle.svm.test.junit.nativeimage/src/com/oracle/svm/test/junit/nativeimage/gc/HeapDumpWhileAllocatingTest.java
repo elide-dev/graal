@@ -32,6 +32,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.graalvm.nativeimage.VMRuntime;
@@ -46,6 +47,30 @@ import org.junit.Test;
  */
 public class HeapDumpWhileAllocatingTest {
     private static final int DUMPS = 5;
+
+    @Test
+    public void dumpFromVirtualThread() throws Exception {
+        Path dir = Files.createTempDirectory("virtual-heapdump");
+        Path file = dir.resolve("dump.hprof");
+        try {
+            FutureTask<Void> dump = new FutureTask<>(() -> {
+                Thread caller = Thread.currentThread();
+                Assert.assertTrue(caller.isVirtual());
+                for (boolean live : new boolean[]{false, true}) {
+                    VMRuntime.dumpHeap(file.toString(), live);
+                    Assert.assertSame(caller, Thread.currentThread());
+                    checkHprof(file);
+                    Files.delete(file);
+                }
+                return null;
+            });
+            Thread.startVirtualThread(dump);
+            dump.get();
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(dir);
+        }
+    }
 
     @Test
     public void dumpWhileAllocating() throws Exception {

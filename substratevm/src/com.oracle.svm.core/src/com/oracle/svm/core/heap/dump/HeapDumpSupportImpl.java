@@ -54,6 +54,7 @@ import com.oracle.svm.core.os.RawFileOperationSupport;
 import com.oracle.svm.core.os.RawFileOperationSupport.FileCreationMode;
 import com.oracle.svm.core.os.RawFileOperationSupport.RawFileDescriptor;
 import com.oracle.svm.core.os.RawFileOperationSupport.RawFilePath;
+import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.core.thread.NativeVMOperation;
 import com.oracle.svm.core.thread.NativeVMOperationData;
 import com.oracle.svm.core.thread.VMOperation;
@@ -177,6 +178,20 @@ public class HeapDumpSupportImpl extends HeapDumping {
         if (!HeapDumpMetadata.ensureEncodedDataAvailable()) {
             return HeapDumpError.MetadataUnavailable;
         }
+        /*
+         * The VM operation uses stack-backed data until enqueue returns. Without a dedicated
+         * operation thread the caller also runs the writer, which uses its own stack buffers.
+         * Keep both on the carrier, including the allocation-free out-of-memory path.
+         */
+        Thread virtualThread = JavaThreads.switchToCarrierThread();
+        try {
+            return enqueueHeapDump(fd, gcBefore);
+        } finally {
+            JavaThreads.restoreVirtualThread(virtualThread);
+        }
+    }
+
+    private HeapDumpError enqueueHeapDump(RawFileDescriptor fd, boolean gcBefore) {
         int size = SizeOf.get(HeapDumpVMOperationData.class);
         HeapDumpVMOperationData data = StackValue.get(size);
         UnmanagedMemoryUtil.fill((Pointer) data, Word.unsigned(size), (byte) 0);
