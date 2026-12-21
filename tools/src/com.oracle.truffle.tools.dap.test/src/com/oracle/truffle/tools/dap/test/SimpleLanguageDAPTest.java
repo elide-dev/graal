@@ -253,6 +253,52 @@ public final class SimpleLanguageDAPTest {
         tester.finish();
     }
 
+    @Test
+    public void testPassiveObjectReference() throws Exception {
+        ArrayWithMembersProxy obj = new ArrayWithMembersProxy(new Object[]{10L, 20L}, Map.of("foo", "bar"));
+        tester = DAPTester.start(true, context -> context.getPolyglotBindings().putMember("arr", obj),
+                        Collections.emptyList(), Map.of("sl.UseBytecode", useBytecode.toString()));
+        Source source = Source.newBuilder("sl", CODE_IMPORTED_ARRAY, "SLTest.sl").uri(testURI).build();
+        request("initialize", new JSONObject().put("adapterID", "graalvm").put("linesStartAt1", true));
+        request("attach", new JSONObject());
+        request("configurationDone", new JSONObject());
+        tester.eval(source);
+        JSONObject event;
+        do {
+            event = new JSONObject(tester.getMessage());
+        } while (!"stopped".equals(event.optString("event")));
+        JSONObject thread = new JSONObject().put("threadId", event.getJSONObject("body").getInt("threadId"));
+        request("next", thread);
+        awaitStop();
+        int frame = request("stackTrace", thread).getJSONObject("body").getJSONArray("stackFrames").getJSONObject(0).getInt("id");
+        JSONObject scope = request("scopes", new JSONObject().put("frameId", frame)).getJSONObject("body").getJSONArray("scopes").getJSONObject(0);
+        int reference = scope.getInt("variablesReference");
+        JSONArray full = request("variables", new JSONObject().put("variablesReference", reference)).getJSONObject("body").getJSONArray("variables");
+        int child = 0;
+        for (int i = 0; i < full.length(); i++) {
+            if ("arr".equals(full.getJSONObject(i).getString("name"))) {
+                child = full.getJSONObject(i).getInt("variablesReference");
+            }
+        }
+        // A client can reuse a child reference even though passive scope reads never issue one.
+        int fullCalls = obj.keyCalls;
+        obj.keyCalls = 0;
+        request("variables", new JSONObject().put("variablesReference", reference).put("allowSideEffects", false));
+        JSONObject args = new JSONObject().put("variablesReference", child).put("allowSideEffects", false);
+        JSONArray children = request("variables", args).getJSONObject("body").getJSONArray("variables");
+        int passiveCalls = obj.keyCalls;
+        continued = false;
+        request("continue", thread);
+        while (!continued) {
+            continued = "continued".equals(new JSONObject(tester.getMessage()).optString("event"));
+        }
+        tester.finish();
+        Assert.assertTrue(child > 0);
+        Assert.assertTrue("full read should query the proxy", fullCalls > 0);
+        Assert.assertEquals("passive read enumerated proxy keys", 0, passiveCalls);
+        Assert.assertEquals(children.toString(), 0, children.length());
+    }
+
     private int sequence;
     private boolean stopped;
     private boolean continued;
@@ -1536,6 +1582,7 @@ public final class SimpleLanguageDAPTest {
 
         private final Object[] array;
         private final Map<String, Object> members;
+        private volatile int keyCalls;
 
         private ArrayWithMembersProxy(Object[] array, Map<String, Object> members) {
             this.array = array;
@@ -1564,6 +1611,7 @@ public final class SimpleLanguageDAPTest {
 
         @Override
         public Object getMemberKeys() {
+            keyCalls++;
             return members.keySet().toArray(new String[0]);
         }
 

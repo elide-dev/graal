@@ -77,7 +77,8 @@ public final class VariablesHandler {
                     }
                 }
             }
-        } else {
+        } else if (!passive) {
+            // A client can reuse a reference from an earlier full read. Enumerating it can invoke proxy traps.
             DebugValue dValue = info.getById(DebugValue.class, id);
             if (dValue != null) {
                 if (includeIndexed && dValue.isArray()) {
