@@ -1,0 +1,19 @@
+# The fork owns its Actions workflows. GITHUB_TOKEN cannot change them.
+files = glob(["**"], exclude = [".github/workflows/**", ".github/copy.bara.sky"])
+
+core.workflow(
+    name = "default",
+    origin = git.origin(url = "https://github.com/oracle/graal.git", ref = "master"),
+    destination = git.destination(url = "https://github.com/elide-dev/graal.git", push = "master"),
+    origin_files = files,
+    destination_files = files,
+    authoring = authoring.pass_thru("GitHub Actions <41898282+github-actions[bot]@users.noreply.github.com>"),
+    mode = "ITERATIVE",
+    transformations = [
+        # Preserve attribution as text under Elide's default-branch commit policy.
+        metadata.scrubber(
+            regex = r"(?im)^[ \t]*Co-Authored-By[ \t]*:([^\r\n]*claude[^\r\n]*)",
+            replacement = "Upstream attribution:$1",
+        ),
+    ],
+)
