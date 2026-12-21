@@ -126,11 +126,11 @@ esac
 case "${PLATFORM}" in
   linux-* | macos-aarch64)
     # The fork's Shenandoah libraries (svmgc), added by build-ee.py.
-    graph_options=()
+    shenandoah_options=(--gc=shenandoah)
     if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
-      graph_options=(-J-Dsvm.graphCache=true -J-Dsvm.graphCache.trace=true)
+      shenandoah_options+=(-J-Dsvm.graphCache=true -J-Dsvm.graphCache.trace=true)
     fi
-    build_and_run smoke-shenandoah --gc=shenandoah "${graph_options[@]}" -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
+    build_and_run smoke-shenandoah "${shenandoah_options[@]}" -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=generational -H:-UnlockExperimentalVMOptions
     grep -q 'Garbage collector: Shenandoah GC' smoke-shenandoah.log || { echo "the image does not use Shenandoah" >&2; exit 1; }
     if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
       # Changing the collector can rule out precompiled methods while leaving analysis graphs valid.
