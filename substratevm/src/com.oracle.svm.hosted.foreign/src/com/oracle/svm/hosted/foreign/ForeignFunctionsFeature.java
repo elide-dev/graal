@@ -45,6 +45,7 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Deque;
@@ -1382,6 +1383,48 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
     }
 
+    /*
+     * Value layouts are value-based. Canonicalize equal layouts across parsing passes so a static
+     * final store in a run-time initialized class sees the same constant each time. The existing
+     * varHandle plugin then specializes the access without changing the segment checks.
+     */
+    private final ConcurrentMap<ValueLayout, ValueLayout> foldedLayouts = new ConcurrentHashMap<>();
+
+    private final class FoldValueLayoutPlugin extends RequiredInvocationPlugin {
+        FoldValueLayoutPlugin(String name, Class<?> argumentType) {
+            super(name, Receiver.class, argumentType);
+        }
+
+        @Override
+        public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode argument) {
+            ValueNode value = receiver.get(false);
+            if (!value.isJavaConstant() || value.isNullConstant() || !argument.isJavaConstant() || argument.isNullConstant()) {
+                return false;
+            }
+            if (!(b.getSnippetReflection().asObject(Object.class, value.asJavaConstant()) instanceof ValueLayout layout) || !layout.carrier().isPrimitive()) {
+                return false;
+            }
+            ValueLayout result;
+            if (argument.getStackKind() == JavaKind.Long) {
+                try {
+                    result = layout.withByteAlignment(argument.asJavaConstant().asLong());
+                } catch (IllegalArgumentException e) {
+                    /* Let the original call throw at run time. */
+                    return false;
+                }
+            } else {
+                ByteOrder order = b.getSnippetReflection().asObject(ByteOrder.class, argument.asJavaConstant());
+                if (order == null) {
+                    return false;
+                }
+                result = layout.withOrder(order);
+            }
+            ValueLayout canonical = foldedLayouts.computeIfAbsent(result, Function.identity());
+            b.addPush(JavaKind.Object, ConstantNode.forConstant(b.getSnippetReflection().forObject(canonical), b.getMetaAccess(), b.getGraph()));
+            return true;
+        }
+    }
+
     @Override
     public void registerInvocationPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
         InvocationPlugins.Registration valueLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), ValueLayout.class);
@@ -1390,6 +1433,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         Class<?> abstractValueLayout = ReflectionUtil.lookupClass("jdk.internal.foreign.layout.ValueLayouts$AbstractValueLayout");
         Method varHandle = ReflectionUtil.lookupMethod(abstractValueLayout, "varHandle");
         InvocationPlugins.Registration abstractValueLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), abstractValueLayout);
+        abstractValueLayoutRegistration.register(new FoldValueLayoutPlugin("withOrder", ByteOrder.class));
+        InvocationPlugins.Registration abstractLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), abstractValueLayout.getSuperclass());
+        abstractLayoutRegistration.register(new FoldValueLayoutPlugin("withByteAlignment", long.class));
         abstractValueLayoutRegistration.register(new FoldValueLayoutVarHandlePlugin(abstractValueLayout, rcv -> ReflectionUtil.invokeMethod(varHandle, rcv)));
     }
 

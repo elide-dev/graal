@@ -20,6 +20,16 @@ Modules that are permitted to perform _restricted_ native operations (including 
 
 Native Image supports all foreign memory features.
 
+For repeated primitive reads or writes, store the layout in a `static final` field.
+Native Image can evaluate `withOrder` and `withByteAlignment` at build time when the primitive layout and the arguments are constants, even if the class initializes at run time.
+For example, you can use the following layout to read unaligned little-endian integers.
+
+```java
+static final ValueLayout.OfInt INT_LE = ValueLayout.JAVA_INT_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
+```
+
+The access still checks the segment bounds, alignment, and lifetime.
+
 ### Shared Arenas
 
 Shared arenas (`Arena.ofShared()`) are supported by default.
