@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -113,6 +113,17 @@ public final class GraalDirectives {
 
     /**
      * Directive for the compiler to fall back to the bytecode interpreter at this point.
+     *
+     * This is equivalent to calling
+     * {@link #deoptimize(DeoptimizationAction, DeoptimizationReason, boolean)} with
+     * {@link DeoptimizationAction#InvalidateRecompile},
+     * {@link DeoptimizationReason#TransferToInterpreter} and {@code false} as arguments.
+     */
+    public static void deoptimizeAndRecompile() {
+    }
+
+    /**
+     * Directive for the compiler to fall back to the bytecode interpreter at this point.
      * <p/>
      *
      * This is similar to calling {@link #deoptimize()}, but the deoptimization will use a precise
@@ -201,6 +212,16 @@ public final class GraalDirectives {
     }
 
     /**
+     * Casts a non-null value without a run-time null or type check. The caller must guarantee that
+     * {@code value} is non-null and assignable to {@code type}. The {@code type} argument must be a
+     * compile-time constant.
+     */
+    @SuppressWarnings("unchecked")
+    public static <T> T uncheckedCast(Object value, @SuppressWarnings("unused") Class<T> type) {
+        return (T) value;
+    }
+
+    /**
      * A call to this method will force the compiler to assume this instruction has a visible memory
      * effect killing all memory locations.
      */
@@ -230,6 +251,39 @@ public final class GraalDirectives {
      */
     public static long positivePi(long n) {
         return n;
+    }
+
+    /**
+     * Declares an impossible execution path. The compiler may propagate this marker backward and
+     * discard preceding operations, including operations that could throw or deoptimize. Exceptions
+     * and side effects from discarded operations are not guaranteed to occur. Unlike deoptimization,
+     * this directive does not resume Java execution or reconstruct execution state.
+     * For example:
+     *
+     * <pre>{@code
+     * possiblyThrowingCall();
+     * GraalDirectives.unreachable();
+     * }</pre>
+     *
+     * The compiler may eliminate {@code possiblyThrowingCall()}, including any exception it would
+     * have thrown and any side effects it would have performed.
+     * <p>
+     * This is not a runtime error check. It must not be used to express a normal continuation that
+     * is unreachable only because a preceding operation always throws. When executed without
+     * intrinsification, this method throws an {@link AssertionError} to diagnose the unreachable
+     * path. An intrinsified invocation emits a hardware halt if it survives compilation.
+     */
+    public static void unreachable() {
+        throw new AssertionError("Unreachable execution path");
+    }
+
+    /**
+     * Returns a {@code long} whose value must not be observed. When used as an additional return
+     * value, the compiler may leave the corresponding fixed return register unchanged. The
+     * result has no input dependency. In interpreted execution this method returns zero.
+     */
+    public static long unconstrainedValue() {
+        return 0;
     }
 
     /**
@@ -278,6 +332,34 @@ public final class GraalDirectives {
     public static boolean injectIterationCount(double iterations, boolean condition) {
         // the plugin handles the semantics
         return condition;
+    }
+
+    /** Combines two boolean values with a short circuit OR in the compiler graph. */
+    public static boolean shortCircuitOr(boolean x, boolean y) {
+        return x || y;
+    }
+
+    /**
+     * Combines two boolean values with a short circuit OR in the compiler graph. The probability
+     * describes how often the second operand is not evaluated because the first operand is true.
+     */
+    public static boolean shortCircuitOr(double shortCircuitProbability, boolean x, boolean y) {
+        assert shortCircuitProbability >= 0.0 && shortCircuitProbability <= 1.0 : "Probability must be between [0D;1D] but is " + shortCircuitProbability;
+        return x || y;
+    }
+
+    /** Combines two boolean values with a short circuit AND in the compiler graph. */
+    public static boolean shortCircuitAnd(boolean x, boolean y) {
+        return x && y;
+    }
+
+    /**
+     * Combines two boolean values with a short circuit AND in the compiler graph. The probability
+     * describes how often the second operand is not evaluated because the first operand is false.
+     */
+    public static boolean shortCircuitAnd(double shortCircuitProbability, boolean x, boolean y) {
+        assert shortCircuitProbability >= 0.0 && shortCircuitProbability <= 1.0 : "Probability must be between [0D;1D] but is " + shortCircuitProbability;
+        return x && y;
     }
 
     /**
@@ -907,5 +989,22 @@ public final class GraalDirectives {
      */
     public static int markThreadedSwitch(int input) {
         return input;
+    }
+
+    /**
+     * Directive for the compiler to fall back to the bytecode interpreter at this point.
+     *
+     * Deoptimizes and invalidates the compiled code at this bytecode location only while the
+     * associated speculation has not failed. The first deoptimization records a failed speculation
+     * in the compiled method's speculation log; subsequent compilations using that log omit the
+     * deoptimization at this location. The speculation identifies the method and bytecode position,
+     * so distinct bytecode locations fail independently. Inline copies of the same location share
+     * failures within the compilation root's speculation log. In interpreted code, this directive has
+     * no effect.
+     *
+     * Unlike {@link #deoptimizeAndInvalidate()}, this directive requires a speculation log during
+     * compilation.
+     */
+    public static void speculativeDeoptimizeAndInvalidate() {
     }
 }

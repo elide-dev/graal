@@ -31,12 +31,18 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.List;
 
+import com.oracle.svm.core.BuilderUtil;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import org.graalvm.collections.EconomicMap;
 
-import com.oracle.svm.core.SubstrateUtil;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.UniqueShortNameProvider;
-import com.oracle.svm.core.meta.SharedType;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
@@ -57,6 +63,7 @@ import jdk.vm.ci.meta.UnresolvedJavaType;
  * the corresponding DWARF class record must embed the class in a namespace whose name matches the
  * classloader id otherwise the mangled name will not be recognised and demangled successfully.
  */
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class)
 public class BFDNameProvider implements UniqueShortNameProvider {
 
     public BFDNameProvider(List<ClassLoader> ignore) {
@@ -83,7 +90,7 @@ public class BFDNameProvider implements UniqueShortNameProvider {
         if (isGraalImageLoader(loader)) {
             return "";
         }
-        String name = SubstrateUtil.runtimeClassLoaderNameAndId(loader);
+        String name = BuilderUtil.runtimeClassLoaderNameAndId(loader);
         // name will look like "org.foo.bar.FooBarClassLoader @1234"
         // trim it down to something more manageable
         // escaping quotes in the classlaoder name does not work in GDB
@@ -109,8 +116,11 @@ public class BFDNameProvider implements UniqueShortNameProvider {
         if (type.isArray()) {
             return getClassLoader(type.getElementalType());
         }
-        if (type instanceof SharedType sharedType && sharedType.getHub().isLoaded()) {
-            return sharedType.getHub().getClassLoader();
+        if (type instanceof SharedType sharedType) {
+            DynamicHub hub = DynamicHubUtils.getHub(sharedType);
+            if (hub.isLoaded()) {
+                return hub.getClassLoader();
+            }
         }
         return null;
     }
@@ -335,7 +345,7 @@ public class BFDNameProvider implements UniqueShortNameProvider {
          * Foreign pointer parameter types (which may be modeled as interfaces and enums) are encoded using the
          * class name encoding but without the prefix 'P'.
          *
-         * com.oracle.svm.core.posix.PosixUtils.dlsym(org.graalvm.word.PointerBase, java.lang.String)
+         * com.oracle.svm.guest.staging.core.posix.PosixUtils.dlsym(org.graalvm.word.PointerBase, java.lang.String)
          *   ->
          * <method-encoding>  28org.graalvm.word.PointerBaseP16java.lang.String
          *
@@ -378,7 +388,7 @@ public class BFDNameProvider implements UniqueShortNameProvider {
          *
          * int Arrays.NaturalOrder.compare(Object first, Object second)
          *      -> _ZN19Arrays$NaturalOrder7compareEJiPP16java.lang.ObjectPS_2
-         * 
+         *
          * In this case the class name symbol 19Arrays$NaturalOrder binds $_ to Arrays$NaturalOrder,
          * the method name symbol 7compare binds $1_ to Arrays$NaturalOrder::compareTo and the
          * first parameter type name symbol 16java.lang.Object binds $2_ to java.lang.Object.

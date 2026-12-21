@@ -25,8 +25,10 @@
 package jdk.graal.compiler.nodes.loop;
 
 import java.util.List;
+import java.util.function.IntSupplier;
 
 import jdk.graal.compiler.nodes.ControlSplitNode;
+import jdk.graal.compiler.nodes.IfNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.cfg.ControlFlowGraph;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
@@ -43,11 +45,19 @@ public interface LoopPolicies {
                         -1);
     }
 
-    boolean shouldPeel(Loop loop, ControlFlowGraph cfg, CoreProviders providers, int peelingIteration);
+    /**
+     * Decides whether to peel a loop. Candidates in the current peeling iteration share a
+     * graph-size estimate. It is sampled on first request, updated when nodes are added, and
+     * resampled on the next request after a node is removed.
+     */
+    boolean shouldPeel(Loop loop, ControlFlowGraph cfg, CoreProviders providers, int peelingIteration, IntSupplier graphSize);
 
     boolean shouldFullUnroll(Loop loop);
 
     boolean shouldPartiallyUnroll(Loop loop, CoreProviders providers);
+
+    /// Determines whether the loop should be inverted around the given control split.
+    boolean shouldInvert(Loop loop, IfNode controlSplit, CoreProviders providers);
 
     boolean shouldTryUnswitch(Loop loop);
 
@@ -74,7 +84,7 @@ public interface LoopPolicies {
         private final boolean isTrivial;
 
         private UnswitchingDecision(List<ControlSplitNode> controlSplits, boolean isTrivial) {
-            assert !isTrivial || controlSplits != null : "An unswitching desision cannot be trivial but have not control split node";
+            assert !isTrivial || controlSplits != null : "An unswitching decision cannot be trivial but have not control split node";
 
             this.controlSplits = controlSplits;
             this.isTrivial = isTrivial;

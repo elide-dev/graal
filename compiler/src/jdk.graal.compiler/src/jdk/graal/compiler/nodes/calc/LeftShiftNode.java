@@ -28,9 +28,9 @@ import jdk.graal.compiler.core.common.type.ArithmeticOpTable;
 import jdk.graal.compiler.core.common.type.ArithmeticOpTable.ShiftOp;
 import jdk.graal.compiler.core.common.type.ArithmeticOpTable.ShiftOp.Shl;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
-import jdk.graal.compiler.core.common.type.PrimitiveStamp;
 import jdk.graal.compiler.core.common.type.Stamp;
 import jdk.graal.compiler.debug.Assertions;
+import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.NodeClass;
 import jdk.graal.compiler.lir.gen.ArithmeticLIRGeneratorTool;
 import jdk.graal.compiler.nodeinfo.NodeInfo;
@@ -39,10 +39,8 @@ import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.spi.CanonicalizerTool;
 import jdk.graal.compiler.nodes.spi.NodeLIRBuilderTool;
-import jdk.vm.ci.code.CodeUtil;
-import jdk.vm.ci.meta.Constant;
+import jdk.graal.compiler.vector.nodes.simd.SimdStamp;
 import jdk.vm.ci.meta.JavaKind;
-import jdk.vm.ci.meta.PrimitiveConstant;
 
 @NodeInfo(shortName = "<<")
 public final class LeftShiftNode extends ShiftNode<Shl> {
@@ -105,28 +103,17 @@ public final class LeftShiftNode extends ShiftNode<Shl> {
      * @see #tryReplaceWithMulNode()
      */
     public MulNode getEquivalentMulNode() {
-        if (this.getY().isConstant() && stamp(NodeView.DEFAULT) instanceof IntegerStamp selfStamp) {
-            Constant c = getY().asConstant();
-            if (c instanceof PrimitiveConstant && ((PrimitiveConstant) c).getJavaKind().isNumericInteger()) {
-                IntegerStamp xStamp = (IntegerStamp) getX().stamp(NodeView.DEFAULT);
-                if (xStamp.getBits() == selfStamp.getBits()) {
-                    long shiftAmount = ((PrimitiveConstant) c).asLong();
-                    /*
-                     * The shift below is done in long arithmetic, but if the underlying values are
-                     * ints (or smaller), we must shift according to int semantics. So mask
-                     * accordingly.
-                     */
-                    if (selfStamp.getBits() <= Integer.SIZE) {
-                        shiftAmount &= CodeUtil.mask(CodeUtil.log2(Integer.SIZE));
-                    }
-                    /*
-                     * If shiftAmount == 63, this will give Long.MIN_VALUE, which is negative but
-                     * still correct as the multiplier. We have to do a shift here, computing this
-                     * as (long) Math.pow(2, 63) would round to the wrong value.
-                     */
-                    long multiplier = 1L << shiftAmount;
-                    return new MulNode(getX(), ConstantNode.forIntegerStamp(xStamp, multiplier));
-                }
+        if (getY().isJavaConstant() && stamp(NodeView.DEFAULT) instanceof IntegerStamp selfStamp) {
+            IntegerStamp xStamp = (IntegerStamp) getX().stamp(NodeView.DEFAULT);
+            if (xStamp.getBits() == selfStamp.getBits()) {
+                int shiftAmount = getConstantShiftAmount();
+                /*
+                 * If shiftAmount == 63, this will give Long.MIN_VALUE, which is negative but
+                 * still correct as the multiplier. We have to do a shift here, computing this
+                 * as (long) Math.pow(2, 63) would round to the wrong value.
+                 */
+                long multiplier = 1L << shiftAmount;
+                return new MulNode(getX(), ConstantNode.forIntegerStamp(xStamp, multiplier));
             }
         }
         return null;
@@ -149,15 +136,20 @@ public final class LeftShiftNode extends ShiftNode<Shl> {
             if (forX instanceof ShiftNode) {
                 ShiftNode<?> other = (ShiftNode<?>) forX;
                 if (other.getY().isConstant()) {
-                    int otherAmount = other.getY().asJavaConstant().asInt() & mask;
+                    int otherAmount = other.getConstantShiftAmount();
                     if (other instanceof LeftShiftNode) {
                         int total = amount + otherAmount;
                         if (total != (total & mask)) {
-                            return ConstantNode.forIntegerBits(PrimitiveStamp.getBits(stamp), 0);
+                            return BinaryArithmeticNode.createIntegerConstant(stamp, 0);
                         }
                         return new LeftShiftNode(other.getX(), ConstantNode.forInt(total));
                     } else if ((other instanceof RightShiftNode || other instanceof UnsignedRightShiftNode) && otherAmount == amount) {
-                        if (stamp.getStackKind() == JavaKind.Long) {
+                        if (stamp instanceof SimdStamp simdStamp) {
+                            JavaKind componentKind = simdStamp.getComponent(0).getStackKind();
+                            GraalError.guarantee(componentKind == JavaKind.Int || componentKind == JavaKind.Long, "unexpected SIMD component kind: %s", componentKind);
+                            long constantMask = componentKind == JavaKind.Long ? -1L << amount : -1 << amount;
+                            return new AndNode(other.getX(), BinaryArithmeticNode.createIntegerConstant(stamp, constantMask));
+                        } else if (stamp.getStackKind() == JavaKind.Long) {
                             return new AndNode(other.getX(), ConstantNode.forLong(-1L << amount));
                         } else {
                             assert stamp.getStackKind() == JavaKind.Int : Assertions.errorMessage(leftShiftNode, op, stamp, forX, forY);

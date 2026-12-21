@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -128,7 +128,15 @@ public class ValidationSuite extends WasmFileSuite {
                         // # Validation
 
                         // ## Types
-                        // types are universally valid.
+                        // ### Recursive Types
+                        binaryCase(
+                                        "Subtype - forward supertype",
+                                        "Supertypes must be defined before subtypes",
+                                        // (type $root (sub (struct (field (mut i32)))))
+                                        // (type $child (sub $parent (struct (field (mut i32)) (field (mut anyref)) (field (mut i64)))))
+                                        // (type $parent (sub $root (struct (field (mut i32)) (field (mut anyref)))))
+                                        "00 61 73 6D 01 00 00 00 01 1D 01 4E 03 50 00 5F 01 7F 01 50 01 02 5F 03 7F 01 6E 01 7E 01 50 01 00 5F 02 7F 01 6E 01",
+                                        Failure.Type.INVALID),
 
                         // ### Limits
                         // checked individually on memories and tables
@@ -190,6 +198,17 @@ public class ValidationSuite extends WasmFileSuite {
                                         "size minimum must not be greater than maximum: 2 should be <= 1",
                                         "(memory $memory1 2 1)",
                                         Failure.Type.INVALID),
+                        binaryCase(
+                                        "Memory - 64-bit indexed without Memory64",
+                                        "64-bit indexed memory used without setting --wasm.Memory64",
+                                        // (memory i64 0)
+                                        "00 61 73 6D 01 00 00 00 " +
+                                                        "01 05 01 60 00 01 7F " + // type section
+                                                        "03 02 01 00 " + // function section
+                                                        "05 03 01 04 00 " + // memory section
+                                                        "07 09 01 05 5F 6D 61 69 6E 00 00 " + // export section
+                                                        "0A 06 01 04 00 41 01 0B", // code section
+                                        Failure.Type.MALFORMED),
 
                         // ### Global types
                         // Invalid value type
@@ -220,12 +239,12 @@ public class ValidationSuite extends WasmFileSuite {
                         // The type `C.types[x]` must be defined in the context.
                         stringCase(
                                         "Function - invalid type index",
-                                        "Function type variable 1 out of range. (max 0)",
+                                        "Type variable 1 out of range. (max 0)",
                                         "(type (func (result i32))) (func (export \"f\") (type 1))",
                                         Failure.Type.INVALID),
                         stringCase(
                                         "Function - invalid type index",
-                                        "Function type variable 1073741823 out of range. (max 0)",
+                                        "Type variable 1073741823 out of range. (max 0)",
                                         "(type (func (result i32))) (func (export \"f\") (type 1073741823))",
                                         Failure.Type.INVALID),
 
@@ -574,6 +593,21 @@ public class ValidationSuite extends WasmFileSuite {
                                         // )
                                         // )
                                         "00 61 73 6D 01 00 00 00 01 04 01 60 00 00 03 02 01 00 0A 04 01 02 00 05 0B 0B",
+                                        Failure.Type.INVALID),
+
+                        // If - multiple else branches
+                        binaryCase("If - multiple else branches",
+                                        "Else branch can only occur once in an if.",
+                                        // (module
+                                        // (func (export "_main")
+                                        // i32.const 1
+                                        // if
+                                        // else
+                                        // else
+                                        // end
+                                        // )
+                                        // )
+                                        "00 61 73 6D 01 00 00 00 01 04 01 60 00 00 03 02 01 00 07 09 01 05 5F 6D 61 69 6E 00 00 0A 0B 01 09 00 41 01 04 40 05 05 0B 0B",
                                         Failure.Type.INVALID),
 
                         // Correct if else
@@ -936,7 +970,7 @@ public class ValidationSuite extends WasmFileSuite {
 
                         // Indirect call with missing type
                         binaryCase("Call_indirect - missing type",
-                                        "Function type variable 1 out of range. (max 0)",
+                                        "Type variable 1 out of range. (max 0)",
                                         // (module
                                         // (type (func))
                                         // (table 1 funcref)
@@ -968,12 +1002,15 @@ public class ValidationSuite extends WasmFileSuite {
                                         null),
 
                         binaryCase("Invalid instruction",
-                                        "Unknown opcode: 0x06",
+                                        "Legacy exception handling is not enabled (opcode: 0x06)",
 
                                         // (module
-                                        // (func
+                                        // (type (func))
+                                        // (func (type 0)
+                                        // try (type 0)
                                         // 0x06
                                         // drop
+                                        // end
                                         // )
                                         // )
                                         "00 61 73 6D 01 00 00 00 01 04 01 60 00 00 03 02 01 00 0A 07 01 05 00 06 00 1A 0B",
@@ -1025,6 +1062,7 @@ public class ValidationSuite extends WasmFileSuite {
     }
 
     protected void addContextOptions(Context.Builder contextBuilder) {
+        contextBuilder.option("wasm.MultiMemory", "false");
         contextBuilder.option("wasm.MultiValue", "false");
         contextBuilder.option("wasm.BulkMemoryAndRefTypes", "false");
         contextBuilder.option("wasm.Memory64", "false");

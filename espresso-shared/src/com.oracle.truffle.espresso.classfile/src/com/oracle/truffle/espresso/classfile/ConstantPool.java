@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -399,7 +399,7 @@ public abstract class ConstantPool {
         return refKind;
     }
 
-    protected int methodHandleMemberIndex(int methodHandleIndex) {
+    public int methodHandleMemberIndex(int methodHandleIndex) {
         checkTag(methodHandleIndex, CONSTANT_MethodHandle);
         int memberIndex = entries[methodHandleIndex] & 0xFFFF;
         return memberIndex;
@@ -901,7 +901,7 @@ public abstract class ConstantPool {
             return false;
         }
         return switch (tag) {
-            case INVALID -> false; // TODO(peterssen): Check other is also invalid?
+            case INVALID -> true;
             case UTF8 -> utf8At(thisIndex) == otherPool.utf8At(otherIndex);
             case INTEGER -> intAt(thisIndex) == otherPool.intAt(otherIndex);
             case FLOAT -> Float.floatToRawIntBits(floatAt(thisIndex)) == Float.floatToRawIntBits(otherPool.floatAt(otherIndex));

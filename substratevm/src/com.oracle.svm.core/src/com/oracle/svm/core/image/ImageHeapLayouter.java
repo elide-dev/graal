@@ -47,12 +47,7 @@ public interface ImageHeapLayouter {
      * be cancelled through the {@link ImageHeapLayouterCallback}. If the layout is cancelled, an
      * instance of {@link ImageHeapLayoutCancelledException} is thrown.
      */
-    ImageHeapLayoutInfo layout(ImageHeap imageHeap, int pageSize, ImageHeapLayouterCallback callback);
-
-    /** Hook to run tasks after heap layout is finished. */
-    @SuppressWarnings("unused")
-    default void afterLayout(ImageHeap imageHeap) {
-    }
+    ImageHeapLayoutInfo layout(ImageHeap imageHeap, int pageSize, ImageHeapObjectSorter objectSorter, ImageHeapLayouterCallback callback);
 
     /**
      * Based on the layout decided during an earlier call to {@link #layout}, fill the image heap in
@@ -65,6 +60,15 @@ public interface ImageHeapLayouter {
      *            same offset in the given buffer, the same offset must be specified to this method.
      */
     void writeMetadata(ByteBuffer imageHeapBytes, long imageHeapOffsetInBuffer);
+
+    /**
+     * Releases references to {@link ImageHeapObject} instances after heap contents and layout
+     * metadata have reached their final consumers.
+     * This is a terminal, single-threaded operation. Object-list access, further assignment or
+     * layout, and duplicate release are invalid afterwards. Partition sizes and offsets remain
+     * available for summaries that no longer inspect objects.
+     */
+    void releaseObjectReferences();
 
     /**
      * Facilitates {@link ImageHeapLayouter#layout} cancellation through an

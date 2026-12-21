@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -40,18 +40,40 @@
  */
 package org.graalvm.wasm.test.suites.validation;
 
+import static org.graalvm.wasm.test.WasmTestUtils.hexStringToByteArray;
+import static org.graalvm.wasm.test.WasmTestUtils.runInWasmContext;
+
 import java.io.IOException;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
+import org.graalvm.wasm.ModuleLimits;
+import org.graalvm.wasm.WasmLanguage;
 import org.graalvm.wasm.WasmType;
-import org.graalvm.wasm.constants.GlobalModifier;
+import org.graalvm.wasm.constants.Mutability;
+import org.graalvm.wasm.exception.WasmException;
 import org.graalvm.wasm.test.AbstractBinarySuite;
 import org.junit.Assert;
 import org.junit.Test;
 
 public class ReferenceTypesValidationSuite extends AbstractBinarySuite {
+
+    @Test
+    public void testRecursiveGroupExceedsTypeLimit() {
+        // Two standalone function types followed by a recursive group of 64 function types.
+        byte[] binary = hexStringToByteArray("0061736d 01000000", "01 c901 03", "600000 600000", "4e 40", "600000".repeat(64));
+        int noLimit = Integer.MAX_VALUE;
+        ModuleLimits limits = new ModuleLimits(noLimit, 64, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit, noLimit,
+                        noLimit, noLimit, noLimit, noLimit, noLimit);
+        try (Context context = Context.newBuilder(WasmLanguage.ID).build()) {
+            runInWasmContext(context, wasm -> {
+                WasmException error = Assert.assertThrows(WasmException.class, () -> wasm.readModule(binary, limits));
+                // Checking each type individually would report 65, the first type over the limit.
+                Assert.assertEquals("type count exceeds limit: 66 should be <= 64", error.getMessage());
+            });
+        }
+    }
 
     private static AbstractBinarySuite.BinaryBuilder getDefaultTableInitBuilder(String mainHexCode) {
         // (module
@@ -247,6 +269,30 @@ public class ReferenceTypesValidationSuite extends AbstractBinarySuite {
     }
 
     @Test
+    public void testTableInitDeclarativeElementSegmentSecondInstantiation() throws IOException {
+        // main:
+        // i32.const 0
+        // i32.const 0
+        // i32.const 1
+        // table.init 0 0
+        // i32.const 0
+        //
+        // (elem declare func 0)
+        final byte[] binary = getDefaultTableInitBuilder("41 00 41 00 41 01 FC 0C 00 00 41 00 0B").addElements("03 00 01 00").build();
+        runParserTest(binary, (context, source) -> {
+            Value module = context.eval(source);
+            module.newInstance();
+            Value main = module.newInstance().getMember("exports").getMember("main");
+            try {
+                main.execute();
+                Assert.fail("Should have thrown");
+            } catch (PolyglotException e) {
+                Assert.assertTrue("Expect out of bounds error", e.getMessage().contains("out of bounds table access"));
+            }
+        });
+    }
+
+    @Test
     public void testCallNullValueAfterTableInit() throws IOException {
         // main:
         // i32.const 0
@@ -308,7 +354,7 @@ public class ReferenceTypesValidationSuite extends AbstractBinarySuite {
                 context.eval(source);
                 Assert.fail("Should have thrown");
             } catch (PolyglotException e) {
-                Assert.assertTrue("Expected type mismatch error", e.getMessage().contains("Invalid constant expression for table elem expression:"));
+                Assert.assertTrue("Expected type mismatch error", e.getMessage().contains("Expected result types [funcref], but got [i32]"));
             }
         });
     }
@@ -531,11 +577,46 @@ public class ReferenceTypesValidationSuite extends AbstractBinarySuite {
     }
 
     @Test
+    public void testTableInitActiveElementSegmentZeroLength() throws IOException {
+        // main:
+        // i32.const 0
+        // i32.const 0
+        // i32.const 0
+        // table.init 2 0
+        // i32.const 0
+        //
+        // (elem (i32.const 0) func)
+        // (elem func 0)
+        // (elem (table 0) (i32.const 0) func)
+        final byte[] binary = getDefaultTableInitBuilder("41 00 41 00 41 00 FC 0C 02 00 41 00 0B").addElements("00 41 00 0B 00").addElements("01 00 01 00").addElements("02 00 41 00 0B 00 00").build();
+        runRuntimeTest(binary, instance -> {
+            Value main = instance.getMember("main");
+            Value result = main.execute();
+            Assert.assertEquals("Unexpected return value", 0, result.asInt());
+        });
+    }
+
+    @Test
     public void testMultipleTables() throws IOException {
         // (table 1 1 funcref)
         // (table 1 1 externref)
         // (table 1 1 exnref)
         final byte[] binary = newBuilder().addTable(1, 1, WasmType.FUNCREF_TYPE).addTable(1, 1, WasmType.EXTERNREF_TYPE).addTable(1, 1, WasmType.EXNREF_TYPE).build();
+        runParserTest(binary, options -> options.option("wasm.Exceptions", "true"), Context::eval);
+    }
+
+    @Test
+    public void testCatchRefHandlersProduceNonNullReferences() throws IOException {
+        final int nonNullExnRef = WasmType.withNullable(false, WasmType.EXN_HEAPTYPE);
+        final BinaryBuilder builder = newBuilder();
+        builder.addType(EMPTY_INTS, new int[]{nonNullExnRef});
+        builder.addType(EMPTY_INTS, EMPTY_INTS);
+        builder.addTag((byte) 0, (byte) 1);
+        // block (result (ref exn)) { try_table (catch_ref 0 0) { throw 0 } }
+        builder.addFunction(0, EMPTY_INTS, "02 64 69 1F 40 01 01 00 00 08 00 0B 00 0B 0B");
+        // block (result (ref exn)) { try_table (catch_all_ref 0) { throw 0 } }
+        builder.addFunction(0, EMPTY_INTS, "02 64 69 1F 40 01 03 00 08 00 0B 00 0B 0B");
+        final byte[] binary = builder.build();
         runParserTest(binary, options -> options.option("wasm.Exceptions", "true"), Context::eval);
     }
 
@@ -874,7 +955,7 @@ public class ReferenceTypesValidationSuite extends AbstractBinarySuite {
         // (func (export "main") (type 0)
         // global.get 0
         // )
-        final byte[] binary = newBuilder().addGlobal(GlobalModifier.CONSTANT, WasmType.EXTERNREF_TYPE, "D0 6F 0B").addType(EMPTY_INTS, new int[]{WasmType.EXTERNREF_TYPE}).addFunction(0,
+        final byte[] binary = newBuilder().addGlobal(Mutability.CONSTANT, WasmType.EXTERNREF_TYPE, "D0 6F 0B").addType(EMPTY_INTS, new int[]{WasmType.EXTERNREF_TYPE}).addFunction(0,
                         EMPTY_INTS, "23 00 0B").addFunctionExport(0, "main").build();
         runRuntimeTest(binary, instance -> {
             Value main = instance.getMember("main");
@@ -890,7 +971,7 @@ public class ReferenceTypesValidationSuite extends AbstractBinarySuite {
         // (func (export "main") (type 0)
         // global.get 0
         // )
-        final byte[] binary = newBuilder().addGlobal(GlobalModifier.CONSTANT, WasmType.EXNREF_TYPE, "D0 69 0B").addType(EMPTY_INTS, new int[]{WasmType.EXNREF_TYPE}).addFunction(0,
+        final byte[] binary = newBuilder().addGlobal(Mutability.CONSTANT, WasmType.EXNREF_TYPE, "D0 69 0B").addType(EMPTY_INTS, new int[]{WasmType.EXNREF_TYPE}).addFunction(0,
                         EMPTY_INTS, "23 00 0B").addFunctionExport(0, "main").build();
         runRuntimeTest(binary, options -> options.option("wasm.Exceptions", "true"), instance -> {
             Value main = instance.getMember("main");
@@ -914,7 +995,7 @@ public class ReferenceTypesValidationSuite extends AbstractBinarySuite {
         // i32.const 0
         // call_indirect 0 (type 0)
         // )
-        final byte[] binary = newBuilder().addGlobal(GlobalModifier.CONSTANT, WasmType.FUNCREF_TYPE, "D2 00 0B").addTable(1, 1, WasmType.FUNCREF_TYPE).addType(EMPTY_INTS,
+        final byte[] binary = newBuilder().addGlobal(Mutability.CONSTANT, WasmType.FUNCREF_TYPE, "D2 00 0B").addTable(1, 1, WasmType.FUNCREF_TYPE).addType(EMPTY_INTS,
                         new int[]{WasmType.I32_TYPE}).addFunction(0, EMPTY_INTS, "41 01 0B").addFunction(0, EMPTY_INTS, "41 00 23 00 26 00 41 00 11 00 00 0B").addFunctionExport(
                                         1, "main").build();
         runRuntimeTest(binary, instance -> {
@@ -922,6 +1003,144 @@ public class ReferenceTypesValidationSuite extends AbstractBinarySuite {
             Value result = main.execute();
             Assert.assertEquals("Unexpected result value", 1, result.asInt());
         });
+    }
+
+    @Test
+    public void testBrOnCastRejectsMissingLabelOperand() throws IOException {
+        // (module
+        // (type $A (func (result i64)))
+        // (type $B (func (result f64)))
+        // (type $bt (func (result (ref $A) (ref $B))))
+        // (type $main (func (result f64)))
+        // (func $a (type $A) (i64.const 1))
+        // (func $b (type $B) (f64.const 2))
+        // (elem declare func $a $b)
+        // (func (export "_main") (type $main)
+        // (block $l (type $bt)
+        // (ref.func $b)
+        // (ref.func $a)
+        // (ref.func $a)
+        // (br_on_cast $l funcref (ref $B))
+        // drop
+        // (call_ref $B)
+        // return)
+        // unreachable))
+        final int functionAType = WasmType.withNullable(false, 0);
+        final int functionBType = WasmType.withNullable(false, 1);
+        final byte[] binary = newBuilder().addType(EMPTY_INTS, new int[]{WasmType.I64_TYPE}).addType(EMPTY_INTS, new int[]{WasmType.F64_TYPE}).addType(EMPTY_INTS,
+                        new int[]{functionAType, functionBType}).addType(EMPTY_INTS, new int[]{WasmType.F64_TYPE}).addFunction(0, EMPTY_INTS, "42 01 0B").addFunction(1,
+                                        EMPTY_INTS, "44 00 00 00 00 00 00 00 40 0B").addFunction(3, EMPTY_INTS,
+                                                        "02 02 D2 01 D2 00 D2 00 FB 18 01 00 70 01 1A 14 01 0F 0B 00 0B").addFunctionExport(2, "_main").addElements(
+                                                                        "03 00 02 00 01").build();
+        runParserTest(binary, (context, source) -> {
+            try {
+                context.eval(source);
+                Assert.fail("Should have thrown");
+            } catch (PolyglotException e) {
+                Assert.assertTrue("Expected type mismatch", e.getMessage().contains("Expected type"));
+            }
+        });
+    }
+
+    @Test
+    public void testBrOnCastFailRejectsMissingLabelOperand() throws IOException {
+        // (module
+        // (type $A (func (result i64)))
+        // (type $B (func (result f64)))
+        // (type $bt (func (result (ref $A) funcref)))
+        // (type $main (func (result f64)))
+        // (func $a (type $A) (i64.const 1))
+        // (func $b (type $B) (f64.const 2))
+        // (elem declare func $a $b)
+        // (func (export "_main") (type $main)
+        // (block $l (type $bt)
+        // (ref.func $b)
+        // (ref.func $a)
+        // (ref.func $b)
+        // (br_on_cast_fail $l funcref (ref $B))
+        // drop
+        // (call_ref $B)
+        // return)
+        // unreachable))
+        final int functionAType = WasmType.withNullable(false, 0);
+        final byte[] binary = newBuilder().addType(EMPTY_INTS, new int[]{WasmType.I64_TYPE}).addType(EMPTY_INTS, new int[]{WasmType.F64_TYPE}).addType(EMPTY_INTS,
+                        new int[]{functionAType, WasmType.FUNCREF_TYPE}).addType(EMPTY_INTS, new int[]{WasmType.F64_TYPE}).addFunction(0, EMPTY_INTS, "42 01 0B").addFunction(1,
+                                        EMPTY_INTS, "44 00 00 00 00 00 00 00 40 0B").addFunction(3, EMPTY_INTS,
+                                                        "02 02 D2 01 D2 00 D2 01 FB 19 01 00 70 01 1A 14 01 0F 0B 00 0B").addFunctionExport(2, "_main").addElements(
+                                                                        "03 00 02 00 01").build();
+        runParserTest(binary, (context, source) -> {
+            try {
+                context.eval(source);
+                Assert.fail("Should have thrown");
+            } catch (PolyglotException e) {
+                Assert.assertTrue("Expected type mismatch", e.getMessage().contains("Expected type"));
+            }
+        });
+    }
+
+    @Test
+    public void testBrOnCastPreservesLabelOperandsOnFallThrough() throws IOException {
+        // (module
+        // (type $A (func (result i64)))
+        // (type $B (func (result f64)))
+        // (type $bt (func (result (ref $A) (ref $B))))
+        // (type $main (func (result i32)))
+        // (func $a (type $A) (i64.const 1))
+        // (func $b (type $B) (f64.const 2))
+        // (elem declare func $a $b)
+        // (func (export "_main") (type $main)
+        // (block $l (type $bt)
+        // (ref.func $a)
+        // (ref.func $a)
+        // (br_on_cast $l funcref (ref $B))
+        // drop
+        // (call_ref $A)
+        // drop
+        // (ref.func $a)
+        // (ref.func $b))
+        // drop
+        // drop
+        // i32.const 42))
+        final int functionAType = WasmType.withNullable(false, 0);
+        final int functionBType = WasmType.withNullable(false, 1);
+        final byte[] binary = newBuilder().addType(EMPTY_INTS, new int[]{WasmType.I64_TYPE}).addType(EMPTY_INTS, new int[]{WasmType.F64_TYPE}).addType(EMPTY_INTS,
+                        new int[]{functionAType, functionBType}).addType(EMPTY_INTS, new int[]{WasmType.I32_TYPE}).addFunction(0, EMPTY_INTS, "42 01 0B").addFunction(1,
+                                        EMPTY_INTS, "44 00 00 00 00 00 00 00 40 0B").addFunction(3, EMPTY_INTS,
+                                                        "02 02 D2 00 D2 00 FB 18 01 00 70 01 1A 14 00 1A D2 00 D2 01 0B 1A 1A 41 2A 0B").addFunctionExport(2,
+                                                                        "_main").addElements("03 00 02 00 01").build();
+        runParserTest(binary, Context::eval);
+    }
+
+    @Test
+    public void testBrOnCastFailPreservesLabelOperandsOnFallThrough() throws IOException {
+        // (module
+        // (type $A (func (result i64)))
+        // (type $B (func (result f64)))
+        // (type $bt (func (result (ref $A) funcref)))
+        // (type $main (func (result i32)))
+        // (func $a (type $A) (i64.const 1))
+        // (func $b (type $B) (f64.const 2))
+        // (elem declare func $a $b)
+        // (func (export "_main") (type $main)
+        // (block $l (type $bt)
+        // (ref.func $a)
+        // (ref.func $b)
+        // (br_on_cast_fail $l funcref (ref $B))
+        // drop
+        // (call_ref $A)
+        // drop
+        // (ref.func $a)
+        // (ref.func $b))
+        // drop
+        // drop
+        // i32.const 42))
+        final int functionAType = WasmType.withNullable(false, 0);
+        final byte[] binary = newBuilder().addType(EMPTY_INTS, new int[]{WasmType.I64_TYPE}).addType(EMPTY_INTS, new int[]{WasmType.F64_TYPE}).addType(EMPTY_INTS,
+                        new int[]{functionAType, WasmType.FUNCREF_TYPE}).addType(EMPTY_INTS, new int[]{WasmType.I32_TYPE}).addFunction(0, EMPTY_INTS, "42 01 0B").addFunction(1,
+                                        EMPTY_INTS, "44 00 00 00 00 00 00 00 40 0B").addFunction(3, EMPTY_INTS,
+                                                        "02 02 D2 00 D2 01 FB 19 01 00 70 01 1A 14 00 1A D2 00 D2 01 0B 1A 1A 41 2A 0B").addFunctionExport(2,
+                                                                        "_main").addElements("03 00 02 00 01").build();
+        runParserTest(binary, Context::eval);
     }
 
     @Test

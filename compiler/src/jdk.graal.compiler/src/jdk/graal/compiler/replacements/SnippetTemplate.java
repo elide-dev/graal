@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,6 +28,7 @@ import static java.util.FormattableFlags.ALTERNATE;
 import static jdk.graal.compiler.core.common.NativeImageSupport.inRuntimeCode;
 import static jdk.graal.compiler.debug.DebugContext.applyFormattingFlagsAndWidth;
 import static jdk.graal.compiler.debug.DebugOptions.DumpOnError;
+import static jdk.graal.compiler.debug.DebugOptions.OptimizationLog;
 import static jdk.graal.compiler.graph.iterators.NodePredicates.isNotA;
 import static jdk.graal.compiler.nodeinfo.NodeCycles.CYCLES_IGNORED;
 import static jdk.graal.compiler.nodeinfo.NodeSize.SIZE_IGNORED;
@@ -74,7 +75,6 @@ import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.debug.CounterKey;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
-import jdk.graal.compiler.debug.DebugOptions;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.debug.TimerKey;
 import jdk.graal.compiler.graph.Graph.Mark;
@@ -772,6 +772,10 @@ public class SnippetTemplate {
         }
     }
 
+    /**
+     * Identifies a snippet specialization by its method, constant arguments, varargs lengths, and
+     * graph and lowering state. Each replacements instance owns the cache for its snippet policy.
+     */
     public static class CacheKey {
 
         private final ResolvedJavaMethod method;
@@ -951,8 +955,9 @@ public class SnippetTemplate {
                                     CompilationAlarm alarm = CompilationAlarm.disable()) {
                         SnippetTemplates.increment(outer);
                         args.info.creationCounter.increment(outer);
-                        OptionValues snippetOptions = new OptionValues(options, GraalOptions.TraceInlining, GraalOptions.TraceInliningForStubsAndSnippets.getValue(options),
-                                        DebugOptions.OptimizationLog, null);
+
+                        OptionValues snippetOptions = options.derive(GraalOptions.TraceInlining, GraalOptions.TraceInliningForStubsAndSnippets.getValue(options)).derive(OptimizationLog, null);
+
                         template = new SnippetTemplate(snippetOptions,
                                         debug,
                                         context,
@@ -1339,7 +1344,6 @@ public class SnippetTemplate {
             debug.dump(DebugContext.VERY_DETAILED_LEVEL, snippetCopy, "After adding memory anchor %s", anchor);
             if (anchor.hasNoUsages()) {
                 anchor.safeDelete();
-                this.memoryAnchor = null;
             } else {
                 /*
                  * Find out if all the return and unwind memory maps point to the anchor (i.e.,
@@ -1388,10 +1392,8 @@ public class SnippetTemplate {
                 }
                 if (needsAnchor) {
                     snippetCopy.addAfterFixed(snippetCopy.start(), anchor);
-                    this.memoryAnchor = anchor;
                 } else {
                     anchor.safeDelete();
-                    this.memoryAnchor = null;
                 }
             }
 
@@ -1451,6 +1453,9 @@ public class SnippetTemplate {
             }
             debug.dump(DebugContext.INFO_LEVEL, snippet, "After fixing returns");
             canonicalizer.apply(snippet, providers);
+
+            /* Canonicalization can remove the anchor when it has no remaining usages. */
+            this.memoryAnchor = anchor.isAlive() ? anchor : null;
 
             boolean needsMergeStateMap = !guardsStage.areFrameStatesAtDeopts();
 
@@ -1533,7 +1538,7 @@ public class SnippetTemplate {
                     Loop loop = providers.getLoopsDataProvider().getLoopsData(snippetCopy).loop(loopBegin);
                     Mark mark = snippetCopy.getMark();
                     try {
-                        LoopTransformations.fullUnroll(loop, providers, canonicalizer);
+                        LoopTransformations.fullUnroll(loop, providers, canonicalizer, false);
                     } catch (RetryableBailoutException e) {
                         // This is a hard error in this context
                         throw new GraalError(e, snippetCopy.toString());
@@ -2500,7 +2505,7 @@ public class SnippetTemplate {
     }
 
     private boolean requiresFrameStateProcessingBeforeFSA(ValueNode replacee) {
-        return replacee instanceof StateSplit || frameStateAssignment != null;
+        return replacee instanceof WithExceptionNode || replacee instanceof StateSplit || frameStateAssignment != null;
     }
 
     private void rewireFrameStatesBeforeFSA(ValueNode replacee, UnmodifiableEconomicMap<Node, Node> duplicates, FixedNode replaceeGraphCFGPredecessor) {

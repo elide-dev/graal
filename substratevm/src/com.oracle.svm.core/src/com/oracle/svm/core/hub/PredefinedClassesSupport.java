@@ -52,18 +52,34 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
 import com.oracle.svm.core.reflect.serialize.SerializationSupport;
-import com.oracle.svm.core.util.ImageHeapMap;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.util.ClassUtil;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.util.ImageHeapMap;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.util.Digest;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
+/**
+ * Manages classes that are predefined during image building and defined at run time.
+ *
+ * <p>The remaining core-reflection boundary is tracked by {@code GR-79830}.
+ */
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
 public final class PredefinedClassesSupport {
     public static final class Options {
         /**
@@ -94,7 +110,7 @@ public final class PredefinedClassesSupport {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class) //
-    private final EconomicSet<Class<?>> predefinedClasses = EconomicSet.create();
+    private final EconomicSet<ResolvedJavaType> predefinedClasses = EconomicSet.create();
 
     private final ReentrantLock lock = new ReentrantLock();
 
@@ -127,7 +143,7 @@ public final class PredefinedClassesSupport {
             if (LambdaUtils.isLambdaClass(clazz)) {
                 registerLambdaForReflection(clazz);
             }
-            singleton().predefinedClasses.add(clazz);
+            singleton().predefinedClasses.add(GuestAccess.get().lookupType(clazz));
         }
     }
 
@@ -153,12 +169,26 @@ public final class PredefinedClassesSupport {
          */
         if (Serializable.class.isAssignableFrom(lambdaClass) &&
                         SerializationSupport.currentLayer().isLambdaCapturingClassRegistered(LambdaUtils.capturingClass(lambdaClass.getName()))) {
-            try {
-                Method serializeLambdaMethod = lambdaClass.getDeclaredMethod("writeReplace");
-                RuntimeReflection.register(serializeLambdaMethod);
-            } catch (NoSuchMethodException e) {
-                throw VMError.shouldNotReachHere("Serializable lambda class must contain the writeReplace method.");
+            registerLambdaWriteReplaceForSerialization(lambdaClass);
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static void registerSerializableLambdasForCapturingClass(String lambdaCapturingClass) {
+        for (Class<?> clazz : singleton().predefinedClassesByHash.getValues()) {
+            if (LambdaUtils.isLambdaClass(clazz) && Serializable.class.isAssignableFrom(clazz) && LambdaUtils.capturingClass(clazz.getName()).equals(lambdaCapturingClass)) {
+                registerLambdaWriteReplaceForSerialization(clazz);
             }
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static void registerLambdaWriteReplaceForSerialization(Class<?> lambdaClass) {
+        try {
+            Method serializeLambdaMethod = lambdaClass.getDeclaredMethod("writeReplace");
+            RuntimeReflection.register(serializeLambdaMethod);
+        } catch (NoSuchMethodException e) {
+            throw VMError.shouldNotReachHere("Serializable lambda class must contain the writeReplace method.");
         }
     }
 
@@ -171,12 +201,17 @@ public final class PredefinedClassesSupport {
         if (singleton().validator != null) {
             singleton().validator.accept(clazz);
         }
-        singleton().predefinedClasses.add(clazz);
+        singleton().predefinedClasses.add(GuestAccess.get().lookupType(clazz));
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public static boolean isPredefined(Class<?> clazz) {
-        return singleton().predefinedClasses.contains(clazz);
+        return isPredefined(GuestAccess.get().lookupType(clazz));
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static boolean isPredefined(ResolvedJavaType type) {
+        return singleton().predefinedClasses.contains(OriginalClassProvider.getOriginalType(type));
     }
 
     public static Class<?> knownClass(byte[] data, int offset, int length) {
@@ -279,7 +314,7 @@ public final class PredefinedClassesSupport {
         throw error;
     }
 
-    static Class<?> getLoadedForNameOrNull(String name, ClassLoader classLoader) {
+    public static Class<?> getLoadedForNameOrNull(String name, ClassLoader classLoader) {
         Class<?> clazz = singleton().getLoaded(name);
         if (clazz == null || !ClassUtil.isSameOrParentLoader(clazz.getClassLoader(), classLoader)) {
             return null;
@@ -307,9 +342,13 @@ public final class PredefinedClassesSupport {
         }
     }
 
+    /**
+     * Looks up the nest host to store for a predefined lambda.
+     */
     @Platforms(Platform.HOSTED_ONLY.class)
-    public static Class<?> maybeAdjustLambdaNestHost(String className, Class<?> javaClass, ClassLoader classLoader, Class<?> originalNestHost) {
-        Class<?> lambdaNestHost = originalNestHost;
+    public static ResolvedJavaType adjustLambdaNestHost(String className, ResolvedJavaType originalType, JavaConstant imageClassLoader) {
+        VMError.guarantee(LambdaUtils.isLambdaClassName(className) && PredefinedClassesSupport.isPredefined(originalType),
+                        "Nest-host adjustment requires a predefined lambda: hub name %s, original type %s.", className, originalType);
         /*
          * Predefined lambda classes do not contain the address hash of the name at this point.
          * Their names look like capturingClass$$Lambda$stableUniqueHash. Because we cut off the
@@ -323,19 +362,16 @@ public final class PredefinedClassesSupport {
          * class. For predefined classes, that won't be the case, so we need to re-calculate the
          * nest host for them.
          */
-        if (LambdaUtils.isLambdaClassName(className) && PredefinedClassesSupport.isPredefined(javaClass)) {
-            Class<?> capturingClass;
-
-            try {
-                capturingClass = Class.forName(LambdaUtils.capturingClass(className), false, classLoader);
-            } catch (Throwable e) {
-                throw new RuntimeException(e);
-            }
-
-            lambdaNestHost = capturingClass.getNestHost();
+        GuestAccess access = GuestAccess.get();
+        JavaConstant capturingClass;
+        try {
+            capturingClass = access.invokeStatic(access.elements.java_lang_Class_forName,
+                            access.asGuestString(LambdaUtils.capturingClass(className)), JavaConstant.FALSE, imageClassLoader);
+        } catch (Throwable e) {
+            throw new RuntimeException(e);
         }
-
-        return lambdaNestHost;
+        ResolvedJavaType capturingType = access.getProviders().getConstantReflection().asJavaType(capturingClass);
+        return access.getNestHost(capturingType);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

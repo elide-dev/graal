@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,10 +24,10 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.core.genscavenge.HeapVerifier.Occasion.After;
 import static com.oracle.svm.core.genscavenge.HeapVerifier.Occasion.Before;
 import static com.oracle.svm.core.genscavenge.HeapVerifier.Occasion.During;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.lang.ref.Reference;
 
@@ -41,21 +41,18 @@ import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.AlwaysInline;
+import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.Isolates;
-import com.oracle.svm.core.NeverInline;
-import com.oracle.svm.core.RuntimeAssertionsSupport;
-import com.oracle.svm.core.SubstrateGCOptions;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.UnmanagedMemoryUtil;
-import com.oracle.svm.core.c.NonmovableArray;
-import com.oracle.svm.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.c.NonmovableArray;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.CodeInfoTable;
 import com.oracle.svm.core.code.RuntimeCodeInfoAccess;
 import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
+import com.oracle.svm.core.code.RuntimeCodeInstallation;
 import com.oracle.svm.core.deopt.DeoptimizedFrame;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
@@ -65,36 +62,31 @@ import com.oracle.svm.core.genscavenge.HeapChunk.Header;
 import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
 import com.oracle.svm.core.genscavenge.metaspace.MetaspaceImpl;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
-import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.heap.AbstractPinnedObjectSupport;
-import com.oracle.svm.core.heap.AbstractPinnedObjectSupport.PinnedObjectImpl;
 import com.oracle.svm.core.heap.CodeReferenceMapDecoder;
-import com.oracle.svm.core.heap.GC;
-import com.oracle.svm.core.heap.GCCause;
+import com.oracle.svm.guest.staging.core.heap.GC;
+import com.oracle.svm.guest.staging.core.heap.GCCause;
 import com.oracle.svm.core.heap.NoAllocationVerifier;
-import com.oracle.svm.core.heap.ObjectReferenceVisitor;
-import com.oracle.svm.core.heap.ObjectVisitor;
+import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
+import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.core.heap.OutOfMemoryUtil;
 import com.oracle.svm.core.heap.PhysicalMemory;
 import com.oracle.svm.core.heap.ReferenceHandler;
 import com.oracle.svm.core.heap.ReferenceHandlerThread;
-import com.oracle.svm.core.heap.ReferenceMapIndex;
-import com.oracle.svm.core.heap.RestrictHeapAccess;
+import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
 import com.oracle.svm.core.heap.RuntimeCodeCacheCleaner;
 import com.oracle.svm.core.heap.SuspendSerialGCMaxHeapSize;
 import com.oracle.svm.core.heap.UninterruptibleObjectReferenceVisitor;
 import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
 import com.oracle.svm.core.heap.VMOperationInfos;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.jdk.RuntimeSupport;
 import com.oracle.svm.core.jfr.JfrGCWhen;
 import com.oracle.svm.core.jfr.JfrTicks;
 import com.oracle.svm.core.jfr.events.AllocationRequiringGCEvent;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.metaspace.Metaspace;
-import com.oracle.svm.core.os.ChunkBasedCommittedMemoryProvider;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.snippets.ImplicitExceptions;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
 import com.oracle.svm.core.stack.JavaFrame;
 import com.oracle.svm.core.stack.JavaFrames;
 import com.oracle.svm.core.stack.JavaStackWalk;
@@ -106,38 +98,52 @@ import com.oracle.svm.core.thread.PlatformThreads;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.core.thread.VMThreads;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
-import com.oracle.svm.core.traits.BuiltinTraits.AllAccess;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.BuiltinTraits.PartiallyLayerAware;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.TimeUtils;
 import com.oracle.svm.core.util.Timer;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.SubstrateGCOptions;
+import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
+import com.oracle.svm.guest.staging.hub.HubType;
+import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.TimeUtils;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.word.Word;
+import jdk.graal.compiler.nodes.java.ArrayLengthNode;
 
 /**
  * Garbage collector (incremental or complete) for {@link HeapImpl}.
  */
-@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class, other = PartiallyLayerAware.class)
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public final class GCImpl implements GC {
     private static final long K = 1024;
     static final long M = K * K;
 
+    private final ChunkReleaser chunkReleaser = new ChunkReleaser();
     private final GreyToBlackObjRefVisitor greyToBlackObjRefVisitor = new GreyToBlackObjRefVisitor();
     private final GreyToBlackObjectVisitor greyToBlackObjectVisitor = new GreyToBlackObjectVisitor(greyToBlackObjRefVisitor);
     private final RuntimeCodeCacheWalker runtimeCodeCacheWalker = new RuntimeCodeCacheWalker(greyToBlackObjRefVisitor);
     private final RuntimeCodeCacheCleaner runtimeCodeCacheCleaner = new RuntimeCodeCacheCleaner();
+    private final SweepAndPromotePinnedChunkVisitor pinnedChunkPromotionVisitor = new SweepAndPromotePinnedChunkVisitor(chunkReleaser);
+    private final MarkStack markStack = new MarkStack();
+    private final MarkStack arrayMarkStack = new MarkStack();
 
     private final GCAccounting accounting = new GCAccounting();
     private final Timers timers = new Timers();
+    private final CollectionPolicies policies = new CollectionPolicies();
 
     private final CollectionVMOperation collectOperation = new CollectionVMOperation();
-    private final ChunkReleaser chunkReleaser = new ChunkReleaser();
 
-    private final CollectionPolicy policy;
+    private CollectionPolicy policy;
     private boolean completeCollection = false;
     private boolean outOfMemoryCollection = false;
     private UnsignedWord collectionEpoch = Word.zero();
@@ -145,15 +151,22 @@ public final class GCImpl implements GC {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     GCImpl() {
-        this.policy = CollectionPolicy.getInitialPolicy();
         if (ImageLayerBuildingSupport.firstImageBuild()) {
-            RuntimeSupport.getRuntimeSupport().addShutdownHook(_ -> printGCSummary());
+            RuntimeSupport.getRuntimeSupport().addTearDownHook(_ -> printGCSummary());
         }
+    }
+
+    /** Updates the {@link CollectionPolicy}, according to the option value. */
+    @Uninterruptible(reason = "Called during startup.")
+    void updatePolicy() {
+        policy = policies.getSelectedPolicy();
     }
 
     @Uninterruptible(reason = "Tear-down in progress.")
     public void tearDown() {
         policy.tearDown();
+        markStack.tearDown();
+        arrayMarkStack.tearDown();
     }
 
     @Override
@@ -173,22 +186,21 @@ public final class GCImpl implements GC {
 
     @Override
     public void collect(GCCause cause) {
-        collect(cause, false);
+        collect(cause, cause.collectsCompletely());
     }
 
+    @AlwaysInline("Keep the allocation GC check inline in allocation slow paths.")
     public void maybeCollectOnAllocation(UnsignedWord allocationSize) {
-        boolean outOfMemory = false;
-        if (hasNeverCollectPolicy()) {
-            UnsignedWord edenUsed = HeapImpl.getAccounting().getEdenUsedBytes();
-            outOfMemory = edenUsed.aboveThan(GCImpl.getPolicy().getMaximumHeapSize());
-        } else if (getPolicy().shouldCollectOnAllocation()) {
-            AllocationRequiringGCEvent.emit(getCollectionEpoch(), allocationSize);
-            outOfMemory = collectWithoutAllocating(GenScavengeGCCause.OnAllocation, false);
-            if (outOfMemory) {
-                outOfMemory = getPolicy().isOutOfMemory(HeapImpl.getAccounting().getUsedBytes());
-            }
+        if (getPolicy().shouldCollectOnAllocation()) {
+            collectOnAllocation(allocationSize);
         }
-        if (outOfMemory) {
+    }
+
+    @NeverInline("Keep collection and error reporting out of allocation slow paths.")
+    private void collectOnAllocation(UnsignedWord allocationSize) {
+        AllocationRequiringGCEvent.emit(getCollectionEpoch(), allocationSize);
+        boolean outOfMemory = collectWithoutAllocating(GenScavengeGCCause.OnAllocation, false);
+        if (outOfMemory && getPolicy().isOutOfMemory(HeapImpl.getAccounting().getUsedBytes())) {
             throw OutOfMemoryUtil.heapSizeExceeded();
         }
     }
@@ -249,8 +261,7 @@ public final class GCImpl implements GC {
     /** The body of the VMOperation to do the collection. */
     private void collectOperation(CollectionVMOperationData data) {
         assert VMOperation.isGCInProgress();
-        assert getCollectionEpoch().equal(data.getRequestingEpoch()) ||
-                        data.getForceFullGC() && GCImpl.getAccounting().getCompleteCollectionCount() == data.getCompleteCollectionCount() : "unnecessary GC?";
+        assert collectOperation.hasWork(data) : "unnecessary GC?";
 
         /*
          * We use the time of the GC request as the beginning of the collection because it includes
@@ -378,11 +389,27 @@ public final class GCImpl implements GC {
         }
 
         accounting.afterCollectOnce(completeCollection);
+
+        /* Notify the GC policy. This may update the heap size target. */
+        UnsignedWord prevHeapSizeTarget = policy.getCurrentHeapSizeTarget();
         policy.onCollectionEnd(completeCollection, cause);
 
+        /* Determine how much headroom is left for soft-reference retention. */
         UnsignedWord usedBytes = getChunkBytes();
-        UnsignedWord freeBytes = policy.getCurrentHeapCapacity().subtract(usedBytes);
-        ReferenceObjectProcessing.afterCollection(freeBytes);
+        UnsignedWord newHeapSizeTarget = policy.getCurrentHeapSizeTarget();
+        UnsignedWord headroomBytes;
+        /*
+         * If the previous heap size target was already reached, do not treat a heap size target
+         * increase performed by onCollectionEnd() as soft-reference headroom.
+         */
+        if (usedBytes.aboveOrEqual(prevHeapSizeTarget) || usedBytes.aboveOrEqual(newHeapSizeTarget)) {
+            /* Allow the next GC to collect soft references. */
+            headroomBytes = Word.zero();
+        } else {
+            /* Base soft-reference retention on how much headroom is left. */
+            headroomBytes = newHeapSizeTarget.subtract(usedBytes);
+        }
+        ReferenceObjectProcessing.afterCollection(headroomBytes);
 
         return usedBytes.aboveThan(policy.getMaximumHeapSize()); // out of memory?
     }
@@ -413,12 +440,20 @@ public final class GCImpl implements GC {
     }
 
     private static boolean shouldVerify(HeapVerifier.Occasion occasion) {
-        return switch (occasion) {
-            case Before -> SerialGCOptions.VerifyBeforeGC.getValue();
-            case During -> SerialGCOptions.VerifyDuringGC.getValue();
-            case After -> SerialGCOptions.VerifyAfterGC.getValue();
+        RuntimeOptionKey<Boolean> key = switch (occasion) {
+            case Before -> SubstrateGCOptions.ConcealedOptions.VerifyBeforeGC;
+            case During -> SubstrateGCOptions.ConcealedOptions.VerifyDuringGC;
+            case After -> SubstrateGCOptions.ConcealedOptions.VerifyAfterGC;
             default -> throw VMError.shouldNotReachHere("Unexpected heap verification occasion.");
         };
+
+        assert SubstrateGCOptions.VerifyHeap.getValue();
+        Boolean value = key.getValue();
+        if (value == null) {
+            /* The option doesn't have a value but VerifyHeap is enabled, so default to true. */
+            return true;
+        }
+        return key.getValue();
     }
 
     private String getGCKind() {
@@ -500,21 +535,28 @@ public final class GCImpl implements GC {
         return Log.log().string("[").rational(uptimeMs, TimeUtils.millisPerSecond, 3).string("s").string("] GC(").unsigned(collectionEpoch).string(") ");
     }
 
-    private static void checkSanityBeforeCollection() {
+    private void checkSanityBeforeCollection() {
         HeapImpl heap = HeapImpl.getHeapImpl();
         heap.getYoungGeneration().checkSanityBeforeCollection();
         heap.getOldGeneration().checkSanityBeforeCollection();
+        checkSanityBeforeOrAfterCollection();
     }
 
-    private static void checkSanityAfterCollection() {
+    private void checkSanityAfterCollection() {
         HeapImpl heap = HeapImpl.getHeapImpl();
         heap.getYoungGeneration().checkSanityAfterCollection();
         heap.getOldGeneration().checkSanityAfterCollection();
+        checkSanityBeforeOrAfterCollection();
+    }
+
+    private void checkSanityBeforeOrAfterCollection() {
+        assert markStack.isEmpty();
+        assert arrayMarkStack.isEmpty();
     }
 
     @Fold
     static boolean runtimeAssertions() {
-        return RuntimeAssertionsSupport.singleton().desiredAssertionStatus(GCImpl.class);
+        return AssertionsSupport.singleton().desiredAssertionStatus(GCImpl.class);
     }
 
     @Fold
@@ -524,15 +566,32 @@ public final class GCImpl implements GC {
         return gcImpl;
     }
 
-    @Override
-    public void collectCompletely(GCCause cause) {
-        collect(cause, true);
-    }
-
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public boolean isCompleteCollection() {
         return completeCollection;
+    }
+
+    /**
+     * Determines whether {@code chunk} must be swept rather than have its live objects compacted or copied.
+     *
+     * {@code originalSpace} is the chunk's current space and passed in here because it's generally
+     * readily available in callers. In a full compacting collection, this is already the old
+     * generation space. In other kinds of collections, the chunk has not been promoted yet and
+     * still resides in a from-space.
+     */
+    @AlwaysInline("GC performance")
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public boolean mustSweep(AlignedHeader chunk, Space originalSpace) {
+        assert originalSpace == HeapChunk.getSpace(chunk);
+        assert originalSpace.isFromSpace() || (completeCollection && originalSpace.isCompactingOldSpace());
+        if (AlignedHeapChunk.hasPinnedObjects(chunk)) {
+            return true;
+        }
+
+        return SerialGCOptions.PinSurvivorSpaceObjectsDuringYoungGC.getValue() &&
+                        !completeCollection &&
+                        !originalSpace.isEdenSpace();
     }
 
     /**
@@ -563,9 +622,20 @@ public final class GCImpl implements GC {
                 rootScanTimer.stop();
             }
 
-            if (completeCollection) {
-                /* Sweep or compact objects in the old generation unless already done by copying. */
-                HeapImpl.getHeapImpl().getOldGeneration().sweepAndCompact(timers, chunkReleaser);
+            boolean compacting = completeCollection && SerialGCOptions.useCompactingOldGen();
+            if (compacting) {
+                startTicks = JfrGCEvents.startGCPhasePause();
+                try {
+                    /*
+                     * Sweep and compact the entire heap. This already adjusts all pointers in the
+                     * reference objects that we process below, so we can (and need to) do it first.
+                     */
+                    var old = (CompactingOldGeneration) HeapImpl.getHeapImpl().getOldGeneration();
+                    assert chunkReleaser.isEmpty();
+                    old.sweepAndCompact(timers, chunkReleaser);
+                } finally {
+                    JfrGCEvents.emitGCPhasePauseEvent(getCollectionEpoch(), "Sweep and Compact", startTicks);
+                }
             }
 
             Timer referenceObjectsTimer = timers.referenceObjects.start();
@@ -581,7 +651,22 @@ public final class GCImpl implements GC {
                 referenceObjectsTimer.stop();
             }
 
-            if (RuntimeCompilation.isEnabled()) {
+            if (!compacting) {
+                startTicks = JfrGCEvents.startGCPhasePause();
+                try {
+                    /*
+                     * Sweep and promote chunks containing pinned objects. This does not adjust pointers
+                     * to them in reference objects elsewhere, so we must process those first above so
+                     * that we can observe moved and dead objects before they are swept here.
+                     */
+                    assert chunkReleaser.isEmpty();
+                    sweepAndPromotePinnedChunks();
+                } finally {
+                    JfrGCEvents.emitGCPhasePauseEvent(getCollectionEpoch(), "Sweep and Promote Pinned Chunks", startTicks);
+                }
+            }
+
+            if (RuntimeCodeInstallation.isEnabled()) {
                 Timer cleanCodeCacheTimer = timers.cleanCodeCache.start();
                 try {
                     /*
@@ -602,7 +687,6 @@ public final class GCImpl implements GC {
 
             Timer releaseSpacesTimer = timers.releaseSpaces.start();
             try {
-                assert SerialGCOptions.useCompactingOldGen() || chunkReleaser.isEmpty();
                 startTicks = JfrGCEvents.startGCPhasePause();
                 try {
                     releaseSpaces();
@@ -634,11 +718,11 @@ public final class GCImpl implements GC {
     }
 
     /**
-     * Visit all the memory that is reserved for runtime compiled code. References from the runtime
-     * compiled code to the Java heap must be consider as either strong or weak references,
+     * Visit all memory reserved for runtime-installed code. References from runtime-installed code
+     * to the Java heap must be considered either strong or weak references,
      * depending on whether the code is currently on the execution stack.
      */
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void walkRuntimeCodeCache() {
         Timer walkRuntimeCodeCacheTimer = timers.walkRuntimeCodeCache.start();
         try {
@@ -657,7 +741,7 @@ public final class GCImpl implements GC {
         }
     }
 
-    @Uninterruptible(reason = "We don't want any safepoint checks in the core part of the GC.")
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void scan() {
         Timer timer = completeCollection ? timers.scanFromRoots : timers.scanFromDirtyRoots;
         timer.start();
@@ -668,7 +752,16 @@ public final class GCImpl implements GC {
         }
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
+    private void sweepAndPromotePinnedChunks() {
+        HeapImpl heap = HeapImpl.getHeapImpl();
+        heap.getYoungGeneration().promoteAndSweepAlignedChunksWithPinnedObjectsInFromSpaces(pinnedChunkPromotionVisitor);
+        if (completeCollection) {
+            heap.getOldGeneration().promoteAndSweepAlignedChunksWithPinnedObjectsInFromSpaces(pinnedChunkPromotionVisitor);
+        }
+    }
+
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void scanFromRoots() {
         long startTicks = JfrGCEvents.startGCPhasePause();
 
@@ -681,13 +774,9 @@ public final class GCImpl implements GC {
 
         startTicks = JfrGCEvents.startGCPhasePause();
         try {
-            /*
-             * Make sure all aligned chunks with pinned objects are in To spaces so that pinned
-             * objects stay alive and cannot move.
-             */
-            promoteChunksWithPinnedObjects();
+            preparePinnedObjects();
         } finally {
-            JfrGCEvents.emitGCPhasePauseEvent(getCollectionEpoch(), "Promote Pinned Objects", startTicks);
+            JfrGCEvents.emitGCPhasePauseEvent(getCollectionEpoch(), "Prepare Pinned Objects", startTicks);
         }
 
         startTicks = JfrGCEvents.startGCPhasePause();
@@ -710,14 +799,14 @@ public final class GCImpl implements GC {
 
         startTicks = JfrGCEvents.startGCPhasePause();
         try {
-            /* Visit all the Objects promoted since the snapshot. */
+            /* Visit remaining grey objects: promoted objects and objects on mark stacks. */
             scanGreyObjects();
 
-            if (RuntimeCompilation.isEnabled()) {
-                /* Visit the runtime compiled code, now that we know all the reachable objects. */
+            if (RuntimeCodeInstallation.isEnabled()) {
+                /* Visit the runtime-installed code, now that we know all the reachable objects. */
                 walkRuntimeCodeCache();
 
-                /* Visit all objects that became reachable because of the compiled code. */
+                /* Visit all objects that became reachable because of runtime-installed code. */
                 scanGreyObjects();
             }
         } finally {
@@ -725,24 +814,25 @@ public final class GCImpl implements GC {
         }
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private void promoteChunksWithPinnedObjects() {
-        Timer promotePinnedObjectsTimer = timers.promotePinnedObjects.start();
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
+    private void preparePinnedObjects() {
+        Timer preparePinnedObjectsTimer = timers.preparePinnedObjects.start();
         try {
-            // Remove closed pinned objects from the global list. This code needs to use write
-            // barriers as the PinnedObjectImpls are a linked list, and we don't know in which
-            // generation each individual PinnedObjectImpl lives. So, the card table will be
-            // modified.
-            PinnedObjectImpl cur = AbstractPinnedObjectSupport.singleton().removeClosedObjectsAndGetFirstOpenObject();
+            /*
+             * Remove closed pinned objects from the global list. This code needs to use write
+             * barriers as the PinnedObjectImpls are a linked list, and we don't know in which
+             * generation each individual PinnedObjectImpl lives. So, the card table will be
+             * modified.
+             */
+            AbstractPinnedObjectSupport.singleton().removeClosedObjects();
 
-            // Promote all chunks that contain pinned objects. The card table of the promoted chunks
-            // will be cleaned.
-            while (cur != null) {
-                promotePinnedObject(cur.getObject());
-                cur = cur.getNext();
-            }
+            /*
+             * Nothing more to do: pinned objects will be reached while scanning the global list or
+             * from other roots. Scanning will see that their chunks contain pinned objects and
+             * choose to sweep these chunks instead, without moving the objects they contain.
+             */
         } finally {
-            promotePinnedObjectsTimer.stop();
+            preparePinnedObjectsTimer.stop();
         }
     }
 
@@ -799,7 +889,7 @@ public final class GCImpl implements GC {
                 Pointer sp = frame.getSP();
                 CodeInfo codeInfo = CodeInfoAccess.unsafeConvert(frame.getIPCodeInfo());
 
-                if (JavaFrames.isInterpreterLeaveStub(frame)) {
+                if (JavaFrames.isInterpreterLeaveStub(frame) || JavaFrames.isInterpreterNativeDowncallStub(frame)) {
                     /* nothing to scan */
                 } else {
                     NonmovableArray<Byte> referenceMapEncoding = CodeInfoAccess.getStackReferenceMapEncoding(codeInfo);
@@ -810,9 +900,9 @@ public final class GCImpl implements GC {
 
                     CodeReferenceMapDecoder.walkOffsetsFromPointer(sp, referenceMapEncoding, referenceMapIndex, visitor, null);
 
-                    if (RuntimeCompilation.isEnabled() && visitRuntimeCodeInfo && !CodeInfoAccess.isAOTImageCode(codeInfo)) {
+                    if (RuntimeCodeInstallation.isEnabled() && visitRuntimeCodeInfo && !CodeInfoAccess.isAOTImageCode(codeInfo)) {
                         /*
-                         * Runtime-compiled code that is currently on the stack must be kept alive.
+                         * Runtime-installed code that is currently on the stack must be kept alive.
                          * So, we mark the tether as strongly reachable. The RuntimeCodeCacheWalker
                          * will handle all other object references later on.
                          */
@@ -840,7 +930,7 @@ public final class GCImpl implements GC {
         }
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void blackenImageHeapRoots() {
         Timer blackenImageHeapRootsTimer = timers.blackenImageHeapRoots.start();
         try {
@@ -873,7 +963,7 @@ public final class GCImpl implements GC {
         }
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void blackenDirtyImageHeapChunkRoots(ImageHeapInfo info) {
         /*
          * We clean and remark cards of the image heap only during complete collections when we also
@@ -884,7 +974,7 @@ public final class GCImpl implements GC {
         walkDirtyImageHeapChunkRoots(info, greyToBlackObjectVisitor, greyToBlackObjRefVisitor, clean);
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     static void walkDirtyImageHeapChunkRoots(ImageHeapInfo info, UninterruptibleObjectVisitor visitor, UninterruptibleObjectReferenceVisitor refVisitor, boolean clean) {
         assert HeapImpl.usesImageHeapCardMarking();
         RememberedSet.get().walkDirtyObjects(info.getFirstWritableAlignedChunk(), info.getFirstWritableUnalignedChunk(), info.getLastWritableUnalignedChunk(), visitor, refVisitor, clean);
@@ -902,7 +992,7 @@ public final class GCImpl implements GC {
         ImageHeapWalker.walkPartitionInline(imageHeapInfo.firstUnalignedWritableObject, imageHeapInfo.lastUnalignedWritableObject, visitor, false);
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void blackenDirtyCardRoots() {
         assert !completeCollection : "only call for incremental collections";
         Timer blackenDirtyCardRootsTimer = timers.blackenDirtyCardRoots.start();
@@ -917,7 +1007,7 @@ public final class GCImpl implements GC {
         }
     }
 
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void blackenMetaspace() {
         if (!Metaspace.isSupported()) {
             return;
@@ -925,8 +1015,8 @@ public final class GCImpl implements GC {
 
         if (SerialGCOptions.useRememberedSet()) {
             /*
-             * If we have a remembered set, only walk the dirty objects. Also, only clean and remark
-             * cards during complete collections (similar to the writable part of the image heap).
+             * Scan dirty cards and, during full collections, old-only cards. Only full collections
+             * clean cards because young collections must retain roots for later full scans.
              */
             boolean clean = completeCollection;
             MetaspaceImpl.singleton().walkDirtyObjects(greyToBlackObjectVisitor, greyToBlackObjRefVisitor, clean);
@@ -936,7 +1026,7 @@ public final class GCImpl implements GC {
         }
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void beginPromotion() {
         HeapImpl heap = HeapImpl.getHeapImpl();
         heap.getOldGeneration().beginPromotion(completeCollection);
@@ -945,35 +1035,46 @@ public final class GCImpl implements GC {
         }
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
     private void scanGreyObjects() {
         Timer scanGreyObjectsTimer = timers.scanGreyObjects.start();
         try {
-            if (completeCollection) {
-                HeapImpl.getHeapImpl().getOldGeneration().scanGreyObjects(true);
-            } else {
-                incrementalScanGreyObjectsLoop();
-            }
+            scanGreyObjectsLoop();
         } finally {
             scanGreyObjectsTimer.stop();
         }
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private void incrementalScanGreyObjectsLoop() {
-        assert !completeCollection;
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
+    private void scanGreyObjectsLoop() {
         HeapImpl heap = HeapImpl.getHeapImpl();
         YoungGeneration youngGen = heap.getYoungGeneration();
         OldGeneration oldGen = heap.getOldGeneration();
+
         boolean hasGrey;
         do {
-            hasGrey = youngGen.scanGreyObjects();
-            hasGrey |= oldGen.scanGreyObjects(false);
+            hasGrey = !completeCollection && youngGen.scanGreyObjects();
+            hasGrey |= oldGen.scanGreyObjects(completeCollection);
+
+            /*
+             * Scan marked objects, such as live objects in chunks with pinned objects, or, in a
+             * complete collection with CompactingOldGeneration, the entire live heap.
+             */
+            while (!markStack.isEmpty() || !arrayMarkStack.isEmpty()) {
+                hasGrey = true;
+                while (!markStack.isEmpty()) {
+                    greyToBlackObjectVisitor.visitObject(markStack.popObject());
+                }
+                // Process array ranges one at a time to avoid bloating the marking stack
+                if (!arrayMarkStack.isEmpty()) {
+                    scanArrayRange(greyToBlackObjectVisitor);
+                }
+            }
         } while (hasGrey);
     }
 
     @AlwaysInline("GC performance")
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE, mayBeInlined = true)
     @SuppressWarnings("static-method")
     Object promoteObject(Object original, UnsignedWord header) {
         HeapImpl heap = HeapImpl.getHeapImpl();
@@ -982,6 +1083,10 @@ public final class GCImpl implements GC {
         Space originalSpace = HeapChunk.getSpace(originalChunk);
         if (originalSpace.isToSpace()) {
             assert !SerialGCOptions.useCompactingOldGen() || !completeCollection || originalSpace.isMetaspace();
+            return original;
+        }
+        if (isAligned && mustSweep((AlignedHeader) originalChunk, originalSpace)) {
+            mark(original, originalSpace);
             return original;
         }
 
@@ -1017,27 +1122,71 @@ public final class GCImpl implements GC {
         return UnalignedHeapChunk.getEnclosingChunk(obj);
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private void promotePinnedObject(Object pinned) {
-        assert pinned != null;
-        assert AbstractPinnedObjectSupport.needsPinning(pinned);
-        assert HeapChunk.getEnclosingHeapChunk(pinned).getPinnedObjectCount() > 0;
+    @AlwaysInline("GC performance")
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE, mayBeInlined = true)
+    void mark(Object obj, Space space) {
+        if (SerialGCOptions.useCompactingOldGen() && completeCollection) {
+            assert space.isCompactingOldSpace();
+        } else {
+            // Only objects in aligned chunks containing pinned objects may be marked.
+            AlignedHeader chunk = AlignedHeapChunk.getEnclosingChunk(obj);
+            assert mustSweep(chunk, space);
+            // Chunks with marked objects must remain in From spaces in original gen until sweeping.
+            assert space == HeapChunk.getSpace(chunk);
+            assert space.isFromSpace();
+            assert space.isYoungSpace() || (completeCollection && space.isOldSpace());
+        }
 
+        if (!ObjectHeaderImpl.isMarked(obj)) {
+            ObjectHeaderImpl.setMarked(obj);
+            pushOntoMarkStack(obj);
+        }
+    }
+
+    @AlwaysInline("GC performance")
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE, mayBeInlined = true)
+    private void pushOntoMarkStack(Object obj) {
+        DynamicHub objHub = KnownIntrinsics.readHub(obj);
+        if (objHub.getHubType() == HubType.OBJECT_ARRAY) {
+            if (ArrayLengthNode.arrayLength(obj) != 0) {
+                arrayMarkStack.pushObject(obj);
+                arrayMarkStack.pushInt(0);
+            }
+        } else {
+            markStack.pushObject(obj);
+        }
+    }
+
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
+    private void scanArrayRange(GreyToBlackObjectVisitor visitor) {
+        int index = arrayMarkStack.popInt();
+        Object array = arrayMarkStack.popObject();
+
+        int length = ArrayLengthNode.arrayLength(array);
+        final int stride = 2048;
+        int count = length - index;
+        if (count > stride) {
+            count = stride;
+            arrayMarkStack.pushObject(array);
+            arrayMarkStack.pushInt(index + count);
+        }
+
+        visitor.visitObjectArrayRange(array, index, count);
+    }
+
+    @Uninterruptible(reason = Uninterruptible.CORE_GC_CODE)
+    void promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeader chunk, Space originalSpace) {
+        assert mustSweep(chunk, originalSpace);
         HeapImpl heap = HeapImpl.getHeapImpl();
-        boolean isAligned = ObjectHeaderImpl.isAlignedObject(pinned);
-        Header<?> originalChunk = getChunk(pinned, isAligned);
-        Space originalSpace = HeapChunk.getSpace(originalChunk);
-        if (originalSpace.isFromSpace() || (originalSpace.isCompactingOldSpace() && completeCollection)) {
-            boolean promoted = false;
-            if (!completeCollection && originalSpace.getNextAgeForPromotion() < policy.getTenuringAge()) {
-                promoted = heap.getYoungGeneration().promotePinnedObject(pinned, originalChunk, isAligned, originalSpace);
-                if (!promoted) {
-                    accounting.onSurvivorOverflowed();
-                }
-            }
+        boolean promoted = false;
+        if (!completeCollection && originalSpace.getNextAgeForPromotion() < policy.getTenuringAge()) {
+            promoted = heap.getYoungGeneration().promoteAlignedChunkWithPinnedObjectsBeforeSweeping(chunk, originalSpace);
             if (!promoted) {
-                heap.getOldGeneration().promotePinnedObject(pinned, originalChunk, isAligned, originalSpace);
+                accounting.onSurvivorOverflowed();
             }
+        }
+        if (!promoted) {
+            heap.getOldGeneration().promoteAlignedChunkWithPinnedObjectsBeforeSweeping(chunk, originalSpace);
         }
     }
 
@@ -1097,12 +1246,13 @@ public final class GCImpl implements GC {
         return GCImpl.getGCImpl().accounting;
     }
 
-    @Fold
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static CollectionPolicy getPolicy() {
+        SubstrateUtil.guaranteeRuntimeOnly();
         return GCImpl.getGCImpl().policy;
     }
 
-    @Fold
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean hasNeverCollectPolicy() {
         return getPolicy() instanceof NeverCollect;
     }
@@ -1110,6 +1260,14 @@ public final class GCImpl implements GC {
     @Fold
     GreyToBlackObjectVisitor getGreyToBlackObjectVisitor() {
         return greyToBlackObjectVisitor;
+    }
+
+    @Uninterruptible(reason = "Clean retained mark stack memory.")
+    void cleanUnusedNativeMemory() {
+        assert markStack.isEmpty();
+        assert arrayMarkStack.isEmpty();
+        markStack.clean();
+        arrayMarkStack.clean();
     }
 
     private static class CollectionVMOperation extends NativeVMOperation {
@@ -1161,9 +1319,18 @@ public final class GCImpl implements GC {
             if (d.getForceFullGC()) {
                 /* Skip if another full GC happened in the meanwhile. */
                 return GCImpl.getAccounting().getCompleteCollectionCount() == d.getCompleteCollectionCount();
+            } else if (d.getCauseId() == GenScavengeGCCause.OnAllocation.getId()) {
+                /*
+                 * The requesting thread may be stopped for another GC after the allocation check
+                 * but before capturing the collection epoch. It then records the new epoch, so an
+                 * epoch comparison would not detect the stale allocation decision. Recheck whether
+                 * Eden currently requires collection, since it may have been emptied or filled again.
+                 */
+                return GCImpl.getPolicy().shouldCollectOnAllocation();
+            } else {
+                /* Skip if another GC happened after this request captured the collection epoch. */
+                return GCImpl.getGCImpl().getCollectionEpoch().equal(d.getRequestingEpoch());
             }
-            /* Skip if any other GC happened in the meanwhile. */
-            return GCImpl.getGCImpl().getCollectionEpoch().equal(d.getRequestingEpoch());
         }
     }
 

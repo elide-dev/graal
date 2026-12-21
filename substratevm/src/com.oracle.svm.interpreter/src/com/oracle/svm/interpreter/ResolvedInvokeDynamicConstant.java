@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -30,13 +30,15 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.util.Arrays;
 
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
 import com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives;
 import com.oracle.svm.espresso.classfile.attributes.BootstrapMethodsAttribute;
 import com.oracle.svm.espresso.classfile.descriptors.Name;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.classfile.descriptors.Type;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.interpreter.metadata.BytecodeStream;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
 
@@ -57,6 +59,11 @@ public final class ResolvedInvokeDynamicConstant {
         this.bootstrapMethod = bootstrapMethod;
         this.parsedInvokeSignature = parsedInvokeSignature;
         this.nameSymbol = name;
+    }
+
+    /// Returns the class-file bootstrap recipe without executing its bootstrap method.
+    public BootstrapMethodsAttribute.Entry getBootstrapMethod() {
+        return bootstrapMethod;
     }
 
     /**
@@ -92,6 +99,14 @@ public final class ResolvedInvokeDynamicConstant {
         // However insertion should be done under a lock
         // see JVMS sect. 5.4.3.6 & ConstantPoolCache::set_dynamic_call
         CallSiteLink newLink = createCallSiteLink(pool, accessingKlass, method, bci);
+        return cacheCallSiteLink(method, bci, newLink);
+    }
+
+    /// Publishes a previously constructed link for this exact call site, retaining any racing link.
+    public int cacheCallSiteLink(InterpreterResolvedJavaMethod method, int bci, CallSiteLink newLink) {
+        if (!newLink.matchesCallSite(method, bci)) {
+            throw new IllegalArgumentException("Call-site link belongs to another bytecode location");
+        }
         synchronized (this) {
             CallSiteLink[] existingLinks = callSiteLinks;
             if (existingLinks == null) {
@@ -142,10 +157,49 @@ public final class ResolvedInvokeDynamicConstant {
         return callSiteLinks[extraCPI - 1];
     }
 
-    private CallSiteLink createCallSiteLink(RuntimeInterpreterConstantPool pool, Class<?> accessingKlass, InterpreterResolvedJavaMethod method, int bci) {
+    /**
+     * Returns the published call-site link for the exact bytecode location, or {@code null} if the
+     * site has not linked yet.
+     */
+    public CallSiteLink getCallSiteLink(InterpreterResolvedJavaMethod method, int bci) {
+        int extraCPI = getCallSiteLinkExtraCPI(method, bci);
+        if (extraCPI == 0) {
+            return null;
+        }
+        return getCallSiteLink(extraCPI);
+    }
+
+    /**
+     * Returns the published call-site link for {@code extraCPI}, retrying if the caller observed a
+     * partially patched extra CPI while the interpreter was publishing the linked call site.
+     *
+     * <p>
+     * {@link BytecodeStream#patchIndyExtraCPI(byte[], int, int)} writes the low 16-bit slot
+     * non-atomically. A racing parser or interpreter execution may therefore see only one of the
+     * two bytes and land on another already-published call-site link for the same
+     * {@code invokedynamic} constant. The {@link CallSiteLink#matchesCallSite} check filters out
+     * that transient value and retries until the bytecode view for {@code method}@{@code bci}
+     * exposes the full linked slot.
+     */
+    public CallSiteLink getCallSiteLink(InterpreterResolvedJavaMethod method, byte[] code, int bci, int extraCPI) {
+        int currentExtraCPI = extraCPI;
+        CallSiteLink link = getCallSiteLink(currentExtraCPI);
+        while (!link.matchesCallSite(method, bci)) {
+            currentExtraCPI = BytecodeStream.readIndyExtraCPIVolatile(code, bci);
+            link = getCallSiteLink(currentExtraCPI);
+        }
+        return link;
+    }
+
+    /**
+     * Runs the bootstrap without publishing its result, returning linkage errors as failed links.
+     * Replay callers must validate the bootstrap before calling this method and validate the returned
+     * link before caching it.
+     */
+    public CallSiteLink createCallSiteLink(RuntimeInterpreterConstantPool pool, Class<?> accessingKlass, InterpreterResolvedJavaMethod method, int bci) {
         // Per-callsite linking
         try {
-            InterpreterResolvedObjectType accessingType = (InterpreterResolvedObjectType) DynamicHub.fromClass(accessingKlass).getInterpreterType();
+            InterpreterResolvedObjectType accessingType = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(accessingKlass));
             MethodHandle bootstrapmethodMethodHandle = pool.resolvedMethodHandleAt(bootstrapMethod.getBootstrapMethodRef(), accessingType);
             Object[] args = pool.getStaticArguments(bootstrapMethod, accessingType);
 

@@ -29,19 +29,19 @@ package com.oracle.svm.core.jdk;
 import java.lang.reflect.Array;
 import java.util.Objects;
 
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.word.UnsignedWord;
 
-import com.oracle.svm.core.SubstrateUtil;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
 import com.oracle.svm.core.metadata.MetadataTracer;
 import com.oracle.svm.core.reflect.MissingReflectionRegistrationUtils;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 
-import jdk.graal.compiler.word.BarrieredAccess;
+import org.graalvm.word.impl.BarrieredAccess;
 
 @TargetClass(java.lang.reflect.Array.class)
 final class Target_java_lang_reflect_Array {
@@ -387,7 +387,14 @@ final class Target_java_lang_reflect_Array {
     @Substitute
     private static Object newArray(Class<?> componentType, int length)
                     throws NegativeArraySizeException {
-        if (MetadataTracer.enabled()) {
+        if (componentType == null) {
+            throw new NullPointerException();
+        } else if (length < 0) {
+            throw new NegativeArraySizeException(String.valueOf(length));
+        } else if (componentType == void.class || DynamicHub.fromClass(componentType).getArrayDimensions() >= 255) {
+            throw new IllegalArgumentException();
+        }
+        if (MetadataTracer.enabled() && Util_java_lang_reflect_Array.shouldTraceReflectionArrayType(componentType, 1)) {
             MetadataTracer.singleton().traceReflectionArrayType(componentType);
         }
         return KnownIntrinsics.unvalidatedNewArray(componentType, length);
@@ -400,10 +407,7 @@ final class Target_java_lang_reflect_Array {
         } else if (dimensions.length == 0 || componentType == void.class) {
             throw new IllegalArgumentException();
         }
-        int requestedDimension = dimensions.length;
-        if (componentType.isArray()) {
-            requestedDimension += SubstrateUtil.arrayTypeDimension(componentType);
-        }
+        int requestedDimension = dimensions.length + DynamicHub.fromClass(componentType).getArrayDimensions();
         if (requestedDimension > 255) {
             throw new IllegalArgumentException();
         }
@@ -411,6 +415,9 @@ final class Target_java_lang_reflect_Array {
             if (dimensions[i] < 0) {
                 throw new NegativeArraySizeException(String.valueOf(dimensions[i]));
             }
+        }
+        if (MetadataTracer.enabled() && Util_java_lang_reflect_Array.shouldTraceReflectionArrayType(componentType, dimensions.length)) {
+            MetadataTracer.singleton().traceReflectionArrayType(componentType, dimensions.length);
         }
 
         // get the ultimate outer array type
@@ -425,9 +432,22 @@ final class Target_java_lang_reflect_Array {
 
         return Util_java_lang_reflect_Array.createMultiArrayAtIndex(0, arrayHub, dimensions);
     }
+
 }
 
 final class Util_java_lang_reflect_Array {
+
+    static boolean shouldTraceReflectionArrayType(Class<?> componentType, int dimensions) {
+        DynamicHub arrayHub = DynamicHub.fromClass(componentType);
+        for (int i = 0; i < dimensions; i++) {
+            arrayHub = arrayHub.getArrayHub();
+            if (arrayHub == null) {
+                return true;
+            }
+        }
+        RuntimeDynamicAccessMetadata dynamicAccessMetadata = arrayHub.getDynamicAccessMetadata();
+        return MetadataTracer.shouldTraceMetadata(dynamicAccessMetadata);
+    }
 
     static Object createMultiArrayAtIndex(int index, DynamicHub arrayHub, int[] dimensions) {
         final int length = dimensions[index];
@@ -443,7 +463,7 @@ final class Util_java_lang_reflect_Array {
                 Object subArray = createMultiArrayAtIndex(nextIndex, subArrayHub, dimensions);
                 // Each subArray could create a cross-generational reference.
                 BarrieredAccess.writeObject(result, offset, subArray);
-                offset = offset.add(ConfigurationValues.getObjectLayout().getReferenceSize());
+                offset = offset.add(ObjectLayout.singleton().getReferenceSize());
             }
         }
         return result;

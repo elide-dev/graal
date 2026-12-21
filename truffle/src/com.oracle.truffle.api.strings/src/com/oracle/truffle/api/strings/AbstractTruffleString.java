@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -208,17 +208,6 @@ public abstract sealed class AbstractTruffleString permits TruffleString, Mutabl
     public final int byteLength(TruffleString.Encoding expectedEncoding) {
         checkEncoding(expectedEncoding);
         return length() << expectedEncoding.naturalStride;
-    }
-
-    /**
-     * Returns {@code true} if this string is compatible to the given encoding.
-     *
-     * @since 22.1
-     * @deprecated use {@link #isCompatibleToUncached(Encoding)} instead.
-     */
-    @Deprecated(since = "23.0")
-    public final boolean isCompatibleTo(TruffleString.Encoding expectedEncoding) {
-        return isCompatibleToUncached(expectedEncoding);
     }
 
     /**
@@ -820,6 +809,16 @@ public abstract sealed class AbstractTruffleString permits TruffleString, Mutabl
     /**
      * Shorthand for calling the uncached version of {@link TruffleString.CodePointAtIndexNode}.
      *
+     * @since 25.1
+     */
+    @TruffleBoundary
+    public final int codePointAtIndexUTF32Uncached(int i) {
+        return TruffleString.CodePointAtIndexUTF32Node.getUncached().execute(this, i);
+    }
+
+    /**
+     * Shorthand for calling the uncached version of {@link TruffleString.CodePointAtIndexNode}.
+     *
      * @since 22.3
      */
     @TruffleBoundary
@@ -948,6 +947,16 @@ public abstract sealed class AbstractTruffleString permits TruffleString, Mutabl
     @TruffleBoundary
     public final int byteIndexOfStringUncached(TruffleString.WithMask b, int fromIndex, int toIndex, TruffleString.Encoding expectedEncoding) {
         return TruffleString.ByteIndexOfStringNode.getUncached().execute(this, b.string, fromIndex, toIndex, b.mask, expectedEncoding);
+    }
+
+    /**
+     * Shorthand for calling the uncached version of {@link TruffleString.ByteIndexOfStringSetNode}.
+     *
+     * @since 25.1
+     */
+    @TruffleBoundary
+    public final long byteIndexOfStringSetUncached(int fromByteIndex, int toByteIndex, TruffleString.StringSet stringSet) {
+        return TruffleString.ByteIndexOfStringSetNode.getUncached().execute(this, fromByteIndex, toByteIndex, stringSet);
     }
 
     /**
@@ -1176,39 +1185,11 @@ public abstract sealed class AbstractTruffleString permits TruffleString, Mutabl
     /**
      * Shorthand for calling the uncached version of {@link TruffleString.CopyToByteArrayNode}.
      *
-     * @deprecated since 22.3, use {@link #copyToByteArrayUncached(int, byte[], int, int, Encoding)}
-     *             instead.
-     *
-     * @since 22.1
-     */
-    @Deprecated(since = "22.3")
-    @TruffleBoundary
-    public final void copyToByteArrayNodeUncached(int byteFromIndexA, byte[] dst, int byteFromIndexDst, int byteLength, TruffleString.Encoding expectedEncoding) {
-        copyToByteArrayUncached(byteFromIndexA, dst, byteFromIndexDst, byteLength, expectedEncoding);
-    }
-
-    /**
-     * Shorthand for calling the uncached version of {@link TruffleString.CopyToByteArrayNode}.
-     *
      * @since 22.1
      */
     @TruffleBoundary
     public final void copyToByteArrayUncached(int byteFromIndexA, byte[] dst, int byteFromIndexDst, int byteLength, TruffleString.Encoding expectedEncoding) {
         TruffleString.CopyToByteArrayNode.getUncached().execute(this, byteFromIndexA, dst, byteFromIndexDst, byteLength, expectedEncoding);
-    }
-
-    /**
-     * Shorthand for calling the uncached version of {@link TruffleString.CopyToNativeMemoryNode}.
-     *
-     * @deprecated since 22.3, use
-     *             {@link #copyToNativeMemoryUncached(int, Object, int, int, Encoding)} instead.
-     *
-     * @since 22.1
-     */
-    @Deprecated(since = "22.3")
-    @TruffleBoundary
-    public final void copyToNativeMemoryNodeUncached(int byteFromIndexA, Object pointerObject, int byteFromIndexDst, int byteLength, TruffleString.Encoding expectedEncoding) {
-        copyToNativeMemoryUncached(byteFromIndexA, pointerObject, byteFromIndexDst, byteLength, expectedEncoding);
     }
 
     /**
@@ -1537,11 +1518,20 @@ public abstract sealed class AbstractTruffleString permits TruffleString, Mutabl
             this.pointer = pointer;
         }
 
-        static NativePointer create(Node nodeThis, Object pointerObject, Node interopLibrary) {
+        static NativePointer create(Node nodeThis, Object pointerObject, Node interopLibrary, InlinedConditionProfile rawPointerProfile) {
             if (!TStringAccessor.isNativeAccessAllowed(nodeThis)) {
                 throw InternalErrors.nativeAccessRequired();
             }
-            return new NativePointer(pointerObject, TStringAccessor.INTEROP.unboxPointer(interopLibrary, pointerObject));
+            final long nativePointer;
+            final Object ref;
+            if (rawPointerProfile.profile(nodeThis, pointerObject instanceof Long)) {
+                nativePointer = (long) pointerObject;
+                ref = null;
+            } else {
+                nativePointer = TStringAccessor.INTEROP.unboxPointer(interopLibrary, pointerObject);
+                ref = pointerObject;
+            }
+            return new NativePointer(ref, nativePointer);
         }
 
         static long unwrap(Object data) {
@@ -1552,8 +1542,8 @@ public abstract sealed class AbstractTruffleString permits TruffleString, Mutabl
             return new NativePointer(pointerObject, pointer);
         }
 
-        Object getPointerObject() {
-            return pointerObject;
+        Object getPointerObjectOrRawPointer() {
+            return pointerObject == null ? pointer : pointerObject;
         }
 
         byte[] materializeByteArray(AbstractTruffleString a) {

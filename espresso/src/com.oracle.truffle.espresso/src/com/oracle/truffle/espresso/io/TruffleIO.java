@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -23,9 +23,8 @@
 package com.oracle.truffle.espresso.io;
 
 import static com.oracle.truffle.espresso.ffi.memory.NativeMemory.IllegalMemoryAccessException;
-import static com.oracle.truffle.espresso.ffi.memory.NativeMemory.MemoryAccessMode;
 import static com.oracle.truffle.espresso.libs.libnio.impl.Target_sun_nio_ch_IOUtil.FD_LIMIT;
-import static com.oracle.truffle.espresso.substitutions.standard.Target_sun_misc_Unsafe.ADDRESS_SIZE;
+import static com.oracle.truffle.espresso.threads.ThreadState.IN_NATIVE;
 
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
@@ -41,10 +40,12 @@ import java.net.StandardProtocolFamily;
 import java.net.StandardSocketOptions;
 import java.nio.ByteBuffer;
 import java.nio.channels.AsynchronousCloseException;
+import java.nio.channels.CancelledKeyException;
 import java.nio.channels.Channel;
 import java.nio.channels.Channels;
 import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.DatagramChannel;
+import java.nio.channels.FileChannel.MapMode;
 import java.nio.channels.GatheringByteChannel;
 import java.nio.channels.NetworkChannel;
 import java.nio.channels.NonReadableChannelException;
@@ -54,10 +55,14 @@ import java.nio.channels.ReadableByteChannel;
 import java.nio.channels.ScatteringByteChannel;
 import java.nio.channels.SeekableByteChannel;
 import java.nio.channels.SelectableChannel;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.channels.WritableByteChannel;
+import java.nio.file.Files;
 import java.nio.file.OpenOption;
+import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
@@ -68,6 +73,11 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.jar.JarFile;
+import java.util.logging.Level;
+import java.util.zip.ZipFile;
+
+import org.graalvm.polyglot.io.FileChannel;
 
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
@@ -79,18 +89,21 @@ import com.oracle.truffle.espresso.descriptors.EspressoSymbols;
 import com.oracle.truffle.espresso.descriptors.EspressoSymbols.Names;
 import com.oracle.truffle.espresso.descriptors.EspressoSymbols.Signatures;
 import com.oracle.truffle.espresso.descriptors.EspressoSymbols.Types;
+import com.oracle.truffle.espresso.ffi.memory.HostMemoryMap;
 import com.oracle.truffle.espresso.ffi.memory.NativeMemory;
 import com.oracle.truffle.espresso.impl.ContextAccess;
 import com.oracle.truffle.espresso.impl.Field;
 import com.oracle.truffle.espresso.impl.Method;
 import com.oracle.truffle.espresso.impl.ObjectKlass;
 import com.oracle.truffle.espresso.libs.LibsState;
+import com.oracle.truffle.espresso.meta.EspressoError;
 import com.oracle.truffle.espresso.meta.Meta;
 import com.oracle.truffle.espresso.runtime.EspressoContext;
+import com.oracle.truffle.espresso.runtime.EspressoException;
 import com.oracle.truffle.espresso.runtime.OS;
 import com.oracle.truffle.espresso.runtime.staticobject.StaticObject;
-import com.oracle.truffle.espresso.substitutions.JavaSubstitution;
 import com.oracle.truffle.espresso.substitutions.JavaType;
+import com.oracle.truffle.espresso.threads.Transition;
 
 /**
  * Provides IO functionality in EspressoLibs mode (see
@@ -117,11 +130,34 @@ import com.oracle.truffle.espresso.substitutions.JavaType;
 public final class TruffleIO implements ContextAccess {
     public static final String JAR_NAME = "espresso-io.jar";
 
+    /** Warns about missing overlays in externally built distributions without preventing startup. */
+    public static void checkOverlay(EspressoContext context) {
+        Path jarPath = context.getEspressoLibs().resolve(JAR_NAME);
+        if (!Files.isReadable(jarPath)) {
+            // EspressoProperties already warns about a missing I/O jar.
+            return;
+        }
+        int overlayVersion = context.getJavaVersion().java25OrLater() ? 25 : 21;
+        String prefix = "META-INF/versions/" + overlayVersion + "/";
+        // Inspect physical entries: multi-release lookup could fall back to an older overlay.
+        try (JarFile jar = new JarFile(jarPath.toFile(), false, ZipFile.OPEN_READ, context.getJavaVersion().toRunTimeVersion())) {
+            boolean present = jar.isMultiRelease() && jar.stream().anyMatch(entry -> !entry.isDirectory() && entry.getName().startsWith(prefix) && entry.getName().endsWith(".class"));
+            if (!present) {
+                context.getLogger().warning(() -> jarPath + " is missing the Java " + overlayVersion + " I/O overlay required by guest JDK " + context.getJavaVersion() +
+                                ". EspressoLibs I/O may fail. Register a JDK " + overlayVersion + " compiler through EXTRA_JAVA_HOMES and rebuild Espresso.");
+            }
+        } catch (IOException e) {
+            context.getLogger().log(Level.WARNING, e, () -> "Could not verify the guest JDK I/O overlay in " + jarPath + ": " + e.getMessage());
+        }
+    }
+
     private static final int DRAIN_SEGMENT_COUNT = 16;
 
     private static final int FD_STDIN = 0;
     private static final int FD_STDOUT = 1;
     private static final int FD_STDERR = 2;
+    public static final int INVALID_FD = -1;
+    private static final int DEFAULT_BACKLOG = 50;
 
     // region API
 
@@ -154,7 +190,7 @@ public final class TruffleIO implements ContextAccess {
     public final Method java_io_TruffleFileSystem_init;
 
     public final ObjectKlass sun_nio_fs_TrufflePath;
-    public final Field sun_nio_fs_TrufflePath_HIDDEN_TRUFFLE_FILE;
+    public final Field sun_nio_fs_TrufflePath_0file;
 
     public final ObjectKlass sun_nio_fs_TruffleBasicFileAttributes;
     public final Method sun_nio_fs_TruffleBasicFileAttributes_init;
@@ -241,9 +277,9 @@ public final class TruffleIO implements ContextAccess {
      *             The exception will have the same guest type as the host exception that happened.
      */
     @TruffleBoundary
-    public TruffleFile getPublicTruffleFileSafe(String path) {
+    public TruffleFile getInternalTruffleFile(String path) {
         try {
-            return context.getEnv().getPublicTruffleFile(path);
+            return context.getEnv().getInternalTruffleFile(path);
         } catch (UnsupportedOperationException e) {
             throw Throw.throwUnsupported(e.getMessage(), context);
         } catch (SecurityException e) {
@@ -286,7 +322,7 @@ public final class TruffleIO implements ContextAccess {
      */
     @TruffleBoundary
     public int openSocket(boolean preferIPv6, boolean tcp, boolean reuse, boolean server) {
-        context.getLibsState().net.checkNetworkEnabled();
+        assert context.getEnv().isSocketIOAllowed();
         // opening the channel
         java.net.ProtocolFamily family = preferIPv6 ? StandardProtocolFamily.INET6 : StandardProtocolFamily.INET;
         ChannelWrapper channelWrapper;
@@ -296,17 +332,15 @@ public final class TruffleIO implements ContextAccess {
                 if (server) {
                     // ServerSocketChannel
                     channel = ServerSocketChannel.open(family);
-                    channelWrapper = new ServerTCPChannelWrapper(channel, 1);
                 } else {
                     // SocketChannel
                     channel = SocketChannel.open(family);
-                    channelWrapper = new ChannelWrapper(channel, 1);
                 }
             } else {
                 // DatagramChannel
                 channel = DatagramChannel.open(StandardProtocolFamily.INET);
-                channelWrapper = new ChannelWrapper(channel, 1);
             }
+            channelWrapper = new ChannelWrapper(channel, 1);
             channel.setOption(StandardSocketOptions.SO_REUSEADDR, reuse);
         } catch (IOException e) {
             throw Throw.throwIOException(e, context);
@@ -370,23 +404,14 @@ public final class TruffleIO implements ContextAccess {
     public void bind(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess, boolean preferIPv6, @JavaType(InetAddress.class) StaticObject addr,
                     int port, LibsState libsState) {
+        assert getContext().getEnv().isSocketIOAllowed();
         ChannelWrapper channelWrapper = files.getOrDefault(getFD(self, fdAccess), null);
         Objects.requireNonNull(channelWrapper);
         InetAddress inetAddress = libsState.net.fromGuestInetAddress(addr, preferIPv6);
-        if (channelWrapper instanceof ServerTCPChannelWrapper serverTcpChannelWrapper) {
-            /*
-             * We shouldn't call bind directly on the ServerSocketChannel since we lack the backlog
-             * parameter which will be provided by the listen method. Thus, we cache the arguments
-             * but wait with the bind.
-             */
-            serverTcpChannelWrapper.setTCPBindInformation(inetAddress, port);
-        } else {
-            // actually binds the network channel in this case.
-            try {
-                getNetworkChannel(channelWrapper.channel).bind(new InetSocketAddress(inetAddress, port));
-            } catch (IOException e) {
-                throw Throw.throwIOException(e, context);
-            }
+        try {
+            getNetworkChannel(channelWrapper.channel).bind(new InetSocketAddress(inetAddress, port));
+        } catch (IOException e) {
+            throw Throw.throwIOException(e, context);
         }
     }
 
@@ -404,10 +429,15 @@ public final class TruffleIO implements ContextAccess {
     @TruffleBoundary
     public int accept(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess, @JavaType(FileDescriptor.class) StaticObject newfd, SocketAddress[] ret) {
+        assert getContext().getEnv().isSocketIOAllowed();
         ServerSocketChannel serverSocketChannel = getServerSocketChannel(self, fdAccess);
+        /*
+         * Transition to make accept() uninterruptible by the guest.
+         * See com.oracle.truffle.espresso.threads.ThreadAccess.interruptHostIfResponsive for further explanation.
+         */
+        Transition transition = Transition.transition(IN_NATIVE, this);
         try {
             // accept the connection
-            // todo (GR-69946) add uninterruptible support
             SocketChannel clientSocket = serverSocketChannel.accept();
             if (clientSocket == null) {
                 return this.ioStatusSync.UNAVAILABLE;
@@ -419,10 +449,14 @@ public final class TruffleIO implements ContextAccess {
             // return the remoteAddress
             ret[0] = clientSocket.getRemoteAddress();
             return 1;
+        } catch (ClosedByInterruptException e) {
+            throw handleAndThrowClosedByInterrupt();
         } catch (AsynchronousCloseException e) {
             return ioStatusSync.UNAVAILABLE;
         } catch (IOException e) {
             throw Throw.throwIOException(e, context);
+        } finally {
+            transition.restore(context);
         }
     }
 
@@ -432,11 +466,19 @@ public final class TruffleIO implements ContextAccess {
     @TruffleBoundary
     public boolean finishConnect(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess) {
+        /*
+         * Transition to make finishConnect() uninterruptible by the guest.
+         * See com.oracle.truffle.espresso.threads.ThreadAccess.interruptHostIfResponsive for further explanation.
+         */
+        Transition transition = Transition.transition(IN_NATIVE, this);
         try {
-            // todo (GR-69946) add uninterruptible support
             return getSocketChannel(self, fdAccess).finishConnect();
+        } catch (ClosedByInterruptException e) {
+            throw handleAndThrowClosedByInterrupt();
         } catch (IOException e) {
             return false;
+        } finally {
+            transition.restore(context);
         }
     }
 
@@ -445,6 +487,7 @@ public final class TruffleIO implements ContextAccess {
      */
     public <T> T getSocketOption(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess, SocketOption<T> name) {
+        assert getContext().getEnv().isSocketIOAllowed();
         try {
             return getNetworkChannel(self, fdAccess).getOption(name);
         } catch (IOException e) {
@@ -457,6 +500,7 @@ public final class TruffleIO implements ContextAccess {
      */
     public <T> void setSocketOption(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess, SocketOption<T> name, T value) {
+        assert getContext().getEnv().isSocketIOAllowed();
         try {
             getNetworkChannel(self, fdAccess).setOption(name, value);
         } catch (IOException e) {
@@ -469,11 +513,20 @@ public final class TruffleIO implements ContextAccess {
      */
     public boolean connect(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess, SocketAddress remote) {
+        assert getContext().getEnv().isSocketIOAllowed();
+        /*
+         * Transition to make connect() uninterruptible by the guest.
+         * See com.oracle.truffle.espresso.threads.ThreadAccess.interruptHostIfResponsive for further explanation.
+         */
+        Transition transition = Transition.transition(IN_NATIVE, this);
         try {
-            // todo (GR-69946) add uninterruptible support
             return getSocketChannel(self, fdAccess).connect(remote);
+        } catch (ClosedByInterruptException e) {
+            throw handleAndThrowClosedByInterrupt();
         } catch (IOException e) {
             throw Throw.throwIOException(e, context);
+        } finally {
+            transition.restore(context);
         }
     }
 
@@ -482,6 +535,7 @@ public final class TruffleIO implements ContextAccess {
      */
     public void shutdownSocketChannel(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess, boolean input, boolean output) {
+        assert getContext().getEnv().isSocketIOAllowed();
         try {
             SocketChannel socketChannel = getSocketChannel(self, fdAccess);
             if (input) {
@@ -512,17 +566,18 @@ public final class TruffleIO implements ContextAccess {
      * {@link TruffleIO#bind(StaticObject, FDAccess, boolean, StaticObject, int, LibsState)}.
      */
     @TruffleBoundary
-    public void listen(@JavaType(Object.class) StaticObject self,
-                    FDAccess fdAccess, int backlog) {
-
-        ServerTCPChannelWrapper tcpWrapper = getServerTCPChannelWrapper(self, fdAccess);
-        ServerSocketChannel channel = (ServerSocketChannel) tcpWrapper.channel;
-        try {
-            channel.bind(new InetSocketAddress(tcpWrapper.inetAddress, tcpWrapper.port), backlog);
-        } catch (IOException e) {
-            throw Throw.throwIOException(e, context);
+    public void listen(@SuppressWarnings("unused") @JavaType(Object.class) StaticObject self,
+                    @SuppressWarnings("unused") FDAccess fdAccess,
+                    int backlog) {
+        assert getContext().getEnv().isSocketIOAllowed();
+        /*
+         * GR-76599: We always use the default value for the backlog parameter so we can call bind
+         * on the host channel immediately in the native bind substitution and not wait for the
+         * guest native listen call as this causes issues for ServerSockets.
+         */
+        if (backlog != DEFAULT_BACKLOG) {
+            LibsState.getLogger().warning("The provided backlog value (" + backlog + ") was ignored. espresso-no-native always uses the default value: (" + DEFAULT_BACKLOG + ")");
         }
-
     }
 
     /**
@@ -535,25 +590,16 @@ public final class TruffleIO implements ContextAccess {
     @TruffleBoundary
     public @JavaType StaticObject getLocalAddress(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess) {
+        assert getContext().getEnv().isSocketIOAllowed();
         try {
             int fd = getFD(self, fdAccess);
             NetworkChannel networkChannel = getNetworkChannel(fd);
             InetSocketAddress socketAddress = (InetSocketAddress) networkChannel.getLocalAddress();
-            InetAddress inetAddress = null;
+            InetAddress inetAddress;
             if (socketAddress != null) {
                 inetAddress = socketAddress.getAddress();
             } else {
-                /*
-                 * The host socket is bound once listen is called. On the other hand, the guest
-                 * socket is bound by the call to bind (which proceeds the listen call. Thus, we
-                 * need to check if we have cached the bind information.
-                 */
-                ServerTCPChannelWrapper tcpSocket = boundServerTCPChannel(fd);
-                if (tcpSocket != null) {
-                    inetAddress = tcpSocket.inetAddress;
-                } else {
-                    throw Throw.throwIOException("Unbound Socket", context);
-                }
+                throw Throw.throwIOException("Unbound Socket", context);
             }
             return context.getLibsState().net.convertInetAddr(inetAddress);
         } catch (IOException e) {
@@ -566,20 +612,12 @@ public final class TruffleIO implements ContextAccess {
      */
     @TruffleBoundary
     public int getPort(@JavaType(Object.class) StaticObject self, FDAccess fdAccess) {
+        assert getContext().getEnv().isSocketIOAllowed();
         try {
             int fd = getFD(self, fdAccess);
             InetSocketAddress socketAddress = (InetSocketAddress) getNetworkChannel(fd).getLocalAddress();
             if (socketAddress != null) {
                 return socketAddress.getPort();
-            }
-            /*
-             * The host socket is bound once listen is called. On the other hand, the guest socket
-             * is bound by the call to bind (which proceeds the listen call. Thus, we need to check
-             * if we have cached the bind information.
-             */
-            ServerTCPChannelWrapper tcpSocket = boundServerTCPChannel(fd);
-            if (tcpSocket != null) {
-                return tcpSocket.port;
             }
             throw Throw.throwIOException("Unbound Socket", context);
         } catch (IOException e) {
@@ -587,13 +625,65 @@ public final class TruffleIO implements ContextAccess {
         }
     }
 
-    private ServerTCPChannelWrapper boundServerTCPChannel(int fd) {
-        if (files.getOrDefault(fd, null) instanceof ServerTCPChannelWrapper serverTcpChannelWrapper) {
-            if (serverTcpChannelWrapper.inetAddress != null) {
-                return serverTcpChannelWrapper;
+    /**
+     * Works as specified by {@link TruffleIO#register(StaticObject, FDAccess, Selector, int)} but
+     * with the raw int fd.
+     */
+    @TruffleBoundary
+    public SelectionKey register(int fd, Selector selector, int ops) {
+        SelectableChannel selectableChannel = getSelectableChannel(fd);
+        try {
+            if (selectableChannel.isBlocking()) {
+                throw Throw.throwIOException("Channel is blocking and thus can't be registered to a Selector", context);
             }
+            context.getLibsState().checkValidOps(selectableChannel, ops);
+            return selectableChannel.register(selector, ops);
+        } catch (IOException e) {
+            throw Throw.throwIOException(e, context);
+        } catch (CancelledKeyException e) {
+            /*
+             * We had issues with CancelledKeyExceptions. They should not occur anymore if this
+             * method is called by the TruffleSelector since there we have ensured that the host
+             * SelectionKey is canceled if and only if the guest SelectionKey is canceled. See
+             * sun.nio.ch.TruffleSelector.implDereg.
+             *
+             * If we reach here from Net.poll a CancelledKeyExceptions should not occur either since
+             * we use the selector for exactly one select operation for a given fd then close it.
+             */
+            throw EspressoError.shouldNotReachHere(e);
         }
-        return null;
+    }
+
+    /**
+     * @param fd the file descriptor of a channel
+     * @return true if the channel associated with the fd is open
+     */
+    @TruffleBoundary
+    public boolean isOpen(int fd) {
+        Channel channel = getChannel(fd);
+        if (channel != null) {
+            return channel.isOpen();
+        }
+        return false;
+    }
+
+    /**
+     * Registers a file descriptor with a selector for the specified operations.
+     * <p>
+     * The file descriptor {@code fd} is associated with a channel, which must be an instance of
+     * {@link SelectableChannel}. If the channel is not selectable, an {@link IOException} is
+     * thrown.
+     *
+     * @param self A file descriptor holder
+     * @param fdAccess How to get the file descriptor from the holder
+     * @param selector The selector to register with
+     * @param ops the operations to monitor (e.g. {@link SelectionKey#OP_READ},
+     *            {@link SelectionKey#OP_WRITE})
+     */
+    public SelectionKey register(@JavaType(Object.class) StaticObject self,
+                    FDAccess fdAccess, Selector selector, int ops) {
+        int fd = getFD(getFileDesc(self, fdAccess));
+        return register(fd, selector, ops);
     }
 
     /**
@@ -634,8 +724,27 @@ public final class TruffleIO implements ContextAccess {
         if (fd == -1) {
             return false;
         }
+        // possibly warn if std are being closed
+        if (fd == FD_STDIN || fd == FD_STDERR ||
+                        fd == FD_STDOUT) {
+            warnStdStreamClosed(fd);
+        }
+
         setFD(fileDesc, -1);
-        return closeImpl(fd);
+        Channel channel = getChannel(fd);
+        boolean toReturn = closeImpl(fd);
+        if (channel instanceof SelectableChannel) {
+            context.getLibsState().pollerCleanSelectionKey(fd);
+        }
+        return toReturn;
+    }
+
+    private void warnStdStreamClosed(int fd) {
+        if (getContext().isClosing()) {
+            // do not warn when Espresso is closing
+            return;
+        }
+        LibsState.getLogger().warning("std with fd = " + fd + " was detached even though Espresso is not closing");
     }
 
     /**
@@ -693,7 +802,7 @@ public final class TruffleIO implements ContextAccess {
         try {
             return writeBytes(self, fdAccess, context.getNativeAccess().nativeMemory().wrapNativeMemory(address, length));
         } catch (IllegalMemoryAccessException e) {
-            throw Throw.throwIOException("Invalid memory access: Trying to access memory outside the allocated region", getContext());
+            throw Throw.throwIllegalArgumentException("Invalid memory access: Trying to access memory outside the allocated region", getContext());
         }
     }
 
@@ -727,19 +836,22 @@ public final class TruffleIO implements ContextAccess {
     @TruffleBoundary
     public int writeBytes(int fd,
                     ByteBuffer bytes) {
+        /*
+         * Transition to make writeBytes() uninterruptible by the guest.
+         * See com.oracle.truffle.espresso.threads.ThreadAccess.interruptHostIfResponsive for further explanation.
+         */
+        Transition transition = Transition.transition(IN_NATIVE, this);
         try {
             WritableByteChannel writableChannel = getWritableChannel(fd);
             return convertReturnVal(writableChannel.write(bytes), writableChannel);
         } catch (ClosedByInterruptException e) {
-            // todo (GR-69946) add uninterruptible support
-            if (context.getThreadAccess().isGuestInterrupted(Thread.currentThread(), null)) {
-                throw Throw.throwIOException(e, context);
-            }
-            throw JavaSubstitution.unimplemented();
+            throw handleAndThrowClosedByInterrupt();
         } catch (NonWritableChannelException e) {
             throw Throw.throwNonWritable(context);
         } catch (IOException e) {
             throw Throw.throwIOException(e, context);
+        } finally {
+            transition.restore(context);
         }
     }
 
@@ -891,16 +1003,23 @@ public final class TruffleIO implements ContextAccess {
     @TruffleBoundary
     public int readBytes(int fd,
                     ByteBuffer buffer) {
+        /*
+         * Transition to make readBytes() uninterruptible by the guest.
+         * See com.oracle.truffle.espresso.threads.ThreadAccess.interruptHostIfResponsive for further explanation.
+         */
+        Transition transition = Transition.transition(IN_NATIVE, this);
         try {
             ReadableByteChannel readableChannel = getReadableChannel(fd);
-            return convertReturnVal(readableChannel.read(buffer), readableChannel);
+            int bytesRead = readableChannel.read(buffer);
+            return convertReturnVal(bytesRead, readableChannel);
         } catch (NonReadableChannelException e) {
             throw Throw.throwNonReadable(context);
         } catch (ClosedByInterruptException e) {
-            // todo (GR-69946) add uninterruptible support
-            throw JavaSubstitution.unimplemented();
+            throw handleAndThrowClosedByInterrupt();
         } catch (IOException e) {
             throw Throw.throwIOException(e, context);
+        } finally {
+            transition.restore(context);
         }
     }
 
@@ -919,8 +1038,17 @@ public final class TruffleIO implements ContextAccess {
         try {
             return readBytes(self, fdAccess, context.getNativeAccess().nativeMemory().wrapNativeMemory(addr, length));
         } catch (IllegalMemoryAccessException e) {
-            throw Throw.throwIOException("Invalid memory access: Trying to access memory outside the allocated region", getContext());
+            throw Throw.throwIllegalArgumentException("Invalid memory access: Trying to access memory outside the allocated region", getContext());
         }
+    }
+
+    /**
+     * @return whether the channel associated with the fd is in blocking mode.
+     */
+    @TruffleBoundary
+    public boolean isBlocking(@JavaType(Object.class) StaticObject self,
+                    FDAccess fdAccess) {
+        return getSelectableChannel(self, fdAccess).isBlocking();
     }
 
     /**
@@ -972,6 +1100,91 @@ public final class TruffleIO implements ContextAccess {
     public long position(@JavaType(Object.class) StaticObject self,
                     FDAccess fdAccess) {
         return position(getFD(self, fdAccess));
+    }
+
+    /**
+     * Implements native file truncation, shrinking or extending the file to the given size.
+     *
+     * <p>
+     * Unlike {@link SeekableByteChannel#truncate(long)}, this operation also grows the
+     * file when the requested size exceeds its current. Additionally, position is never changed
+     * by the native truncation, even when shrinking the file.
+     *
+     * @param self the file descriptor holder
+     * @param fdAccess how to get the file descriptor from the holder
+     * @param size the new size, a non-negative byte count
+     */
+    @TruffleBoundary
+    public void truncate(@JavaType(Object.class) StaticObject self,
+                    FDAccess fdAccess, long size) {
+        SeekableByteChannel seekableChannel = getSeekableChannel(getFD(self, fdAccess));
+        /*
+         * Native truncate preserves the file position, but SeekableByteChannel.truncate
+         * may change it, and our file growing logic moves it temporarily. Save and restore
+         * the position to preserve native semantics. This sequence is not thread-safe.
+         */
+        long position = -1;
+        try {
+            position = seekableChannel.position();
+            if (size <= seekableChannel.size()) {
+                seekableChannel.truncate(size);
+            } else {
+                // we need to grow the file
+                seekableChannel.position(size - 1);
+                ByteBuffer zero = ByteBuffer.allocate(1);
+                if (seekableChannel.write(zero) != 1) {
+                    throw new IOException("Failed to extend file");
+                }
+            }
+        } catch (IOException e) {
+            throw Throw.throwIOException(e, context);
+        } finally {
+            if (position != -1) {
+                try {
+                    seekableChannel.position(position);
+                } catch (IOException warn) {
+                    LibsState.getLogger().warning("Restoring position in truncate threw: " + warn);
+                }
+            }
+        }
+    }
+
+    /**
+     * Maps a region of the file associated with the given file descriptor holder into memory.
+     * <p>
+     * The underlying channel must have been opened for reading to create a read-only mapping.
+     * It must have been opened for both reading and writing to create a read/write or private
+     * mapping.
+     * Closing the channel does not invalidate the returned map.
+     *
+     * @param self the object containing the file descriptor
+     * @param fdAccess the accessor used to retrieve the file descriptor from {@code self}
+     * @param mode the mode in which to map the file region
+     * @param offset the offset, in bytes, from the beginning of the file at which the mapped region
+     *            starts; must be non-negative
+     * @param size the size of the mapped region, in bytes; must be non-negative and no greater than
+     *            {@link Integer#MAX_VALUE}
+     * @return a wrapper around the version-specific object representing the mapped memory region.
+     * @throws NonReadableChannelException if the requested mapping requires read access and the
+     *             channel was not opened for reading
+     * @throws NonWritableChannelException if the requested mapping requires write access and the
+     *             channel was not opened for both reading and writing
+     * @throws UnsupportedOperationException if memory mapping or {@code mode} is not supported
+     * @throws IllegalArgumentException if {@code offset} or {@code size} does not satisfy the stated
+     *             constraints
+     * @throws SecurityException if the filesystem denies the operation
+     * @since 25.3
+     */
+    @TruffleBoundary
+    public HostMemoryMap map(@JavaType(Object.class) StaticObject self,
+                    FDAccess fdAccess,
+                    MapMode mode, long offset, long size) {
+        FileChannel fileChannel = getFileChannel(getFD(self, fdAccess));
+        try {
+            return HostMemoryMap.create(fileChannel, mode, offset, size);
+        } catch (IOException e) {
+            throw Throw.throwIOException(e, context);
+        }
     }
 
     /**
@@ -1047,7 +1260,12 @@ public final class TruffleIO implements ContextAccess {
         if (fd == -1) {
             return null;
         }
-        return getFileChannel(fd);
+
+        ChannelWrapper channelWrapper = files.getOrDefault(fd, null);
+        if (channelWrapper != null) {
+            return channelWrapper.channel;
+        }
+        return null;
     }
 
     private int getFD(StaticObject self, FDAccess fdAccess) {
@@ -1114,20 +1332,6 @@ public final class TruffleIO implements ContextAccess {
 
         void withPath(String newPath) {
             this.path = newPath;
-        }
-    }
-
-    private static class ServerTCPChannelWrapper extends ChannelWrapper {
-        InetAddress inetAddress;
-        int port;
-
-        ServerTCPChannelWrapper(Channel channel, int cnt) {
-            super(channel, cnt, null);
-        }
-
-        void setTCPBindInformation(InetAddress inetAddress, int port) {
-            this.inetAddress = inetAddress;
-            this.port = port;
         }
     }
 
@@ -1203,7 +1407,7 @@ public final class TruffleIO implements ContextAccess {
         this.fileChannelImplSync = new FileChannelImpl_Sync(this);
 
         sun_nio_fs_TrufflePath = meta.knownKlass(Types.sun_nio_fs_TrufflePath);
-        sun_nio_fs_TrufflePath_HIDDEN_TRUFFLE_FILE = sun_nio_fs_TrufflePath.requireHiddenField(Names.HIDDEN_TRUFFLE_FILE);
+        sun_nio_fs_TrufflePath_0file = sun_nio_fs_TrufflePath.requireHiddenField(Names.HIDDEN_file);
 
         java_io_FileSystem = meta.knownKlass(Types.java_io_FileSystem);
         fileSystemSync = new FileSystem_Sync(this);
@@ -1230,6 +1434,7 @@ public final class TruffleIO implements ContextAccess {
      * the user if not.
      */
     private void ensurePosixFileSystem() {
+        // We are forcing a host unix system (GR-71965) !
         TruffleFile probe = null;
         try {
             probe = context.getEnv().createTempFile(null, null, null);
@@ -1239,7 +1444,7 @@ public final class TruffleIO implements ContextAccess {
                 LibsState.getLogger().warning("The underlying fileSystem does not support PosixPermissions, which is assumed by EspressoLibs");
             }
         } catch (Exception e) {
-            LibsState.getLogger().warning("Could not verify that the underlying file system is a posix/unix file system");
+            LibsState.getLogger().warning("Could not verify that the underlying file system is a posix/unix file system with exception: " + e);
         } finally {
             if (probe != null) {
                 try {
@@ -1271,14 +1476,6 @@ public final class TruffleIO implements ContextAccess {
             return true;
         }
         return false;
-    }
-
-    private Channel getFileChannel(int fd) {
-        ChannelWrapper channelWrapper = files.getOrDefault(fd, null);
-        if (channelWrapper != null) {
-            return channelWrapper.channel;
-        }
-        return null;
     }
 
     private boolean closeImpl(int fd) {
@@ -1316,7 +1513,7 @@ public final class TruffleIO implements ContextAccess {
     }
 
     private int open(String path, Set<? extends OpenOption> options) {
-        return open(getPublicTruffleFileSafe(path), options);
+        return open(getInternalTruffleFile(path), options);
     }
 
     private int nextFreeFd() {
@@ -1398,7 +1595,7 @@ public final class TruffleIO implements ContextAccess {
                 try {
                     buffs.add(nativeMemory.wrapNativeMemory(currAddr + wrappedBytes, (int) nextWrap));
                 } catch (IllegalMemoryAccessException e) {
-                    throw Throw.throwIOException("Invalid memory access: Trying to access memory outside the allocated region", getContext());
+                    throw Throw.throwIllegalArgumentException("Invalid memory access: Trying to access memory outside the allocated region", getContext());
                 }
                 wrappedBytes += nextWrap;
             } while (wrappedBytes < bytesToWrap);
@@ -1410,8 +1607,8 @@ public final class TruffleIO implements ContextAccess {
     }
 
     private AddressLengthPair[] extractAddressLengthPairs(long address, int len, NativeMemory nativeMemory) {
-        int lenOffset = ADDRESS_SIZE;
-        int sizeOfIOVec = (short) (ADDRESS_SIZE * 2);
+        int lenOffset = nativeMemory.addressSize();
+        int sizeOfIOVec = (short) (nativeMemory.addressSize() * 2);
         long curIOVecAddr = address;
         long nextAddr;
         long nextLen;
@@ -1419,15 +1616,10 @@ public final class TruffleIO implements ContextAccess {
         AddressLengthPair[] addressLengthPairs = new AddressLengthPair[len];
         for (int i = 0; i < len; i++) {
             try {
-                if (ADDRESS_SIZE == 4) {
-                    nextAddr = nativeMemory.getInt(curIOVecAddr, MemoryAccessMode.PLAIN);
-                    nextLen = nativeMemory.getInt(curIOVecAddr + lenOffset, MemoryAccessMode.PLAIN);
-                } else {
-                    nextAddr = nativeMemory.getLong(curIOVecAddr, MemoryAccessMode.PLAIN);
-                    nextLen = nativeMemory.getLong(curIOVecAddr + lenOffset, MemoryAccessMode.PLAIN);
-                }
+                nextAddr = nativeMemory.getAddress(curIOVecAddr);
+                nextLen = nativeMemory.getAddress(curIOVecAddr + lenOffset);
             } catch (IllegalMemoryAccessException e) {
-                throw Throw.throwIOException("Invalid memory access: Trying to access memory outside the allocated region", getContext());
+                throw Throw.throwIllegalArgumentException("Invalid memory access: Trying to access memory outside the allocated region", getContext());
             }
             fullLen = Math.addExact(fullLen, nextLen);
             addressLengthPairs[i] = new AddressLengthPair(nextAddr, nextLen);
@@ -1478,18 +1670,6 @@ public final class TruffleIO implements ContextAccess {
         }
         // NetworkChannel are backed by the host, thus it would be very suspicious if we reach here.
         throw Throw.throwIOException("The fd does not refer to a NetworkChannel", context);
-    }
-
-    private ServerTCPChannelWrapper getServerTCPChannelWrapper(@JavaType(Object.class) StaticObject self,
-                    FDAccess fdAccess) {
-        ChannelWrapper channelWrapper = files.getOrDefault(getFD(self, fdAccess), null);
-        Objects.requireNonNull(channelWrapper);
-        if (channelWrapper instanceof ServerTCPChannelWrapper tcpWrapper) {
-            return tcpWrapper;
-        }
-        // ServerTCPChannelWrapper are backed by the host, thus it would be very suspicious if we
-        // reach here.
-        throw Throw.throwIOException("The fd does not refer to a ServerTCPChannelWrapper", context);
     }
 
     private ServerSocketChannel getServerSocketChannel(@JavaType(Object.class) StaticObject self,
@@ -1550,12 +1730,42 @@ public final class TruffleIO implements ContextAccess {
         }
     }
 
+    /**
+     * Handles {@link ClosedByInterruptException} in substitutions which should be uninterruptible
+     * by guest semantics.
+     */
+    private EspressoException handleAndThrowClosedByInterrupt() {
+        /*
+         * We ensure we are not guest-interruptible in {@linkplain
+         * ThreadAccess#guestInterrupt(Thread, StaticObject)}. However, there is nothing preventing
+         * us from being host-interrupted (Thread.interrupt() being called somewhere in host code).
+         * Thus, when reaching here we (most likely) have been host interrupted. Let's just throw
+         * ClosedByInterrupt in that case even though it might not be expected by the guest.
+         *
+         * Additionally, there is no easy way to assert that we have been host-interrupted: The guest thread could
+         * be interrupted and not trigger the host interrupt (due to uninterruptiblilty) but then
+         * short time after, independently of the guest interrupt, Thread.interrupt() gets called
+         * somewhere in host code. In this case
+         * threadAccess.isGuestInterrupted(Thread.currentThread(), guestThread); is true even though
+         * we were host interupted.
+         */
+        throw Throw.throwClosedByInterruptException(context);
+    }
+
     private SeekableByteChannel getSeekableChannel(int fd) {
         Channel channel = Checks.ensureOpen(getChannel(fd), getContext());
-        if (channel instanceof SeekableByteChannel seekableChannel) {
-            return seekableChannel;
+        if (channel instanceof SeekableByteChannel seekableByteChannel) {
+            return seekableByteChannel;
         }
         throw Throw.throwNonSeekable(context);
+    }
+
+    private FileChannel getFileChannel(int fd) {
+        Channel channel = Checks.ensureOpen(getChannel(fd), getContext());
+        if (channel instanceof FileChannel fileChannel) {
+            return fileChannel;
+        }
+        throw Throw.throwNonMappable(context);
     }
 
     // Checkstyle: stop field name check
@@ -1623,10 +1833,16 @@ public final class TruffleIO implements ContextAccess {
 
     public static final class FileChannelImpl_Sync {
         public final int MAP_RW;
+        public final int MAP_INVALID;
+        public final int MAP_RO;
+        public final int MAP_PV;
 
         public FileChannelImpl_Sync(TruffleIO io) {
             // if this would fail we would need to load the class at post system init.
             this.MAP_RW = Meta.getIntConstant(io.sun_nio_ch_FileChannelImpl, Names.MAP_RW, false);
+            this.MAP_INVALID = Meta.getIntConstant(io.sun_nio_ch_FileChannelImpl, Names.MAP_INVALID, false);
+            this.MAP_RO = Meta.getIntConstant(io.sun_nio_ch_FileChannelImpl, Names.MAP_RO, false);
+            this.MAP_PV = Meta.getIntConstant(io.sun_nio_ch_FileChannelImpl, Names.MAP_PV, false);
         }
     }
 

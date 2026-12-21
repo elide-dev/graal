@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -44,6 +44,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 
 import org.graalvm.wasm.constants.BytecodeBitEncoding;
+import org.graalvm.wasm.constants.SegmentMode;
 import org.graalvm.wasm.globals.WasmGlobal;
 import org.graalvm.wasm.memory.WasmMemory;
 
@@ -80,22 +81,19 @@ public abstract class RuntimeState {
     @CompilationFinal(dimensions = 1) private WasmTag[] tags;
 
     /**
-     * The passive elem instances that can be used to lazily initialize tables. They can potentially
-     * be dropped after using them. They can be set to null even in compiled code, therefore they
-     * cannot be compilation final.
+     * The elem instances that can be used to lazily initialize tables and arrays. Passive segments
+     * contain their initial values until they are dropped. Active, declarative, and dropped segments
+     * are represented as {@code null}. Entries can be set to null even in compiled code, therefore
+     * they cannot be compilation final.
      */
     @CompilationFinal(dimensions = 0) private Object[][] elementInstances;
 
     /**
-     * The passive data instances that can be used to lazily initialize memory. They can potentially
-     * be dropped after using them, even in compiled code.
+     * The state of data instances that can be used to initialize memory. If a data segment
+     * {@code i} is dropped (or is an active segment), then {@code dataInstanceDropped[i]} will be
+     * {@code true}.
      */
-    @CompilationFinal(dimensions = 0) private int[] dataInstances;
-
-    /**
-     * Offset representing an already dropped data instance.
-     */
-    private final int droppedDataInstanceOffset;
+    @CompilationFinal(dimensions = 0) private boolean[] dataInstanceDropped;
 
     @CompilationFinal private Linker.LinkState linkState;
 
@@ -135,7 +133,7 @@ public abstract class RuntimeState {
         }
     }
 
-    public RuntimeState(WasmStore store, WasmModule module, int numberOfFunctions, int droppedDataInstanceOffset) {
+    public RuntimeState(WasmStore store, WasmModule module, int numberOfFunctions) {
         this.store = store;
         this.module = module;
         this.globals = new GlobalRegistry(module.numInternalGlobals(), module.numExternalGlobals());
@@ -145,9 +143,8 @@ public abstract class RuntimeState {
         this.targets = new CallTarget[numberOfFunctions];
         this.functionInstances = new WasmFunctionInstance[numberOfFunctions];
         this.linkState = Linker.LinkState.nonLinked;
-        this.dataInstances = null;
-        this.elementInstances = null;
-        this.droppedDataInstanceOffset = droppedDataInstanceOffset;
+        this.dataInstanceDropped = new boolean[module.dataInstanceCount()];
+        this.elementInstances = new Object[module.elemInstanceCount()][];
         this.startFunctionIndex = -1;
     }
 
@@ -313,68 +310,52 @@ public abstract class RuntimeState {
         functionInstances[index] = functionInstance;
     }
 
-    private void ensureDataInstanceCapacity(int index) {
-        if (dataInstances == null) {
-            dataInstances = new int[Math.max(Integer.highestOneBit(index) << 1, 2)];
-        } else if (index >= dataInstances.length) {
-            final int[] nDataInstances = new int[Math.max(Integer.highestOneBit(index) << 1, 2 * dataInstances.length)];
-            System.arraycopy(dataInstances, 0, nDataInstances, 0, dataInstances.length);
-            dataInstances = nDataInstances;
-        }
-    }
-
-    public void setDataInstance(int index, int bytecodeOffset) {
-        assert bytecodeOffset != -1;
-        ensureDataInstanceCapacity(index);
-        dataInstances[index] = bytecodeOffset;
-    }
-
     public void dropDataInstance(int index) {
-        if (dataInstances == null) {
-            return;
-        }
-        assert index < dataInstances.length;
-        dataInstances[index] = droppedDataInstanceOffset;
+        dataInstanceDropped[index] = true;
+    }
+
+    public void resetDataInstance(int index) {
+        dataInstanceDropped[index] = false;
     }
 
     public int dataInstanceOffset(int index) {
-        if (dataInstances == null || dataInstances[index] == droppedDataInstanceOffset) {
+        if (dataInstanceDropped[index]) {
             return 0;
         }
-        final int bytecodeOffset = dataInstances[index];
+        final int bytecodeOffset = module.dataInstanceOffset(index);
         final byte[] bytecode = module().bytecode();
         final int encoding = bytecode[bytecodeOffset];
-        final int lengthEncoding = encoding & BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_MASK;
+        final int dataMode = encoding & BytecodeBitEncoding.DATA_SEG_MODE_VALUE;
+        assert dataMode == SegmentMode.PASSIVE;
+        final int lengthEncoding = encoding & BytecodeBitEncoding.DATA_SEG_LENGTH_MASK;
         final int lengthLength = switch (lengthEncoding) {
-            case BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_INLINE -> 0;
-            case BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_U8 -> 1;
-            case BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_U16 -> 2;
-            case BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_I32 -> 4;
+            case BytecodeBitEncoding.DATA_SEG_LENGTH_U8 -> 1;
+            case BytecodeBitEncoding.DATA_SEG_LENGTH_U16 -> 2;
+            case BytecodeBitEncoding.DATA_SEG_LENGTH_I32 -> 4;
             default -> throw CompilerDirectives.shouldNotReachHere();
         };
         return bytecodeOffset + 1 + lengthLength;
     }
 
     public int dataInstanceLength(int index) {
-        if (dataInstances == null || dataInstances[index] == droppedDataInstanceOffset) {
+        if (dataInstanceDropped[index]) {
             return 0;
         }
-        final int bytecodeOffset = dataInstances[index];
+        final int bytecodeOffset = module.dataInstanceOffset(index);
         final byte[] bytecode = module().bytecode();
         final int encoding = bytecode[bytecodeOffset];
-        final int lengthEncoding = encoding & BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_MASK;
+        final int dataMode = encoding & BytecodeBitEncoding.DATA_SEG_MODE_VALUE;
+        assert dataMode == SegmentMode.PASSIVE;
+        final int lengthEncoding = encoding & BytecodeBitEncoding.DATA_SEG_LENGTH_MASK;
         final int length;
         switch (lengthEncoding) {
-            case BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_INLINE:
-                length = encoding;
-                break;
-            case BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_U8:
+            case BytecodeBitEncoding.DATA_SEG_LENGTH_U8:
                 length = BinaryStreamParser.rawPeekU8(bytecode, bytecodeOffset + 1);
                 break;
-            case BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_U16:
+            case BytecodeBitEncoding.DATA_SEG_LENGTH_U16:
                 length = BinaryStreamParser.rawPeekU16(bytecode, bytecodeOffset + 1);
                 break;
-            case BytecodeBitEncoding.DATA_SEG_RUNTIME_LENGTH_I32:
+            case BytecodeBitEncoding.DATA_SEG_LENGTH_I32:
                 length = BinaryStreamParser.rawPeekI32(bytecode, bytecodeOffset + 1);
                 break;
             default:
@@ -383,38 +364,18 @@ public abstract class RuntimeState {
         return length;
     }
 
-    public int droppedDataInstanceOffset() {
-        return droppedDataInstanceOffset;
-    }
-
-    private void ensureElemInstanceCapacity(int index) {
-        if (elementInstances == null) {
-            elementInstances = new Object[Math.max(Integer.highestOneBit(index) << 1, 2)][];
-        } else if (index >= elementInstances.length) {
-            final Object[][] nElementInstanceData = new Object[Math.max(Integer.highestOneBit(index) << 1, 2 * elementInstances.length)][];
-            System.arraycopy(elementInstances, 0, nElementInstanceData, 0, elementInstances.length);
-            elementInstances = nElementInstanceData;
-        }
-    }
-
     void setElemInstance(int index, Object[] data) {
         assert data != null;
-        ensureElemInstanceCapacity(index);
+        assert index < elementInstances.length;
         elementInstances[index] = data;
     }
 
     public void dropElemInstance(int index) {
-        if (elementInstances == null) {
-            return;
-        }
         assert index < elementInstances.length;
         elementInstances[index] = null;
     }
 
     public Object[] elemInstance(int index) {
-        if (elementInstances == null) {
-            return null;
-        }
         assert index < elementInstances.length;
         return elementInstances[index];
     }

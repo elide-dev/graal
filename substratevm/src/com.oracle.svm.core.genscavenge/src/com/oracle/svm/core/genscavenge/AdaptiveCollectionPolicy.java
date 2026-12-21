@@ -24,19 +24,16 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import static com.oracle.svm.core.genscavenge.CollectionPolicy.shouldCollectYoungGenSeparately;
-
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.Isolates;
-import com.oracle.svm.core.heap.GCCause;
+import com.oracle.svm.guest.staging.core.heap.GCCause;
 import com.oracle.svm.core.thread.VMOperation;
-import com.oracle.svm.core.util.BasedOnJDKFile;
-import com.oracle.svm.core.util.TimeUtils;
+import com.oracle.svm.shared.util.TimeUtils;
 import com.oracle.svm.core.util.Timer;
-import com.oracle.svm.core.util.UnsignedUtils;
-
-import jdk.graal.compiler.word.Word;
+import com.oracle.svm.shared.util.UnsignedUtils;
+import com.oracle.svm.shared.util.BasedOnJDKFile;
 
 /**
  * A garbage collection policy that balances throughput and memory footprint.
@@ -46,13 +43,13 @@ import jdk.graal.compiler.word.Word;
  * its base class {@code AdaptiveSizePolicy}. Method and variable names have been kept mostly the
  * same for comparability.
  */
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+2/src/hotspot/share/gc/shared/adaptiveSizePolicy.hpp")
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+7/src/hotspot/share/gc/shared/adaptiveSizePolicy.cpp")
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+1/src/hotspot/share/gc/parallel/psAdaptiveSizePolicy.hpp")
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+20/src/hotspot/share/gc/parallel/psAdaptiveSizePolicy.cpp")
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+25/src/hotspot/share/gc/parallel/psParallelCompact.cpp#L964-L1181")
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+25/src/hotspot/share/gc/parallel/psScavenge.cpp#L319-L635")
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+26/src/hotspot/share/gc/shared/gc_globals.hpp#L303-L407")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+2/src/hotspot/share/gc/shared/adaptiveSizePolicy.hpp")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+7/src/hotspot/share/gc/shared/adaptiveSizePolicy.cpp")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+1/src/hotspot/share/gc/parallel/psAdaptiveSizePolicy.hpp")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+20/src/hotspot/share/gc/parallel/psAdaptiveSizePolicy.cpp")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+25/src/hotspot/share/gc/parallel/psParallelCompact.cpp#L964-L1181")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+25/src/hotspot/share/gc/parallel/psScavenge.cpp#L319-L635")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+26/src/hotspot/share/gc/shared/gc_globals.hpp#L303-L407")
 class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
 
     /*
@@ -133,7 +130,7 @@ class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
     private final AdaptivePaddedAverage avgMinorPause = new AdaptivePaddedAverage(ADAPTIVE_TIME_WEIGHT, PAUSE_PADDING);
     private final AdaptivePaddedAverage avgSurvived = new AdaptivePaddedAverage(ADAPTIVE_SIZE_POLICY_WEIGHT, SURVIVOR_PADDING);
     private final AdaptivePaddedAverage avgPromoted = new AdaptivePaddedAverage(ADAPTIVE_SIZE_POLICY_WEIGHT, PROMOTED_PADDING, true);
-    private final ReciprocalLeastSquareFit minorCostEstimator = new ReciprocalLeastSquareFit(ADAPTIVE_SIZE_COST_ESTIMATORS_HISTORY_LENGTH);
+    private final ReciprocalLeastSquareFit minorCostEstimator = ReciprocalLeastSquareFit.createWithEffectiveHistoryLength(ADAPTIVE_SIZE_COST_ESTIMATORS_HISTORY_LENGTH);
     private long minorCount;
     private long latestMinorMutatorIntervalNanos;
     private boolean youngGenPolicyIsReady;
@@ -146,7 +143,7 @@ class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
     private final AdaptivePaddedAverage avgMajorPause = new AdaptivePaddedAverage(ADAPTIVE_TIME_WEIGHT, PAUSE_PADDING);
     private final AdaptiveWeightedAverage avgMajorIntervalSeconds = new AdaptiveWeightedAverage(ADAPTIVE_TIME_WEIGHT);
     private final AdaptiveWeightedAverage avgOldLive = new AdaptiveWeightedAverage(ADAPTIVE_SIZE_POLICY_WEIGHT);
-    private final ReciprocalLeastSquareFit majorCostEstimator = new ReciprocalLeastSquareFit(ADAPTIVE_SIZE_COST_ESTIMATORS_HISTORY_LENGTH);
+    private final ReciprocalLeastSquareFit majorCostEstimator = ReciprocalLeastSquareFit.createWithEffectiveHistoryLength(ADAPTIVE_SIZE_COST_ESTIMATORS_HISTORY_LENGTH);
     private long majorCount;
     private UnsignedWord oldGenSizeIncrementSupplement = Word.unsigned(TENURED_GENERATION_SIZE_SUPPLEMENT);
     private long latestMajorMutatorIntervalNanos;
@@ -181,10 +178,14 @@ class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
         }
         if (followingIncrementalCollection && oldSizeExceededInPreviousCollection) {
             /*
-             * In the preceding incremental collection, we promoted objects to the old generation
-             * beyond its current capacity to avoid a promotion failure, but due to the chunked
-             * nature of our heap, we should still be within the maximum heap size. Follow up with a
-             * full collection during which we reclaim enough space or expand the old generation.
+             * In the preceding incremental collection, to avoid a promotion failure, we promoted
+             * objects to the old generation beyond its current capacity. We might have temporarily
+             * exceeded the maximum heap size, but due to the chunked nature of our heap, should
+             * currently be within limits.
+             *
+             * Follow up with a full collection during which we reclaim enough space or expand the
+             * old generation. However, when tenuring all objects, we might exceed the old
+             * generation's maximum size and potentially later maximum heap size (GR-72932).
              */
             return true;
         }
@@ -213,8 +214,9 @@ class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
          */
         UnsignedWord averagePromoted = UnsignedUtils.fromDouble(avgPromoted.getPaddedAverage());
         UnsignedWord promotionEstimate = UnsignedUtils.min(averagePromoted, youngUsed);
-        UnsignedWord oldFree = sizes.getOldSize().subtract(oldUsed);
-        return promotionEstimate.aboveThan(oldFree);
+        UnsignedWord oldCapacity = sizes.getOldSize();
+        /* Full compaction can leave old-gen usage above its capacity. */
+        return oldUsed.aboveThan(oldCapacity) || promotionEstimate.aboveThan(oldCapacity.subtract(oldUsed));
     }
 
     private void updateAverages(boolean isSurvivorOverflow, UnsignedWord survivedChunkBytes, UnsignedWord promotedChunkBytes) {
@@ -258,9 +260,10 @@ class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
         sizes.setSurvivorSize(targetSize);
 
         if (decrTenuringThreshold) {
-            tenuringThreshold = Math.max(tenuringThreshold - 1, 1);
+            // Note: we allow 0 to promote from eden to the old gen, but the original code uses >=1.
+            tenuringThreshold = Math.max(tenuringThreshold - 1, 0);
         } else if (incrTenuringThreshold) {
-            tenuringThreshold = Math.min(tenuringThreshold + 1, HeapParameters.getMaxSurvivorSpaces() + 1);
+            tenuringThreshold = Math.min(tenuringThreshold + 1, HeapParameters.getMaxSurvivorSpaces());
         }
     }
 
@@ -319,6 +322,13 @@ class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
         if (deltax == 0 || totalSize == 0) { // division by zero below
             return true; // general assumption for space expansion
         }
+
+        /*
+         * Note: prior to using the estimator, we should check whether its current model is
+         * plausible (e.g., increasing size results in strictly decreasing predicted cost, and
+         * predicted costs are non-negative), and fall back to a conservative behavior if not.
+         */
+
         double y0 = estimator.estimate(x0) + otherCost;
         double y1 = y0 * (1 - deltax / totalSize * ADAPTIVE_SIZE_ESTIMATOR_MIN_TOTAL_SIZE_COST_TRADEOFF);
         double minSlope = (y1 - y0) / deltax;
@@ -432,8 +442,10 @@ class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
         super.onCollectionBegin(completeCollection, beginNanoTime);
     }
 
+    // PSParallelCompact::invoke_no_policy + major_collection_end
+    // or PSScavenge::invoke + minor_collection_end
     @Override
-    public void onCollectionEnd(boolean completeCollection, GCCause cause) { // {major,minor}_collection_end
+    public void onCollectionEnd(boolean completeCollection, GCCause cause) {
         Timer timer = completeCollection ? majorTimer : minorTimer;
         timer.stop();
 
@@ -601,6 +613,7 @@ class AdaptiveCollectionPolicy extends AbstractCollectionPolicy {
                     intervalSeconds.sample(intervalInSeconds);
                 }
             }
+            // Note: we should probably discard the sample if an interval is 0 or negative above.
             costEstimator.sample(UnsignedUtils.toDouble(sizeBytes), cost);
         }
     }

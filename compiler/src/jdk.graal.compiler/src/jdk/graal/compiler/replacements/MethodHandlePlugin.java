@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -35,19 +35,23 @@ import jdk.graal.compiler.nodes.CallTargetNode.InvokeKind;
 import jdk.graal.compiler.nodes.Invokable;
 import jdk.graal.compiler.nodes.Invoke;
 import jdk.graal.compiler.nodes.InvokeNode;
+import jdk.graal.compiler.nodes.InvokeWithExceptionNode;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.NodePlugin;
 import jdk.graal.compiler.replacements.nodes.MacroInvokable;
 import jdk.graal.compiler.replacements.nodes.MacroNode;
 import jdk.graal.compiler.replacements.nodes.MethodHandleNode;
+import jdk.graal.compiler.replacements.nodes.MethodHandleNode.GraphAdder;
+import jdk.graal.compiler.replacements.nodes.MethodHandleNode.InvokeFactory;
+import jdk.graal.compiler.replacements.nodes.MethodHandleWithExceptionNode;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MethodHandleAccessProvider;
 import jdk.vm.ci.meta.MethodHandleAccessProvider.IntrinsicMethod;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public class MethodHandlePlugin implements NodePlugin {
-    private final MethodHandleAccessProvider methodHandleAccess;
+    protected final MethodHandleAccessProvider methodHandleAccess;
     private final boolean safeForDeoptimization;
 
     public MethodHandlePlugin(MethodHandleAccessProvider methodHandleAccess, boolean safeForDeoptimization) {
@@ -55,13 +59,29 @@ public class MethodHandlePlugin implements NodePlugin {
         this.safeForDeoptimization = safeForDeoptimization;
     }
 
+    // Preserve explicit exception handling through delayed target resolution. Otherwise the macro
+    // can recreate a deopt-on-exception invoke even after profiling has observed an exception.
+    protected boolean withExceptionEdge(GraphBuilderContext b) {
+        return b.needsExplicitException();
+    }
+
     protected Invoke createInvoke(CallTargetNode callTarget, int bci, Stamp stamp) {
         return new InvokeNode(callTarget, bci, stamp);
     }
 
+    protected Invoke createInvokeWithException(CallTargetNode callTarget, int bci, Stamp stamp) {
+        InvokeWithExceptionNode invoke = new InvokeWithExceptionNode(callTarget, null, bci);
+        invoke.setStamp(stamp);
+        return invoke;
+    }
+
     protected MacroInvokable createMethodHandleNode(GraphBuilderContext b, ResolvedJavaMethod method, ValueNode[] args,
                     IntrinsicMethod intrinsicMethod, InvokeKind invokeKind, StampPair invokeReturnStamp) {
-        return new MethodHandleNode(intrinsicMethod, MacroNode.MacroParams.of(invokeKind, b.getMethod(), method, b.bci(), invokeReturnStamp, args));
+        if (withExceptionEdge(b)) {
+            return new MethodHandleWithExceptionNode(intrinsicMethod, MacroNode.MacroParams.of(invokeKind, b.getMethod(), method, b.bci(), invokeReturnStamp, args));
+        } else {
+            return new MethodHandleNode(intrinsicMethod, MacroNode.MacroParams.of(invokeKind, b.getMethod(), method, b.bci(), invokeReturnStamp, args));
+        }
     }
 
     /**
@@ -75,11 +95,7 @@ public class MethodHandlePlugin implements NodePlugin {
     @Override
     public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod method, ValueNode[] args) {
         IntrinsicMethod intrinsicMethod = methodHandleAccess.lookupMethodHandleIntrinsic(method);
-        // We skip intrinsification for LINK_TO_NATIVE, because:
-        // 1. HotSpot generates compiler entry jumping to the native wrapper of the target c method.
-        // 2. SVM intrinsification is not yet implemented.
-        // Use String comparison for JDK21 compatibility.
-        if (intrinsicMethod != null && !"LINK_TO_NATIVE".equals(intrinsicMethod.name())) {
+        if (intrinsicMethod != null && canHandleIntrinsicMethod(intrinsicMethod)) {
             InvokeKind invokeKind = b.getInvokeKind();
             if (invokeKind != InvokeKind.Static) {
                 args[0] = b.nullCheckedValue(args[0]);
@@ -91,7 +107,8 @@ public class MethodHandlePlugin implements NodePlugin {
                     return b.add(node);
                 }
             };
-            Invoke invoke = MethodHandleNode.tryResolveTargetInvoke(adder, this::createInvoke, methodHandleAccess, intrinsicMethod, method, b.bci(), invokeReturnStamp, args);
+            InvokeFactory<Invoke> factory = withExceptionEdge(b) ? this::createInvokeWithException : this::createInvoke;
+            Invoke invoke = tryResolveTargetInvoke(adder, factory, intrinsicMethod, method, b.bci(), invokeReturnStamp, args);
             if (invoke == null) {
                 MacroInvokable methodHandleNode = createMethodHandleNode(b, method, args, intrinsicMethod, invokeKind, invokeReturnStamp);
                 onCreateHook(methodHandleNode, b);
@@ -158,5 +175,19 @@ public class MethodHandlePlugin implements NodePlugin {
             return true;
         }
         return false;
+    }
+
+    protected boolean canHandleIntrinsicMethod(IntrinsicMethod intrinsicMethod) {
+        assert intrinsicMethod != null;
+        /*
+         * We skip intrinsification for LINK_TO_NATIVE because HotSpot generates compiler entry code
+         * jumping to the native wrapper of the target C method.
+         */
+        return intrinsicMethod != IntrinsicMethod.LINK_TO_NATIVE;
+    }
+
+    protected <T extends Invoke> T tryResolveTargetInvoke(GraphAdder adder, InvokeFactory<T> factory, IntrinsicMethod intrinsicMethod,
+                    ResolvedJavaMethod original, int bci, StampPair returnStamp, ValueNode... arguments) {
+        return MethodHandleNode.tryResolveTargetInvoke(adder, factory, methodHandleAccess, intrinsicMethod, original, bci, returnStamp, arguments);
     }
 }

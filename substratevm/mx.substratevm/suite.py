@@ -1,9 +1,9 @@
 # pylint: disable=line-too-long
 suite = {
-    "mxversion": "7.68.4",
+    "mxversion": "7.89.0",
     "name": "substratevm",
-    "version" : "25.1.0",
-    "release" : False,
+    "version_from" : "compiler",
+    "release_from" : "compiler",
     "url" : "https://github.com/oracle/graal/tree/master/substratevm",
 
     "groupId" : "org.graalvm.nativeimage",
@@ -125,8 +125,8 @@ suite = {
                         "moduleName" : "com.oracle.svm.shadowed.org.bytedeco.llvm.macosx.x86_64"
                     },
                     "aarch64": {
-                        # GR-34811
-                        "optional": True,
+                        "digest": "sha512:c16b112ad4418e02336840fd3b87983a30dd1ddf24a45a6bac40d4ba5c471c2837c7556b014c06564aa389c094aba1030daea44181fb340eea1f352ffb111c2a",
+                        "urls": ["{urlbase}/llvm-shadowed-13.0.1-1.5.7-macosx-arm64.jar"],
                     },
                 },
                 "<others>": {
@@ -166,8 +166,8 @@ suite = {
                         "moduleName" : "com.oracle.svm.shadowed.org.bytedeco.javacpp.macosx.x86_64"
                     },
                     "aarch64": {
-                        # GR-34811
-                        "optional": True,
+                        "digest": "sha512:7c8631137616f4a29d4a692a99673c551137b0ff2f251909a2ab6468484accbc8f1ccfa6ead2c30b0c425f824b37d68e0a350ac23882f9fcc75d9ed7dd4b08a6",
+                        "urls": ["{urlbase}/javacpp-shadowed-1.5.7-macosx-arm64.jar"],
                     },
                 },
                 "<others>": {
@@ -179,13 +179,13 @@ suite = {
         },
         "LLVM_LLD_STANDALONE": {
             "license" : "Apache-2.0-LLVM",
-            "version" : "20.1.4-1-ga7183f5a17-bg217527b869",
-            "host" : "https://lafo.ssw.uni-linz.ac.at/pub/llvm-org",
+            "version" : "22.1.8-4-g1d96596a53-bg6891668b1e",
+            "host" : "https://lafo.ssw.uni-linz.ac.at/pub/llvm",
             "os_arch": {
                 "darwin": {
                     "aarch64": {
-                        "urls" : ["{host}/llvm-lldonly-llvmorg-{version}-darwin-aarch64.tar.gz"],
-                        "digest" : "sha512:b4d99953e4d3cc947555da92f4f195cf37e0156a09c04ad97ef67042632768c144d86a3d11fda67dd55a7c6321e6db3cd449d719f7a5af842cd285d27d98fc22",
+                        "urls" : ["{host}/llvm-lldonly-{version}-darwin-aarch64.tar.gz"],
+                        "digest" : "sha512:c0ab25d5b090dc1a83105751d9cb447720443925523b793c0547fe20404ac45d9355f9b971f73c6cf5ee73ec401b6a07be0be597183d197b3750dd331c70e64f",
                     },
                     "<others>": {
                         "optional": True,
@@ -227,12 +227,12 @@ suite = {
                 "sdk:NATIVEIMAGE_LIBGRAAL",
                 "compiler:GRAAL",
                 "compiler:VMACCESS",
+                "SVM_SHARED",
             ],
             "requiresConcealed" : {
                 "java.base" : [
                     "jdk.internal.loader",
-                    "jdk.internal.module",
-                    "sun.reflect.annotation"
+                    "jdk.internal.module"
                 ],
                 "jdk.internal.vm.ci": [
                     "jdk.vm.ci.meta",
@@ -277,7 +277,11 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.util"
+                "sdk:NATIVEIMAGE",
+                "sdk:NATIVEIMAGE_LIBGRAAL",
+                "compiler:GRAAL",
+                "compiler:VMACCESS",
+                "SVM_SHARED",
             ],
             "requiresConcealed" : {
                 "jdk.internal.vm.ci" : [
@@ -342,10 +346,11 @@ suite = {
                 "headers",
             ],
             "dependencies": [
-                "com.oracle.svm.common",
                 "com.oracle.objectfile",
                 "SVM_CONFIGURE",
-                "espresso-shared:ESPRESSO_SVM",
+                "SVM_GUEST_STAGING",
+                "SVM_SHARED",
+                "SVM_JVMCI_SHARED",
             ],
             "requires" : [
                 "java.compiler",
@@ -360,6 +365,14 @@ suite = {
                     "sun.invoke.util",
                     "sun.net",
                     "sun.net.www",
+                    "sun.net.www.protocol.file",
+                    "sun.net.www.protocol.ftp",
+                    "sun.net.www.protocol.http",
+                    "sun.net.www.protocol.https",
+                    "sun.net.www.protocol.jar",
+                    "sun.net.www.protocol.jmod",
+                    "sun.net.www.protocol.jrt",
+                    "sun.net.www.protocol.mailto",
                     "sun.nio.ch",
                     "sun.reflect.annotation",
                     "sun.reflect.generics.factory",
@@ -431,6 +444,30 @@ suite = {
             "jacoco" : "exclude",
         },
 
+        "com.oracle.svm.core.auximage": {
+            "subDir": "src",
+            "sourceDirs": [
+                "src",
+            ],
+            "dependencies": [
+                "com.oracle.svm.core.genscavenge",
+            ],
+            "requiresConcealed" : {
+                "jdk.internal.vm.ci" : [
+                    "jdk.vm.ci.code",
+                    "jdk.vm.ci.meta",
+                ],
+            },
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance" : "24+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco" : "exclude",
+        },
+
         "com.oracle.svm.core.genscavenge": {
             "subDir": "src",
             "sourceDirs": [
@@ -466,11 +503,39 @@ suite = {
             "jacoco" : "exclude",
         },
 
+        "com.oracle.svm.core.g1": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "com.oracle.svm.core.windows",
+                "OBJECTFILE",
+                "com.oracle.svm.core.posix",
+            ],
+            "requires" : [
+                "jdk.management",
+            ],
+            "requiresConcealed" : {
+                "jdk.internal.vm.ci" : [
+                    "jdk.vm.ci.meta",
+                    "jdk.vm.ci.meta.annotation",
+                    "jdk.vm.ci.code",
+                ],
+            },
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance" : "24+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "workingSets" : "SVM",
+            "jacoco" : "exclude",
+        },
+
         "com.oracle.svm.core.graal.amd64": {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.core",
+                "com.oracle.svm.core.genscavenge",
             ],
             "requiresConcealed" : {
                 "jdk.internal.vm.ci" : [
@@ -574,6 +639,8 @@ suite = {
                 "com.oracle.svm.hosted",
                 "com.oracle.svm.core.graal.aarch64",
                 "com.oracle.svm.core.graal.riscv64",
+                # GR-73521: Remove once PosixPlatformThreads moves to guest-owned code.
+                "SVM_GUEST_STAGING",
             ],
             "requiresConcealed" : {
                 "java.base" : [
@@ -603,6 +670,7 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.hosted",
+                "SVM_GUEST_STAGING",
             ],
             "requiresConcealed" : {
                 "jdk.internal.vm.ci" : [
@@ -628,6 +696,7 @@ suite = {
             "dependencies": [
                 "com.oracle.svm.common",
                 "com.oracle.svm.sdk",
+                "com.oracle.svm.util",
             ],
             "requires" : [
                 "jdk.internal.vm.ci"
@@ -648,6 +717,7 @@ suite = {
             "javaCompliance" : "21+",
             "annotationProcessors": [
                 "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
             ],
             "workingSets": "SVM",
             "jacoco" : "include",
@@ -681,12 +751,16 @@ suite = {
         },
 
         "com.oracle.graal.pointsto.standalone.test": {
+            "description": "Tests for the standalone points-to analysis, run with mx standalone-pointsto-unittest.",
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
+                "com.oracle.graal.pointsto.standalone.test.classes",
                 "mx:JUNIT_TOOL",
                 "sdk:NATIVEIMAGE",
-                "STANDALONE_POINTSTO"
+                "STANDALONE_POINTSTO",
+                # Dependency required by GuestElements:
+                "SVM_GUEST_STAGING",
             ],
             "requires": [
                 "jdk.unsupported",
@@ -704,6 +778,20 @@ suite = {
                 "compiler:GRAAL_PROCESSOR",
             ],
             "javaCompliance" : "21+",
+            "jacoco" : "exclude",
+        },
+
+        "com.oracle.graal.pointsto.standalone.test.classes": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "compiler:GRAAL",
+            ],
+            "checkstyle": "com.oracle.svm.test",
+            "workingSets": "SVM,Test",
+            "annotationProcessors": [],
+            "javaCompliance" : "21+",
+            "testProject": True,
             "jacoco" : "exclude",
         },
 
@@ -830,6 +918,7 @@ suite = {
                     "jdk.internal.foreign.layout",
                     "jdk.internal.loader",
                     "jdk.internal.reflect",
+                    "jdk.internal.vm.annotation",
                 ],
                 "jdk.internal.vm.ci" : [
                     "jdk.vm.ci.aarch64",
@@ -844,7 +933,7 @@ suite = {
                 "compiler:GRAAL_PROCESSOR",
                 "SVM_PROCESSOR",
             ],
-            "checkstyle": "com.oracle.svm.hosted",
+            "checkstyle": "com.oracle.svm.core",
             "workingSets": "SVM",
             # disable coverage as long it cannot run on JDK latest [GR-59586]
             "jacoco" : "exclude",
@@ -1104,6 +1193,65 @@ suite = {
             "jacoco" : "exclude",
         },
 
+        "com.oracle.svm.test.junit.hosted": {
+            "description": "JUnit tests that run on HotSpot with mx unittest, including tests for the Native Image builder and driver.",
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "mx:JUNIT_TOOL",
+                "SVM",
+                "SVM_DRIVER",
+                "SVM_CONFIGURE",
+                "SVM_FOREIGN",
+                "compiler:GRAAL_TEST",
+            ],
+            "requiresConcealed" : {
+                "java.base" : [
+                    "jdk.internal.module",
+                ],
+                "jdk.internal.vm.ci": [
+                    "jdk.vm.ci.code",
+                    "jdk.vm.ci.meta",
+                    "jdk.vm.ci.meta.annotation",
+                ]
+            },
+            "checkstyle": "com.oracle.svm.test",
+            "workingSets": "SVM,Test",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "javaCompliance": "24+",
+            "jacoco": "exclude",
+            "testProject": True,
+        },
+
+        "com.oracle.svm.libjvm": {
+            "subDir": "src",
+            "sourceDirs": [
+                "src",
+                "resources"
+            ],
+            "dependencies": [
+                "com.oracle.svm.core",
+            ],
+            "requiresConcealed" : {
+                "jdk.internal.vm.ci" : [
+                    "jdk.vm.ci.code.stack",
+                    "jdk.vm.ci.meta",
+                    "jdk.vm.ci.meta.annotation",
+                ],
+            },
+            "checkstyle": "com.oracle.svm.hosted",
+            "workingSets": "SVM",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "javaCompliance" : "24+",
+            "jacoco" : "exclude",
+        },
+
         "com.oracle.svm.junit": {
             "subDir": "src",
             "sourceDirs": [
@@ -1111,7 +1259,7 @@ suite = {
                 "resources",
             ],
             "dependencies": [
-                "com.oracle.svm.core",
+                "SVM_SHARED",
                 "mx:JUNIT_TOOL",
             ],
             "checkstyle": "com.oracle.svm.core",
@@ -1125,39 +1273,129 @@ suite = {
         },
 
         "com.oracle.svm.test": {
+            "description": "Standalone Java agent and class-initialization tests, run with mx javaagenttest and mx clinittest.",
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "mx:JUNIT",
+                "sdk:NATIVEIMAGE",
+                "SVM",
+            ],
+            "requires": [
+                "java.instrument",
+            ],
+            "requiresConcealed": {
+                "java.base": ["jdk.internal.misc"],
+            },
+            "checkstyle": "com.oracle.svm.test",
+            "checkstyleVersion" : "10.21.0",
+            "javaCompliance": "24+",
+            "workingSets": "SVM,Test",
+            "testProject": True,
+            "jacoco": "exclude",
+        },
+
+        "com.oracle.svm.test.api": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [],
+            "checkstyle": "com.oracle.svm.test",
+            "javaCompliance": "24+",
+            "workingSets": "SVM,Test",
+            "testProject": True,
+            "jacoco": "exclude",
+        },
+
+        "com.oracle.svm.test.junit.nativeimage": {
+            "description": "Native Image-specific JUnit tests that run with mx native-unittest.",
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
                 "mx:JUNIT_TOOL",
                 "sdk:NATIVEIMAGE",
                 "SVM",
+                "SVM_TEST_API",
             ],
             "requires": [
                 "java.compiler",
+                "java.desktop",
                 "jdk.jfr",
+                "java.xml",
                 "java.management",
                 "jdk.management.jfr",
-                "java.instrument",
                 "java.rmi",
             ],
             "requiresConcealed" : {
                 "java.base" : [
+                    "jdk.internal.loader",
                     "jdk.internal.misc",
+                    "jdk.internal.reflect",
+                    "jdk.internal.vm",
                     "sun.security.jca",
                 ],
+                "jdk.internal.vm.ci": [
+                    "jdk.vm.ci.meta",
+                    "jdk.vm.ci.meta.annotation"
+                ]
             },
             "checkstyle": "com.oracle.svm.test",
-            "checkstyleVersion" : "10.21.0",
             "workingSets": "SVM",
+            "testProject": True,
             "annotationProcessors": [
                 "compiler:GRAAL_PROCESSOR",
                 "SVM_PROCESSOR",
             ],
-            "javaCompliance" : "22+",
+            "javaCompliance" : "24+",
             "jacoco" : "exclude",
         },
 
+        "com.oracle.svm.test.junit.shared": {
+            "description": "JUnit tests that run on HotSpot with mx unittest and in Native Image with mx native-unittest.",
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "mx:JUNIT",
+                "SVM",
+                "SVM_CONFIGURE",
+                "SVM_TEST_API",
+            ],
+            "requires": [
+                "java.management",
+            ],
+            "requiresConcealed": {
+                "jdk.internal.vm.ci": ["jdk.vm.ci.meta"],
+            },
+            "checkstyle": "com.oracle.svm.test",
+            "javaCompliance": "24+",
+            "workingSets": "SVM,Test",
+            "testProject": True,
+            "jacoco": "exclude",
+        },
+
+        "com.oracle.svm.test.junit.desktop": {
+            "description": "JUnit tests for java.desktop and native library linkage. Run them with mx gate --tags java_desktop_integration.",
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "mx:JUNIT",
+                "sdk:NATIVEIMAGE",
+                "SVM",
+                "SVM_TEST_API",
+            ],
+            "requires": ["java.desktop"],
+            "checkstyle": "com.oracle.svm.test",
+            "workingSets": "SVM,Test",
+            "testProject": True,
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "javaCompliance": "24+",
+            "jacoco": "exclude",
+        },
+
         "com.oracle.svm.test.debug": {
+            "description": "Standalone tests for Native Image debug information and GDB support.",
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
@@ -1222,20 +1460,15 @@ suite = {
                 "mx:JUNIT_TOOL",
                 "sdk:NATIVEIMAGE",
                 "com.oracle.svm.configure",
+                "SVM_TEST_API",
             ],
-            "requiresConcealed": {
-                "jdk.internal.vm.ci": [
-                    "jdk.vm.ci.meta",
-                    "jdk.vm.ci.meta.annotation",
-],
-            },
             "checkstyle": "com.oracle.svm.test",
             "workingSets": "SVM",
             "annotationProcessors": [
                 "compiler:GRAAL_PROCESSOR",
                 "SVM_PROCESSOR",
             ],
-            "javaCompliance" : "21+",
+            "javaCompliance" : "24+",
             "testProject": True,
             "jacoco" : "exclude",
         },
@@ -1316,57 +1549,184 @@ suite = {
             ],
         },
 
-        "com.oracle.svm.graal.test": {
+        "com.oracle.svm.graalos": {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "mx:JUNIT_TOOL",
+                "SVM_SHARED",
+            ],
+            "requiresConcealed": {
+                "java.base": [
+                    "jdk.internal.misc",
+                    "jdk.internal.util",
+                    "sun.nio.fs",
+                ],
+            },
+            "javaCompliance": "24+",
+            "workingSets": "graalos-support",
+            "annotationProcessors": [
+                "SVM_PROCESSOR",
+            ],
+            "checkPackagePrefix": False,
+        },
+
+        # This is a transitional project that can be referenced from both the guest module and the builder
+        # module. It is intended as a staging place for code that eventually should go into the guest, but
+        # is currently still referenced in the builder. Eventually, all content of this project should move
+        # into `com.oracle.svm.guest`. It is important that this project only depends on content that
+        # should be in the guest. In particular, there should be no dependencies on builder code.
+        "com.oracle.svm.guest.staging": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
                 "sdk:NATIVEIMAGE",
-                "com.oracle.svm.graal",
+                "SVM_SHARED",
+            ],
+            "requiresConcealed" : {
+                "java.base" : [
+                    "jdk.internal.access",
+                    "jdk.internal.misc",
+                    "jdk.internal.reflect",
+                    "sun.reflect.annotation",
+                    "sun.reflect.generics.factory",
+                    "sun.reflect.generics.repository",
+                    "jdk.internal.vm.annotation",
+                    "sun.security.util",
+                ],
+            },
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance" : "21+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco" : "exclude",
+        },
+
+        # Keep the platform dependency boundaries even though these projects ship in the same module.
+        "com.oracle.svm.guest.staging.core.posix": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "com.oracle.svm.guest.staging",
+                "sdk:NATIVEIMAGE",
+                "SVM_SHARED",
+            ],
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance" : "21+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco" : "exclude",
+        },
+
+        "com.oracle.svm.guest.staging.core.windows": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "com.oracle.svm.guest.staging",
+                "sdk:NATIVEIMAGE",
+                "SVM_SHARED",
+            ],
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance" : "21+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco" : "exclude",
+        },
+
+        "com.oracle.svm.jvmci.guest.staging": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance" : "21+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco" : "exclude",
+        },
+
+        "com.oracle.svm.shared": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "sdk:NATIVEIMAGE",
+                "sdk:COLLECTIONS",
+                "compiler:GRAAL_OPTIONS",
+                "espresso-shared:ESPRESSO_SVM",
+            ],
+            "requiresConcealed" : {
+                "java.base" : [
+                    "jdk.internal.module",
+                ],
+            },
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance" : "24+",
+            "annotationProcessors": [
+                "SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco" : "exclude",
+        },
+
+        "com.oracle.svm.jvmci.shared": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "sdk:NATIVEIMAGE",
+                "SVM_SHARED",
             ],
             "requiresConcealed" : {
                 "jdk.internal.vm.ci" : [
+                    "jdk.vm.ci.code",
                     "jdk.vm.ci.meta",
-                    "jdk.vm.ci.meta.annotation",
                 ],
             },
-            "checkstyle": "com.oracle.svm.test",
-            "workingSets": "SVM",
+            "checkstyle": "com.oracle.svm.core",
+            "javaCompliance" : "24+",
             "annotationProcessors": [
-                "compiler:GRAAL_PROCESSOR",
                 "SVM_PROCESSOR",
             ],
-            "javaCompliance" : "24+",
-            "testProject": True,
+            "workingSets": "SVM",
             "jacoco" : "exclude",
         },
 
-        "com.oracle.svm.features": {
+        "com.oracle.svm.guest": {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
                 "sdk:NATIVEIMAGE",
+                "SVM_GUEST_STAGING",
+                "SVM_SHARED",
             ],
+            "requiresConcealed" : {
+                "java.base" : [
+                    "jdk.internal.misc"
+                ],
+            },
             "checkstyle": "com.oracle.svm.core",
             "javaCompliance" : "21+",
             "annotationProcessors": [
-                "compiler:GRAAL_PROCESSOR",
                 "SVM_PROCESSOR",
             ],
             "workingSets": "SVM",
             "jacoco" : "exclude",
         },
 
-        "com.oracle.svm.thirdparty": {
+        "com.oracle.svm.jvmci.guest": {
             "subDir": "src",
             "sourceDirs": ["src"],
-            "dependencies": [
-                "com.oracle.svm.util",
-            ],
             "checkstyle": "com.oracle.svm.core",
             "javaCompliance" : "21+",
             "annotationProcessors": [
-                "compiler:GRAAL_PROCESSOR",
                 "SVM_PROCESSOR",
             ],
             "workingSets": "SVM",
@@ -1393,8 +1753,10 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
+                "com.oracle.svm.core.auximage",
                 "com.oracle.svm.graal",
                 "truffle:TRUFFLE_API",
+                "truffle:TRUFFLE_ISOLATE",
                 "truffle:TRUFFLE_RUNTIME",
             ],
             "requiresConcealed" : {
@@ -1403,6 +1765,7 @@ suite = {
                 ],
                 "jdk.internal.vm.ci": [
                     "jdk.vm.ci.aarch64",
+                    "jdk.vm.ci.amd64",
                     "jdk.vm.ci.meta",
                     "jdk.vm.ci.meta.annotation",
                     "jdk.vm.ci.code",
@@ -1414,6 +1777,7 @@ suite = {
             "annotationProcessors": [
                 "compiler:GRAAL_PROCESSOR",
                 "SVM_PROCESSOR",
+                "truffle:TRUFFLE_DSL_PROCESSOR",
             ],
             "workingSets": "SVM",
             "jacoco" : "exclude",
@@ -1449,7 +1813,6 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.truffle.nfi",
-                "com.oracle.svm.core.posix",
             ],
             "checkstyle": "com.oracle.svm.hosted",
             "javaCompliance" : "24+",
@@ -1467,7 +1830,6 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.truffle.nfi",
-                "com.oracle.svm.core.windows",
             ],
             "checkstyle": "com.oracle.svm.hosted",
             "javaCompliance" : "24+",
@@ -1489,8 +1851,8 @@ suite = {
                     "jdk.vm.ci.meta.annotation",
                 ],
             },
-            "generatedDependencies": [
-                "com.oracle.svm.graal",
+            "dependencies": [
+                "sdk:NATIVEIMAGE"
             ],
             "checkstyle": "com.oracle.svm.core",
             "javaCompliance" : "24+",
@@ -1524,7 +1886,7 @@ suite = {
             "workingSets": "SVM",
             "annotationProcessors": [
             ],
-            "javaCompliance" : "21+",
+            "javaCompliance" : "24+",
             "jacoco" : "exclude",
         },
 
@@ -1635,14 +1997,16 @@ suite = {
             "requiresConcealed" : {
                 "java.base" : [
                     "jdk.internal.misc", # Unsafe
+                    "jdk.internal.vm.annotation",
                 ],
                 "jdk.internal.vm.ci" : [
                     "jdk.vm.ci.code",
+                    "jdk.vm.ci.common",
                     "jdk.vm.ci.meta",
                     "jdk.vm.ci.meta.annotation",
                 ],
             },
-            "checkstyle": "com.oracle.svm.hosted",
+            "checkstyle": "com.oracle.svm.interpreter",
             "javaCompliance": "24+",
             "annotationProcessors": [
                 "compiler:GRAAL_PROCESSOR",
@@ -1657,8 +2021,71 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.interpreter.metadata",
-                "com.oracle.svm.core.graal.aarch64",
                 "com.oracle.svm.graal",
+            ],
+            "requires" : [
+                "java.base"
+            ],
+            "requiresConcealed" : {
+                "jdk.internal.vm.ci" : [
+                    "jdk.vm.ci.amd64",
+                    "jdk.vm.ci.meta",
+                    "jdk.vm.ci.meta.annotation",
+                    "jdk.vm.ci.code",
+                    "jdk.vm.ci.code.site",
+                ],
+                "java.base" : [
+                    "jdk.internal.misc", # Unsafe
+                ],
+            },
+            "checkstyleVersion" : "10.21.0",
+            "javaCompliance": "24+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "substratevm:SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco": "exclude",
+        },
+
+        "com.oracle.svm.interpreter.hosted": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "com.oracle.svm.core.graal.aarch64",
+                "com.oracle.svm.interpreter",
+            ],
+            "requires" : [
+                "java.base"
+            ],
+            "requiresConcealed" : {
+                "jdk.internal.vm.ci" : [
+                    "jdk.vm.ci.amd64",
+                    "jdk.vm.ci.meta",
+                    "jdk.vm.ci.meta.annotation",
+                    "jdk.vm.ci.code",
+                    "jdk.vm.ci.code.site",
+                ],
+                "java.base" : [
+                    "jdk.internal.misc", # Unsafe
+                ],
+            },
+            "checkstyle": "com.oracle.svm.interpreter",
+            "javaCompliance": "24+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "substratevm:SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco": "exclude",
+        },
+
+        "com.oracle.svm.interpreter.ristretto": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "com.oracle.svm.interpreter.hosted",
+                "compiler:GRAAL",
             ],
             "requires" : [
                 "java.base"
@@ -1668,12 +2095,10 @@ suite = {
                     "jdk.vm.ci.meta",
                     "jdk.vm.ci.meta.annotation",
                     "jdk.vm.ci.code",
-                ],
-                "java.base" : [
-                    "jdk.internal.misc", # Unsafe
+                    "jdk.vm.ci.code.site",
                 ],
             },
-            "checkstyle": "com.oracle.svm.hosted",
+            "checkstyle": "com.oracle.svm.interpreter",
             "javaCompliance": "24+",
             "annotationProcessors": [
                 "compiler:GRAAL_PROCESSOR",
@@ -1688,7 +2113,8 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.core",
+                "SVM_GUEST_STAGING",
+                "SVM_SHARED",
             ],
             "requiresConcealed" : {
                 "jdk.internal.vm.ci" : [
@@ -1696,7 +2122,7 @@ suite = {
                     "jdk.vm.ci.meta.annotation",
                 ],
             },
-            "checkstyle": "com.oracle.svm.hosted",
+            "checkstyle": "com.oracle.svm.interpreter",
             "javaCompliance": "24+",
             "annotationProcessors": [
                 "compiler:GRAAL_PROCESSOR",
@@ -1723,7 +2149,7 @@ suite = {
                     "jdk.internal.misc", # Signal
                 ],
             },
-            "checkstyle": "com.oracle.svm.hosted",
+            "checkstyle": "com.oracle.svm.interpreter",
             "javaCompliance": "24+",
             "annotationProcessors": [
                 "substratevm:SVM_PROCESSOR",
@@ -1737,7 +2163,7 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.interpreter",
+                "com.oracle.svm.interpreter.hosted",
                 "com.oracle.svm.jdwp.bridge",
             ],
             "requiresConcealed" : {
@@ -1750,7 +2176,7 @@ suite = {
                     "jdk.internal.misc", # Signal
                 ],
             },
-            "checkstyle": "com.oracle.svm.hosted",
+            "checkstyle": "com.oracle.svm.interpreter",
             "javaCompliance": "24+",
             "annotationProcessors": [
                 "substratevm:SVM_PROCESSOR",
@@ -1787,8 +2213,11 @@ suite = {
                 "com.oracle.svm.core.graal.riscv64",
                 "com.oracle.svm.core.posix",
                 "com.oracle.svm.core.windows",
+                "com.oracle.svm.core.auximage",
                 "com.oracle.svm.core.genscavenge",
+                "com.oracle.svm.core.g1",
                 "com.oracle.svm.jdwp.resident",
+                "com.oracle.svm.interpreter.ristretto",
             ],
             "distDependencies": [
                 "sdk:NATIVEIMAGE",
@@ -1798,8 +2227,11 @@ suite = {
                 "compiler:GRAAL",
                 "NATIVE_IMAGE_BASE",
                 "SVM_CONFIGURE",
+                "SVM_GUEST_STAGING",
+                "SVM_SHARED",
+                "SVM_JVMCI_GUEST_STAGING",
+                "SVM_JVMCI_SHARED",
                 "compiler:HOSTVMACCESS",
-                "espresso-shared:ESPRESSO_SVM",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.builder",
@@ -1808,12 +2240,14 @@ suite = {
                     """* to org.graalvm.nativeimage.base,
                             jdk.graal.compiler,
                             org.graalvm.nativeimage.driver,
+                            org.graalvm.nativeimage.libjvm,
                             org.graalvm.nativeimage.librarysupport,
                             org.graalvm.nativeimage.junitsupport,
                             org.graalvm.nativeimage.llvm,
                             org.graalvm.nativeimage.agent.jvmtibase,
                             org.graalvm.nativeimage.agent.tracing,
                             org.graalvm.nativeimage.agent.diagnostics,
+                            org.graalvm.nativeimage.enterprise.builder.test,
                             org.graalvm.nativeimage.enterprise.testrunner,
                             com.oracle.svm.svm_enterprise,
                             com.oracle.svm.svm_enterprise.llvm,
@@ -1835,6 +2269,7 @@ suite = {
                 "opens" : [
                     "com.oracle.svm.core                          to jdk.graal.compiler",
                     "com.oracle.svm.core.nodes                    to jdk.graal.compiler",
+                    "com.oracle.svm.core.graal.amd64              to jdk.graal.compiler",
                     "com.oracle.svm.core.graal.nodes              to jdk.graal.compiler",
                     "com.oracle.svm.core.graal.snippets           to jdk.graal.compiler",
                     "com.oracle.svm.hosted.fieldfolding           to jdk.graal.compiler",
@@ -1848,6 +2283,10 @@ suite = {
                     "transitive org.graalvm.nativeimage.base",
                     "transitive org.graalvm.nativeimage.objectfile",
                     "transitive org.graalvm.nativeimage.pointsto",
+                    "transitive org.graalvm.nativeimage.guest.staging",
+                    "transitive org.graalvm.nativeimage.shared",
+                    "transitive org.graalvm.nativeimage.jvmci.shared",
+                    "org.graalvm.nativeimage.jvmci.guest.staging",
                     "org.graalvm.collections",
                     "org.graalvm.truffle.compiler",
                     "org.graalvm.nativeimage.configure",
@@ -1862,6 +2301,7 @@ suite = {
                     "com.oracle.svm.hosted.NativeImageGeneratorRunnerProvider",
                     "java.util.spi.ResourceBundleControlProvider",
                     "com.oracle.svm.core.feature.AutomaticallyRegisteredFeatureServiceRegistration",
+                    "com.oracle.svm.core.singleton.AutomaticallyRegisteredImageSingletonServiceRegistration",
                 ],
                 "requiresConcealed": {
                     "jdk.internal.vm.ci": [
@@ -1901,9 +2341,240 @@ suite = {
                 },
             },
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
+            "maven": False,
+        },
+
+        "SVM_GRAALOS_SUPPORT": {
+            "subDir": "src",
+            "dependencies": [
+                "com.oracle.svm.graalos",
+            ],
+            "distDependencies": [
+                "SVM_SHARED",
+            ],
+            "maven": False,
+        },
+
+        "SVM_SHARED": {
+            "subDir": "src",
+            "description" : "Module for sharing code that is used in both, the builder and the guest context",
+            "dependencies": [
+                "com.oracle.svm.shared",
+            ],
+            "distDependencies": [
+                "sdk:NATIVEIMAGE",
+                "sdk:COLLECTIONS",
+                "compiler:GRAAL_OPTIONS",
+                "espresso-shared:ESPRESSO_SVM",
+            ],
+            "moduleInfo" : {
+                "name" : "org.graalvm.nativeimage.shared",
+                "exports" : [
+                    "com.oracle.svm.shared.util to svm.graalos.support",
+                    """* to
+                            com.oracle.svm.extraimage_enterprise,
+                            com.oracle.svm.jdwp.server,
+                            com.oracle.svm.svm_enterprise,
+                            com.oracle.svm.svm_enterprise.llvm,
+                            com.oracle.svm_enterprise.ml_dataset,
+                            com.oracle.truffle.enterprise.svm,
+                            org.graalvm.extraimage.builder,
+                            org.graalvm.extraimage.librarysupport,
+                            org.graalvm.nativeimage.agent.diagnostics,
+                            org.graalvm.nativeimage.agent.jvmtibase,
+                            org.graalvm.nativeimage.agent.tracing,
+                            org.graalvm.nativeimage.base,
+                            org.graalvm.nativeimage.builder,
+                            org.graalvm.nativeimage.configure,
+                            org.graalvm.nativeimage.driver,
+                            org.graalvm.nativeimage.enterprise.builder.test,
+                            org.graalvm.nativeimage.enterprise.testrunner,
+                            org.graalvm.nativeimage.foreign,
+                            org.graalvm.nativeimage.guest,
+                            org.graalvm.nativeimage.guest.staging,
+                            org.graalvm.nativeimage.jvmci.shared,
+                            org.graalvm.nativeimage.junitsupport,
+                            org.graalvm.nativeimage.llvm,
+                            org.graalvm.nativeimage.pointsto,
+                            org.graalvm.truffle.runtime.svm""",
+                ],
+                "opens" : [],
+                "requires": [
+                    "transitive org.graalvm.nativeimage",
+                    "transitive org.graalvm.espresso.shared.svm",
+                ],
+                "uses" : [
+                    "org.graalvm.nativeimage.Platform",
+                ],
             },
+            "noMavenJavadoc": True,
+            "maven": False,
+        },
+
+        "SVM_JVMCI_SHARED": {
+            "subDir": "src",
+            "description" : "Module for sharing JVMCI contracts between the builder and guest overlays",
+            "dependencies": [
+                "com.oracle.svm.jvmci.shared",
+            ],
+            "distDependencies": [
+                "sdk:NATIVEIMAGE",
+                "SVM_SHARED",
+            ],
+            "moduleInfo" : {
+                "name" : "org.graalvm.nativeimage.jvmci.shared",
+                "exports" : [
+                    """com.oracle.svm.jvmci.shared.code to
+                            jdk.graal.compiler,
+                            com.oracle.svm.svm_enterprise,
+                            org.graalvm.truffle.runtime.svm,
+                            org.graalvm.extraimage.builder,
+                            org.graalvm.nativeimage.builder,
+                            org.graalvm.nativeimage.foreign,
+                            org.graalvm.nativeimage.jvmci.guest,
+                            org.graalvm.nativeimage.jvmci.guest.staging,
+                            org.graalvm.nativeimage.llvm""",
+                    """com.oracle.svm.jvmci.shared.meta to
+                            com.oracle.svm.svm_enterprise,
+                            org.graalvm.truffle.runtime.svm,
+                            org.graalvm.extraimage.builder,
+                            org.graalvm.nativeimage.builder,
+                            org.graalvm.nativeimage.jvmci.guest,
+                            org.graalvm.nativeimage.jvmci.guest.staging,
+                            org.graalvm.nativeimage.llvm""",
+                ],
+                "opens" : [],
+                "requires": [
+                    "transitive org.graalvm.nativeimage",
+                    "transitive org.graalvm.nativeimage.shared",
+                    "transitive jdk.internal.vm.ci",
+                ],
+                "requiresConcealed": {
+                    "jdk.internal.vm.ci": [
+                        "jdk.vm.ci.code",
+                        "jdk.vm.ci.meta",
+                    ],
+                },
+            },
+            "noMavenJavadoc": True,
+            "maven": False,
+        },
+
+        "SVM_JVMCI_GUEST_STAGING": {
+            "subDir": "src",
+            "description" : "Transitional JVMCI guest staging module",
+            "dependencies": [
+                "com.oracle.svm.jvmci.guest.staging",
+            ],
+            "distDependencies": [
+                "SVM_JVMCI_SHARED",
+                "SVM_GUEST_STAGING",
+            ],
+            "moduleInfo" : {
+                "name" : "org.graalvm.nativeimage.jvmci.guest.staging",
+                "exports" : [],
+                "opens" : [],
+                "requires": [
+                    "transitive org.graalvm.nativeimage.jvmci.shared",
+                    "transitive org.graalvm.nativeimage.guest.staging",
+                ],
+            },
+            "noMavenJavadoc": True,
+            "maven": False,
+        },
+
+        "SVM_GUEST_STAGING": {
+            "subDir": "src",
+            "description" : "Transitional module that is loaded in the builder and the guest context",
+            "dependencies": [
+                "com.oracle.svm.guest.staging",
+                "com.oracle.svm.guest.staging.core.posix",
+                "com.oracle.svm.guest.staging.core.windows",
+            ],
+            "distDependencies": [
+                "sdk:NATIVEIMAGE",
+                "SVM_SHARED",
+            ],
+            "moduleInfo" : {
+                "name" : "org.graalvm.nativeimage.guest.staging",
+                "exports" : [
+                    """* to org.graalvm.nativeimage.builder,
+                            org.graalvm.nativeimage.llvm,
+                            org.graalvm.extraimage.builder,
+                            org.graalvm.nativeimage.guest,
+                            org.graalvm.nativeimage.foreign,
+                            org.graalvm.truffle.runtime.svm,
+                            org.graalvm.nativeimage.agent.jvmtibase,
+                            org.graalvm.nativeimage.enterprise.testrunner,
+                            com.oracle.truffle.enterprise.svm,
+                            com.oracle.svm.svm_enterprise""",
+                ],
+                "opens" : [],
+                "requires": [
+                    "transitive org.graalvm.nativeimage",
+                    "jdk.graal.compiler.options",
+                ],
+                "uses" : [
+                    "org.graalvm.nativeimage.Platform",
+                ],
+            },
+            "noMavenJavadoc": True,
+            "maven": False,
+        },
+
+        "SVM_GUEST": {
+            "subDir": "src",
+            "description" : "SubstrateVM image guest context components",
+            "dependencies": [
+                "com.oracle.svm.guest",
+            ],
+            "distDependencies": [
+                "sdk:NATIVEIMAGE",
+                "SVM_GUEST_STAGING",
+                "SVM_SHARED",
+            ],
+            "moduleInfo" : {
+                "name" : "org.graalvm.nativeimage.guest",
+                "exports" : [],
+                "opens" : [],
+                "requires": [
+                    "transitive org.graalvm.nativeimage",
+                    "transitive org.graalvm.nativeimage.guest.staging",
+                ],
+                "requiresConcealed": {
+                    "java.base": [
+                        "jdk.internal.misc",
+                    ],
+                },
+                "uses" : [
+                    "org.graalvm.nativeimage.Platform",
+                ],
+            },
+            "noMavenJavadoc": True,
+            "maven": False,
+        },
+
+        "SVM_JVMCI_GUEST": {
+            "subDir": "src",
+            "description" : "JVMCI guest context components",
+            "dependencies": [
+                "com.oracle.svm.jvmci.guest",
+            ],
+            "distDependencies": [
+                "SVM_JVMCI_GUEST_STAGING",
+                "SVM_GUEST",
+            ],
+            "moduleInfo" : {
+                "name" : "org.graalvm.nativeimage.jvmci.guest",
+                "exports" : [],
+                "opens" : [],
+                "requires": [
+                    "transitive org.graalvm.nativeimage.jvmci.guest.staging",
+                    "transitive org.graalvm.nativeimage.guest",
+                ],
+            },
+            "noMavenJavadoc": True,
+            "maven": False,
         },
 
         "SVM_CAPNPROTO_RUNTIME" : {
@@ -1922,9 +2593,7 @@ suite = {
             },
             "allowsJavadocWarnings" : True,
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "JVMTI_AGENT_BASE": {
@@ -1934,7 +2603,7 @@ suite = {
                 "com.oracle.svm.jvmtiagentbase",
             ],
             "distDependencies": [
-                "LIBRARY_SUPPORT",
+                "SVM",
                 "SVM_DRIVER",
             ],
             "moduleInfo" : {
@@ -1952,15 +2621,12 @@ suite = {
 
         "LIBRARY_SUPPORT": {
             "subDir": "src",
-            "description" : "SubstrateVM basic library-support components",
+            "description" : "Native Image feature-based support for important non-JDK languages (e.g. Groovy)",
             "dependencies": [
-                "com.oracle.svm.features",
                 "com.oracle.svm.polyglot",
-                "com.oracle.svm.thirdparty",
             ],
             "distDependencies": [
                 "sdk:NATIVEIMAGE",
-                "SVM",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.librarysupport",
@@ -1972,9 +2638,7 @@ suite = {
                 ],
             },
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "JUNIT_SUPPORT": {
@@ -2002,9 +2666,7 @@ suite = {
                 ]
             },
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "OBJECTFILE": {
@@ -2040,9 +2702,7 @@ suite = {
               ],
             },
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "TRUFFLE_RUNTIME_SVM_VERSION": {
@@ -2070,6 +2730,10 @@ suite = {
                 "OBJECTFILE",
                 "POINTSTO",
                 "truffle:TRUFFLE_RUNTIME",
+                "truffle:TRUFFLE_ISOLATE",
+            ],
+            "optionalDependencies": [
+                "truffle:TRUFFLE_ISOLATE",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.truffle.runtime.svm",
@@ -2091,7 +2755,9 @@ suite = {
                     # the runtime might not be available at runtime
                     # the module can still be used with the TruffleBaseFeature
                     "static org.graalvm.truffle.runtime",
+                    "static org.graalvm.truffle.isolate",
                     "static org.graalvm.jniutils",
+                    "static org.graalvm.nativebridge",
                     "jdk.graal.compiler",
                     "org.graalvm.collections",
                     "org.graalvm.polyglot",
@@ -2115,9 +2781,7 @@ suite = {
                 },
             },
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "TRUFFLE_GRAALVM_SUPPORT" : {
@@ -2156,6 +2820,7 @@ suite = {
                         "./": [
                             "dependency:com.oracle.svm.native.libchelper/*",
                             "dependency:com.oracle.svm.native.jvm.posix/*",
+                            "dependency:svm-static-library-symbols/*",
                             "dependency:com.oracle.svm.native.libcontainer/*",
                             "file:debug/include",
                             "file:src/com.oracle.svm.core/src/com/oracle/svm/core/gc/shared/include",
@@ -2164,6 +2829,9 @@ suite = {
                 },
                 "<others>": {
                     "layout": {
+                        "./": [
+                            "file:src/com.oracle.svm.core/src/com/oracle/svm/core/gc/shared/include",
+                        ],
                         # on all other os's we don't want libc specific subdirectories
                         "include/": [
                             "dependency:com.oracle.svm.native.libchelper/include/*",
@@ -2172,6 +2840,7 @@ suite = {
                         "<os>-<arch>/": [
                             "dependency:com.oracle.svm.native.libchelper/<os>-<arch>/default/*",
                             "dependency:com.oracle.svm.native.jvm.posix/<os>-<arch>/default/*",
+                            "dependency:svm-static-library-symbols/<os>-<arch>/default/*",
                             "dependency:com.oracle.svm.native.darwin/*",
                             "dependency:com.oracle.svm.native.jvm.windows/*",
                         ],
@@ -2180,9 +2849,7 @@ suite = {
             },
             "description" : "SubstrateVM image builder native components",
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         #
@@ -2198,7 +2865,7 @@ suite = {
                 "svm-compiler-flags-builder",
             ],
             "distDependencies": [
-                "LIBRARY_SUPPORT",
+                "SVM",
             ],
             "moduleInfo" : {
               "name" : "org.graalvm.nativeimage.driver",
@@ -2229,7 +2896,7 @@ suite = {
             ],
             "distDependencies": [
                 "JVMTI_AGENT_BASE",
-                "LIBRARY_SUPPORT",
+                "SVM",
                 "SVM_DRIVER",
                 "SVM_CONFIGURE",
                 "NATIVE_IMAGE_BASE",
@@ -2267,7 +2934,7 @@ suite = {
             ],
             "distDependencies": [
                 "JVMTI_AGENT_BASE",
-                "LIBRARY_SUPPORT",
+                "SVM",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.agent.diagnostics",
@@ -2290,7 +2957,8 @@ suite = {
                 "com.oracle.svm.configure",
             ],
             "distDependencies": [
-                "NATIVE_IMAGE_BASE"
+                "NATIVE_IMAGE_BASE",
+                "SVM_SHARED",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.configure",
@@ -2306,9 +2974,28 @@ suite = {
                   "org.graalvm.collections",
                 ],
             },
-            "maven": {
-                "tag": ["default", "public"],
+            "maven": False,
+        },
+
+        "SVM_LIBJVM" : {
+            "subDir": "src",
+            "description" : "SubstrateVM based libjvm",
+            "dependencies": [
+                "com.oracle.svm.libjvm",
+            ],
+            "distDependencies": [
+                "SVM",
+            ],
+            "moduleInfo" : {
+                "name" : "org.graalvm.nativeimage.libjvm",
+                "exports" : [
+                    "com.oracle.svm.libjvm.buildtime",
+                ],
+                "requires" : [
+                    "org.graalvm.nativeimage.builder",
+                ],
             },
+            "maven": False,
         },
 
         "NATIVE_IMAGE_BASE": {
@@ -2325,15 +3012,18 @@ suite = {
                 "compiler:HOSTVMACCESS",
                 "sdk:NATIVEIMAGE",
                 "sdk:NATIVEIMAGE_LIBGRAAL",
+                "SVM_SHARED",
             ],
             "exclude": [
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.base",
                 "requires" : [
-                    # workaround for GR-47773 on the module-path which requires java.sql (like truffle) or java.xml
-                    "java.sql",
-                    "java.xml",
+                    # workaround for GR-47773 on the module-path which requires java.sql (like truffle) or java.xml.
+                    # They are only needed if something else needs them: a small JDK without them must be able to
+                    # run the image builder (see `mx smalljdktest`).
+                    "static java.sql",
+                    "static java.xml",
                     "org.graalvm.collections",
                 ],
                 "exports" : [
@@ -2342,6 +3032,7 @@ suite = {
                            org.graalvm.nativeimage.configure,
                            org.graalvm.nativeimage.librarysupport,
                            org.graalvm.nativeimage.driver,
+                           org.graalvm.nativeimage.libjvm,
                            org.graalvm.nativeimage.llvm,
                            org.graalvm.nativeimage.agent.jvmtibase,
                            org.graalvm.nativeimage.agent.tracing,
@@ -2354,17 +3045,12 @@ suite = {
                            org.graalvm.extraimage.librarysupport,
                            org.graalvm.nativeimage.foreign,
                            org.graalvm.truffle.runtime.svm,
-                           com.oracle.truffle.enterprise.svm""",
+                           com.oracle.truffle.enterprise.svm,
+                           org.graalvm.nativeimage.enterprise.testrunner""",
                     """com.oracle.svm.common.meta to org.graalvm.nativeimage.pointsto,
                            org.graalvm.nativeimage.builder,
                            org.graalvm.nativeimage.llvm,
                            org.graalvm.extraimage.builder,
-                           org.graalvm.nativeimage.foreign,
-                           org.graalvm.truffle.runtime.svm,
-                           com.oracle.truffle.enterprise.svm""",
-                    """com.oracle.svm.common.option to org.graalvm.nativeimage.pointsto,
-                           org.graalvm.nativeimage.builder,
-                           org.graalvm.nativeimage.driver,
                            org.graalvm.nativeimage.foreign,
                            org.graalvm.truffle.runtime.svm,
                            com.oracle.truffle.enterprise.svm""",
@@ -2378,14 +3064,12 @@ suite = {
                 ]
             },
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "POINTSTO": {
             "subDir": "src",
-            "description" : "SubstrateVM static analysis to find ahead-of-time the code",
+            "description" : "SubstrateVM static analysis to find reachable code for ahead-of-time compilation",
             "dependencies": [
                 "com.oracle.svm.util",
                 "com.oracle.graal.pointsto",
@@ -2393,6 +3077,7 @@ suite = {
             "distDependencies": [
                 "compiler:GRAAL",
                 "NATIVE_IMAGE_BASE",
+                "SVM_SHARED",
             ],
             "exclude": [
             ],
@@ -2422,6 +3107,7 @@ suite = {
                 "jdk.management",
                 "org.graalvm.collections",
                 "org.graalvm.nativeimage",
+                "jdk.graal.compiler.vmaccess",
               ],
               "requiresConcealed" : {
                 "java.management": [
@@ -2437,9 +3123,7 @@ suite = {
               }
             },
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "STANDALONE_POINTSTO": {
@@ -2451,6 +3135,7 @@ suite = {
             "distDependencies": [
                 "compiler:GRAAL",
                 "NATIVE_IMAGE_BASE",
+                "SVM_SHARED",
                 "POINTSTO",
                 "compiler:HOSTVMACCESS"
             ],
@@ -2479,16 +3164,11 @@ suite = {
                         "jdk.vm.ci.common",
                         "jdk.vm.ci.code",
                         "jdk.vm.ci.runtime",
-                    ],
-                    "jdk.graal.compiler" : [
-                        "jdk.graal.compiler.options"
                     ]
                 }
             },
             "noMavenJavadoc": True,
-            "maven": {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "STANDALONE_POINTSTO_TESTS" : {
@@ -2502,19 +3182,54 @@ suite = {
                 "mx:JUNIT_TOOL",
                 "sdk:NATIVEIMAGE",
                 "STANDALONE_POINTSTO",
+                "SVM_GUEST_STAGING",
             ],
             "testDistribution" : True,
         },
 
-        "SVM_TESTS" : {
+        "SVM_HOSTED_TESTS" : {
           "subDir": "src",
           "relpath" : True,
           "dependencies" : [
-            "com.oracle.svm.test",
+            "com.oracle.svm.test.junit.hosted",
             "com.oracle.svm.configure.test",
-            "com.oracle.svm.graal.test",
-            "com.oracle.svm.test.debug",
-            "com.oracle.svm.test.debug.missing.classes",
+          ],
+          "unittestConfig" : "svm-hosted-tests",
+          "distDependencies": [
+            "mx:JUNIT_TOOL",
+            "SVM",
+            "SVM_DRIVER",
+            "SVM_CONFIGURE",
+            "SVM_FOREIGN",
+            "SVM_TEST_API",
+            "compiler:GRAAL_TEST",
+          ],
+          "testDistribution" : True,
+        },
+
+        "SVM_TEST_API": {
+            "subDir": "src",
+            "description": "Shared declarations for Native Image tests",
+            "dependencies": [
+                "com.oracle.svm.test.api",
+            ],
+            "moduleInfo": {
+                "name": "org.graalvm.nativeimage.test.api",
+                "exports": [
+                    "com.oracle.svm.test.api",
+                ],
+            },
+            "maven": False,
+            "testDistribution": True,
+        },
+
+        "SVM_NATIVE_UNITTESTS" : {
+          "subDir": "src",
+          "relpath" : True,
+          "dependencies" : [
+            "com.oracle.svm.test.junit.desktop",
+            "com.oracle.svm.test.junit.nativeimage",
+            "com.oracle.svm.test.junit.shared",
             "SVM_TEST_RESOURCE_WITH_SPACE",
           ],
           "distDependencies": [
@@ -2522,6 +3237,7 @@ suite = {
             "sdk:NATIVEIMAGE",
             "SVM",
             "SVM_CONFIGURE",
+            "SVM_TEST_API",
           ],
           "testDistribution" : True,
         },
@@ -2551,6 +3267,7 @@ suite = {
                 "builder/clibraries/" : ["extracted-dependency:substratevm:SVM_HOSTED_NATIVE"],
                 "builder/lib/" : ["dependency:com.oracle.svm.native.reporterchelper"],
                 "schemas/reachability-metadata-schema.json" : ["file:schemas/reachability-metadata-schema-v1.2.0.json"],
+                "skills/" : ["file:skills/*"],
                 # Note: `ld64.lld` is a symlink to `lld`, but it is dereferenced here.
                 "bin/" : ["extracted-dependency:LLVM_LLD_STANDALONE/bin/ld64.lld"],
             },
@@ -2640,7 +3357,8 @@ suite = {
                     "org.graalvm.collections",
                 ],
                 "exports" : [
-                    "* to org.graalvm.nativeimage.builder"
+                    "* to org.graalvm.nativeimage.builder",
+                    "com.oracle.svm.hosted.foreign to jdk.graal.compiler"
                 ],
                 "requiresConcealed": {
                     "jdk.internal.vm.ci" : [
@@ -2688,6 +3406,11 @@ suite = {
                 "exports" : [
                     "* to org.graalvm.nativeimage.builder,org.graalvm.nativeimage.base",
                 ],
+                "requires" : [
+                    "transitive org.graalvm.nativeimage.builder",
+                    "transitive jdk.graal.compiler",
+                    "transitive org.graalvm.collections",
+                ],
             },
             "maven" : False,
         },
@@ -2711,9 +3434,7 @@ suite = {
                 "truffle:TRUFFLE_RUNTIME"
             ],
             "noMavenJavadoc": True,
-            "maven" : {
-                "tag": ["default", "public"],
-            },
+            "maven": False,
         },
 
         "SVM_JDWP_SERVER": {
@@ -2727,6 +3448,15 @@ suite = {
             ],
             "moduleInfo" : {
                 "name" : "com.oracle.svm.jdwp.server",
+            },
+            "maven" : False,
+        },
+
+        "TRUFFLE_LANGUAGE_LIBRARY_COMMUNITY_GRAALVM_SUPPORT" : {
+            "native" : True,
+            "description" : "Community Truffle language library support distribution for the GraalVM",
+            "layout" : {
+                "native-image.properties" : "file:mx.substratevm/macro-truffle-language-library.properties",
             },
             "maven" : False,
         },

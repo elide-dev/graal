@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2016, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -46,12 +46,13 @@ import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ReadOnlyBufferException;
-import java.sql.Time;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Date;
@@ -62,6 +63,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 
 import com.oracle.truffle.api.interop.HeapIsolationException;
+import org.graalvm.polyglot.impl.AbstractPolyglotImpl;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl.APIAccess;
 import org.graalvm.polyglot.impl.AbstractPolyglotImpl.AbstractHostAccess;
 
@@ -95,6 +97,7 @@ import com.oracle.truffle.api.interop.UnsupportedTypeException;
 import com.oracle.truffle.api.library.CachedLibrary;
 import com.oracle.truffle.api.library.ExportLibrary;
 import com.oracle.truffle.api.library.ExportMessage;
+import com.oracle.truffle.api.nodes.EncapsulatingNodeReference;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.profiles.InlinedBranchProfile;
 import com.oracle.truffle.api.profiles.InlinedExactClassProfile;
@@ -208,19 +211,40 @@ final class HostObject implements TruffleObject {
                         @Cached("receiver.isStaticClass()") boolean cachedStatic,
                         @Cached("receiver.getLookupClass()") Class<?> cachedClazz,
                         @Cached("name") String cachedName,
-                        @Cached("doUncached(receiver, name)") boolean cachedReadable) {
-            assert cachedReadable == doUncached(receiver, name);
+                        @Cached("hasHostMember(receiver, name)") boolean cachedReadable) {
+            assert cachedReadable == hasHostMember(receiver, name);
             return cachedReadable;
         }
 
         @Specialization(replaces = "doCached")
-        static boolean doUncached(HostObject receiver, String name) {
+        static boolean doUncached(HostObject receiver, String name,
+                        @Bind Node node,
+                        @Shared @Cached LookupThisFieldNode lookupThisField,
+                        @Shared @Cached ReadFieldNode readField,
+                        @Shared @CachedLibrary(limit = "LIMIT") InteropLibrary interop) {
+            if (hasHostMember(receiver, name)) {
+                return true;
+            }
             if (receiver.isNull()) {
                 return false;
             }
-            return HostInteropReflect.isReadable(receiver, receiver.getLookupClass(), name, receiver.isStaticClass(), receiver.isClass());
+            HostFieldDesc thisField = lookupThisField.execute(node, receiver, receiver.getLookupClass());
+            if (thisField != null) {
+                Object delegate = readField.execute(node, thisField, receiver);
+                return interop.isMemberReadable(delegate, name);
+            }
+            return false;
         }
 
+        static boolean hasHostMember(HostObject receiver, String name) {
+            if (receiver.isNull()) {
+                return false;
+            }
+            if (HostInteropReflect.isReadable(receiver, receiver.getLookupClass(), name, receiver.isStaticClass(), receiver.isClass())) {
+                return true;
+            }
+            return HostInteropReflect.ADAPTER_SUPER_MEMBER.equals(name) && !receiver.isStaticClass() && !receiver.isClass() && HostAdapterFactory.isAdapterInstance(receiver.obj);
+        }
     }
 
     @ExportLibrary(InteropLibrary.class)
@@ -277,6 +301,8 @@ final class HostObject implements TruffleObject {
                     @Shared @Cached LookupMethodNode lookupMethod,
                     // force sharing to avoid mixing shared and exclusive caches
                     @Shared @Cached LookupInnerClassNode lookupInnerClass,
+                    @Shared @Cached LookupThisFieldNode lookupThisField,
+                    @Shared @CachedLibrary(limit = "LIMIT") InteropLibrary interop,
                     @Shared @Cached InlinedBranchProfile error) throws UnsupportedMessageException, UnknownIdentifierException {
         if (isNull()) {
             error.enter(node);
@@ -306,6 +332,14 @@ final class HostObject implements TruffleObject {
             return HostObject.forStaticClass(asClass(), context);
         } else if (HostInteropReflect.ADAPTER_SUPER_MEMBER.equals(name) && HostAdapterFactory.isAdapterInstance(this.obj)) {
             return HostAdapterFactory.getSuperAdapter(this);
+        } else {
+            HostFieldDesc thisField = lookupThisField.execute(node, this, lookupClass);
+            if (thisField != null) {
+                Object delegate = readField.execute(node, thisField, this);
+                if (interop.isMemberReadable(delegate, name)) {
+                    return interop.readMember(delegate, name);
+                }
+            }
         }
         error.enter(node);
         throw UnknownIdentifierException.create(name);
@@ -319,19 +353,40 @@ final class HostObject implements TruffleObject {
                         @Cached("receiver.isStaticClass()") boolean cachedStatic,
                         @Cached("receiver.getLookupClass()") Class<?> cachedClazz,
                         @Cached("name") String cachedName,
-                        @Cached("doUncached(receiver, name)") boolean cachedModifiable) {
-            assert cachedModifiable == doUncached(receiver, name);
+                        @Cached("doHostModifiable(receiver, name)") boolean cachedModifiable) {
+            assert cachedModifiable == doHostModifiable(receiver, name);
             return cachedModifiable;
         }
 
         @Specialization(replaces = "doCached")
-        static boolean doUncached(HostObject receiver, String name) {
+        static boolean doUncached(HostObject receiver, String name,
+                        @Bind Node node,
+                        @Shared @Cached LookupThisFieldNode lookupThisField,
+                        @Shared @Cached ReadFieldNode readField,
+                        @Shared @CachedLibrary(limit = "LIMIT") InteropLibrary interop) {
+            if (doHostModifiable(receiver, name)) {
+                return true;
+            }
+            if (receiver.isNull()) {
+                return false;
+            }
+            if (IsMemberReadable.hasHostMember(receiver, name)) {
+                return false;
+            }
+            HostFieldDesc thisField = lookupThisField.execute(node, receiver, receiver.getLookupClass());
+            if (thisField != null) {
+                Object delegate = readField.execute(node, thisField, receiver);
+                return interop.isMemberModifiable(delegate, name);
+            }
+            return false;
+        }
+
+        static boolean doHostModifiable(HostObject receiver, String name) {
             if (receiver.isNull()) {
                 return false;
             }
             return HostInteropReflect.isModifiable(receiver, receiver.getLookupClass(), name, receiver.isStaticClass());
         }
-
     }
 
     @ExportMessage
@@ -356,9 +411,23 @@ final class HostObject implements TruffleObject {
         }
     }
 
-    @SuppressWarnings("static-method")
     @ExportMessage
-    boolean isMemberInsertable(String member) {
+    boolean isMemberInsertable(String member,
+                    @Bind Node node,
+                    @Shared @Cached LookupThisFieldNode lookupThisField,
+                    @Shared @Cached ReadFieldNode readField,
+                    @Shared @CachedLibrary(limit = "LIMIT") InteropLibrary interop) {
+        if (isNull()) {
+            return false;
+        }
+        if (IsMemberReadable.hasHostMember(this, member)) {
+            return false;
+        }
+        HostFieldDesc thisField = lookupThisField.execute(node, this, getLookupClass());
+        if (thisField != null) {
+            Object delegate = readField.execute(node, thisField, this);
+            return interop.isMemberInsertable(delegate, member);
+        }
         return false;
     }
 
@@ -366,25 +435,83 @@ final class HostObject implements TruffleObject {
     void writeMember(String member, Object value,
                     @Bind Node node,
                     @Shared @Cached LookupFieldNode lookupField,
+                    @Shared @Cached LookupThisFieldNode lookupThisField,
+                    @Shared @Cached ReadFieldNode readField,
                     @Shared @Cached WriteFieldNode writeField,
+                    @Shared @CachedLibrary(limit = "LIMIT") InteropLibrary interop,
                     @Shared @Cached InlinedBranchProfile error)
                     throws UnsupportedMessageException, UnknownIdentifierException, UnsupportedTypeException {
         if (isNull()) {
             error.enter(node);
             throw UnsupportedMessageException.create();
         }
-        HostFieldDesc f = lookupField.execute(node, this, getLookupClass(), member, isStaticClass());
-        if (f == null) {
+        Class<?> lookupClass = getLookupClass();
+        boolean isStatic = isStaticClass();
+        HostFieldDesc f = lookupField.execute(node, this, lookupClass, member, isStatic);
+        if (f != null) {
+            try {
+                writeField.execute(node, f, this, value);
+                return;
+            } catch (ClassCastException | NullPointerException e) {
+                // conversion failed by ToJavaNode
+                error.enter(node);
+                throw UnsupportedTypeException.create(new Object[]{value}, getMessage(e));
+            }
+        }
+        HostFieldDesc thisField = lookupThisField.execute(node, this, lookupClass);
+        if (thisField != null && !IsMemberReadable.hasHostMember(this, member)) {
+            Object delegate = readField.execute(node, thisField, this);
+            interop.writeMember(delegate, member, value);
+            return;
+        }
+        error.enter(node);
+        throw UnknownIdentifierException.create(member);
+    }
+
+    @ExportMessage
+    boolean isMemberRemovable(String member,
+                    @Bind Node node,
+                    @Shared @Cached LookupThisFieldNode lookupThisField,
+                    @Shared @Cached ReadFieldNode readField,
+                    @Shared @CachedLibrary(limit = "LIMIT") InteropLibrary interop) {
+        if (isNull()) {
+            return false;
+        }
+        if (IsMemberReadable.hasHostMember(this, member)) {
+            return false;
+        }
+        HostFieldDesc thisField = lookupThisField.execute(node, this, getLookupClass());
+        if (thisField != null) {
+            Object delegate = readField.execute(node, thisField, this);
+            return interop.isMemberRemovable(delegate, member);
+        }
+        return false;
+    }
+
+    @ExportMessage
+    void removeMember(String member,
+                    @Bind Node node,
+                    @Shared @Cached LookupThisFieldNode lookupThisField,
+                    @Shared @Cached ReadFieldNode readField,
+                    @Shared @CachedLibrary(limit = "LIMIT") InteropLibrary interop,
+                    @Shared @Cached InlinedBranchProfile error) throws UnsupportedMessageException, UnknownIdentifierException {
+        if (isNull()) {
+            error.enter(node);
+            throw UnsupportedMessageException.create();
+        }
+        Class<?> lookupClass = getLookupClass();
+        HostFieldDesc thisField = lookupThisField.execute(node, this, lookupClass);
+        if (thisField != null) {
+            if (!IsMemberReadable.hasHostMember(this, member)) {
+                Object delegate = readField.execute(node, thisField, this);
+                interop.removeMember(delegate, member);
+                return;
+            }
             error.enter(node);
             throw UnknownIdentifierException.create(member);
         }
-        try {
-            writeField.execute(node, f, this, value);
-        } catch (ClassCastException | NullPointerException e) {
-            // conversion failed by ToJavaNode
-            error.enter(node);
-            throw UnsupportedTypeException.create(new Object[]{value}, getMessage(e));
-        }
+        error.enter(node);
+        throw UnsupportedMessageException.create();
     }
 
     @TruffleBoundary
@@ -2541,7 +2668,8 @@ final class HostObject implements TruffleObject {
 
     @ExportMessage
     boolean isDate() {
-        return obj instanceof LocalDate || obj instanceof LocalDateTime || obj instanceof Instant || obj instanceof ZonedDateTime || obj instanceof java.sql.Date || isInstantDate(obj);
+        return obj instanceof LocalDate || obj instanceof LocalDateTime || obj instanceof Instant || obj instanceof ZonedDateTime || obj instanceof OffsetDateTime || HostSqlTypes.isDate(obj) ||
+                        isInstantDate(obj);
     }
 
     @ExportMessage
@@ -2555,8 +2683,10 @@ final class HostObject implements TruffleObject {
             return ((Instant) obj).atZone(UTC).toLocalDate();
         } else if (obj instanceof ZonedDateTime) {
             return ((ZonedDateTime) obj).toLocalDate();
-        } else if (obj instanceof java.sql.Date) {
-            return ((java.sql.Date) obj).toLocalDate();
+        } else if (obj instanceof OffsetDateTime) {
+            return ((OffsetDateTime) obj).toLocalDate();
+        } else if (HostSqlTypes.isDate(obj)) {
+            return HostSqlTypes.toLocalDate(obj);
         } else if (isInstantDate(obj)) {
             return ((Date) obj).toInstant().atZone(UTC).toLocalDate();
         }
@@ -2565,7 +2695,8 @@ final class HostObject implements TruffleObject {
 
     @ExportMessage
     boolean isTime() {
-        return obj instanceof LocalTime || obj instanceof LocalDateTime || obj instanceof Instant || obj instanceof ZonedDateTime || obj instanceof java.sql.Time || isInstantDate(obj);
+        return obj instanceof LocalTime || obj instanceof LocalDateTime || obj instanceof Instant || obj instanceof ZonedDateTime || obj instanceof OffsetDateTime || obj instanceof OffsetTime ||
+                        HostSqlTypes.isTime(obj) || isInstantDate(obj);
     }
 
     @ExportMessage
@@ -2577,10 +2708,14 @@ final class HostObject implements TruffleObject {
             return ((LocalDateTime) obj).toLocalTime();
         } else if (obj instanceof ZonedDateTime) {
             return ((ZonedDateTime) obj).toLocalTime();
+        } else if (obj instanceof OffsetDateTime) {
+            return ((OffsetDateTime) obj).toLocalTime();
+        } else if (obj instanceof OffsetTime) {
+            return ((OffsetTime) obj).toLocalTime();
         } else if (obj instanceof Instant) {
             return ((Instant) obj).atZone(UTC).toLocalTime();
-        } else if (obj instanceof java.sql.Time) {
-            return ((java.sql.Time) obj).toLocalTime();
+        } else if (HostSqlTypes.isTime(obj)) {
+            return HostSqlTypes.toLocalTime(obj);
         } else if (isInstantDate(obj)) {
             return ((Date) obj).toInstant().atZone(UTC).toLocalTime();
         }
@@ -2589,16 +2724,16 @@ final class HostObject implements TruffleObject {
 
     /**
      * Returns <code>true</code> if this date object can be reliably converted to an instant.
-     * Weirdly, despite the contract of the base class the two subclasses {@link Time} and
+     * Weirdly, despite the contract of the base class the two subclasses {@link java.sql.Time} and
      * {@link java.sql.Date} are not supported to be convertable to an instant.
      */
     private static boolean isInstantDate(Object v) {
-        return v instanceof Date && !(v instanceof Time) && !(v instanceof java.sql.Date);
+        return v instanceof Date && !HostSqlTypes.isTime(v) && !HostSqlTypes.isDate(v);
     }
 
     @ExportMessage
     boolean isTimeZone() {
-        return obj instanceof ZoneId || obj instanceof Instant || obj instanceof ZonedDateTime || isInstantDate(obj);
+        return obj instanceof ZoneId || obj instanceof Instant || obj instanceof ZonedDateTime || obj instanceof OffsetDateTime || obj instanceof OffsetTime || isInstantDate(obj);
     }
 
     @ExportMessage
@@ -2607,6 +2742,10 @@ final class HostObject implements TruffleObject {
             return (ZoneId) obj;
         } else if (obj instanceof ZonedDateTime) {
             return ((ZonedDateTime) obj).getZone();
+        } else if (obj instanceof OffsetDateTime) {
+            return ((OffsetDateTime) obj).getOffset();
+        } else if (obj instanceof OffsetTime) {
+            return ((OffsetTime) obj).getOffset();
         } else if (obj instanceof Instant) {
             return UTC;
         } else if (isInstantDate(obj)) {
@@ -2620,6 +2759,8 @@ final class HostObject implements TruffleObject {
     Instant asInstant() throws UnsupportedMessageException {
         if (obj instanceof ZonedDateTime) {
             return ((ZonedDateTime) obj).toInstant();
+        } else if (obj instanceof OffsetDateTime) {
+            return ((OffsetDateTime) obj).toInstant();
         } else if (obj instanceof Instant) {
             return (Instant) obj;
         } else if (isInstantDate(obj)) {
@@ -2740,7 +2881,7 @@ final class HostObject implements TruffleObject {
         if (isException()) {
             // Using HostException here allows us to make use of its getLocation(), if available.
             Object hostExceptionOrOriginal = extraInfo != null ? extraInfo : obj;
-            return HostAccessor.EXCEPTION.getExceptionStackTrace(hostExceptionOrOriginal, context.internalContext);
+            return HostAccessor.EXCEPTION.getExceptionStackTrace((Throwable) hostExceptionOrOriginal, context.internalContext);
         }
         throw UnsupportedMessageException.create();
     }
@@ -2752,7 +2893,8 @@ final class HostObject implements TruffleObject {
         if (isException()) {
             RuntimeException ex = (HostException) extraInfo;
             if (ex == null) {
-                ex = context.hostToGuestException((Throwable) obj, node);
+                Node location = node.isAdoptable() ? node : EncapsulatingNodeReference.getCurrent().get();
+                ex = context.hostToGuestException((Throwable) obj, location);
             }
             throw ex;
         }
@@ -3685,6 +3827,46 @@ final class HostObject implements TruffleObject {
     @GenerateUncached
     @GenerateInline
     @GenerateCached(false)
+    abstract static class LookupThisFieldNode extends Node {
+        static final int LIMIT = 3;
+
+        LookupThisFieldNode() {
+        }
+
+        public abstract HostFieldDesc execute(Node node, HostObject receiver, Class<?> clazz);
+
+        @SuppressWarnings("unused")
+        @Specialization(guards = {"receiver.isStaticClass() == cachedStatic", "receiver.isClass() == cachedClass", "clazz == cachedClazz"}, limit = "LIMIT")
+        HostFieldDesc doCached(HostObject receiver, Class<?> clazz,
+                        @Cached("receiver.isStaticClass()") boolean cachedStatic,
+                        @Cached("receiver.isClass()") boolean cachedClass,
+                        @Cached("clazz") Class<?> cachedClazz,
+                        @Cached("doUncached(receiver, clazz)") HostFieldDesc cachedField) {
+            assert cachedField == doUncached(receiver, clazz);
+            return cachedField;
+        }
+
+        @Specialization(replaces = "doCached")
+        @TruffleBoundary
+        HostFieldDesc doUncached(HostObject receiver, Class<?> clazz) {
+            return lookupThisField(receiver, clazz);
+        }
+
+        @TruffleBoundary
+        static HostFieldDesc lookupThisField(HostObject receiver, Class<?> clazz) {
+            if (receiver.isNull() || receiver.isClass() || receiver.isStaticClass()) {
+                return null;
+            }
+            if (!HostAdapterFactory.isAdapterInstance(receiver.obj)) {
+                return null;
+            }
+            return HostClassDesc.forClass(receiver.context, clazz).lookupField(HostInteropReflect.ADAPTER_DELEGATE_MEMBER, false);
+        }
+    }
+
+    @GenerateUncached
+    @GenerateInline
+    @GenerateCached(false)
     abstract static class LookupFunctionalMethodNode extends Node {
         static final int LIMIT = 3;
 
@@ -3921,8 +4103,7 @@ final class HostObject implements TruffleObject {
      * which can throw an exception the call must be done in the {@link GuestToHostCalls} to
      * correctly merge host an guest stack frames.
      *
-     * @see PolyglotExceptionImpl.MergedHostGuestIterator#isGuestToHost(StackTraceElement,
-     *      StackTraceElement[], int)
+     * @see AbstractPolyglotImpl.AbstractHostLanguageService#isGuestToHostCallFromHostInterop(StackTraceElement)
      */
     abstract static class GuestToHostCalls {
 

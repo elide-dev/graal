@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,7 +26,7 @@ package com.oracle.svm.truffle;
 
 import static com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import static com.oracle.graal.pointsto.ObjectScanner.ScanReason;
-import static com.oracle.svm.core.util.VMError.shouldNotReachHere;
+import static com.oracle.svm.shared.util.VMError.shouldNotReachHere;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
 import java.io.BufferedReader;
@@ -63,6 +63,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.graalvm.collections.EconomicSet;
@@ -73,20 +74,19 @@ import org.graalvm.home.impl.DefaultHomeFinder;
 import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.FieldValueTransformer;
-import org.graalvm.nativeimage.hosted.RuntimeClassInitialization;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import org.graalvm.nativeimage.hosted.RuntimeResourceAccess;
 import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.HostAccess.Optimized;
 
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.BuildArtifacts;
-import com.oracle.svm.core.BuildPhaseProvider;
-import com.oracle.svm.core.NeverInline;
 import com.oracle.svm.core.ParsingReason;
-import com.oracle.svm.core.RuntimeAssertionsSupport;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateUtil;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.AnnotateOriginal;
 import com.oracle.svm.core.annotate.Delete;
@@ -94,30 +94,44 @@ import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.RecomputeFieldValue.Kind;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
+import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
-import com.oracle.svm.core.heap.Pod;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.option.HostedOptionKey;
+import com.oracle.svm.guest.staging.core.heap.Pod;
 import com.oracle.svm.core.reflect.target.ReflectionSubstitutionSupport;
+import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.graal.hosted.runtimecompilation.GraalGraphObjectReplacer;
 import com.oracle.svm.graal.hosted.runtimecompilation.SubstrateGraalCompilerSetup;
 import com.oracle.svm.graal.hosted.runtimecompilation.SubstrateRuntimeProviders;
 import com.oracle.svm.graal.meta.SubstrateUniverseFactory;
+import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
+import com.oracle.svm.hosted.GuestTypes;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.heap.PodSupport;
 import com.oracle.svm.hosted.snippets.SubstrateGraphBuilderPlugins;
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ModuleSupport;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.util.ReflectionUtil;
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.Truffle;
@@ -154,19 +168,23 @@ import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInvoca
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
 import jdk.graal.compiler.options.Option;
-import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.truffle.host.TruffleHostEnvironment;
 import jdk.graal.compiler.truffle.substitutions.TruffleInvocationPlugins;
+import jdk.internal.misc.TerminatingThreadLocal;
 import jdk.internal.misc.Unsafe;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Base feature for using Truffle in the SVM. If only this feature is used (not included through
  * {@link TruffleFeature}'s dependency), then {@link TruffleRuntime} <b>must</b> be set to the
  * {@link DefaultTruffleRuntime}.
  */
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public final class TruffleBaseFeature implements InternalFeature {
 
     private static final MethodHandle VERSION_GET_COMPONENT = findVersionGetComponent();
@@ -188,8 +206,8 @@ public final class TruffleBaseFeature implements InternalFeature {
      * When modifying the version values defined below, ensure that the corresponding version fields
      * in {@code TruffleVersions} are also updated accordingly to maintain consistency.
      */
-    private static final Version NEXT_POLYGLOT_VERSION_UPDATE = Version.create(29, 1);
-    private static final int MAX_JDK_VERSION = 29;
+    private static final Version NEXT_POLYGLOT_VERSION_UPDATE = Version.create(25, 8);
+    private static final int MAX_JDK_VERSION = 26;
 
     @Override
     public String getURL() {
@@ -218,7 +236,14 @@ public final class TruffleBaseFeature implements InternalFeature {
     public static final class IsEnabled implements BooleanSupplier {
         @Override
         public boolean getAsBoolean() {
-            return ImageSingletons.contains(TruffleBaseFeature.class);
+            boolean enabled = ImageSingletons.contains(TruffleBaseFeature.class);
+            if (enabled) {
+                // Workaround for GR-75049: @SVMTest does not correctly process
+                // META-INF/native-image.properties directives
+                Module javaBase = ModuleLayer.boot().findModule("java.base").orElseThrow();
+                ModuleSupport.accessModuleByClass(ModuleSupport.Access.EXPORT, TruffleBaseFeature.class, javaBase, "jdk.internal.misc");
+            }
+            return enabled;
         }
     }
 
@@ -250,6 +275,9 @@ public final class TruffleBaseFeature implements InternalFeature {
     private AnalysisMetaAccess metaAccess;
     private GraalGraphObjectReplacer graalGraphObjectReplacer;
     private final EconomicSet<Class<?>> registeredClasses = EconomicSet.create();
+    private final EconomicSet<Class<?>> registeredExportLibraryClasses = EconomicSet.create();
+    private final EconomicSet<Class<?>> registeredExportLibraryReceiverClasses = EconomicSet.create();
+    private final Set<Class<?>> pendingExportLibraryReceiverClasses = ConcurrentHashMap.newKeySet();
     private final Map<Class<?>, PossibleReplaceCandidatesSubtypeHandler> subtypeChecks = new HashMap<>();
     private boolean profilingEnabled;
     private Field uncachedDispatchField;
@@ -277,8 +305,6 @@ public final class TruffleBaseFeature implements InternalFeature {
                         Collections.singletonList(ClassLoader.class), imageClassLoader);
         invokeStaticMethod("com.oracle.truffle.polyglot.InstrumentCache", "initializeNativeImageState",
                         Collections.singletonList(ClassLoader.class), imageClassLoader);
-        invokeStaticMethod("com.oracle.truffle.api.impl.TruffleLocator", "initializeNativeImageState",
-                        Collections.emptyList());
     }
 
     private static void initializeHomeFinder() {
@@ -320,7 +346,7 @@ public final class TruffleBaseFeature implements InternalFeature {
      * unsafe accessed, which is necessary for correctness of the static analysis.
      */
     @SuppressWarnings("unused")
-    private void processInlinedField(DuringAnalysisAccess access, InlinableField inlinableField, ScanReason reason) {
+    private void processInlinedField(InlinableField inlinableField) {
         if (processedInlinedFields.putIfAbsent(inlinableField, true) == null) {
             VMError.guarantee(markAsUnsafeAccessed != null, "New InlinedField found after static analysis");
             try {
@@ -331,6 +357,11 @@ public final class TruffleBaseFeature implements InternalFeature {
                 throw VMError.shouldNotReachHere(ex);
             }
         }
+    }
+
+    @Override
+    public void onRegistration(OnRegistrationAccess access) {
+        ImageSingletons.add(TruffleBaseFeature.class, this);
     }
 
     @Override
@@ -368,7 +399,7 @@ public final class TruffleBaseFeature implements InternalFeature {
                         "Unsupported TruffleRuntime %s (only SubstrateTruffleRuntime or DefaultTruffleRuntime allowed)",
                         runtime.getClass().getName());
 
-        RuntimeClassInitialization.initializeAtBuildTime("com.oracle.graalvm.locator",
+        JVMCIRuntimeClassInitializationSupport.singleton().initializeAtBuildTime("com.oracle.graalvm.locator",
                         "Truffle classes are always initialized at build time");
 
         initializeTruffleReflectively(imageClassLoader);
@@ -486,8 +517,6 @@ public final class TruffleBaseFeature implements InternalFeature {
         invokeStaticMethod("com.oracle.truffle.polyglot.InternalResourceCache", "resetNativeImageState", List.of());
         invokeStaticMethod("org.graalvm.polyglot.Engine$ImplHolder", "resetPreInitializedEngine",
                         Collections.emptyList());
-        invokeStaticMethod("com.oracle.truffle.api.impl.TruffleLocator", "resetNativeImageState",
-                        Collections.emptyList());
         invokeStaticMethod("com.oracle.truffle.api.impl.ThreadLocalHandshake", "resetNativeImageState",
                         Collections.emptyList());
         if (System.getProperty("substratevm.svmtest") == null) {
@@ -539,7 +568,13 @@ public final class TruffleBaseFeature implements InternalFeature {
         if (!ImageSingletons.contains(TruffleFeature.class) && isSubstrateRuntime(Truffle.getRuntime())) {
             VMError.shouldNotReachHere("TruffleFeature is required for SubstrateTruffleRuntime.");
         }
-        access.registerObjectReachableCallback(InlinableField.class, this::processInlinedField);
+        /*
+         * Guest features cannot enumerate image classes, so discover @HostAccess.Optimized interfaces in
+         * this builder feature and pass them to the guest-owned PolyglotProxyFeature.
+         */
+        Class<?>[] proxyInterfaces = access.getImageClassLoader().findAnnotatedClasses(Optimized.class, false).toArray(Class<?>[]::new);
+        invokeStaticMethod("com.oracle.truffle.polyglot.PolyglotProxyFeature", "initializeNativeImageState", List.of(Class[].class), (Object) proxyInterfaces);
+        access.registerObjectReachabilityHandler(this::processInlinedField, InlinableField.class);
 
         StaticObjectSupport.duringSetup(a);
 
@@ -612,7 +647,7 @@ public final class TruffleBaseFeature implements InternalFeature {
         libraryFactoryCacheField = access.findField("com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch", "CACHE");
         if (Options.TruffleCheckPreinitializedFiles.getValue()) {
             var classInitializationSupport = access.getHostVM().getClassInitializationSupport();
-            access.registerObjectReachableCallback(TruffleFile.class, (_, file, _) -> checkTruffleFile(classInitializationSupport, file));
+            access.registerObjectReachabilityHandler(file -> checkTruffleFile(classInitializationSupport, file), TruffleFile.class);
         }
 
         if (includeLanguageResources) {
@@ -668,9 +703,11 @@ public final class TruffleBaseFeature implements InternalFeature {
         if (needsAllEncodings) {
             access.registerAsUsed(NeedsAllEncodings.class);
         }
+        BeforeAnalysisAccessImpl config = (BeforeAnalysisAccessImpl) access;
+        GuestTypes guestTypes = config.getImageClassLoader().guestTypes;
+
         if (graalGraphObjectReplacer == null) {
-            BeforeAnalysisAccessImpl config = (BeforeAnalysisAccessImpl) access;
-            SubstrateWordTypes wordTypes = new SubstrateWordTypes(config.getMetaAccess(), ConfigurationValues.getWordKind());
+            SubstrateWordTypes wordTypes = new SubstrateWordTypes(config.getMetaAccess(), SubstrateTarget.getWordKind());
             SubstrateRuntimeProviders substrateProviders = ImageSingletons.lookup(SubstrateGraalCompilerSetup.class).getSubstrateProviders(metaAccess, wordTypes);
             graalGraphObjectReplacer = new GraalGraphObjectReplacer(config.getUniverse(), substrateProviders, new SubstrateUniverseFactory());
             graalGraphObjectReplacer.setAnalysisAccess(config);
@@ -681,10 +718,8 @@ public final class TruffleBaseFeature implements InternalFeature {
         StaticObjectSupport.beforeAnalysis(access);
         markAsUnsafeAccessed = access::registerAsUnsafeAccessed;
 
-        BeforeAnalysisAccessImpl config = (BeforeAnalysisAccessImpl) access;
-
-        config.registerHierarchyForReflectiveInstantiation(DefaultExportProvider.class);
-        config.registerHierarchyForReflectiveInstantiation(TruffleInstrument.class);
+        config.registerHierarchyForReflectiveInstantiation(DefaultExportProvider.class, guestTypes);
+        config.registerHierarchyForReflectiveInstantiation(TruffleInstrument.class, guestTypes);
 
         registerDynamicObjectFields(config);
 
@@ -742,7 +777,7 @@ public final class TruffleBaseFeature implements InternalFeature {
 
         @Override
         public Object transform(Object receiver, Object originalValue) {
-            boolean assertionsEnabled = RuntimeAssertionsSupport.singleton().desiredAssertionStatus(clazz);
+            boolean assertionsEnabled = AssertionsSupport.singleton().desiredAssertionStatus(clazz);
             return assertionsEnabled;
         }
     }
@@ -789,23 +824,23 @@ public final class TruffleBaseFeature implements InternalFeature {
         }
 
         for (AnalysisType type : access.getBigBang().getUniverse().getTypes()) {
-            if (!a.isReachable(type.getJavaClass())) {
+            if (!access.isReachable(type)) {
                 continue;
             }
             initializeTruffleLibrariesAtBuildTime(access, type);
             initializeDynamicObjectLayouts(type);
         }
+        /* Resolve reachable export subclasses once they are known to be instantiated. */
+        for (Class<?> receiverClass : pendingExportLibraryReceiverClasses) {
+            AnalysisType type = access.getMetaAccess().lookupJavaType(receiverClass);
+            if (type.isInstantiated() && pendingExportLibraryReceiverClasses.remove(receiverClass)) {
+                initializeTruffleLibraryReceiverAtBuildTime(receiverClass);
+                a.requireAnalysisIteration();
+            }
+        }
         access.rescanRoot(layoutInfoMapField, scanReason);
         access.rescanRoot(layoutMapField, scanReason);
         access.rescanRoot(libraryFactoryCacheField, scanReason);
-    }
-
-    @Override
-    public void registerGraalPhases(Providers providers, Suites suites, boolean hosted, boolean fallback) {
-        /*
-         * Please keep this code in sync with the HotSpot configuration in
-         * TruffleCommunityCompilerConfiguration.
-         */
     }
 
     @Override
@@ -860,7 +895,7 @@ public final class TruffleBaseFeature implements InternalFeature {
                 Class<?> type = field.getType();
                 if (Modifier.isFinal(type.getModifiers())) {
                     // optimization: there is only one possible value for fields with final types
-                    // -> registering as as accessed is enough
+                    // -> registering as accessed is enough
                 } else if (type == Node.class || type == NodeInterface.class) {
                     // optimization: there are always more than one node subclasses
                     // -> we need to register as unsafe accessed eagerly
@@ -959,26 +994,66 @@ public final class TruffleBaseFeature implements InternalFeature {
      * @see #registerTruffleLibrariesAsInHeap
      */
     private void initializeTruffleLibrariesAtBuildTime(DuringAnalysisAccessImpl access, AnalysisType type) {
-        if (AnnotationUtil.isAnnotationPresent(type, GenerateLibrary.class)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(type, GenerateLibrary.class)) {
             /* Eagerly resolve library type. */
-            LibraryFactory<? extends Library> factory = LibraryFactory.resolve(type.getJavaClass().asSubclass(Library.class));
+            LibraryFactory<? extends Library> factory = LibraryFactory.resolve(OriginalClassProvider.getJavaClass(type).asSubclass(Library.class));
             /* Trigger computation of uncachedDispatch. */
             factory.getUncached();
             /* Manually rescan the field since this is during analysis. */
             access.rescanField(factory, uncachedDispatchField, scanReason);
         }
-        if (AnnotationUtil.isAnnotationPresent(type, ExportLibrary.class) || AnnotationUtil.isAnnotationPresent(type, ExportLibrary.Repeat.class)) {
-            /* Eagerly resolve receiver type. */
-            invokeStaticMethod("com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch", "lookup",
-                            Collections.singleton(Class.class), type.getJavaClass());
+        if (GuestAnnotationAccess.isAnnotationPresent(type, ExportLibrary.class) || GuestAnnotationAccess.isAnnotationPresent(type, ExportLibrary.Repeat.class)) {
+            Class<?> receiverClass = OriginalClassProvider.getJavaClass(type);
+            if (registeredExportLibraryClasses.add(receiverClass)) {
+                if (registeredExportLibraryReceiverClasses.add(receiverClass)) {
+                    access.registerSubtypeReachabilityHandler(this::registerConcreteTruffleLibraryReceiver, receiverClass);
+                }
+                if (hasExplicitReceiverExport(type)) {
+                    /*
+                     * Initialize the export class first so its generated code registers the
+                     * explicit receiver types. Resolve only instantiated concrete receiver types.
+                     */
+                    initializeTruffleLibraryReceiverAtBuildTime(receiverClass);
+                    for (var annotationValue : GuestAnnotationAccess.getAnnotationValuesByType(type, ExportLibrary.class, ExportLibrary.Repeat.class)) {
+                        ResolvedJavaType receiverType = ExportLibraryGuestValue.from(annotationValue).receiverType();
+                        if (!receiverType.equals(GuestAccess.elements().java_lang_Void)) {
+                            Class<?> explicitReceiverClass = OriginalClassProvider.getJavaClass(receiverType);
+                            if (registeredExportLibraryReceiverClasses.add(explicitReceiverClass)) {
+                                access.registerSubtypeReachabilityHandler(this::registerConcreteTruffleLibraryReceiver, explicitReceiverClass);
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private static boolean hasExplicitReceiverExport(AnalysisType type) {
+        for (var annotationValue : GuestAnnotationAccess.getAnnotationValuesByType(type, ExportLibrary.class, ExportLibrary.Repeat.class)) {
+            ExportLibraryGuestValue export = ExportLibraryGuestValue.from(annotationValue);
+            if (!export.receiverType().equals(GuestAccess.elements().java_lang_Void)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void registerConcreteTruffleLibraryReceiver(@SuppressWarnings("unused") DuringAnalysisAccess access, Class<?> receiverClass) {
+        if (!Modifier.isAbstract(receiverClass.getModifiers()) || receiverClass.isArray()) {
+            pendingExportLibraryReceiverClasses.add(receiverClass);
+        }
+    }
+
+    private static void initializeTruffleLibraryReceiverAtBuildTime(Class<?> receiverClass) {
+        invokeStaticMethod("com.oracle.truffle.api.library.LibraryFactory$ResolvedDispatch", "lookup",
+                        Collections.singleton(Class.class), receiverClass);
     }
 
     private final EconomicSet<Class<?>> dynamicObjectClasses = EconomicSet.create();
 
     private void initializeDynamicObjectLayouts(AnalysisType type) {
         if (type.isInstantiated()) {
-            Class<?> javaClass = type.getJavaClass();
+            Class<?> javaClass = OriginalClassProvider.getJavaClass(type);
             if (DynamicObject.class.isAssignableFrom(javaClass) && dynamicObjectClasses.add(javaClass)) {
                 initializeDynamicObjectLayoutImpl(javaClass);
             }
@@ -1002,7 +1077,8 @@ public final class TruffleBaseFeature implements InternalFeature {
         if (dynamicFieldClass == null) {
             throw VMError.shouldNotReachHere("DynamicObject.DynamicField annotation not found.");
         }
-        for (Field field : config.findAnnotatedFields(dynamicFieldClass.asSubclass(Annotation.class))) {
+
+        for (ResolvedJavaField field : config.getImageClassLoader().guestTypes.findAnnotatedFields(dynamicFieldClass.asSubclass(Annotation.class))) {
             config.registerAsUnsafeAccessed(field);
         }
     }
@@ -1086,8 +1162,8 @@ public final class TruffleBaseFeature implements InternalFeature {
                 // correct for the base JDK but might differ from those of Native Image. When this
                 // happens, we allocate a larger byte[] and copy over the contents of the original
                 // one at a base offset that keeps the other offsets long-aligned.
-                int longIndexScale = ConfigurationValues.getObjectLayout().getArrayIndexScale(JavaKind.Long);
-                int misalignment = ConfigurationValues.getObjectLayout().getArrayBaseOffset(JavaKind.Byte) % longIndexScale;
+                int longIndexScale = ObjectLayoutCompilerSupport.getArrayIndexScale(ObjectLayout.singleton(), JavaKind.Long);
+                int misalignment = ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), JavaKind.Byte) % longIndexScale;
                 ALIGNMENT_CORRECTION = misalignment == 0 ? 0 : longIndexScale - misalignment;
 
                 if (ALIGNMENT_CORRECTION != 0) {
@@ -1167,12 +1243,14 @@ public final class TruffleBaseFeature implements InternalFeature {
             static void beforeAnalysis(BeforeAnalysisAccess access) {
                 beforeAnalysisAccess = access;
 
-                access.registerFieldValueTransformer(ReflectionUtil.lookupField(ArrayBasedShapeGeneratorOffsetTransformer.SHAPE_GENERATOR, "byteArrayOffset"),
-                                new ArrayBasedShapeGeneratorOffsetTransformer("primitive"));
-                access.registerFieldValueTransformer(ReflectionUtil.lookupField(ArrayBasedShapeGeneratorOffsetTransformer.SHAPE_GENERATOR, "objectArrayOffset"),
-                                new ArrayBasedShapeGeneratorOffsetTransformer("object"));
-                access.registerFieldValueTransformer(ReflectionUtil.lookupField(ArrayBasedShapeGeneratorOffsetTransformer.SHAPE_GENERATOR, "shapeOffset"),
-                                new ArrayBasedShapeGeneratorOffsetTransformer("shape"));
+                BeforeAnalysisAccessImpl accessImpl = (BeforeAnalysisAccessImpl) access;
+                ResolvedJavaType shapeGenerator = GuestAccess.get().lookupAppClassLoaderType("com.oracle.truffle.api.staticobject.ArrayBasedShapeGenerator");
+                accessImpl.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(shapeGenerator, "byteArrayOffset"),
+                                new ArrayBasedShapeGeneratorOffsetTransformer(shapeGenerator, "primitive"));
+                accessImpl.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(shapeGenerator, "objectArrayOffset"),
+                                new ArrayBasedShapeGeneratorOffsetTransformer(shapeGenerator, "object"));
+                accessImpl.registerFieldValueTransformer(JVMCIReflectionUtil.getUniqueDeclaredField(shapeGenerator, "shapeOffset"),
+                                new ArrayBasedShapeGeneratorOffsetTransformer(shapeGenerator, "shape"));
 
                 access.registerFieldValueTransformer(ReflectionUtil.lookupField(StaticProperty.class, "offset"),
                                 new StaticPropertyOffsetTransformer(ALIGNMENT_CORRECTION));
@@ -1254,7 +1332,8 @@ public final class TruffleBaseFeature implements InternalFeature {
         private static final class StaticObjectPodBasedSupport {
             static void onBuildInvocation(Class<?> storageSuperClass, Class<?> factoryInterface) {
                 if (PodSupport.isPresent()) {
-                    PodSupport.singleton().registerSuperclass(storageSuperClass, factoryInterface);
+                    GuestAccess guest = GuestAccess.get();
+                    PodSupport.singleton().registerSuperclass(guest.lookupType(storageSuperClass), guest.lookupType(factoryInterface));
                 }
             }
 
@@ -1411,6 +1490,7 @@ final class Target_com_oracle_truffle_api_staticobject_ArrayBasedStaticShape {
     static ConcurrentHashMap<Object, Object> replacements;
 
     private static final class MapCleaner implements FieldValueTransformerWithAvailability {
+        // JVMCI migration blocked by GR-71999: Prepare Truffle for Terminus.
         @Override
         public boolean isAvailable() {
             return BuildPhaseProvider.isCompilationFinished();
@@ -1445,6 +1525,7 @@ final class Target_com_oracle_truffle_api_staticobject_StaticProperty {
 }
 
 final class StaticPropertyOffsetTransformer implements FieldValueTransformerWithAvailability {
+    // JVMCI migration blocked by GR-71999: Prepare Truffle for Terminus.
     /*
      * We have to use reflection to access private members instead of aliasing them in the
      * substitution class since substitutions are present only at runtime
@@ -1507,8 +1588,8 @@ final class StaticPropertyOffsetTransformer implements FieldValueTransformerWith
         /*
          * Find SVM array base offset and array index scale for this JavaKind
          */
-        long svmArrayBaseOffset = ConfigurationValues.getObjectLayout().getArrayBaseOffset(javaKind);
-        long svmArrayIndexScaleOffset = ConfigurationValues.getObjectLayout().getArrayIndexScale(javaKind);
+        long svmArrayBaseOffset = ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), javaKind);
+        long svmArrayIndexScaleOffset = ObjectLayoutCompilerSupport.getArrayIndexScale(ObjectLayout.singleton(), javaKind);
 
         /*
          * Redo the offset computation with the SVM array base offset and array index scale
@@ -1518,12 +1599,13 @@ final class StaticPropertyOffsetTransformer implements FieldValueTransformerWith
 
 }
 
-final class ArrayBasedShapeGeneratorOffsetTransformer implements FieldValueTransformerWithAvailability {
-    static final Class<?> SHAPE_GENERATOR = TruffleBaseFeature.lookupClass("com.oracle.truffle.api.staticobject.ArrayBasedShapeGenerator");
+final class ArrayBasedShapeGeneratorOffsetTransformer implements JVMCIFieldValueTransformerWithAvailability {
+    private final ResolvedJavaType shapeGenerator;
 
     private final String storageClassFieldName;
 
-    ArrayBasedShapeGeneratorOffsetTransformer(String storageClassFieldName) {
+    ArrayBasedShapeGeneratorOffsetTransformer(ResolvedJavaType shapeGenerator, String storageClassFieldName) {
+        this.shapeGenerator = shapeGenerator;
         this.storageClassFieldName = storageClassFieldName;
     }
 
@@ -1533,14 +1615,15 @@ final class ArrayBasedShapeGeneratorOffsetTransformer implements FieldValueTrans
     }
 
     @Override
-    public Object transform(Object receiver, Object originalValue) {
-        Class<?> generatedStorageClass = ReflectionUtil.readField(SHAPE_GENERATOR, "generatedStorageClass", receiver);
-        Field field = ReflectionUtil.lookupField(generatedStorageClass, storageClassFieldName);
+    public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+        ResolvedJavaType generatedStorageClass = GuestAccess.get().getProviders().getConstantReflection().asJavaType(
+                        JVMCIReflectionUtil.readInstanceField(receiver, shapeGenerator, "generatedStorageClass"));
+        ResolvedJavaField field = JVMCIReflectionUtil.getUniqueDeclaredField(generatedStorageClass, storageClassFieldName);
         int offset = ReflectionSubstitutionSupport.singleton().getFieldOffset(field, false);
         if (offset <= 0) {
             throw VMError.shouldNotReachHere("Field is not marked as accessed: " + field);
         }
-        return Integer.valueOf(offset);
+        return JavaConstant.forInt(offset);
     }
 }
 
@@ -1634,22 +1717,24 @@ final class Target_com_oracle_truffle_api_nodes_NodeClassImpl_NodeFieldData {
     @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = OffsetComputer.class, isFinal = true) //
     private long offset;
 
-    private static final class OffsetComputer implements FieldValueTransformerWithAvailability {
+    private static final class OffsetComputer implements JVMCIFieldValueTransformerWithAvailability {
         @Override
         public boolean isAvailable() {
             return BuildPhaseProvider.isHostedUniverseBuilt();
         }
 
         @Override
-        public Object transform(Object receiver, Object originalValue) {
-            Class<?> declaringClass = ReflectionUtil.readField(receiver.getClass(), "declaringClass", receiver);
-            String name = ReflectionUtil.readField(receiver.getClass(), "name", receiver);
-            Field field = ReflectionUtil.lookupField(declaringClass, name);
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            ResolvedJavaType receiverType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(receiver);
+            ResolvedJavaType declaringClass = GuestAccess.get().getProviders().getConstantReflection().asJavaType(
+                            JVMCIReflectionUtil.readInstanceField(receiver, receiverType, "declaringClass"));
+            String name = GuestAccess.get().asHostString(JVMCIReflectionUtil.readInstanceField(receiver, receiverType, "name"));
+            ResolvedJavaField field = JVMCIReflectionUtil.getUniqueDeclaredField(declaringClass, name);
             int offset = ReflectionSubstitutionSupport.singleton().getFieldOffset(field, false);
             if (offset <= 0) {
                 throw VMError.shouldNotReachHere("Field is not marked as accessed: " + field);
             }
-            return Long.valueOf(offset);
+            return JavaConstant.forLong(offset);
         }
     }
 }
@@ -1666,23 +1751,50 @@ final class Target_com_oracle_truffle_api_dsl_InlineSupport_UnsafeField {
     @Delete private Class<?> declaringClass;
     @Delete private String name;
 
-    private static final class OffsetComputer implements FieldValueTransformerWithAvailability {
+    private static final class OffsetComputer implements JVMCIFieldValueTransformerWithAvailability {
         @Override
         public boolean isAvailable() {
             return BuildPhaseProvider.isHostedUniverseBuilt();
         }
 
         @Override
-        public Object transform(Object receiver, Object originalValue) {
-            Class<?> declaringClass = ReflectionUtil.readField(InlinableField.class.getSuperclass(), "declaringClass", receiver);
-            String name = ReflectionUtil.readField(InlinableField.class.getSuperclass(), "name", receiver);
-            Field field = ReflectionUtil.lookupField(declaringClass, name);
+        public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
+            ResolvedJavaType unsafeFieldType = GuestAccess.get().lookupType(InlinableField.class).getSuperclass();
+            ResolvedJavaType declaringClass = GuestAccess.get().getProviders().getConstantReflection().asJavaType(
+                            JVMCIReflectionUtil.readInstanceField(receiver, unsafeFieldType, "declaringClass"));
+            String name = GuestAccess.get().asHostString(JVMCIReflectionUtil.readInstanceField(receiver, unsafeFieldType, "name"));
+            ResolvedJavaField field = JVMCIReflectionUtil.getUniqueDeclaredField(declaringClass, name);
             int offset = ReflectionSubstitutionSupport.singleton().getFieldOffset(field, false);
             if (offset == -1) {
                 throw VMError.shouldNotReachHere("Field is not marked as accessed: " + field);
             }
-            return Long.valueOf(offset);
+            return JavaConstant.forLong(offset);
         }
     }
 
+}
+
+@TargetClass(className = "com.oracle.truffle.api.impl.DefaultTruffleRuntime", onlyWith = TruffleBaseFeature.IsEnabled.class)
+final class Target_com_oracle_truffle_api_impl_DefaultTruffleRuntime {
+
+    @Substitute
+    static <T> ThreadLocal<T> createTerminatingThreadLocal(Supplier<T> initialValue, Consumer<T> onThreadTermination) {
+        return new TerminatingThreadLocal<>() {
+
+            @Override
+            protected T initialValue() {
+                return initialValue.get();
+            }
+
+            @Override
+            protected void threadTerminated(T value) {
+                onThreadTermination.accept(value);
+            }
+        };
+    }
+
+    @Substitute
+    static long getStackOverflowLimit() {
+        return ImageSingletons.lookup(StackOverflowCheck.class).getStackOverflowBoundary().rawValue();
+    }
 }

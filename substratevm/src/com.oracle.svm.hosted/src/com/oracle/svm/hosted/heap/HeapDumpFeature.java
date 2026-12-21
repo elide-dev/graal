@@ -40,36 +40,36 @@ import org.graalvm.nativeimage.impl.HeapDumpSupport;
 
 import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.encoder.SymbolEncoder;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.heap.dump.HProfType;
 import com.oracle.svm.core.heap.dump.HeapDumpMetadata;
-import com.oracle.svm.core.heap.dump.HeapDumpShutdownHook;
 import com.oracle.svm.core.heap.dump.HeapDumpStartupHook;
 import com.oracle.svm.core.heap.dump.HeapDumpSupportImpl;
+import com.oracle.svm.core.heap.dump.HeapDumpTeardownHook;
 import com.oracle.svm.core.heap.dump.HeapDumpWriter;
 import com.oracle.svm.core.heap.dump.HeapDumping;
 import com.oracle.svm.core.imagelayer.BuildingImageLayerPredicate;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.jdk.RuntimeSupport;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonLoader;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonWriter;
-import com.oracle.svm.core.layeredimagesingleton.LayeredPersistFlags;
-import com.oracle.svm.core.meta.SharedField;
-import com.oracle.svm.core.meta.SharedType;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacksSupplier;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTrait;
-import com.oracle.svm.core.traits.SingletonTraitKind;
-import com.oracle.svm.core.traits.SingletonTraits;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
+import com.oracle.svm.jvmci.shared.meta.SharedField;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.util.ByteArrayReader;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.hosted.FeatureImpl.AfterCompilationAccessImpl;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
+import com.oracle.svm.shared.singletons.ImageSingletonLoader;
+import com.oracle.svm.shared.singletons.ImageSingletonWriter;
+import com.oracle.svm.shared.singletons.LayeredPersistFlags;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks.LayeredSingletonInstantiator;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.util.TypeConversion;
 import jdk.graal.compiler.core.common.util.UnsafeArrayTypeWriter;
@@ -113,7 +113,7 @@ public class HeapDumpFeature implements InternalFeature {
         /* Heap dumping on signal and on OutOfMemoryError are opt-in features. */
         if (VMInspectionOptions.hasHeapDumpSupport() && ImageLayerBuildingSupport.firstImageBuild()) {
             RuntimeSupport.getRuntimeSupport().addStartupHook(new HeapDumpStartupHook());
-            RuntimeSupport.getRuntimeSupport().addShutdownHook(new HeapDumpShutdownHook());
+            RuntimeSupport.getRuntimeSupport().addTearDownHook(new HeapDumpTeardownHook());
         }
     }
 
@@ -176,7 +176,7 @@ public class HeapDumpFeature implements InternalFeature {
         SymbolEncoder symbolEncoder = SymbolEncoder.singleton();
         for (SharedType type : types) {
             if (type.isInstanceClass()) {
-                int typeId = type.getHub().getTypeID();
+                int typeId = DynamicHubUtils.getHub(type).getTypeID();
                 if (typeId <= prevLayersMaxTypeId) {
                     /* This type's information has been installed in a prior layer. */
                     continue;
@@ -255,7 +255,7 @@ public class HeapDumpFeature implements InternalFeature {
         int location = field.getLocation();
         assert location >= 0;
         output.putU1(getType(field).ordinal());
-        String encodedFieldName = symbolEncoder.encodeField(field.getName(), field.getDeclaringClass().getClass());
+        String encodedFieldName = symbolEncoder.encodeField(field.getName(), field.getDeclaringClass());
         output.putUV(addFieldName(encodedFieldName, fieldNames));
         output.putUV(location);
     }
@@ -288,7 +288,7 @@ public class HeapDumpFeature implements InternalFeature {
 }
 
 @AutomaticallyRegisteredImageSingleton(onlyWith = BuildingImageLayerPredicate.class)
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = LayeredHeapDumpEncodedTypesTracker.LayeredCallbacks.class, layeredInstallationKind = Independent.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = LayeredHeapDumpEncodedTypesTracker.LayeredCallbacks.class)
 class LayeredHeapDumpEncodedTypesTracker {
     private List<String> encodedFieldNames;
     private final List<String> priorFieldNames;
@@ -312,8 +312,8 @@ class LayeredHeapDumpEncodedTypesTracker {
     static class LayeredCallbacks extends SingletonLayeredCallbacksSupplier {
 
         @Override
-        public SingletonTrait getLayeredCallbacksTrait() {
-            return new SingletonTrait(SingletonTraitKind.LAYERED_CALLBACKS, new SingletonLayeredCallbacks<LayeredHeapDumpEncodedTypesTracker>() {
+        public LayeredCallbacksSingletonTrait getLayeredCallbacksTrait() {
+            return new LayeredCallbacksSingletonTrait(new SingletonLayeredCallbacks<LayeredHeapDumpEncodedTypesTracker>() {
                 @Override
                 public LayeredPersistFlags doPersist(ImageSingletonWriter writer, LayeredHeapDumpEncodedTypesTracker singleton) {
                     writer.writeStringList("encodedFieldNames", singleton.encodedFieldNames);
@@ -328,7 +328,7 @@ class LayeredHeapDumpEncodedTypesTracker {
         }
     }
 
-    static class SingletonInstantiator implements SingletonLayeredCallbacks.LayeredSingletonInstantiator<LayeredHeapDumpEncodedTypesTracker> {
+    static class SingletonInstantiator implements LayeredSingletonInstantiator<LayeredHeapDumpEncodedTypesTracker> {
         @Override
         public LayeredHeapDumpEncodedTypesTracker createFromLoader(ImageSingletonLoader loader) {
             List<String> encodedFieldNames = Collections.unmodifiableList(loader.readStringList("encodedFieldNames"));

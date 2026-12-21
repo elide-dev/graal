@@ -26,7 +26,7 @@ The following language implementations exist already (in alphabetical order):
 * [Yona](https://yona-lang.org/), the reference implementation of a minimalistic, strongly and dynamically-typed, parallel and non-blocking, polyglot, strict, functional programming language.
 
 
-\* Shipped as part of [GraalVM](https://www.oracle.com/technetwork/graalvm/downloads/index.html).
+\* Shipped as part of [GraalVM](https://www.graalvm.org/downloads/).
 
 ## Experiments
 
@@ -43,6 +43,7 @@ The following language implementations exist already (in alphabetical order):
 * [Mumbler](https://github.com/cesquivias/mumbler), an experimental Lisp programming language.
 * [PorcE](https://github.com/orc-lang/orc/tree/master/PorcE), an Orc language implementation.
 * [ProloGraal](https://gitlab.forge.hefr.ch/tony.licata/prolog-truffle) a Prolog language implementation supporting interoperability.
+* [Protos](https://github.com/guillermomolina/protos), an experimental prototype-based object-oriented programming language implemented with Truffle.
 * [PureScript](https://github.com/slamdata/truffled-purescript), a small, strongly-typed programming language.
 * [Reactive Ruby](https://github.com/guidosalva/ReactiveRubyTruffle), TruffleRuby meets Reactive Programming.
 * [shen-truffle](https://github.com/ragnard/shen-truffle), a port of the Shen programming language.
@@ -50,6 +51,7 @@ The following language implementations exist already (in alphabetical order):
 * [streamblocks-graalvm](https://github.com/streamblocks/streamblocks-graalvm), a [CAL Actor Language](https://en.wikipedia.org/wiki/CAL_Actor_Language) ([Dataflow Programming](https://en.wikipedia.org/wiki/Dataflow_programming)) implementation
 * [TruffleMATE](https://github.com/charig/TruffleMATE), a Smalltalk with a completely reified runtime system.
 * [TrufflePascal](https://github.com/Aspect26/TrufflePascal/), a Pascal interpreter.
+* [TrufflePascal (Bytecode DSL)](https://github.com/d45h71/TrufflePascal), a Pascal implementation using the Truffle Bytecode DSL.
 * [ZipPy](https://github.com/securesystemslab/zippy), a Python implementation.
 
 

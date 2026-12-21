@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,6 +29,7 @@ import static jdk.graal.compiler.core.common.type.StampFactory.objectNonNull;
 import static jdk.vm.ci.meta.DeoptimizationAction.InvalidateReprofile;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 import jdk.graal.compiler.bytecode.Bytecode;
 import jdk.graal.compiler.core.common.type.AbstractPointerStamp;
@@ -79,9 +80,11 @@ import jdk.vm.ci.code.BytecodePosition;
 import jdk.vm.ci.meta.Assumptions;
 import jdk.vm.ci.meta.DeoptimizationAction;
 import jdk.vm.ci.meta.DeoptimizationReason;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Used by a {@link GraphBuilderPlugin} to interface with an object that parses the bytecode of a
@@ -194,6 +197,16 @@ public interface GraphBuilderContext extends GraphBuilderTool {
     void handleReplacedInvoke(CallTargetNode callTarget, JavaKind resultType);
 
     /**
+     * Replaces an invocation of a method annotated with {@code Fold}. Implementations can execute
+     * the Java implementation or return another value that represents a constant resolved outside
+     * the current compilation context.
+     */
+    @SuppressWarnings("unused")
+    default ValueNode executeFold(ResolvedJavaMethod targetMethod, ValueNode[] arguments, Supplier<JavaConstant> operation) {
+        return ConstantNode.forConstant(operation.get(), getMetaAccess(), getGraph());
+    }
+
+    /**
      * Creates a snap shot of the current frame state with the BCI of the instruction after the one
      * currently being parsed and assigns it to a given {@linkplain StateSplit#hasSideEffect() side
      * effect} node.
@@ -262,6 +275,13 @@ public interface GraphBuilderContext extends GraphBuilderTool {
      * Gets the return type of the invocation currently being parsed.
      */
     JavaType getInvokeReturnType();
+
+    /**
+     * Gets the referenced type of the invocation currently being parsed. This is only useful if
+     * {@link #getInvokeKind()} is {@link InvokeKind#Interface} and always returns {@code null} in
+     * all other cases.
+     */
+    ResolvedJavaType getInvokeReferencedType();
 
     default StampPair getInvokeReturnStamp(Assumptions assumptions) {
         JavaType returnType = getInvokeReturnType();
@@ -505,21 +525,6 @@ public interface GraphBuilderContext extends GraphBuilderTool {
     }
 
     /**
-     * Interface whose instances hold inlining information about the current context, in a wider
-     * sense. The wider sense in this case concerns graph building approaches that don't necessarily
-     * keep a chain of {@link GraphBuilderContext} instances normally available through
-     * {@linkplain #getParent()}. Examples of such approaches are partial evaluation and incremental
-     * inlining.
-     */
-    interface ExternalInliningContext {
-        int getInlinedDepth();
-    }
-
-    default ExternalInliningContext getExternalInliningContext() {
-        return null;
-    }
-
-    /**
      * Adds masking to a given subword value according to a given {@link JavaKind}, such that the
      * masked value falls in the range of the given kind. In the cases where the given kind is not a
      * subword kind, the input value is returned immediately.
@@ -608,8 +613,9 @@ public interface GraphBuilderContext extends GraphBuilderTool {
     }
 
     /**
-     * Determine if the given basic block is inside a {@code try} block of an exception handler
-     * catching {@link OutOfMemoryError} exceptions.
+     * Returns whether allocations appended at the current bytecode position must use explicit OOME
+     * exception edges because the current exception-dispatch chain can observe an
+     * {@link OutOfMemoryError}.
      */
     default boolean currentBlockCatchesOOME() {
         return false;

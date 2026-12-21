@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -33,11 +33,14 @@ import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.sdk.staging.hosted.layeredimage.LayeredCompilationSupport;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
@@ -48,6 +51,7 @@ import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
  * {@link LayeredCompilationSupport#registerCompilationBehavior}s in {@link Feature#duringSetup}.
  */
 @AutomaticallyRegisteredFeature
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public class LayeredCompilationSupportFeature extends LayeredCompilationSupport implements InternalFeature {
     record BehaviorRequest(Executable method, LayeredCompilationBehavior.Behavior behavior) {
     }
@@ -76,6 +80,19 @@ public class LayeredCompilationSupportFeature extends LayeredCompilationSupport 
             registerCompilationBehavior(aMethod, registration.behavior);
         }
         queueRegistrations = null;
+    }
+
+    @Override
+    public void afterAnalysis(AfterAnalysisAccess access) {
+        if (ImageLayerBuildingSupport.buildingInitialLayer()) {
+            for (AnalysisMethod method : ((FeatureImpl.AfterAnalysisAccessImpl) access).getUniverse().getMethods()) {
+                if (method.isPinnedToInitialLayer() && !method.isStatic() && !method.getDeclaringClass().isAnySubtypeInstantiated()) {
+                    throw UserError.abort("Method %s is pinned to the initial layer but has no instantiated receiver type. " +
+                                    "Register concrete receiver types in the initial layer; receivers introduced only in later layers cannot satisfy pinning.",
+                                    method.format("%H.%n(%p)"));
+                }
+            }
+        }
     }
 
     @Override

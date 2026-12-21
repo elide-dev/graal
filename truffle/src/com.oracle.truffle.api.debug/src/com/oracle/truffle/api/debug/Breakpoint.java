@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -41,8 +41,6 @@
 package com.oracle.truffle.api.debug;
 
 import java.io.IOException;
-import java.lang.ref.Reference;
-import java.lang.ref.WeakReference;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedList;
@@ -90,6 +88,7 @@ import com.oracle.truffle.api.nodes.SlowPathException;
 import com.oracle.truffle.api.profiles.BranchProfile;
 import com.oracle.truffle.api.source.Source;
 import com.oracle.truffle.api.source.SourceSection;
+import com.oracle.truffle.api.utilities.TruffleWeakReference;
 
 /**
  * A request that guest language program execution be suspended at specified locations on behalf of
@@ -172,8 +171,6 @@ public class Breakpoint {
          * @since 19.0
          */
         EXCEPTION;
-
-        static final Kind[] VALUES = values();
     }
 
     private static final Breakpoint BUILDER_INSTANCE = new Breakpoint();
@@ -182,7 +179,7 @@ public class Breakpoint {
     private final BreakpointLocation locationKey;
     private final boolean oneShot;
     private final BreakpointExceptionFilter exceptionFilter;
-    private final Reference<Object> rootInstanceRef;
+    private final TruffleWeakReference<Object> rootInstanceRef;
     private final ResolveListener resolveListener;
 
     private volatile Debugger debugger;
@@ -217,7 +214,7 @@ public class Breakpoint {
         this.suspendAnchor = suspendAnchor;
         this.oneShot = oneShot;
         this.exceptionFilter = exceptionFilter;
-        this.rootInstanceRef = rootInstance != null ? new WeakReference<>(rootInstance) : null;
+        this.rootInstanceRef = rootInstance != null ? new TruffleWeakReference<>(rootInstance) : null;
         this.resolveListener = resolveListener;
         this.enabled = true;
     }

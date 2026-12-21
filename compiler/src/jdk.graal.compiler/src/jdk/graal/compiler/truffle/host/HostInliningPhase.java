@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -73,6 +73,7 @@ import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.BasePhase;
+import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.OptimisticOptimizations;
 import jdk.graal.compiler.phases.common.AbstractInliningPhase;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
@@ -111,6 +112,12 @@ public class HostInliningPhase extends AbstractInliningPhase {
         @Option(help = "Maximum budget for Truffle host inlining for runtime compiled methods with a BytecodeInterpreterSwitch annotation.")//
         public static final OptionKey<Integer> TruffleHostInliningByteCodeInterpreterBudget = new OptionKey<>(100_000);
 
+        @Option(help = "Maximum budget for Truffle host inlining for runtime compiled methods with a BytecodeInterpreterHandler annotation.")//
+        public static final OptionKey<Integer> TruffleHostInliningByteCodeHandlerBudget = new OptionKey<>(100_000);
+
+        @Option(help = "Maximum number of subtree invokes for a subtree to get inlined until it is considered too complex. Only applies to runtime compiled methods with a BytecodeInterpreterHandler annotation.")//
+        public static final OptionKey<Integer> TruffleHostInliningByteCodeHandlerMaxSubtreeInvokes = new OptionKey<>(256);
+
         @Option(help = "When logging is activated for this phase enables printing of only explored, but ultimately not inlined call trees.")//
         public static final OptionKey<Boolean> TruffleHostInliningPrintExplored = new OptionKey<>(false);
 
@@ -146,7 +153,7 @@ public class HostInliningPhase extends AbstractInliningPhase {
     }
 
     protected boolean isEnabledFor(TruffleHostEnvironment env, ResolvedJavaMethod method) {
-        return isBytecodeInterpreterSwitch(env, method) || isInliningRoot(env, method);
+        return isBytecodeInterpreterSwitch(env, method) || isInliningRoot(env, method) || isBytecodeInterpreterHandlerStub(env, method);
     }
 
     protected String isTruffleBoundary(TruffleHostEnvironment env, ResolvedJavaMethod targetMethod) {
@@ -168,6 +175,19 @@ public class HostInliningPhase extends AbstractInliningPhase {
         return env.getHostMethodInfo(translateMethod(targetMethod)).isInliningRoot();
     }
 
+    @SuppressWarnings("unused")
+    protected boolean isBytecodeInterpreterHandlerStub(TruffleHostEnvironment env, ResolvedJavaMethod targetMethod) {
+        return false;
+    }
+
+    protected boolean isBytecodeInterpreterHandler(TruffleHostEnvironment env, ResolvedJavaMethod targetMethod) {
+        return env.getHostMethodInfo(translateMethod(targetMethod)).isBytecodeInterpreterHandler();
+    }
+
+    protected boolean hasBytecodeInterpreterConfig(TruffleHostEnvironment env, ResolvedJavaMethod targetMethod) {
+        return env.getHostMethodInfo(translateMethod(targetMethod)).hasBytecodeInterpreterHandlerConfig();
+    }
+
     protected ResolvedJavaMethod translateMethod(ResolvedJavaMethod method) {
         return method;
     }
@@ -182,6 +202,38 @@ public class HostInliningPhase extends AbstractInliningPhase {
 
     private boolean isTransferToInterpreterMethod(InliningPhaseContext context, ResolvedJavaMethod method) {
         return context.types().isTransferToInterpreterMethod(translateMethod(method));
+    }
+
+    @SuppressWarnings("unused")
+    protected boolean forceShallowInline(CallTree caller, ResolvedJavaMethod callee, InliningPhaseContext context) {
+        /*
+         * The idea is to support composed bytecode switches from multiple methods. For that we
+         * always need to inline all bytecode switches first.
+         */
+        return context.isBytecodeSwitch && (caller.forceShallowInline || caller.parent == null) &&
+                        isBytecodeInterpreterSwitch(context.env, callee);
+    }
+
+    /**
+     * Determines whether a {@code @BytecodeInterpreterHandler} method called from a
+     * {@code @BytecodeInterpreterSwitch} method with a {@code @BytecodeInterpreterHandlerConfig}
+     * may be considered for inlining like any other call. Such handlers are not inlined by default
+     * because they are meant to be outlined into handler stubs. Candidates are still subject to the
+     * regular host inlining heuristics (frequency, {@code @InliningCutoff}, complexity, and budget)
+     * and are only inlined if their subtree has no fast-path invokes.
+     */
+    @SuppressWarnings("unused")
+    protected boolean isBytecodeHandlerInliningCandidate(CallTree caller, InliningPhaseContext context) {
+        return false;
+    }
+
+    @Override
+    protected boolean shouldVerifyForceInlinedInvokes(StructuredGraph graph) {
+        /*
+         * Host inlining is a domain-specific exploration phase and may leave force-inlined invokes
+         * to later general inlining phases.
+         */
+        return false;
     }
 
     @Override
@@ -204,7 +256,11 @@ public class HostInliningPhase extends AbstractInliningPhase {
             return;
         }
 
-        runImpl(new InliningPhaseContext(highTierContext, graph, env, isBytecodeInterpreterSwitch(env, method), this.defaultMinProfiledFrequency));
+        boolean isHandlerStub = isBytecodeInterpreterHandlerStub(env, method);
+        boolean isSwitch = isBytecodeInterpreterSwitch(env, method);
+        boolean hasBytecodeInterpreterConfig = hasBytecodeInterpreterConfig(env, method);
+
+        runImpl(new InliningPhaseContext(highTierContext, graph, env, isHandlerStub, hasBytecodeInterpreterConfig, isSwitch, this.defaultMinProfiledFrequency));
     }
 
     private void runImpl(InliningPhaseContext context) {
@@ -212,17 +268,21 @@ public class HostInliningPhase extends AbstractInliningPhase {
 
         int sizeLimit;
         int exploreLimit;
-        if (context.isBytecodeSwitch) {
+        if (context.isBytecodeHandlerStub) {
+            sizeLimit = Options.TruffleHostInliningByteCodeHandlerBudget.getValue(context.graph.getOptions());
+            exploreLimit = Math.max(sizeLimit, Options.TruffleHostInliningExploreBudget.getValue(context.graph.getOptions()));
+        } else if (context.isBytecodeSwitch) {
             /*
              * We use a significantly higher limit for method with @BytecodeInterpreterSwitch
              * annotation. In the future, we may even consider disabling the limit for such methods
              * all together and fail if the graph becomes too big.
              */
             sizeLimit = Options.TruffleHostInliningByteCodeInterpreterBudget.getValue(context.graph.getOptions());
+            exploreLimit = Math.max(sizeLimit, Options.TruffleHostInliningExploreBudget.getValue(context.graph.getOptions()));
         } else {
             sizeLimit = Options.TruffleHostInliningBaseBudget.getValue(context.graph.getOptions());
+            exploreLimit = Options.TruffleHostInliningExploreBudget.getValue(context.graph.getOptions());
         }
-        exploreLimit = Options.TruffleHostInliningExploreBudget.getValue(context.graph.getOptions());
 
         if (sizeLimit < 0) {
             /*
@@ -454,7 +514,7 @@ public class HostInliningPhase extends AbstractInliningPhase {
                      * Some if conditions may have already been converted to guards at this point.
                      * For guards that are protected inInterpreter blocks we need to mark all
                      * following blocks as inInterpreter blocks. We also mark all following fixed
-                     * nodes as inInterpeter by setting a local variable guardedByInInterpreter to
+                     * nodes as inInterpreter by setting a local variable guardedByInInterpreter to
                      * true.
                      */
                     FixedGuardNode guard = (FixedGuardNode) node;
@@ -511,11 +571,7 @@ public class HostInliningPhase extends AbstractInliningPhase {
 
                 boolean inInterpreter = guardedByInInterpreter || caller.inInterpreter || isBlockOrDominatorContainedIn(block, inInterpreterBlocks);
 
-                /*
-                 * The idea is to support composed bytecodes witches from multiple methods. For that
-                 * we always need to inline all bytecode switches first.
-                 */
-                boolean forceShallowInline = context.isBytecodeSwitch && (caller.forceShallowInline || caller.parent == null) && isBytecodeInterpreterSwitch(context.env, invoke.getTargetMethod());
+                boolean forceShallowInline = forceShallowInline(caller, newTargetMethod, context);
 
                 double frequency = (!forceShallowInline && context.isFrequencyCutoffEnabled()) ? block.getRelativeFrequency() : 1.0d;
                 CallTree callee = new CallTree(caller, invoke, deoptimized, unwind, inInterpreter, forceShallowInline, frequency);
@@ -961,6 +1017,15 @@ public class HostInliningPhase extends AbstractInliningPhase {
             return true;
         }
 
+        boolean bytecodeHandlerCandidate = false;
+        if (isBytecodeInterpreterHandler(context.env, targetMethod) && context.hasBytecodeInterpreterHandlerConfig) {
+            if (!isBytecodeHandlerInliningCandidate(call.parent, context)) {
+                call.reason = "No inlining of @BytecodeInterpreterHandler method into @BytecodeInterpreterSwitch methods.";
+                return false;
+            }
+            bytecodeHandlerCandidate = true;
+        }
+
         if (call.deoptimized) {
             /*
              * The block of the call was deoptimized or the deoptimization propagated through a call
@@ -1016,6 +1081,17 @@ public class HostInliningPhase extends AbstractInliningPhase {
             return false;
         }
 
+        if (bytecodeHandlerCandidate && call.subTreeFastPathInvokes > 0) {
+            /*
+             * A bytecode handler is only inlined into the switch if this removes all calls from
+             * its fast path. Otherwise, the handler still pays for calls, inlining it saves
+             * little, and the switch becomes larger and is invalidated by any deoptimization in
+             * the handler.
+             */
+            call.reason = "bytecode handler with fast-path invokes";
+            return false;
+        }
+
         if (call.explorationIncomplete) {
             /*
              * We have given up exploring the method as it was too big. We cannot really make a
@@ -1061,8 +1137,9 @@ public class HostInliningPhase extends AbstractInliningPhase {
         }
 
         // seems to be quite expensive so do this last
-        ProfilingInfo info = context.graph.getProfilingInfo(targetMethod);
-        if (info != null && new OptimisticOptimizations(context.graph.getProfilingInfo(targetMethod), context.options).lessOptimisticThan(context.highTierContext.getOptimisticOptimizations())) {
+        ProfilingInfo info = context.graph.getProfilingInfo(context.graph.getCallerContext(), targetMethod);
+        if (info != null && new OptimisticOptimizations(context.graph.getProfilingInfo(context.graph.getCallerContext(), targetMethod), context.options).lessOptimisticThan(
+                        context.highTierContext.getOptimisticOptimizations())) {
             call.reason = "the callee uses less optimistic optimizations than caller";
             return false;
         }
@@ -1253,18 +1330,19 @@ public class HostInliningPhase extends AbstractInliningPhase {
                         invoke.bci(), invoke.isInOOMETry(), invoke.getInlineControl(), context.graph.trackNodeSourcePosition(), null,
                         invoke.asNode().graph().allowAssumptions(), invoke.asNode().getOptions());
         if (graph == null) {
-            graph = context.graphCache.get(method);
+            EconomicMap<ResolvedJavaMethod, StructuredGraph> graphCache = invoke.isInOOMETry() ? context.oomeGraphCache : context.graphCache;
+            graph = graphCache.get(method);
             if (graph == null) {
-                graph = parseGraph(context.highTierContext, context.graph, method);
+                graph = parseGraph(context.highTierContext, context.graph, method, invoke);
 
-                context.graphCache.put(method, graph);
+                graphCache.put(method, graph);
             }
         }
         return graph;
     }
 
     @SuppressWarnings("try")
-    protected StructuredGraph parseGraph(HighTierContext context, StructuredGraph graph, ResolvedJavaMethod method) {
+    protected StructuredGraph parseGraph(HighTierContext context, StructuredGraph graph, ResolvedJavaMethod method, Invoke invoke) {
         DebugContext debug = graph.getDebug();
         StructuredGraph newGraph = new StructuredGraph.Builder(graph.getOptions(), debug, graph.allowAssumptions())//
                         .method(method).trackNodeSourcePosition(graph.trackNodeSourcePosition()) //
@@ -1275,8 +1353,9 @@ public class HostInliningPhase extends AbstractInliningPhase {
             if (!graph.isUnsafeAccessTrackingEnabled()) {
                 newGraph.disableUnsafeAccessTracking();
             }
-            if (context.getGraphBuilderSuite() != null) {
-                context.getGraphBuilderSuite().apply(newGraph, context);
+            PhaseSuite<HighTierContext> graphBuilderSuite = context.getGraphBuilderSuiteForCallee(invoke);
+            if (graphBuilderSuite != null) {
+                graphBuilderSuite.apply(newGraph, context);
             }
             assert newGraph.start().next() != null : "graph needs to be populated by the GraphBuilderSuite " + method + ", " + method.canBeInlined();
 
@@ -1329,6 +1408,13 @@ public class HostInliningPhase extends AbstractInliningPhase {
             return;
         }
         HostInliningPhase phase = new HostInliningPhase(CanonicalizerPhase.create());
+        insertBeforeInlining(highTier, phase);
+    }
+
+    /**
+     * Insert {@code phase} before any {@code AbstractInliningPhase} in {@code highTier}.
+     */
+    public static void insertBeforeInlining(HighTier highTier, BasePhase<HighTierContext> phase) {
         ListIterator<BasePhase<? super HighTierContext>> insertionPoint = highTier.findPhase(AbstractInliningPhase.class);
         if (insertionPoint == null) {
             highTier.prependPhase(phase);
@@ -1352,6 +1438,7 @@ public class HostInliningPhase extends AbstractInliningPhase {
         TruffleKnownHostTypes types = env.types();
         HostMethodInfo info = env.getHostMethodInfo(callee);
         return (info.isBytecodeInterpreterSwitch() ||
+                        info.isBytecodeInterpreterHandler() ||
                         info.isInliningCutoff() ||
                         info.isTruffleBoundary() ||
                         types.isInInterpreter(callee) ||
@@ -1378,16 +1465,18 @@ public class HostInliningPhase extends AbstractInliningPhase {
 
     }
 
-    static final class InliningPhaseContext {
+    protected static final class InliningPhaseContext {
 
-        final HighTierContext highTierContext;
-        final StructuredGraph graph;
-        final OptionValues options;
-        final TruffleHostEnvironment env;
-        final boolean isBytecodeSwitch;
-        final int maxSubtreeInvokes;
-        final boolean printExplored;
-        final double minimumFrequency;
+        public final HighTierContext highTierContext;
+        public final StructuredGraph graph;
+        public final OptionValues options;
+        public final TruffleHostEnvironment env;
+        public final boolean isBytecodeHandlerStub;
+        public final boolean hasBytecodeInterpreterHandlerConfig;
+        public final boolean isBytecodeSwitch;
+        public final int maxSubtreeInvokes;
+        public final boolean printExplored;
+        public final double minimumFrequency;
 
         /**
          * Caches graphs for a single run of this phase. This is not just a performance optimization
@@ -1395,14 +1484,22 @@ public class HostInliningPhase extends AbstractInliningPhase {
          * CallTree.
          */
         final EconomicMap<ResolvedJavaMethod, StructuredGraph> graphCache = EconomicMap.create(Equivalence.DEFAULT);
+        final EconomicMap<ResolvedJavaMethod, StructuredGraph> oomeGraphCache = EconomicMap.create(Equivalence.DEFAULT);
 
-        InliningPhaseContext(HighTierContext context, StructuredGraph graph, TruffleHostEnvironment env, boolean isBytecodeSwitch, double defaultMinimumFrequency) {
+        InliningPhaseContext(HighTierContext context, StructuredGraph graph, TruffleHostEnvironment env, boolean isBytecodeHandlerStub, boolean hasBytecodeInterpreterHandlerConfig,
+                        boolean isBytecodeSwitch, double defaultMinimumFrequency) {
             this.highTierContext = context;
             this.graph = graph;
             this.options = graph.getOptions();
             this.env = env;
+            this.isBytecodeHandlerStub = isBytecodeHandlerStub;
             this.isBytecodeSwitch = isBytecodeSwitch;
-            this.maxSubtreeInvokes = Options.TruffleHostInliningMaxSubtreeInvokes.getValue(options);
+            if (isBytecodeHandlerStub) {
+                this.maxSubtreeInvokes = Options.TruffleHostInliningByteCodeHandlerMaxSubtreeInvokes.getValue(options);
+            } else {
+                this.maxSubtreeInvokes = Options.TruffleHostInliningMaxSubtreeInvokes.getValue(options);
+            }
+            this.hasBytecodeInterpreterHandlerConfig = hasBytecodeInterpreterHandlerConfig;
             this.printExplored = Options.TruffleHostInliningPrintExplored.getValue(options);
             if (Options.TruffleHostInliningMinFrequency.hasBeenSet(options)) {
                 this.minimumFrequency = Options.TruffleHostInliningMinFrequency.getValue(options);
@@ -1432,7 +1529,7 @@ public class HostInliningPhase extends AbstractInliningPhase {
      * invokes are inlined so represent the original call stack. This allows to detect recursions
      * and capture information determined during exploration.
      */
-    static final class CallTree implements Comparable<CallTree> {
+    protected static final class CallTree implements Comparable<CallTree> {
 
         public StructuredGraph subtreeGraph;
 
@@ -1514,7 +1611,7 @@ public class HostInliningPhase extends AbstractInliningPhase {
         int subTreeCost = -1;
 
         /**
-         * Cost of of all graal nodes in this method. The size is computed during exploration.
+         * Cost of all graal nodes in this method. The size is computed during exploration.
          */
         int cost = -1;
 
@@ -1575,7 +1672,7 @@ public class HostInliningPhase extends AbstractInliningPhase {
             return targetMethod;
         }
 
-        boolean isRoot() {
+        public boolean isRoot() {
             return parent == null;
         }
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -49,9 +49,7 @@ import static javax.lang.model.element.Modifier.PRIVATE;
 import static javax.lang.model.element.Modifier.STATIC;
 import static javax.lang.model.element.Modifier.VOLATILE;
 
-import java.io.IOError;
-import java.io.IOException;
-import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 import javax.lang.model.element.ElementKind;
@@ -60,6 +58,7 @@ import javax.lang.model.type.DeclaredType;
 import javax.lang.model.type.TypeMirror;
 
 import com.oracle.truffle.dsl.processor.bytecode.model.CustomOperationModel;
+import com.oracle.truffle.dsl.processor.bytecode.model.OperationModel;
 import com.oracle.truffle.dsl.processor.generator.GeneratorUtils;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
 import com.oracle.truffle.dsl.processor.java.model.CodeExecutableElement;
@@ -99,7 +98,8 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
         }
 
         if (parent.model.enableSerialization) {
-            this.add(createSerialize());
+            this.add(createSerializeBuilderBytecode());
+            this.add(createSerializeExecutionBytecode());
         }
     }
 
@@ -108,7 +108,7 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
         CodeTypeElement reason = new CodeTypeElement(Set.of(PRIVATE, STATIC, FINAL), ElementKind.CLASS, null, "UpdateReason");
         reason.getImplements().add(charSequence);
 
-        reason.add(new CodeVariableElement(Set.of(PRIVATE, FINAL), type(boolean.class), "newSources"));
+        reason.add(new CodeVariableElement(Set.of(PRIVATE, FINAL), type(int.class), "newSources"));
         reason.add(new CodeVariableElement(Set.of(PRIVATE, FINAL), type(int.class), "newInstrumentations"));
         reason.add(new CodeVariableElement(Set.of(PRIVATE, FINAL), type(int.class), "newTags"));
 
@@ -131,19 +131,24 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
 
         b.declaration(type(String.class), "sep", "\"\"");
 
-        b.startIf().string("newSources").end().startBlock();
+        b.startIf().string("newSources != 0").end().startBlock();
         message = "SourceInformation";
         b.startStatement().startCall("message", "append").doubleQuote(message).end().end();
+        if (parent.model.sourceContentSupplier != null) {
+            b.startIf().string(parent.configEncoder.checkSourceContentBit("newSources")).end().startBlock();
+            b.startStatement().startCall("message", "append").doubleQuote(" with content").end().end();
+            b.end();
+        }
         b.startAssign("sep").doubleQuote(", ").end();
         b.end();
 
         if (!parent.model.getInstrumentations().isEmpty()) {
             b.startIf().string("newInstrumentations != 0").end().startBlock();
             for (CustomOperationModel instrumentation : parent.model.getInstrumentations()) {
-                int index = instrumentation.operation.instrumentationIndex;
-                b.startIf().string("(newInstrumentations & 0x").string(Integer.toHexString(1 << index)).string(") != 0").end().startBlock();
+                OperationModel operation = instrumentation.operation;
+                b.startIf().string(parent.configEncoder.checkInstrumentationEnabled("newInstrumentations", operation)).end().startBlock();
                 b.startStatement().startCall("message", "append").string("sep").end().end();
-                b.startStatement().startCall("message", "append").doubleQuote("Instrumentation[" + instrumentation.operation.name + "]").end().end();
+                b.startStatement().startCall("message", "append").doubleQuote("Instrumentation[" + operation.name + "]").end().end();
                 b.startAssign("sep").doubleQuote(", ").end();
                 b.end();
             }
@@ -154,7 +159,7 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
             b.startIf().string("newTags != 0").end().startBlock();
             int index = 0;
             for (TypeMirror tag : parent.model.getProvidedTags()) {
-                b.startIf().string("(newTags & 0x").string(Integer.toHexString(1 << index)).string(") != 0").end().startBlock();
+                b.startIf().string(parent.configEncoder.checkTagEnabled("newTags", index)).end().startBlock();
                 b.startStatement().startCall("message", "append").string("sep").end().end();
                 b.startStatement().startCall("message", "append").doubleQuote("Tag[" + ElementUtils.getSimpleName(tag) + "]").end().end();
                 b.startAssign("sep").doubleQuote(", ").end();
@@ -173,12 +178,10 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
     private CodeExecutableElement createConstructor() {
         CodeExecutableElement ctor = new CodeExecutableElement(null, "BytecodeRootNodesImpl");
         ctor.addParameter(new CodeVariableElement(parent.parserType, "generator"));
-        ctor.addParameter(new CodeVariableElement(types.BytecodeConfig, "config"));
+        ctor.addParameter(new CodeVariableElement(type(long.class), "encoding"));
         CodeTreeBuilder b = ctor.createBuilder();
         b.statement("super(VISIBLE_TOKEN, generator)");
-        b.startAssign("this.encoding");
-        b.startStaticCall(parent.configEncoder.asType(), "decode").string("config").end();
-        b.end();
+        b.statement("this.encoding = encoding");
 
         return ctor;
     }
@@ -247,8 +250,15 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
         CodeExecutableElement ex = GeneratorUtils.override(types.BytecodeRootNodes, "updateImpl", new String[]{"encoder", "encoding"});
         mergeSuppressWarnings(ex, "hiding");
         CodeTreeBuilder b = ex.createBuilder();
+        b.startIf().string("!isParsed()").end().startBlock();
+        b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+        b.startThrow().startNew(type(IllegalStateException.class));
+        b.doubleQuote("A reparse was attempted before parsing completed. This is likely a bug in the parser or serializer/deserializer.");
+        b.end(2);
+        b.end();
+
         b.startDeclaration(type(long.class), "maskedEncoding");
-        b.startStaticCall(parent.configEncoder.asType(), "decode").string("encoder").string("encoding").end();
+        b.startStaticCall(parent.configEncoder.asType(), "normalizeEncoding").string("encoder").string("encoding").end();
         b.end();
         b.declaration(type(long.class), "oldEncoding", "this.encoding");
         b.declaration(type(long.class), "newEncoding", "maskedEncoding | oldEncoding");
@@ -277,33 +287,50 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
         b.returnFalse();
         b.end();
 
-        b.declaration(type(boolean.class), "oldSources", "(oldEncoding & 0b1) != 0");
-        b.declaration(type(int.class), "oldInstrumentations", "(int)((oldEncoding >> " + BytecodeRootNodeElement.INSTRUMENTATION_OFFSET + ") & 0x7FFF_FFFF)");
-        b.declaration(type(int.class), "oldTags", "(int)((oldEncoding >> " + BytecodeRootNodeElement.TAG_OFFSET + ") & 0xFFFF_FFFF)");
+        BytecodeConfigEncoderImplElement configEncoder = parent.configEncoder;
+        b.declaration(type(int.class), "oldSources", configEncoder.decodeSourceBits("oldEncoding"));
+        b.declaration(type(int.class), "oldInstrumentations", configEncoder.decodeInstrumentations("oldEncoding"));
+        b.declaration(type(int.class), "oldTags", configEncoder.decodeTags("oldEncoding"));
 
-        b.declaration(type(boolean.class), "newSources", "(newEncoding & 0b1) != 0");
-        b.declaration(type(int.class), "newInstrumentations", "(int)((newEncoding >> " + BytecodeRootNodeElement.INSTRUMENTATION_OFFSET + ") & 0x7FFF_FFFF)");
-        b.declaration(type(int.class), "newTags", "(int)((newEncoding >> " + BytecodeRootNodeElement.TAG_OFFSET + ") & 0xFFFF_FFFF)");
+        b.declaration(type(int.class), "newSources", configEncoder.decodeSourceBits("newEncoding"));
+        b.declaration(type(int.class), "newInstrumentations", configEncoder.decodeInstrumentations("newEncoding"));
+        b.declaration(type(int.class), "newTags", configEncoder.decodeTags("newEncoding"));
 
         b.statement("boolean needsBytecodeReparse = newInstrumentations != oldInstrumentations || newTags != oldTags");
-        b.statement("boolean needsSourceReparse = newSources != oldSources || (needsBytecodeReparse && newSources)");
+        /*
+         * Reparse if new source info was requested, or if the bytecode will be reparsed and source
+         * info already exists (so we can update the bci-to-source mapping).
+         */
+        b.statement("boolean needsSourceReparse = newSources != oldSources || (needsBytecodeReparse && newSources != 0)");
 
         b.startIf().string("!needsBytecodeReparse && !needsSourceReparse").end().startBlock();
         b.statement("return false");
         b.end();
 
+        if (parent.model.sourceContentSupplier != null) {
+            b.declaration(type(boolean.class), "needsSourceContent", configEncoder.checkSourceContentBit("newSources"));
+        }
+
         b.declaration(parent.parserType, "parser", "getParserImpl()");
 
         b.startStatement().type(updateReason.asType()).string(" reason = ").startNew(updateReason.asType());
-        b.string("oldSources != newSources");
+        b.string("newSources & ~oldSources");
         b.string("newInstrumentations & ~oldInstrumentations");
         b.string("newTags & ~oldTags");
         b.end().end();
 
         // When we reparse, we add metadata to the existing nodes. The builder gets them here.
-        b.declaration(parent.builder.getSimpleName().toString(), "builder",
-                        b.create().startNew(parent.builder.getSimpleName().toString()).string("this").string("needsBytecodeReparse").string("newTags").string("newInstrumentations").string(
-                                        "needsSourceReparse").string("reason").end().build());
+        b.startStatement().string(parent.builder.getSimpleName().toString(), " builder = ").startNew(parent.builder.getSimpleName().toString());
+        b.string("this");
+        b.string("needsBytecodeReparse");
+        b.string("newTags");
+        b.string("newInstrumentations");
+        b.string("needsSourceReparse");
+        if (parent.model.sourceContentSupplier != null) {
+            b.string("needsSourceContent");
+        }
+        b.string("reason");
+        b.end(2);
 
         b.startFor().type(parent.model.templateType.asType()).string(" node : nodes").end().startBlock();
         b.startStatement().startCall("builder.builtNodes.add");
@@ -312,7 +339,7 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
         b.end(2);
 
         b.startStatement().startCall("parser", "parse").string("builder").end(2);
-        b.startStatement().startCall("builder", "finish").end(2);
+        b.startStatement().startCall("builder", "finish").string("true").end(2);
 
         b.statement("this.encoding = newEncoding");
         b.statement("return true");
@@ -357,11 +384,12 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
     }
 
     private CodeExecutableElement createValidate() {
-        CodeExecutableElement ex = new CodeExecutableElement(Set.of(PRIVATE), type(boolean.class), "validate");
+        CodeExecutableElement ex = new CodeExecutableElement(Set.of(PRIVATE, STATIC), type(boolean.class), "validate");
+        ex.addParameter(new CodeVariableElement(generic(List.class, parent.asType()), "roots"));
         CodeTreeBuilder b = ex.createBuilder();
 
-        b.startFor().type(parent.model.getTemplateType().asType()).string(" node : nodes").end().startBlock();
-        b.startStatement().string("(").cast(parent.asType(), "node").string(")").string(".getBytecodeNodeImpl().validateBytecodes()").end();
+        b.startFor().type(parent.asType()).string(" node : roots").end().startBlock();
+        b.statement("node.getBytecodeNodeImpl().validateBytecodes(roots)");
         b.end();
 
         b.statement("return true");
@@ -389,50 +417,40 @@ final class BytecodeRootNodesImplElement extends AbstractElement {
         return ex;
     }
 
-    private CodeExecutableElement createSerialize() {
-        CodeExecutableElement ex = GeneratorUtils.override(types.BytecodeRootNodes, "serialize", new String[]{"buffer", "callback"});
-        mergeSuppressWarnings(ex, "cast");
+    private CodeExecutableElement createSerializeBuilderBytecode() {
+        CodeExecutableElement ex = GeneratorUtils.override(types.BytecodeRootNodes, "serializeBuilderBytecode", new String[]{"buffer", "callback"});
 
         BytecodeRootNodeElement.addJavadoc(ex, """
-                        Serializes the given bytecode nodes
-                        All metadata (e.g., source info) is serialized (even if it has not yet been parsed).
-                        <p>
-                        This method serializes the root nodes with their current field values.
-
-                        @param buffer the buffer to write the byte output to.
-                        @param callback the language-specific serializer for constants in the bytecode.
+                        {@inheritDoc}
                         """);
 
         CodeTreeBuilder b = ex.createBuilder();
-
-        b.declaration(generic(ArrayList.class, parent.model.getTemplateType().asType()), "existingNodes", "new ArrayList<>(nodes.length)");
-        b.startFor().string("int i = 0; i < nodes.length; i++").end().startBlock();
-        b.startStatement().startCall("existingNodes", "add");
-        b.startGroup().cast(parent.asType()).string("nodes[i]").end();
-        b.end(2);
-        b.end();
-
-        b.startDeclaration(parent.bytecodeBuilderType, "builder");
-        b.startNew("Builder");
-        b.string("getLanguage()");
-        b.string("this");
-        b.startCall("BytecodeConfigEncoderImpl.decode");
-        b.staticReference(types.BytecodeConfig, "COMPLETE");
-        b.end();
-        b.end();
-        b.end();
-
-        b.startTryBlock();
-
-        b.startStatement().startCall("builder", "serialize");
+        b.startStatement().startStaticCall(parent.serializationEncodingElement.asType(), "serializeBuilderBytecode");
         b.string("buffer");
         b.string("callback");
-        b.string("existingNodes");
+        b.string("getParserImpl()");
+        b.string("this");
         b.end().end();
 
-        b.end().startCatchBlock(type(IOError.class), "e");
-        b.startThrow().cast(type(IOException.class), "e.getCause()").end();
-        b.end();
+        return ex;
+    }
+
+    private CodeExecutableElement createSerializeExecutionBytecode() {
+        CodeExecutableElement ex = GeneratorUtils.override(types.BytecodeRootNodes, "serializeExecutionBytecode", new String[]{"buffer", "config", "callback"});
+
+        BytecodeRootNodeElement.addJavadoc(ex, """
+                        {@inheritDoc}
+                        """);
+
+        CodeTreeBuilder b = ex.createBuilder();
+        b.startStatement().startStaticCall(parent.serializationEncodingElement.asType(), "serializeExecutionBytecode");
+        b.string("getLanguage()");
+        b.string("buffer");
+        b.string("config");
+        b.string("callback");
+        b.string("getParserImpl()");
+        b.string("this");
+        b.end().end();
 
         return ex;
     }

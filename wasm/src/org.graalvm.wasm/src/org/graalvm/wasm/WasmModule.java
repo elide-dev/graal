@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -45,9 +45,12 @@ import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.UnmodifiableEconomicSet;
 import org.graalvm.wasm.constants.ImportIdentifier;
 import org.graalvm.wasm.debugging.data.DebugFunction;
 import org.graalvm.wasm.debugging.parser.DebugTranslator;
@@ -57,7 +60,14 @@ import org.graalvm.wasm.exception.WasmException;
 import org.graalvm.wasm.globals.WasmGlobal;
 import org.graalvm.wasm.memory.WasmMemory;
 import org.graalvm.wasm.parser.ir.CodeEntry;
+import org.graalvm.wasm.predefined.WasmBuiltin;
+import org.graalvm.wasm.predefined.WasmBuiltinRegistry;
+import org.graalvm.wasm.predefined.WasmBuiltinSet;
+import org.graalvm.wasm.types.AbstractHeapType;
+import org.graalvm.wasm.types.ReferenceType;
+import org.graalvm.wasm.types.ValueType;
 
+import com.oracle.truffle.api.CallTarget;
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.CompilerDirectives.CompilationFinal;
@@ -85,8 +95,13 @@ public final class WasmModule extends SymbolTable implements TruffleObject {
     @CompilationFinal(dimensions = 1) private byte[] customData;
     @CompilationFinal(dimensions = 1) private byte[] codeSection;
     @CompilationFinal(dimensions = 1) private CodeEntry[] codeEntries;
+    private final WasmLanguage language;
     @CompilationFinal private boolean isParsed;
     private volatile boolean hasBeenInstantiated;
+    private volatile boolean hasSharedCallTargets;
+
+    @CompilationFinal(dimensions = 1) private WasmCompileTimeImport[] compileTimeImports;
+    private volatile ConcurrentMap<WasmBuiltin, CallTarget> builtinCallTargets;
 
     private final ReentrantLock lock = new ReentrantLock();
 
@@ -102,21 +117,22 @@ public final class WasmModule extends SymbolTable implements TruffleObject {
         }
     }
 
-    private WasmModule(String name, ModuleLimits limits) {
+    private WasmModule(WasmLanguage language, String name, ModuleLimits limits) {
         super();
+        this.language = Objects.requireNonNull(language);
         this.name = name;
-        this.limits = limits == null ? ModuleLimits.DEFAULTS : limits;
+        this.limits = Objects.requireNonNullElse(limits, ModuleLimits.DEFAULTS);
         this.linkActions = new ArrayList<>();
         this.isParsed = false;
         this.debugInfoOffset = -1;
     }
 
-    public static WasmModule create(String name, ModuleLimits limits) {
-        return new WasmModule(name, limits);
+    public static WasmModule create(WasmLanguage language, String name, ModuleLimits limits) {
+        return new WasmModule(language, name, limits);
     }
 
-    public static WasmModule createBuiltin(String name) {
-        return new WasmModule(name, null);
+    public static WasmModule createBuiltin(WasmLanguage language, String name) {
+        return new WasmModule(language, name, null);
     }
 
     @Override
@@ -150,8 +166,16 @@ public final class WasmModule extends SymbolTable implements TruffleObject {
         return hasBeenInstantiated;
     }
 
-    public void setHasBeenInstantiated() {
+    /** Whether all code entries have fully initialized, instance-independent cached targets. */
+    public boolean hasSharedCallTargets() {
+        return hasSharedCallTargets;
+    }
+
+    public void setHasBeenInstantiated(boolean sharedCallTargets) {
+        assert !hasSharedCallTargets;
         this.hasBeenInstantiated = true;
+        // Publish cached targets only after every root and direct call site has been initialized.
+        this.hasSharedCallTargets = sharedCallTargets;
     }
 
     /**
@@ -159,6 +183,10 @@ public final class WasmModule extends SymbolTable implements TruffleObject {
      */
     public ReentrantLock getLock() {
         return lock;
+    }
+
+    public WasmLanguage language() {
+        return language;
     }
 
     public ModuleLimits limits() {
@@ -206,6 +234,72 @@ public final class WasmModule extends SymbolTable implements TruffleObject {
 
     public boolean isBuiltin() {
         return bytecode == null;
+    }
+
+    public void classifyImports(UnmodifiableEconomicSet<WasmBuiltinSet> enabledBuiltinSets, String importedStringConstants) {
+        CompilerAsserts.neverPartOfCompilation();
+        assert compileTimeImports == null;
+        WasmCompileTimeImport[] imports = new WasmCompileTimeImport[numImportedSymbols()];
+        for (ImportDescriptor descriptor : importedSymbols()) {
+            WasmCompileTimeImport compileTimeImport = null;
+            if (importedStringConstants != null && importedStringConstants.equals(descriptor.moduleName())) {
+                validateImportedStringConstant(descriptor);
+                compileTimeImport = WasmCompileTimeImport.StringConstant.INSTANCE;
+            } else {
+                WasmBuiltin builtin = WasmBuiltinRegistry.resolveBuiltin(enabledBuiltinSets, descriptor);
+                if (builtin != null) {
+                    builtin.validateImport(this, descriptor);
+                    compileTimeImport = new WasmCompileTimeImport.Builtin(builtin);
+                }
+            }
+            imports[descriptor.importedSymbolIndex()] = compileTimeImport;
+        }
+        this.compileTimeImports = imports;
+    }
+
+    public WasmCompileTimeImport compileTimeImport(ImportDescriptor descriptor) {
+        return compileTimeImports == null ? null : compileTimeImports[descriptor.importedSymbolIndex()];
+    }
+
+    public boolean isImplicitImport(ImportDescriptor descriptor) {
+        return compileTimeImport(descriptor) != null;
+    }
+
+    private boolean hasOrdinaryImports() {
+        for (ImportDescriptor descriptor : importedSymbols()) {
+            if (!isImplicitImport(descriptor)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    CallTarget getOrCreateBuiltinCallTarget(WasmBuiltin builtin) {
+        ConcurrentMap<WasmBuiltin, CallTarget> callTargets = builtinCallTargets;
+        if (callTargets == null) {
+            synchronized (this) {
+                callTargets = builtinCallTargets;
+                if (callTargets == null) {
+                    callTargets = new ConcurrentHashMap<>();
+                    builtinCallTargets = callTargets;
+                }
+            }
+        }
+        return callTargets.computeIfAbsent(builtin, key -> key.createRootNode(language, this).getCallTarget());
+    }
+
+    private void validateImportedStringConstant(ImportDescriptor descriptor) {
+        if (descriptor.identifier() != ImportIdentifier.GLOBAL || isGlobalMutable(descriptor.targetIndex())) {
+            throw invalidImportedStringConstant(descriptor, "Imported string constants must be immutable globals.");
+        }
+        ValueType type = closedTypeOf(globalValueType(descriptor.targetIndex()));
+        if (!(type instanceof ReferenceType referenceType) || referenceType.heapType() != AbstractHeapType.EXTERN) {
+            throw invalidImportedStringConstant(descriptor, "Imported string constants must have type externref or (ref extern).");
+        }
+    }
+
+    private static WasmException invalidImportedStringConstant(ImportDescriptor descriptor, String message) {
+        return WasmException.create(Failure.INVALID_IMPORTED_STRING_CONSTANT, message + " " + descriptor);
     }
 
     public byte[] customData() {
@@ -314,20 +408,21 @@ public final class WasmModule extends SymbolTable implements TruffleObject {
         Objects.requireNonNull(importObject);
         List<Object> resolvedImports = new ArrayList<>(numImportedSymbols());
 
-        if (!importedSymbols().isEmpty()) {
-            if (!importObjectExists(importObject)) {
-                if (importsOnlyInImportObject) {
-                    throw exceptionProvider.createTypeError(Failure.TYPE_MISMATCH, "Module requires imports, but import object is undefined.");
-                } else {
-                    // imports could be provided by another source, such as a module.
-                    return ImportValueSupplier.none();
-                }
-            }
+        boolean hasImportObject = importObjectExists(importObject);
+        if (hasOrdinaryImports() && !hasImportObject && importsOnlyInImportObject) {
+            throw exceptionProvider.createTypeError(Failure.TYPE_MISMATCH, "Module requires imports, but import object is undefined.");
         }
 
         for (ImportDescriptor descriptor : importedSymbols()) {
             final int listIndex = resolvedImports.size();
             assert listIndex == descriptor.importedSymbolIndex();
+
+            if (isImplicitImport(descriptor) || !hasImportObject) {
+                // Implicit imports are resolved directly by the linker. Ordinary imports may be
+                // provided by another source, such as a module.
+                resolvedImports.add(null);
+                continue;
+            }
 
             final Object member = getImportObjectMember(importObject, descriptor, exceptionProvider, importsOnlyInImportObject);
             if (member == null) {
@@ -341,7 +436,7 @@ public final class WasmModule extends SymbolTable implements TruffleObject {
                 case ImportIdentifier.FUNCTION -> requireCallable(member, descriptor, exceptionProvider);
                 case ImportIdentifier.TABLE -> requireWasmTable(member, descriptor, exceptionProvider);
                 case ImportIdentifier.MEMORY -> requireWasmMemory(member, descriptor, exceptionProvider);
-                case ImportIdentifier.GLOBAL -> requireWasmGlobal(member, descriptor, exceptionProvider);
+                case ImportIdentifier.GLOBAL -> requireOrAllocateWasmGlobal(member, descriptor, exceptionProvider);
                 case ImportIdentifier.TAG -> requireWasmTag(member, descriptor, exceptionProvider);
                 default -> throw WasmException.create(Failure.UNSPECIFIED_INTERNAL, "Unknown import descriptor type: " + descriptor.identifier());
             });
@@ -405,11 +500,19 @@ public final class WasmModule extends SymbolTable implements TruffleObject {
         return table;
     }
 
-    private static WasmGlobal requireWasmGlobal(Object member, ImportDescriptor importDescriptor, ExceptionProvider exceptionProvider) {
-        if (!(member instanceof WasmGlobal global)) {
-            throw exceptionProvider.createLinkError(Failure.INCOMPATIBLE_IMPORT_TYPE, "Member " + member + " " + importDescriptor + " is not a valid global.");
+    private WasmGlobal requireOrAllocateWasmGlobal(Object member, ImportDescriptor importDescriptor, ExceptionProvider exceptionProvider) {
+        if (member instanceof WasmGlobal global) {
+            return global;
         }
-        return global;
+        final int globalIndex = importDescriptor.targetIndex();
+        assert globalImported(globalIndex) : importDescriptor;
+        if (isGlobalMutable(globalIndex)) {
+            throw exceptionProvider.createLinkError(Failure.INCOMPATIBLE_IMPORT_TYPE, "Mutable global imports must be provided as global objects.");
+        }
+        if (!closedTypeOf(globalValueType(globalIndex)).matchesValue(member)) {
+            throw exceptionProvider.createLinkError(Failure.INCOMPATIBLE_IMPORT_TYPE, "Imported value does not match the expected global type.");
+        }
+        return new WasmGlobal(globalIndex, this, member);
     }
 
     private static WasmTag requireWasmTag(Object member, ImportDescriptor importDescriptor, ExceptionProvider exceptionProvider) {

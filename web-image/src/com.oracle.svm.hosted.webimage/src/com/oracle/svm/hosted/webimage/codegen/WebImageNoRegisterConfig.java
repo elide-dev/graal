@@ -25,7 +25,7 @@
 package com.oracle.svm.hosted.webimage.codegen;
 
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.vm.ci.code.CallingConvention;
 import jdk.vm.ci.code.Register;
@@ -38,6 +38,18 @@ import jdk.vm.ci.meta.PlatformKind;
 import java.util.List;
 
 public class WebImageNoRegisterConfig implements SubstrateRegisterConfig {
+    // Retain the backend kind for shared snippet-policy preparation.
+    private final ConfigKind configKind;
+
+    public WebImageNoRegisterConfig(ConfigKind configKind) {
+        this.configKind = configKind;
+    }
+
+    @Override
+    public ConfigKind getConfigKind() {
+        return configKind;
+    }
+
     @Override
     public Register getReturnRegister(JavaKind kind) {
         throw VMError.shouldNotReachHereAtRuntime();

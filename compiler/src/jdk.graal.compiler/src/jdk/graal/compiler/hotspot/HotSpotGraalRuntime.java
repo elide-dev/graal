@@ -47,7 +47,6 @@ import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.graal.compiler.core.common.CompilationListenerProfiler;
 import jdk.graal.compiler.core.common.CompilerProfiler;
 import jdk.graal.compiler.core.common.GraalOptions;
-import jdk.graal.compiler.core.common.LibGraalSupport;
 import jdk.graal.compiler.core.common.spi.ForeignCallsProvider;
 import jdk.graal.compiler.core.target.Backend;
 import jdk.graal.compiler.debug.DebugContext;
@@ -62,6 +61,7 @@ import jdk.graal.compiler.hotspot.debug.BenchmarkCounters;
 import jdk.graal.compiler.hotspot.meta.HotSpotProviders;
 import jdk.graal.compiler.hotspot.replaycomp.ReplayCompilationSupport;
 import jdk.graal.compiler.nodes.spi.StampProvider;
+import jdk.graal.compiler.options.LibGraalSupport;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.tiers.CompilerConfiguration;
 import jdk.graal.compiler.replacements.SnippetCounter;
@@ -234,22 +234,16 @@ public final class HotSpotGraalRuntime implements HotSpotGraalRuntimeProvider {
         Parallel("UseParallelGC"),
         G1("UseG1GC"),
         Epsilon("UseEpsilonGC"),
-        // GR-54355 ZGC and Shenandoah require extra work to support vectorization
-        Z("UseZGC", false),
-        Shenandoah("UseShenandoahGC", false);
+        Z("UseZGC"),
+        Shenandoah("UseShenandoahGC");
 
         HotSpotGC(String flag) {
-            this(true, true, true, flagIsSet(flag));
+            this(true, true, flagIsSet(flag));
         }
 
-        HotSpotGC(String flag, boolean supportsVectorization) {
-            this(true, true, supportsVectorization, flagIsSet(flag));
-        }
-
-        HotSpotGC(boolean supported, boolean expectNamePresent, boolean supportsVectorization, Predicate<GraalHotSpotVMConfig> predicate) {
+        HotSpotGC(boolean supported, boolean expectNamePresent, Predicate<GraalHotSpotVMConfig> predicate) {
             this.supported = supported;
             this.expectNamePresent = expectNamePresent;
-            this.supportsVectorization = supportsVectorization;
             this.predicate = predicate;
         }
 
@@ -262,15 +256,6 @@ public final class HotSpotGraalRuntime implements HotSpotGraalRuntimeProvider {
          * Specifies if this GC is supported by Graal.
          */
         final boolean supported;
-
-        /**
-         * Specifies if this GC supports vectorization of objects.
-         */
-        final boolean supportsVectorization;
-
-        public boolean supportsVectorization() {
-            return supportsVectorization;
-        }
 
         /**
          * Specifies if {@link #name()} is expected to be present in the {@code CollectedHeap::Name}

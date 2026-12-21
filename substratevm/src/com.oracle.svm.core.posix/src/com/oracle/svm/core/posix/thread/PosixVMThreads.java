@@ -28,33 +28,28 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.StackValue;
-import org.graalvm.nativeimage.c.function.CFunction;
-import org.graalvm.nativeimage.c.function.CFunction.Transition;
-import org.graalvm.nativeimage.c.type.CCharPointer;
 import org.graalvm.word.ComparableWord;
-import org.graalvm.word.PointerBase;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.c.CGlobalData;
-import com.oracle.svm.core.c.CGlobalDataFactory;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredImageSingleton;
-import com.oracle.svm.core.headers.LibC;
-import com.oracle.svm.core.posix.PosixUtils;
-import com.oracle.svm.core.posix.headers.Pthread;
-import com.oracle.svm.core.posix.headers.Sched;
-import com.oracle.svm.core.posix.headers.Time;
-import com.oracle.svm.core.posix.headers.Time.timespec;
-import com.oracle.svm.core.posix.headers.darwin.DarwinPthread;
-import com.oracle.svm.core.posix.linux.LinuxLibCHelper;
+import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
+import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
+import com.oracle.svm.guest.staging.core.posix.PosixUtils;
+import com.oracle.svm.guest.staging.core.posix.headers.Pthread;
+import com.oracle.svm.guest.staging.core.posix.headers.Sched;
+import com.oracle.svm.guest.staging.core.posix.headers.Time;
+import com.oracle.svm.guest.staging.core.posix.headers.Time.timespec;
+import com.oracle.svm.guest.staging.core.posix.headers.darwin.DarwinPthread;
+import com.oracle.svm.guest.staging.core.posix.linux.LinuxLibCHelper;
 import com.oracle.svm.core.thread.VMThreads;
-import com.oracle.svm.core.traits.BuiltinTraits.RuntimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.SingleLayer;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.TimeUtils;
-import com.oracle.svm.core.util.VMError;
-
-import jdk.graal.compiler.word.Word;
+import com.oracle.svm.shared.util.TimeUtils;
+import com.oracle.svm.guest.staging.core.thread.OSThreadHandle;
+import com.oracle.svm.guest.staging.core.thread.OSThreadId;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.SingleLayer;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.InitialLayerOnly;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
 @AutomaticallyRegisteredImageSingleton(VMThreads.class)
 @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
@@ -114,27 +109,8 @@ public final class PosixVMThreads extends VMThreads {
         return true;
     }
 
-    interface FILE extends PointerBase {
-    }
-
-    @CFunction(value = "fdopen", transition = Transition.NO_TRANSITION)
-    private static native FILE fdopen(int fd, CCharPointer mode);
-
-    @CFunction(value = "fprintfSD", transition = Transition.NO_TRANSITION)
-    private static native int fprintfSD(FILE stream, CCharPointer format, CCharPointer arg0, int arg1);
-
-    private static final CGlobalData<CCharPointer> FAIL_FATALLY_FDOPEN_MODE = CGlobalDataFactory.createCString("w");
-    private static final CGlobalData<CCharPointer> FAIL_FATALLY_MESSAGE_FORMAT = CGlobalDataFactory.createCString("Fatal error: %s (code %d)" + System.lineSeparator());
-
-    @Uninterruptible(reason = "Thread state not set up.")
-    @Override
-    public void failFatally(int code, CCharPointer message) {
-        FILE stderr = fdopen(2, FAIL_FATALLY_FDOPEN_MODE.get());
-        fprintfSD(stderr, FAIL_FATALLY_MESSAGE_FORMAT.get(), message, code);
-        LibC.exit(code);
-    }
-
     @AutomaticallyRegisteredImageSingleton(ThreadLookup.class)
+    @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = InitialLayerOnly.class)
     public static class PosixThreadLookup extends ThreadLookup {
         @Override
         @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -146,7 +122,7 @@ public final class PosixVMThreads extends VMThreads {
         @Override
         @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
         public boolean matchesThread(IsolateThread thread, ComparableWord identifier) {
-            return VMThreads.OSThreadHandleTL.get(thread).equal(identifier);
+            return OSThreadLocals.OSThreadHandleTL.get(thread).equal(identifier);
         }
     }
 }

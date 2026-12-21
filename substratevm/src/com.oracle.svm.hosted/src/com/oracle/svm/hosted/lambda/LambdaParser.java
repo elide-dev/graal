@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,13 +28,21 @@ import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 import com.oracle.graal.pointsto.phases.NoClassInitializationPlugin;
-import com.oracle.svm.util.GraalAccess;
-import com.oracle.svm.util.ClassUtil;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.bytecode.BytecodeStream;
+import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.graph.iterators.NodeIterable;
 import jdk.graal.compiler.java.BytecodeParser;
@@ -51,13 +59,17 @@ import jdk.graal.compiler.phases.OptimisticOptimizations;
 import jdk.graal.compiler.phases.tiers.HighTierContext;
 import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
 import jdk.graal.compiler.replacements.MethodHandlePlugin;
-import jdk.vm.ci.meta.Constant;
+import jdk.vm.ci.meta.ConstantPool.BootstrapMethodInvocation;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class LambdaParser {
+    private static final Class<?> DIRECT_METHOD_HANDLE_CLASS = ReflectionUtil.lookupClass(false, "java.lang.invoke.DirectMethodHandle");
+
+    private static final ConcurrentHashMap<Class<?>, CaptureSites> captureSitesByCapturingClass = new ConcurrentHashMap<>();
+
     public static List<Class<?>> getLambdaClassesInClass(Class<?> declaringClass, List<Class<?>> implementedInterfaces) {
         List<Class<?>> result = new ArrayList<>();
         for (Method method : declaringClass.getDeclaredMethods()) {
@@ -67,7 +79,7 @@ public class LambdaParser {
     }
 
     public static List<Class<?>> getLambdaClassesInMethod(Method capturingMethod, List<Class<?>> implementedInterfaces) {
-        ResolvedJavaMethod method = GraalAccess.getOriginalProviders().getMetaAccess().lookupJavaMethod(capturingMethod);
+        ResolvedJavaMethod method = GuestAccess.get().getProviders().getMetaAccess().lookupJavaMethod(capturingMethod);
         StructuredGraph graph = createMethodGraph(method, new OptionValues(OptionValues.newOptionMap()));
         NodeIterable<ConstantNode> constantNodes = ConstantNode.getConstantNodes(graph);
         List<Class<?>> lambdaClasses = new ArrayList<>();
@@ -87,9 +99,9 @@ public class LambdaParser {
     public static StructuredGraph createMethodGraph(ResolvedJavaMethod method, OptionValues options) {
         GraphBuilderPhase lambdaParserPhase = new LambdaParser.LambdaGraphBuilderPhase();
         DebugContext.Description description = new DebugContext.Description(method, ClassUtil.getUnqualifiedName(method.getClass()) + ":" + method.getName());
-        DebugContext debug = new DebugContext.Builder(options, new GraalDebugHandlersFactory(GraalAccess.getOriginalSnippetReflection())).description(description).build();
+        DebugContext debug = new DebugContext.Builder(options, new GraalDebugHandlersFactory(GuestAccess.get().getSnippetReflection())).description(description).build();
 
-        HighTierContext context = new HighTierContext(GraalAccess.getOriginalProviders(), null, OptimisticOptimizations.NONE);
+        HighTierContext context = new HighTierContext(GuestAccess.get().getProviders(), null, OptimisticOptimizations.NONE);
         StructuredGraph graph = new StructuredGraph.Builder(debug.getOptions(), debug)
                         .method(method)
                         .recordInlinedMethods(false)
@@ -110,12 +122,11 @@ public class LambdaParser {
     }
 
     /**
-     * Get the lambda class in the constant if it is a {@code DirectMethodHandle}, by getting the
-     * declaring class of the {@code member} field.
+     * Get the lambda class represented by the constant, if it can be identified from its captured
+     * method handle or receiver.
      */
     public static Class<?> getLambdaClassFromConstantNode(ConstantNode constantNode) {
-        Constant constant = constantNode.getValue();
-        Class<?> lambdaClass = getLambdaClassFromMemberField(constant);
+        Class<?> lambdaClass = getLambdaClass((JavaConstant) constantNode.getValue());
 
         if (lambdaClass == null) {
             return null;
@@ -124,29 +135,159 @@ public class LambdaParser {
         return LambdaUtils.isLambdaClass(lambdaClass) ? lambdaClass : null;
     }
 
-    private static Class<?> getLambdaClassFromMemberField(Constant constant) {
-        ResolvedJavaType constantType = GraalAccess.getOriginalProviders().getMetaAccess().lookupJavaType((JavaConstant) constant);
+    private static Class<?> getLambdaClass(JavaConstant javaConstant) {
+        CoreProviders providers = GuestAccess.get().getProviders();
+        ResolvedJavaType constantType = providers.getMetaAccess().lookupJavaType(javaConstant);
 
         if (constantType == null) {
             return null;
         }
 
         ResolvedJavaField[] fields = constantType.getInstanceFields(true);
-        ResolvedJavaField targetField = null;
         for (ResolvedJavaField field : fields) {
             if (field.getName().equals("member")) {
-                targetField = field;
-                break;
+                JavaConstant fieldValue = providers.getConstantReflection().readFieldValue(field, javaConstant);
+                Member memberField = providers.getSnippetReflection().asObject(Member.class, fieldValue);
+                if (memberField != null) {
+                    return memberField.getDeclaringClass();
+                }
+            } else if (field.getName().equals("argL0")) {
+                JavaConstant fieldValue = providers.getConstantReflection().readFieldValue(field, javaConstant);
+                Object argL0 = providers.getSnippetReflection().asObject(Object.class, fieldValue);
+                if (argL0 != null) {
+                    return argL0.getClass();
+                }
+            }
+        }
+        return null;
+    }
+
+    public static Member getMemberFromDirectMethodHandleConstant(JavaConstant javaConstant, CoreProviders providers) {
+        ResolvedJavaType directMethodHandleType = providers.getMetaAccess().lookupJavaType(DIRECT_METHOD_HANDLE_CLASS);
+        ResolvedJavaField memberField = JVMCIReflectionUtil.getUniqueDeclaredField(directMethodHandleType, "member");
+        JavaConstant fieldValue = providers.getConstantReflection().readFieldValue(memberField, javaConstant);
+        return providers.getSnippetReflection().asObject(Member.class, fieldValue);
+    }
+
+    /**
+     * Returns the {@code invokedynamic} site that created {@code lambdaClass}, or {@code null} if
+     * no site can be found or resolved. This can happen when the lambda was created by invoking a
+     * lambda metafactory directly or when an {@code invokedynamic} site cannot be linked.
+     */
+    public static String findLambdaCaptureSite(Class<?> lambdaClass) {
+        if (!LambdaUtils.isLambdaClass(lambdaClass)) {
+            throw VMError.shouldNotReachHere("Expected a lambda class: " + lambdaClass.getName());
+        }
+        try {
+            Class<?> capturingClass = Class.forName(LambdaUtils.capturingClass(lambdaClass.getName()), false, lambdaClass.getClassLoader());
+            return captureSitesByCapturingClass.computeIfAbsent(capturingClass, LambdaParser::findLambdaCaptureSites).lookup(lambdaClass);
+        } catch (ClassNotFoundException e) {
+            throw VMError.shouldNotReachHere("Could not load capturing class for lambda class " + lambdaClass.getName(), e);
+        }
+    }
+
+    public static Class<?> findLambdaClassForCaptureSite(Class<?> capturingClass, String captureSite) {
+        return captureSitesByCapturingClass.computeIfAbsent(capturingClass, LambdaParser::findLambdaCaptureSites).lookupLambdaClass(captureSite);
+    }
+
+    private static CaptureSites findLambdaCaptureSites(Class<?> capturingClass) {
+        ResolvedJavaType capturingType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(capturingClass);
+        try {
+            capturingType.link();
+        } catch (Throwable e) {
+            /*
+             * The types are linked on AnalysisType construction anyway, so it can be linked here.
+             * Any exception is ignored for the same reason as in AnalysisType.
+             */
+        }
+
+        Map<String, BootstrapMethodInvocation> invocationsBySite = new HashMap<>();
+        for (ResolvedJavaMethod method : allExecutablesDeclaredInClass(capturingType).filter(m -> m.getCode() != null).toList()) {
+            for (BytecodeStream stream = new BytecodeStream(method.getCode()); stream.currentBCI() < stream.endBCI(); stream.next()) {
+                if (stream.currentBC() != Bytecodes.INVOKEDYNAMIC) {
+                    continue;
+                }
+                int bci = stream.currentBCI();
+                String captureSite = method.format("%H.%n(%P)%R") + "@" + bci;
+                BootstrapMethodInvocation bootstrapInvocation;
+                int cpi = stream.readCPI4();
+                try {
+                    bootstrapInvocation = method.getConstantPool().lookupBootstrapMethodInvocation(cpi, Bytecodes.INVOKEDYNAMIC);
+                } catch (LinkageError e) {
+                    /*
+                     * An unresolved site cannot identify a lambda during this build. Lookup by
+                     * lambda class can use the fallback name, while lookup by a persisted site
+                     * fails with a diagnostic that includes the requested site.
+                     */
+                    continue;
+                }
+                if (bootstrapInvocation == null) {
+                    throw VMError.shouldNotReachHere("Missing bootstrap method invocation for " + method.format("%H.%n(%P)%R") + "@" + bci);
+                }
+
+                invocationsBySite.put(captureSite, bootstrapInvocation);
             }
         }
 
-        if (targetField == null) {
-            return null;
+        return new CaptureSites(invocationsBySite);
+    }
+
+    private record CaptureSites(Map<String, BootstrapMethodInvocation> invocationsBySite, ConcurrentHashMap<String, BootstrapMethodInvocation> pendingInvocationsBySite,
+                    ConcurrentHashMap<String, String> sitesByLambdaClassName) {
+        CaptureSites(Map<String, BootstrapMethodInvocation> invocationsBySite) {
+            this(invocationsBySite, new ConcurrentHashMap<>(invocationsBySite), new ConcurrentHashMap<>());
         }
 
-        JavaConstant fieldValue = GraalAccess.getOriginalProviders().getConstantReflection().readFieldValue(targetField, (JavaConstant) constant);
-        Member memberField = GraalAccess.getOriginalProviders().getSnippetReflection().asObject(Member.class, fieldValue);
-        return memberField.getDeclaringClass();
+        String lookup(Class<?> lambdaClass) {
+            /*
+             * We scope this cache to the capturing class and its loader to avoid collisions between
+             * same-named lambda classes from different loaders. Within that scope, full lambda
+             * names identify the classes without relying on their identity hashes. Layered builds
+             * give generated classes stable identity hashes, so many lambdas in one capturing class
+             * can have the same hash, making Class-keyed cache operations linear.
+             */
+            String lambdaClassName = lambdaClass.getName();
+            String cachedCaptureSite = sitesByLambdaClassName.get(lambdaClassName);
+            if (cachedCaptureSite != null) {
+                return cachedCaptureSite;
+            }
+
+            /* Resolved sites never change; only retry sites that have not linked yet. */
+            for (Map.Entry<String, BootstrapMethodInvocation> entry : pendingInvocationsBySite.entrySet()) {
+                String currentCaptureSite = entry.getKey();
+                JavaConstant bootstrapConstant = entry.getValue().lookup();
+                if (bootstrapConstant == null) {
+                    continue;
+                }
+                Class<?> foundLambdaClass = getLambdaClass(bootstrapConstant);
+                if (foundLambdaClass == null || !LambdaUtils.isLambdaClass(foundLambdaClass)) {
+                    pendingInvocationsBySite.remove(currentCaptureSite);
+                    continue;
+                }
+                String previousCaptureSite = sitesByLambdaClassName.putIfAbsent(foundLambdaClass.getName(), currentCaptureSite);
+                if (previousCaptureSite != null && !previousCaptureSite.equals(currentCaptureSite)) {
+                    throw VMError.shouldNotReachHere("Multiple capture sites found for lambda class " + lambdaClass.getName() + ": " + previousCaptureSite + " and " + currentCaptureSite);
+                }
+                pendingInvocationsBySite.remove(currentCaptureSite);
+            }
+            /* Another scanning thread may have published the requested mapping. */
+            return sitesByLambdaClassName.get(lambdaClassName);
+        }
+
+        Class<?> lookupLambdaClass(String captureSite) {
+            BootstrapMethodInvocation bootstrapInvocation = invocationsBySite.get(captureSite);
+            VMError.guarantee(bootstrapInvocation != null, "Persisted bootstrap method invocation cannot be linked in the extension layer: %s", captureSite);
+            bootstrapInvocation.resolve();
+
+            JavaConstant bootstrapConstant = bootstrapInvocation.lookup();
+            VMError.guarantee(bootstrapConstant != null, "Could not resolve bootstrap method for capture site %s", captureSite);
+
+            Class<?> lambdaClass = getLambdaClass(bootstrapConstant);
+            VMError.guarantee(lambdaClass != null && LambdaUtils.isLambdaClass(lambdaClass), "Could not resolve lambda class for capture site %s", captureSite);
+            sitesByLambdaClassName.put(lambdaClass.getName(), captureSite);
+            pendingInvocationsBySite.remove(captureSite);
+            return lambdaClass;
+        }
     }
 
     static class LambdaGraphBuilderPhase extends GraphBuilderPhase {
@@ -161,7 +302,7 @@ public class LambdaParser {
         private static GraphBuilderConfiguration buildLambdaParserConfig() {
             GraphBuilderConfiguration.Plugins plugins = new GraphBuilderConfiguration.Plugins(new InvocationPlugins());
             plugins.setClassInitializationPlugin(new NoClassInitializationPlugin());
-            plugins.prependNodePlugin(new MethodHandlePlugin(GraalAccess.getOriginalProviders().getConstantReflection().getMethodHandleAccess(), false));
+            plugins.prependNodePlugin(new MethodHandlePlugin(GuestAccess.get().getProviders().getConstantReflection().getMethodHandleAccess(), false));
             return GraphBuilderConfiguration.getDefault(plugins).withEagerResolving(true);
         }
 

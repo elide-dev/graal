@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,10 +25,12 @@
 package com.oracle.svm.core.graal.code;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
+import com.oracle.svm.shared.util.VMError;
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.graal.compiler.core.common.NumUtil;
+import jdk.vm.ci.code.site.Infopoint;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
@@ -40,6 +42,18 @@ public abstract class SharedCompilationResult extends CompilationResult {
 
     public SharedCompilationResult(CompilationIdentifier compilationId, String name) {
         super(compilationId, name);
+    }
+
+    @Override
+    protected Infopoint withoutDebugInfo(Infopoint infopoint) {
+        /*
+         * The hosted cleanup runs after runtime deopt metadata and feature callbacks have consumed
+         * these frames. Preserve the deopt marker, but do not assume subclasses have no other state.
+         */
+        if (infopoint.getClass() == DeoptEntryInfopoint.class) {
+            return new DeoptEntryInfopoint(infopoint.pcOffset, null);
+        }
+        return super.withoutDebugInfo(infopoint);
     }
 
     public int getFrameSize() {
@@ -75,6 +89,24 @@ public abstract class SharedCompilationResult extends CompilationResult {
             result = SubstrateOptions.buildTimeCodeAlignment();
         }
         VMError.guarantee(result > 0 && NumUtil.isUnsignedPowerOf2(result), "invalid alignment %d", result);
+        return result;
+    }
+
+    /**
+     * Returns the offset where runtime code-info should treat the method entry point as starting.
+     * Most methods start at offset zero; {@link SubstrateBackend.SubstrateMarkId#PROLOGUE_START}
+     * records the non-zero start when the compiler emits bytes before the prologue.
+     */
+    public static int getEntryPointOffset(CompilationResult compilation) {
+        int result = 0;
+        boolean found = false;
+        for (CompilationResult.CodeMark mark : compilation.getMarks()) {
+            if (mark.id == SubstrateBackend.SubstrateMarkId.PROLOGUE_START) {
+                VMError.guarantee(!found, "multiple prologue start marks in compilation result");
+                result = mark.pcOffset;
+                found = true;
+            }
+        }
         return result;
     }
 

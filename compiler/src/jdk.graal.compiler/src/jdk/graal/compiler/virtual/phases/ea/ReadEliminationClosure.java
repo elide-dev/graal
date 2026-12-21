@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -41,6 +41,7 @@ import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.ConstantNode;
+import jdk.graal.compiler.nodes.FieldLocationIdentity;
 import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
@@ -69,6 +70,7 @@ import jdk.graal.compiler.nodes.memory.ReadNode;
 import jdk.graal.compiler.nodes.memory.SingleMemoryKill;
 import jdk.graal.compiler.nodes.memory.WriteNode;
 import jdk.graal.compiler.nodes.util.GraphUtil;
+import jdk.graal.compiler.nodes.virtual.FieldAliasNode;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.virtual.phases.ea.ReadEliminationBlockState.CacheEntry;
 import jdk.graal.compiler.virtual.phases.ea.ReadEliminationBlockState.LoadCacheEntry;
@@ -109,6 +111,12 @@ public class ReadEliminationClosure extends EffectsClosure<ReadEliminationBlockS
                             object = GraphUtil.unproxify(store.object());
                         } else if (node instanceof WriteNode) {
                             WriteNode write = (WriteNode) node;
+                            if (write.getAddress().hasExactlyOneUsage()) {
+                                // A single-use address cannot match another cached access. The write
+                                // must still invalidate accesses through potentially aliasing addresses.
+                                killReadCacheByIdentity(state, identity, node);
+                                return false;
+                            }
                             value = getScalarAlias(write.value());
                             object = GraphUtil.unproxify(write.getAddress());
                         } else {
@@ -177,23 +185,39 @@ public class ReadEliminationClosure extends EffectsClosure<ReadEliminationBlockS
                         LocationIdentity location = ((MemoryAccess) node).getLocationIdentity();
                         if (location.isSingle()) {
                             ValueNode object = null;
-                            if (node instanceof LoadFieldNode) {
-                                object = ((LoadFieldNode) node).object();
+                            ValueNode access = (ValueNode) node;
+                            if (node instanceof LoadFieldNode loadFieldNode) {
+                                object = loadFieldNode.object();
                             } else if (node instanceof ReadNode read) {
                                 if (!read.getBarrierType().canReadEliminate()) {
                                     assert deleted == false;
                                     return false;
                                 }
-                                object = ((ReadNode) node).getAddress();
+                                if (read.getAddress().hasExactlyOneUsage()) {
+                                    // Address keys match by node identity and cannot be introduced
+                                    // by object-phi merging because addresses have a non-object stamp.
+                                    return false;
+                                }
+                                object = read.getAddress();
+                            } else if (node instanceof FieldAliasNode alias) {
+                                ValueNode receiver = GraphUtil.unproxify(alias.getReceiver());
+                                LoadCacheEntry key = new LoadCacheEntry(receiver, location);
+                                ValueNode value = getScalarAlias(alias.getAlias());
+                                ValueNode previous = state.getCacheEntry(key);
+                                GraalError.guarantee(previous == null || GraphUtil.unproxify(previous) == GraphUtil.unproxify(value), "conflicting field aliases: %s", alias);
+                                state.addCacheEntry(key, value);
+                                return false;
                             } else {
                                 // unknown node, no elimination possible
                                 assert deleted == false;
                                 return false;
                             }
                             object = GraphUtil.unproxify(object);
-                            ValueNode access = (ValueNode) node;
                             LoadCacheEntry identifier = new LoadCacheEntry(object, location);
                             ValueNode cachedValue = state.getCacheEntry(identifier);
+                            if (cachedValue == null && node instanceof LoadFieldNode loadFieldNode && loadFieldNode.field().isFinal()) {
+                                cachedValue = state.getCacheEntry(new LoadCacheEntry(object, new FieldLocationIdentity(loadFieldNode.field(), true)));
+                            }
 
                             if (cachedValue != null && areValuesReplaceable(access, cachedValue, considerGuards)) {
                                 effects.replaceAtUsages(access, cachedValue, (FixedNode) access);

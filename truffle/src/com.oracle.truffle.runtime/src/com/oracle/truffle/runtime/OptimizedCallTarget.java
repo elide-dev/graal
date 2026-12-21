@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -62,10 +62,11 @@ import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.CompilerDirectives.CompilationFinal;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
+import com.oracle.truffle.api.HostCompilerDirectives;
 import com.oracle.truffle.api.OptimizationFailedException;
 import com.oracle.truffle.api.ReplaceObserver;
-import com.oracle.truffle.api.RootCallTarget;
 import com.oracle.truffle.api.Truffle;
+import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.TruffleLogger;
 import com.oracle.truffle.api.TruffleOptions;
 import com.oracle.truffle.api.TruffleSafepoint;
@@ -73,6 +74,7 @@ import com.oracle.truffle.api.exception.AbstractTruffleException;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.impl.FrameWithoutBoxing;
+import com.oracle.truffle.api.impl.RuntimeCallTarget;
 import com.oracle.truffle.api.nodes.BlockNode;
 import com.oracle.truffle.api.nodes.ControlFlowException;
 import com.oracle.truffle.api.nodes.EncapsulatingNodeReference;
@@ -127,7 +129,7 @@ import jdk.vm.ci.meta.SpeculationLog;
  * </pre>
  */
 @SuppressWarnings({"hiding"})
-public abstract class OptimizedCallTarget implements TruffleCompilable, RootCallTarget, ReplaceObserver {
+public abstract class OptimizedCallTarget extends RuntimeCallTarget implements TruffleCompilable, ReplaceObserver {
 
     private static final String NODE_REWRITING_ASSUMPTION_NAME = "nodeRewritingAssumption";
     private static final String VALID_ROOT_ASSUMPTION_NAME = "validRootAssumption";
@@ -303,6 +305,7 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
      * after the compilation has started does not reset the task until the compilation finishes.
      */
     private volatile CompilationTask compilationTask;
+
     private int successfulCompilationsCount;
 
     private volatile boolean needsSplit;
@@ -411,32 +414,6 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
         return size > 0 ? size : childrenCount;
     }
 
-    /*
-     * Legacy implementation.
-     */
-    @SuppressWarnings("deprecation")
-    public final void prepareForCompilation() {
-        RootNode root = this.rootNode;
-        if (root == null) {
-            throw CompilerDirectives.shouldNotReachHere("Initialization call targets cannot be compiled.");
-        }
-        /*
-         * Compared to the new prepareForCompilation we do not return for not initialized call
-         * targets. This is on purpose, as the return value of prepareForCompilation has no effect.
-         */
-        OptimizedRuntimeAccessor.NODES.prepareForCompilation(root, true, 2, true);
-        /*
-         * We need to unconditionally initialize the assumptions as the return value is not
-         * interpreted for the legacy implementation.
-         */
-        if (nodeRewritingAssumption == null) {
-            initializeNodeRewritingAssumption();
-        }
-        if (validRootAssumption == null) {
-            initializeValidRootAssumption();
-        }
-    }
-
     @Override
     public boolean prepareForCompilation(boolean rootCompilation, int compilationTier, boolean lastTier) {
         RootNode root = this.rootNode;
@@ -453,32 +430,24 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
             return false;
         }
 
-        boolean result = OptimizedRuntimeAccessor.NODES.prepareForCompilation(root, rootCompilation, compilationTier, lastTier);
-        if (result) {
-            if (nodeRewritingAssumption == null) {
-                initializeNodeRewritingAssumption();
+        TruffleLanguage<?> language = engine.getLanguage(this);
+        Object previous = language == null ? null : engine.enterLanguage(language);
+        try {
+            boolean result = OptimizedRuntimeAccessor.NODES.prepareForCompilation(root, rootCompilation, compilationTier, lastTier);
+            if (result) {
+                if (nodeRewritingAssumption == null) {
+                    initializeNodeRewritingAssumption();
+                }
+                if (validRootAssumption == null) {
+                    initializeValidRootAssumption();
+                }
             }
-            if (validRootAssumption == null) {
-                initializeValidRootAssumption();
+            return result;
+        } finally {
+            if (language != null) {
+                engine.leaveLanguage(language, previous);
             }
         }
-        return result;
-    }
-
-    final Assumption getNodeRewritingAssumption() {
-        Assumption assumption = nodeRewritingAssumption;
-        if (assumption == null) {
-            assumption = initializeNodeRewritingAssumption();
-        }
-        return assumption;
-    }
-
-    final Assumption getValidRootAssumption() {
-        Assumption assumption = validRootAssumption;
-        if (assumption == null) {
-            assumption = initializeValidRootAssumption();
-        }
-        return assumption;
     }
 
     @Override
@@ -558,9 +527,9 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
         Node location = encapsulating.set(null);
         try {
             if (CompilerDirectives.isPartialEvaluationConstant(this)) {
-                return callDirect(location, args);
+                return callDirect(location, -1, args);
             } else {
-                return callIndirect(location, args);
+                return callIndirect(location, -1, args);
             }
         } catch (Throwable t) {
             Throwable profiled = profileExceptionType(t);
@@ -575,9 +544,9 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
     public final Object call(Node location, Object... args) {
         try {
             if (CompilerDirectives.isPartialEvaluationConstant(this)) {
-                return callDirect(location, args);
+                return callDirect(location, -1, args);
             } else {
-                return callIndirect(location, args);
+                return callIndirect(location, -1, args);
             }
         } catch (Throwable t) {
             Throwable profiled = profileExceptionType(t);
@@ -586,29 +555,106 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
         }
     }
 
+    @Override
+    public final Object call(Node location, int bytecodeIndex, Object[] args) {
+        try {
+            if (CompilerDirectives.isPartialEvaluationConstant(this)) {
+                return callDirect(location, bytecodeIndex, args);
+            } else {
+                return callIndirect(location, bytecodeIndex, args);
+            }
+        } catch (Throwable t) {
+            Throwable profiled = profileExceptionType(t);
+            OptimizedRuntimeAccessor.LANGUAGE.addStackFrameInfo(location, null, profiled, null, bytecodeIndex);
+            throw OptimizedCallTarget.rethrow(profiled);
+        }
+    }
+
+    @Override
+    public final Object callRoot(Node location, int bytecodeIndex, RootNode root, Object[] arguments) {
+        FrameWithoutBoxing frame = null;
+        assert root == rootNode;
+        if (!HostCompilerDirectives.inInterpreterFastPath() || isValid()) {
+            try {
+                return call(location, bytecodeIndex, arguments);
+            } finally {
+                // reachability fences keep the values available to frame iteration
+                Reference.reachabilityFence(location);
+                Reference.reachabilityFence(root);
+                /*
+                 * Even this null local must remain available to stack walking: it marks the regular
+                 * call-target path, whose guest frame is already recorded by executeRootNode.
+                 */
+                Reference.reachabilityFence(frame);
+                reachabilityFence(bytecodeIndex);
+            }
+        }
+        if (TruffleOptions.AOT) {
+            ensureStackSpace(engine.interpreterCallStackHeadRoom);
+        }
+        ensureInitialized();
+        profileArguments(arguments);
+        int intCallCount = this.callCount;
+        this.callCount = intCallCount == Integer.MAX_VALUE ? intCallCount : ++intCallCount;
+        int intLoopCallCount = this.callAndLoopCount;
+        this.callAndLoopCount = intLoopCallCount == Integer.MAX_VALUE ? intLoopCallCount : ++intLoopCallCount;
+        if (shouldCompileImpl(intCallCount, intLoopCallCount)) {
+            compileQueuedByHotness(!engine.multiTier);
+        }
+        frame = createFrame(root.getFrameDescriptor(), arguments);
+        try {
+            Object result;
+            try {
+                result = executeRootNode(root, frame);
+            } finally {
+                TruffleSafepoint.poll(root);
+            }
+            profileReturnValue(result);
+            return result;
+        } catch (Throwable t) {
+            throw handleException(frame, t, location, bytecodeIndex);
+        } finally {
+            // reachability fences keep the values available to frame iteration
+            Reference.reachabilityFence(location);
+            Reference.reachabilityFence(root);
+            Reference.reachabilityFence(frame);
+            reachabilityFence(bytecodeIndex);
+        }
+    }
+
+    // A guest stack marker must identify execution, not callRoot's regular call-target path.
+    private static Object executeRootNode(RootNode root, FrameWithoutBoxing frame) {
+        return root.execute(frame);
+    }
+
+    private static void reachabilityFence(@SuppressWarnings("unused") int local) {
+    }
+
     // Note: {@code PartialEvaluator} looks up this method by name and signature.
-    public final Object callIndirect(Node location, Object... args) {
+    public final Object callIndirect(Node location, int bytecodeIndex, Object[] args) {
         /*
          * Indirect calls should not invalidate existing compilations of the callee, and the callee
          * should still be able to use profiled arguments until an incompatible argument is passed.
          * So we profile arguments for indirect calls too, but behind a truffle boundary.
+         * Stack walking reads bytecodeIndex from this host Java frame, not the Truffle frame.
          */
         profileIndirectArguments(args);
         try {
             return doInvoke(args);
         } finally {
-            // this is needed to keep the values from being cleared as non-live locals
             Reference.reachabilityFence(location);
+            reachabilityFence(bytecodeIndex);
         }
     }
 
     /**
      * In compiled code, this is only used if the callee is <i>not</i> inlined. If the callee is
-     * inlined, {@link #callInlined(Node, Object...)} is used instead, which does not profile
+     * inlined, {@link #callInlined(Node, int, Object[])} is used instead, which does not profile
      * arguments, as it is estimated redundant. See the docs of {@link OptimizedCallTarget}.
      */
     // Note: {@code PartialEvaluator} looks up this method by name and signature.
-    public final Object callDirect(Node location, Object... args) {
+    public final Object callDirect(Node location, int bytecodeIndex, Object[] args) {
+        // Stack walking reads bytecodeIndex from this host Java frame, not the Truffle frame.
         CompilerAsserts.partialEvaluationConstant(this);
         try {
             profileArguments(args);
@@ -618,13 +664,13 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
             }
             return result;
         } finally {
-            // this is needed to keep the values from being cleared as non-live locals
             Reference.reachabilityFence(location);
+            reachabilityFence(bytecodeIndex);
         }
     }
 
     // Note: {@code PartialEvaluator} looks up this method by name and signature.
-    public final Object callInlined(Node location, Object... arguments) {
+    public final Object callInlined(Node location, int bytecodeIndex, Object[] arguments) {
         CompilerAsserts.partialEvaluationConstant(this);
         try {
             ensureInitialized();
@@ -632,6 +678,7 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
         } finally {
             // this is needed to keep the values from being cleared as non-live locals
             Reference.reachabilityFence(location);
+            reachabilityFence(bytecodeIndex);
         }
     }
 
@@ -668,6 +715,7 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
     }
 
     @TruffleCallBoundary
+    @HostCompilerDirectives.InliningRoot
     protected final Object callBoundary(Object[] args) {
         /*
          * Note this method compiles without any inlining or other optimizations. It is therefore
@@ -702,14 +750,19 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
             bypassedInstalledCode = true;
         }
         ensureInitialized();
+
+        // Branchless saturating increment. If the increment overflows, the sign-extension term
+        // wraps the counter back to Integer.MAX_VALUE and avoids exception-based overflow handling.
         int intCallCount = this.callCount;
-        this.callCount = intCallCount == Integer.MAX_VALUE ? intCallCount : ++intCallCount;
+        intCallCount = (intCallCount + 1) + ((intCallCount + 1) >> 31);
         int intLoopCallCount = this.callAndLoopCount;
-        this.callAndLoopCount = intLoopCallCount == Integer.MAX_VALUE ? intLoopCallCount : ++intLoopCallCount;
+        intLoopCallCount = (intLoopCallCount + 1) + ((intLoopCallCount + 1) >> 31);
+        this.callCount = intCallCount;
+        this.callAndLoopCount = intLoopCallCount;
 
         // Check if call target is hot enough to compile
         if (shouldCompileImpl(intCallCount, intLoopCallCount)) {
-            boolean isCompiled = compile(!engine.multiTier);
+            boolean isCompiled = compileQueuedByHotness(!engine.multiTier);
             /*
              * If we bypassed the installed code chances are high that the code is currently being
              * debugged. This means that returning true for the interpreter call will retry the call
@@ -750,6 +803,7 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
     }
 
     // Note: {@code PartialEvaluator} looks up this method by name and signature.
+    @HostCompilerDirectives.InliningCutoff
     protected final Object profiledPERoot(Object[] originalArguments) {
         Object[] args = originalArguments;
         if (!CompilerDirectives.inInterpreter() && CompilerDirectives.hasNextTier()) {
@@ -763,14 +817,18 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
 
     private boolean firstTierCall() {
         // this is partially evaluated so the second part should fold to a constant.
+        // Branchless saturating increment. If the increment overflows, the sign-extension term
+        // wraps the counter back to Integer.MAX_VALUE and avoids exception-based overflow handling.
         int firstTierCallCount = this.callCount;
-        this.callCount = firstTierCallCount == Integer.MAX_VALUE ? firstTierCallCount : ++firstTierCallCount;
+        firstTierCallCount = (firstTierCallCount + 1) + ((firstTierCallCount + 1) >> 31);
         int firstTierLoopCallCount = this.callAndLoopCount;
-        this.callAndLoopCount = firstTierLoopCallCount == Integer.MAX_VALUE ? firstTierLoopCallCount : ++firstTierLoopCallCount;
-        if (!compilationFailed //
-                        && !isSubmittedForCompilation()//
-                        && firstTierCallCount >= engine.callThresholdInFirstTier //
-                        && firstTierLoopCallCount >= scaledThreshold(engine.callAndLoopThresholdInFirstTier)) {
+        firstTierLoopCallCount = (firstTierLoopCallCount + 1) + ((firstTierLoopCallCount + 1) >> 31);
+        this.callCount = firstTierCallCount;
+        this.callAndLoopCount = firstTierLoopCallCount;
+        if (firstTierCallCount >= engine.callThresholdInFirstTier //
+                        && firstTierLoopCallCount >= scaledThreshold(engine.callAndLoopThresholdInFirstTier) //
+                        && !compilationFailed //
+                        && !isSubmittedForCompilation()) {
             return lastTierCompile();
         }
         return false;
@@ -778,7 +836,12 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
 
     @TruffleBoundary
     private boolean lastTierCompile() {
-        return compile(true);
+        return compileQueuedByHotness(true);
+    }
+
+    @HostCompilerDirectives.InliningCutoff
+    private boolean compileQueuedByHotness(boolean lastTierCompilation) {
+        return compile(lastTierCompilation, CompilationTask.SubmissionReason.HOTNESS);
     }
 
     private void propagateCallAndLoopCount() {
@@ -834,9 +897,11 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
 
     private Object executeRootNode(VirtualFrame frame, CompilationState tier) {
         try {
-            Object toRet = rootNode.execute(frame);
-            TruffleSafepoint.poll(rootNode);
-            return toRet;
+            try {
+                return rootNode.execute(frame);
+            } finally {
+                TruffleSafepoint.poll(rootNode);
+            }
         } catch (Throwable t) {
             throw handleException(frame, t);
         } finally {
@@ -851,8 +916,16 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
     }
 
     private RuntimeException handleException(VirtualFrame frame, Throwable t) {
+        return handleException(frame, t, null, -1);
+    }
+
+    private RuntimeException handleException(VirtualFrame frame, Throwable t, Node location, int bytecodeIndex) {
         Throwable profiledT = profileExceptionType(t);
-        OptimizedRuntimeAccessor.LANGUAGE.addStackFrameInfo(null, this, profiledT, frame);
+        VirtualFrame effectiveFrame = frame;
+        if (rootNode instanceof BaseOSRRootNode osrRootNode) {
+            effectiveFrame = osrRootNode.getFrame(frame);
+        }
+        OptimizedRuntimeAccessor.LANGUAGE.addStackFrameInfo(location, this, profiledT, effectiveFrame, bytecodeIndex);
         throw rethrow(profiledT);
     }
 
@@ -875,7 +948,7 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
         return initialized;
     }
 
-    private synchronized void initialize(boolean validate) {
+    synchronized void initialize(boolean validate) {
         if (!initialized) {
             if (isSourceCallTarget() && rootNode.isCloningAllowed() && !OptimizedRuntimeAccessor.NODES.isCloneUninitializedSupported(rootNode)) {
                 // We are the source CallTarget, so make a copy.
@@ -975,6 +1048,10 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
      * for compilation.
      */
     public final boolean compile(boolean lastTierCompilation) {
+        return compile(lastTierCompilation, CompilationTask.SubmissionReason.EXPLICIT);
+    }
+
+    private boolean compile(boolean lastTierCompilation, CompilationTask.SubmissionReason submissionReason) {
         boolean lastTier = !engine.firstTierOnly && lastTierCompilation;
         if (!needsCompile(lastTier)) {
             return true;
@@ -1034,7 +1111,7 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
                             return false;
                         }
 
-                        this.compilationTask = task = runtime().submitForCompilation(this, lastTier);
+                        this.compilationTask = task = runtime().submitForCompilation(this, lastTier, submissionReason);
                     } catch (RejectedExecutionException e) {
                         return false;
                     }
@@ -1360,13 +1437,11 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
     }
 
     public final long getInitializedTimestamp() {
-        return initializedTimestamp;
-    }
-
-    final void setInitializedTimestamp(long timestamp) {
-        if (initialized) {
-            initializedTimestamp = timestamp;
+        if (!initialized) {
+            return 0;
         }
+        long patchTimestamp = engine.patchEpochNanos;
+        return patchTimestamp > initializedTimestamp ? patchTimestamp : initializedTimestamp;
     }
 
     public final Map<String, Object> getDebugProperties() {
@@ -1421,6 +1496,22 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
     // region Arguments profiling
 
     // region Manual Arguments profiling
+    final void initializeExecutionSignature(ExecutionSignature signature) {
+        Objects.requireNonNull(signature);
+        assert argumentsProfile == null : "argument profile already initialized";
+        assert returnProfile == null : "return profile already initialized";
+
+        Class<?>[] argumentTypes = signature.getArgumentTypes();
+        if (argumentTypes != null && argumentTypes.length <= MAX_PROFILED_ARGUMENTS && engine.argumentTypeSpeculation) {
+            argumentsProfile = new ArgumentsProfile(argumentTypes, "Fixed execution signature");
+        } else {
+            argumentsProfile = ArgumentsProfile.INVALID;
+        }
+
+        Class<?> returnType = signature.getReturnType();
+        returnProfile = returnType == null || returnType == Object.class ? ReturnProfile.INVALID : new ReturnProfile(returnType);
+    }
+
     final void initializeUnsafeArgumentTypes(Class<?>[] argumentTypes) {
         CompilerAsserts.neverPartOfCompilation();
         ArgumentsProfile newProfile = new ArgumentsProfile(argumentTypes, "Custom profiled argument types");
@@ -1521,7 +1612,11 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
 
     @ExplodeLoop
     private static boolean areArgumentTypesValid(Object[] args, Class<?>[] types) {
-        for (int i = 0; i < types.length; i++) {
+        // The lengths are equal. A fixed-arity caller can expose a constant args.length to the
+        // host compiler so it can unroll the validation loop. Guest partial evaluation uses the
+        // constant types.length from the argument profile.
+        int length = CompilerDirectives.inCompiledCode() ? types.length : args.length;
+        for (int i = 0; i < length; i++) {
             Class<?> type = types[i];
             Object value = args[i];
             if (type != null && (value == null || value.getClass() != type)) {
@@ -1784,9 +1879,7 @@ public abstract class OptimizedCallTarget implements TruffleCompilable, RootCall
 
     public final OptimizedDirectCallNode getCallSiteForSplit() {
         if (isSplit()) {
-            OptimizedDirectCallNode callNode = getSingleCallNode();
-            assert callNode != null;
-            return callNode;
+            return getSingleCallNode();
         } else {
             return null;
         }

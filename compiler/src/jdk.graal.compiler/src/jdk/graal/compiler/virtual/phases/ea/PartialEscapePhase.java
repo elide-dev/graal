@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,11 +28,13 @@ import static jdk.graal.compiler.core.common.GraalOptions.EscapeAnalysisIteratio
 import static jdk.graal.compiler.core.common.GraalOptions.EscapeAnalyzeOnly;
 
 import java.util.Optional;
+import java.util.function.Function;
 
 import org.graalvm.collections.EconomicSet;
 
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.graph.Node;
+import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.GraphState;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
 import jdk.graal.compiler.nodes.StructuredGraph;
@@ -104,6 +106,11 @@ public class PartialEscapePhase extends EffectsPhase<CoreProviders> {
         this.cleanupPhase = cleanupPhase;
     }
 
+    /** Uses an explicit iteration bound with the configured early read-elimination policy. */
+    protected PartialEscapePhase(int iterations, CanonicalizerPhase canonicalizer, OptionValues options) {
+        this(iterations, Options.OptEarlyReadElimination.getValue(options), canonicalizer, null);
+    }
+
     public PartialEscapePhase(int iterations, boolean readElimination, CanonicalizerPhase canonicalizer, BasePhase<CoreProviders> cleanupPhase) {
         super(iterations, canonicalizer);
         this.readElimination = readElimination;
@@ -166,14 +173,23 @@ public class PartialEscapePhase extends EffectsPhase<CoreProviders> {
         }
         assert schedule != null;
         if (readElimination) {
-            return new PEReadEliminationClosure(schedule, context);
+            return new PEReadEliminationClosure(schedule, context, virtualAnchorSupplier());
         } else {
-            return new PartialEscapeClosure.Final(schedule, context);
+            return new PartialEscapeClosure.Final(schedule, context, virtualAnchorSupplier());
         }
     }
 
     @Override
     public boolean checkContract() {
         return false;
+    }
+
+    /**
+     * Returns a function that takes a {@link VirtualObjectNode} and provides a
+     * {@link FixedWithNextNode} which anchors the virtual object. Returns {@code null} if no
+     * anchoring is needed.
+     */
+    protected Function<VirtualObjectNode, FixedWithNextNode> virtualAnchorSupplier() {
+        return null;
     }
 }

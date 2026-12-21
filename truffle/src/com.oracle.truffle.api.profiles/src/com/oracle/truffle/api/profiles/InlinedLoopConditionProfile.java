@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -115,13 +115,6 @@ public final class InlinedLoopConditionProfile extends InlinedProfile {
     private final LongField trueCount;
     private final IntField falseCount;
 
-    /**
-     * A constant holding the maximum value an {@code int} can have, 2<sup>30</sup>-1. The sum of
-     * the true and false count must not overflow. This constant is used to check whether one of the
-     * counts does not exceed the required maximum value.
-     */
-    static final int MAX_VALUE = 0x3fffffff;
-
     private InlinedLoopConditionProfile() {
         this.trueCount = null;
         this.falseCount = null;
@@ -154,7 +147,7 @@ public final class InlinedLoopConditionProfile extends InlinedProfile {
                     trueCount.set(node, trueCountLocal + 1);
                 }
             } else {
-                if (falseCountLocal < Integer.MAX_VALUE) {
+                if (falseCountLocal < Profile.DISABLED_FALSE_COUNT - 1) {
                     falseCount.set(node, falseCountLocal + 1);
                 }
             }
@@ -162,7 +155,7 @@ public final class InlinedLoopConditionProfile extends InlinedProfile {
             return condition;
         } else {
             if (this != DISABLED) {
-                return CompilerDirectives.injectBranchProbability(calculateProbability(trueCountLocal, falseCountLocal), condition);
+                return LoopConditionProfile.profileProbability(trueCountLocal, falseCountLocal, condition);
             } else {
                 return condition;
             }
@@ -182,7 +175,7 @@ public final class InlinedLoopConditionProfile extends InlinedProfile {
             if (trueCountLocal >= 0) { // don't write overflow values
                 trueCount.set(node, trueCountLocal);
                 int falseCountLocal = falseCount.get(node);
-                if (falseCountLocal < Integer.MAX_VALUE) {
+                if (falseCountLocal < Profile.DISABLED_FALSE_COUNT - 1) {
                     falseCount.set(node, falseCountLocal + 1);
                 }
             }
@@ -197,18 +190,9 @@ public final class InlinedLoopConditionProfile extends InlinedProfile {
      */
     public boolean inject(Node node, boolean condition) {
         if (CompilerDirectives.inCompiledCode() && this != DISABLED) {
-            return CompilerDirectives.injectBranchProbability(calculateProbability(trueCount.get(node), falseCount.get(node)), condition);
+            return LoopConditionProfile.profileProbability(trueCount.get(node), falseCount.get(node), condition);
         } else {
             return condition;
-        }
-    }
-
-    private static double calculateProbability(long trueCountLocal, int falseCountLocal) {
-        if (falseCountLocal == 0 && trueCountLocal == 0) {
-            /* Avoid division by zero if profile was never used. */
-            return 0.0;
-        } else {
-            return (double) trueCountLocal / (double) (trueCountLocal + falseCountLocal);
         }
     }
 
@@ -244,11 +228,12 @@ public final class InlinedLoopConditionProfile extends InlinedProfile {
         if (trueCount == null) {
             return;
         }
-        if (this.trueCount.get(node) == 0) {
-            this.trueCount.set(node, 1);
+        long t = trueCount.get(node);
+        if (t == 0 || falseCount.get(node) == 0) {
+            falseCount.set(node, Profile.DISABLED_FALSE_COUNT);
         }
-        if (this.falseCount.get(node) == 0) {
-            this.falseCount.set(node, 1);
+        if (t == 0) {
+            trueCount.set(node, 1);
         }
     }
 

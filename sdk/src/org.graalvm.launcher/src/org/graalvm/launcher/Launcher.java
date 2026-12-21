@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -97,7 +97,6 @@ public abstract class Launcher {
      */
     public static final int LAUNCHER_OPTIONS_INDENT = 45;
 
-    static final boolean IS_AOT = Boolean.getBoolean("com.oracle.graalvm.isaot");
     @Deprecated(since = "22.2", forRemoval = true) private static final String HELP_INTERNAL = "--help:internal";
     @Deprecated(since = "22.2", forRemoval = true) private static final String HELP_EXPERT = "--help:expert";
 
@@ -143,7 +142,7 @@ public abstract class Launcher {
 
     protected Launcher() {
         verbose = STATIC_VERBOSE || Boolean.parseBoolean(System.getenv("VERBOSE_GRAALVM_LAUNCHERS"));
-        if (IS_AOT) {
+        if (ImageInfo.inImageRuntimeCode()) {
             nativeAccess = new Native();
         } else {
             nativeAccess = null;
@@ -540,7 +539,7 @@ public abstract class Launcher {
      * Returns true if the current launcher was compiled ahead-of-time to native code.
      */
     public static boolean isAOT() {
-        return IS_AOT;
+        return ImageInfo.inImageRuntimeCode();
     }
 
     private boolean isVerbose() {
@@ -1003,7 +1002,7 @@ public abstract class Launcher {
             int width;
             if (isTTY()) {
                 try (Terminal terminal = createSystemTerminal()) {
-                    width = terminal.getWidth();
+                    width = terminal.getSize().getColumns();
                 } catch (IOException exception) {
                     width = FALLBACK_TERMINAL_WIDTH;
                 }
@@ -1020,8 +1019,9 @@ public abstract class Launcher {
     }
 
     static Terminal createSystemTerminal() throws IOException {
-        // Create a system Terminal. JNA is not shipped in the SDK JLINE3 jar.
-        return TerminalBuilder.builder().jansi(Launcher.OS.getCurrent() == Launcher.OS.Windows).jna(false).system(true).signalHandler(Terminal.SignalHandler.SIG_IGN).build();
+        // This terminal is used only to obtain its size. Avoid JLine's grapheme-cluster
+        // capability probe, which writes escape sequences to the terminal while probing.
+        return TerminalBuilder.builder().system(true).graphemeCluster(false).signalHandler(Terminal.SignalHandler.SIG_IGN).build();
     }
 
     private void printOption(String option, String description, int indentStart, int optionWidth) {
@@ -1223,7 +1223,7 @@ public abstract class Launcher {
      * @since 20.0
      */
     protected final void maybeNativeExec(List<String> originalArgs, List<String> unrecognizedArgs, @SuppressWarnings("unused") boolean isPolyglotLauncher) {
-        if (!IS_AOT) {
+        if (!ImageInfo.inImageRuntimeCode()) {
             return;
         }
         maybeExec(originalArgs, unrecognizedArgs, getDefaultVMType(), false);

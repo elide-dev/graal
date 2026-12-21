@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,6 +42,7 @@ package com.oracle.truffle.dsl.processor.bytecode.generator;
 
 import static com.oracle.truffle.dsl.processor.bytecode.generator.ElementHelpers.arrayOf;
 import static com.oracle.truffle.dsl.processor.bytecode.generator.ElementHelpers.generic;
+import static com.oracle.truffle.dsl.processor.bytecode.generator.ElementHelpers.wildcard;
 import static com.oracle.truffle.dsl.processor.generator.GeneratorUtils.createConstructorUsingFields;
 import static javax.lang.model.element.Modifier.ABSTRACT;
 import static javax.lang.model.element.Modifier.FINAL;
@@ -55,6 +56,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 
 import javax.lang.model.element.ElementKind;
@@ -66,6 +68,7 @@ import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.Immediat
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.ImmediateWidth;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.InstructionImmediate;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.InstructionImmediateEncoding;
+import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.InstructionKind;
 import com.oracle.truffle.dsl.processor.generator.GeneratorUtils;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
 import com.oracle.truffle.dsl.processor.java.model.CodeExecutableElement;
@@ -75,6 +78,8 @@ import com.oracle.truffle.dsl.processor.java.model.CodeTypeElement;
 import com.oracle.truffle.dsl.processor.java.model.CodeVariableElement;
 
 final class InstructionsElement extends AbstractElement {
+
+    public static final int OPCODE_START_INDEX = 1;
 
     InstructionsElement(BytecodeRootNodeElement parent) {
         super(parent, Set.of(PRIVATE, STATIC, FINAL), ElementKind.CLASS, null, "Instructions");
@@ -89,7 +94,13 @@ final class InstructionsElement extends AbstractElement {
          * We order after cached instruction order to ensure we have a compact table switch layout.
          */
         List<List<InstructionModel>> instructionPartitions = BytecodeRootNodeElement.partitionInstructions(parent.model.getInstructions());
-        int index = 1;
+        CodeVariableElement operationClasses = this.add(new CodeVariableElement(Set.of(PRIVATE, STATIC, FINAL), arrayOf(generic(Class.class, wildcard(null, null))), "OPERATION_CLASSES"));
+        GeneratorUtils.addCompilationFinal(operationClasses, 1);
+        CodeTreeBuilder b = operationClasses.createInitBuilder();
+        b.startNewArray(arrayOf(generic(Class.class, wildcard(null, null))), null);
+        b.string("null"); // Opcode zero is reserved.
+
+        int index = OPCODE_START_INDEX;
         constants = new HashMap<>();
         for (List<InstructionModel> partition : instructionPartitions) {
             for (InstructionModel instruction : partition) {
@@ -98,29 +109,29 @@ final class InstructionsElement extends AbstractElement {
                 fld.createDocBuilder().startDoc().lines(instruction.pp()).end(2);
                 this.add(fld);
                 constants.put(instruction.getName(), fld);
+                if (instruction.kind == InstructionKind.CUSTOM) {
+                    b.typeLiteral(instruction.operation.customModel.getTemplateType().asType());
+                } else {
+                    b.string("null");
+                }
             }
         }
+        b.end();
 
         argumentDescriptorImpl = this.add(new ArgumentDescriptorElement());
         abstractArgument = this.add(new AbstractArgumentElement());
 
-        Set<String> generated = new HashSet<>();
-        for (ImmediateKind kind : ImmediateKind.values()) {
-            if (kind == ImmediateKind.LOCAL_INDEX && !parent.model.localAccessesNeedLocalIndex() && !parent.model.materializedLocalAccessesNeedLocalIndex()) {
-                // Only generate immediate class for LocalIndex when needed.
-                continue;
+        Set<String> argumentElements = new HashSet<>();
+        for (InstructionModel instruction : parent.model.getInstructions()) {
+            for (InstructionImmediate immediate : resolveImmediates(instruction)) {
+                String className = getImmediateClassName(immediate.kind(), immediate.fixedValue().isPresent());
+                if (argumentElements.contains(className)) {
+                    continue;
+                }
+                CodeTypeElement implType = this.add(immediate.fixedValue().isPresent() ? new FixedArgumentElement(immediate.kind()) : new ArgumentElement(immediate.kind()));
+                abstractArgument.getPermittedSubclasses().add(implType.asType());
+                argumentElements.add(className);
             }
-
-            String className = getImmediateClassName(kind);
-            if (generated.contains(className)) {
-                continue;
-            }
-            if (kind == ImmediateKind.TAG_NODE && !parent.model.enableTagInstrumentation) {
-                continue;
-            }
-            CodeTypeElement implType = this.add(new ArgumentElement(kind));
-            abstractArgument.getPermittedSubclasses().add(implType.asType());
-            generated.add(className);
         }
 
         this.add(createGetInstructionLength());
@@ -167,7 +178,7 @@ final class InstructionsElement extends AbstractElement {
         for (InstructionModel instruction : parent.model.getInstructions()) {
             b.startCase().tree(parent.createInstructionConstant(instruction)).end();
             b.startCaseBlock();
-            b.startReturn().doubleQuote(instruction.name).end();
+            b.startReturn().doubleQuote(instruction.getName()).end();
             b.end();
         }
         b.end();
@@ -242,7 +253,7 @@ final class InstructionsElement extends AbstractElement {
     static List<InstructionImmediate> resolveImmediates(InstructionModel instruction) {
         if (instruction.nodeData != null && instruction.canUseNodeSingleton()) {
             List<InstructionImmediate> immediates = new ArrayList<>(instruction.immediates);
-            immediates.add(new InstructionImmediate(ImmediateKind.NODE_PROFILE, "node", InstructionImmediateEncoding.NONE, true, Optional.empty()));
+            immediates.add(new InstructionImmediate(ImmediateKind.NODE_PROFILE, "node", new InstructionImmediateEncoding(ImmediateWidth.NONE), true, OptionalInt.empty(), Optional.empty()));
             return immediates;
         } else {
             return instruction.immediates;
@@ -253,7 +264,7 @@ final class InstructionsElement extends AbstractElement {
         TypeMirror returnType = generic(List.class, types.Instruction_Argument);
         CodeExecutableElement ex = new CodeExecutableElement(Set.of(PRIVATE, STATIC), returnType, "getArguments");
         ex.addParameter(new CodeVariableElement(type(int.class), "opcode"));
-        ex.addParameter(new CodeVariableElement(type(int.class), "bci"));
+        ex.addParameter(new CodeVariableElement(parent.getBytecodeIndexType(), "bci"));
         ex.addParameter(new CodeVariableElement(parent.abstractBytecodeNode.asType(), "bytecode"));
         ex.addParameter(new CodeVariableElement(type(byte[].class), "bytecodes"));
         ex.addParameter(new CodeVariableElement(type(Object[].class), "constants"));
@@ -286,16 +297,21 @@ final class InstructionsElement extends AbstractElement {
     }
 
     private void emitCreateArgument(CodeTreeBuilder b, InstructionModel instruction, InstructionImmediate immediate) {
+        boolean fixed = immediate.fixedValue().isPresent();
+
         b.startGroup();
         b.newLine();
         b.startIndention();
-        b.startNew(getImmediateClassName(immediate.kind()));
+        b.startNew(getImmediateClassName(immediate.kind(), fixed));
         b.tree(argumentDescriptorImpl.readArgumentConstant(immediate));
-        b.string("bci + " + immediate.offset());
+        b.string("bci + " + (immediate.isEncoded() ? immediate.offset() : 0));
 
-        for (CodeVariableElement var : createImmediateArguments(immediate.kind())) {
+        for (CodeVariableElement var : createImmediateArguments(immediate.kind(), fixed)) {
             String name = var.getName();
             switch (name) {
+                case "value":
+                    b.tree(immediate.fixedValue().orElseThrow().tree());
+                    break;
                 case "bytecodeIndex":
                     b.string("bci");
                     break;
@@ -320,7 +336,7 @@ final class InstructionsElement extends AbstractElement {
     private static String getArgumentDescriptorKind(ImmediateKind kind) {
         return switch (kind) {
             case BRANCH_PROFILE -> "BRANCH_PROFILE";
-            case BYTECODE_INDEX -> "BYTECODE_INDEX";
+            case BYTECODE_INDEX, RELATIVE_BYTECODE_INDEX -> "BYTECODE_INDEX";
             case CONSTANT, CONSTANT_LONG, CONSTANT_DOUBLE, CONSTANT_INT, CONSTANT_FLOAT, CONSTANT_SHORT, CONSTANT_CHAR, CONSTANT_BYTE, CONSTANT_BOOL -> "CONSTANT";
             case FRAME_INDEX -> "LOCAL_OFFSET";
             case LOCAL_INDEX -> "LOCAL_INDEX";
@@ -330,7 +346,13 @@ final class InstructionsElement extends AbstractElement {
         };
     }
 
-    private static String getImmediateClassName(ImmediateKind kind) {
+    private static String getImmediateClassName(ImmediateKind kind, boolean fixed) {
+        if (fixed) {
+            if (kind != ImmediateKind.SHORT) {
+                throw new AssertionError("Only integer fixed immediates are currently supported for instruction introspection: " + kind);
+            }
+            return "FixedIntegerArgument";
+        }
         switch (kind) {
             case BRANCH_PROFILE:
                 return "BranchProfileArgument";
@@ -368,12 +390,21 @@ final class InstructionsElement extends AbstractElement {
                 return "NodeProfileArgument";
             case TAG_NODE:
                 return "TagNodeArgument";
+            case RELATIVE_BYTECODE_INDEX:
+                return "RelativeBytecodeIndexArgument";
         }
         throw new AssertionError("invalid kind");
     }
 
-    private List<CodeVariableElement> createImmediateArguments(ImmediateKind immediateKind) {
+    private List<CodeVariableElement> createImmediateArguments(ImmediateKind immediateKind, boolean fixed) {
         List<CodeVariableElement> args = new ArrayList<>();
+        if (fixed) {
+            if (immediateKind != ImmediateKind.SHORT) {
+                throw new AssertionError("Only integer fixed immediates are supported for instruction introspection: " + immediateKind);
+            }
+            args.add(new CodeVariableElement(Set.of(FINAL), type(int.class), "value"));
+            return args;
+        }
         switch (immediateKind) {
             case CONSTANT:
                 args.add(new CodeVariableElement(Set.of(FINAL), type(byte[].class), "bytecodes"));
@@ -398,11 +429,16 @@ final class InstructionsElement extends AbstractElement {
             case FRAME_INDEX:
                 args.add(new CodeVariableElement(Set.of(FINAL), type(byte[].class), "bytecodes"));
                 break;
+            case RELATIVE_BYTECODE_INDEX:
+                args.add(new CodeVariableElement(Set.of(FINAL), parent.abstractBytecodeNode.asType(), "bytecode"));
+                args.add(new CodeVariableElement(Set.of(FINAL), type(byte[].class), "bytecodes"));
+                args.add(new CodeVariableElement(Set.of(FINAL), parent.getBytecodeIndexType(), "bytecodeIndex"));
+                break;
             case NODE_PROFILE:
                 args.add(new CodeVariableElement(Set.of(FINAL), parent.abstractBytecodeNode.asType(), "bytecode"));
                 args.add(new CodeVariableElement(Set.of(FINAL), type(byte[].class), "bytecodes"));
                 args.add(new CodeVariableElement(Set.of(FINAL), types.Node, "singleton"));
-                args.add(new CodeVariableElement(Set.of(FINAL), type(int.class), "bytecodeIndex"));
+                args.add(new CodeVariableElement(Set.of(FINAL), parent.getBytecodeIndexType(), "bytecodeIndex"));
                 break;
             default:
                 args.add(new CodeVariableElement(Set.of(FINAL), parent.abstractBytecodeNode.asType(), "bytecode"));
@@ -434,13 +470,13 @@ final class InstructionsElement extends AbstractElement {
             this.add(createGetKind());
         }
 
-        record DescriptorData(String name, String descriptorKind, ImmediateWidth width) {
+        record DescriptorData(String name, String descriptorKind, ImmediateWidth logicalWidth, ImmediateWidth encodedWidth) {
             DescriptorData(InstructionImmediate immediate) {
-                this(getIntrospectionArgumentName(immediate), getArgumentDescriptorKind(immediate.kind()), immediate.encoding().width());
+                this(getIntrospectionArgumentName(immediate), getArgumentDescriptorKind(immediate.kind()), immediate.kind().width, immediate.encoding().width());
             }
 
             int byteSize() {
-                return width == null ? 0 : width.byteSize;
+                return encodedWidth.byteSize;
             }
 
             String constantName() {
@@ -499,9 +535,9 @@ final class InstructionsElement extends AbstractElement {
         AbstractArgumentElement() {
             super(Set.of(PRIVATE, SEALED, STATIC, ABSTRACT),
                             ElementKind.CLASS, null, "AbstractArgument");
-            this.setSuperClass(InstructionsElement.this.types.Instruction_Argument);
+            this.setSuperClass(types.Instruction_Argument);
             this.add(new CodeVariableElement(Set.of(FINAL), argumentDescriptorImpl.asType(), "descriptor"));
-            this.add(new CodeVariableElement(Set.of(FINAL), InstructionsElement.this.type(int.class), "bci"));
+            this.add(new CodeVariableElement(Set.of(FINAL), parent.getBytecodeIndexType(), "bci"));
             CodeExecutableElement constructor = this.add(createConstructorUsingFields(Set.of(), this, null));
             CodeTree tree = constructor.getBodyTree();
             CodeTreeBuilder b = constructor.createBuilder();
@@ -523,14 +559,17 @@ final class InstructionsElement extends AbstractElement {
     final class ArgumentElement extends CodeTypeElement {
 
         ArgumentElement(ImmediateKind immediateKind) {
-            super(Set.of(PRIVATE, STATIC, FINAL), ElementKind.CLASS, null, getImmediateClassName(immediateKind));
+            super(Set.of(PRIVATE, STATIC, FINAL), ElementKind.CLASS, null, getImmediateClassName(immediateKind, false));
             this.setSuperClass(abstractArgument.asType());
-            this.addAll(createImmediateArguments(immediateKind));
+            this.addAll(createImmediateArguments(immediateKind, false));
             this.add(createConstructorUsingFields(Set.of(), this));
 
             switch (immediateKind) {
                 case BYTECODE_INDEX:
                     this.add(createAsBytecodeIndex());
+                    break;
+                case RELATIVE_BYTECODE_INDEX:
+                    this.add(createAsBytecodeIndexRelative());
                     break;
                 case SHORT:
                 case LOCAL_ROOT:
@@ -583,6 +622,18 @@ final class InstructionsElement extends AbstractElement {
             return ex;
         }
 
+        private CodeExecutableElement createAsBytecodeIndexRelative() {
+            CodeExecutableElement ex = GeneratorUtils.override(InstructionsElement.this.types.Instruction_Argument, "asBytecodeIndex");
+            ex.getModifiers().add(Modifier.FINAL);
+            CodeTreeBuilder b = ex.createBuilder();
+            b.declaration(InstructionsElement.this.type(byte[].class), "bc", "this.bytecodes");
+            b.declaration(InstructionsElement.this.type(byte.class), "raw", BytecodeRootNodeElement.readByteSafe("bc", "bci"));
+            b.startReturn();
+            b.tree(BytecodeRootNodeElement.decodeRelativeBytecodeIndex(parent.castBytecodeIndexToInt("this.bytecodeIndex"), "raw"));
+            b.end();
+            return ex;
+        }
+
         private CodeExecutableElement createAsInteger() {
             CodeExecutableElement ex = GeneratorUtils.override(InstructionsElement.this.types.Instruction_Argument, "asInteger");
             ex.getModifiers().add(Modifier.FINAL);
@@ -612,7 +663,7 @@ final class InstructionsElement extends AbstractElement {
             if (ImmediateKind.FRAME_INDEX.width != ImmediateWidth.SHORT) {
                 throw new AssertionError("encoding changed");
             }
-            b.string(BytecodeRootNodeElement.readShortSafe("bc", "bci")).string(" - USER_LOCALS_START_INDEX");
+            b.string(BytecodeRootNodeElement.readUnsignedShortSafe("bc", "bci")).string(" - USER_LOCALS_START_INDEX");
             b.end();
             return ex;
         }
@@ -626,7 +677,7 @@ final class InstructionsElement extends AbstractElement {
             if (ImmediateKind.LOCAL_INDEX.width != ImmediateWidth.SHORT) {
                 throw new AssertionError("encoding changed");
             }
-            b.string(BytecodeRootNodeElement.readShortSafe("bc", "bci"));
+            b.string(BytecodeRootNodeElement.readUnsignedShortSafe("bc", "bci"));
             b.end();
             return ex;
         }
@@ -654,7 +705,8 @@ final class InstructionsElement extends AbstractElement {
                 b.declaration(InstructionsElement.this.types.Node, "node", "asCachedNode()");
                 b.startIf().startStaticCall(InstructionsElement.this.types.Introspection, "isIntrospectable").string("node").end().end().startBlock();
                 b.startReturn();
-                b.startStaticCall(InstructionsElement.this.types.Introspection, "getSpecializations").string("this.bytecode").string("this.bytecodeIndex").string("node").end();
+                b.startStaticCall(InstructionsElement.this.types.Introspection, "getSpecializations").string("this.bytecode").string(parent.castBytecodeIndexToInt("this.bytecodeIndex")).string(
+                                "node").end();
                 b.end(); // return
                 b.end();
             }
@@ -669,6 +721,7 @@ final class InstructionsElement extends AbstractElement {
             b.declaration(InstructionsElement.this.type(byte[].class), "bc", "this.bytecodes");
             b.startReturn();
             CodeTree read = CodeTreeBuilder.singleString(switch (kind.width) {
+                case NONE -> throw new AssertionError("Non-encoded immediates cannot be read.");
                 case BYTE -> BytecodeRootNodeElement.readByteSafe("bc", "bci");
                 case SHORT -> BytecodeRootNodeElement.readShortSafe("bc", "bci");
                 case INT -> BytecodeRootNodeElement.readIntSafe("bc", "bci");
@@ -747,7 +800,7 @@ final class InstructionsElement extends AbstractElement {
             }
             b.declaration(InstructionsElement.this.type(int.class), "index", BytecodeRootNodeElement.readIntSafe("bc", "bci"));
             b.declaration(InstructionsElement.this.type(int[].class), "profiles", "this.bytecode.getBranchProfiles()");
-            b.startIf().string("profiles == null").end().startBlock();
+            b.startIf().string("profiles == null || index == -1").end().startBlock();
 
             b.startReturn();
             b.startNew(InstructionsElement.this.types.Instruction_Argument_BranchProfile);
@@ -765,6 +818,29 @@ final class InstructionsElement extends AbstractElement {
             b.string("profiles[index * 2 + 1]");
             b.end();
             b.end();
+            return ex;
+        }
+
+    }
+
+    final class FixedArgumentElement extends CodeTypeElement {
+
+        FixedArgumentElement(ImmediateKind immediateKind) {
+            super(Set.of(PRIVATE, STATIC, FINAL), ElementKind.CLASS, null, getImmediateClassName(immediateKind, true));
+            this.setSuperClass(abstractArgument.asType());
+            if (immediateKind != ImmediateKind.SHORT) {
+                throw new AssertionError("Only integer fixed immediates are currently supported for instruction introspection: " + immediateKind);
+            }
+            this.addAll(createImmediateArguments(immediateKind, true));
+            this.add(createConstructorUsingFields(Set.of(), this));
+            this.add(createAsInteger());
+        }
+
+        private CodeExecutableElement createAsInteger() {
+            CodeExecutableElement ex = GeneratorUtils.override(InstructionsElement.this.types.Instruction_Argument, "asInteger");
+            ex.getModifiers().add(Modifier.FINAL);
+            CodeTreeBuilder b = ex.createBuilder();
+            b.statement("return this.value");
             return ex;
         }
 

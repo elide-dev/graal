@@ -24,10 +24,11 @@
  */
 package com.oracle.svm.jdwp.resident;
 
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.interpreter.InterpreterOptions;
 
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.option.RuntimeOptionKey;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 
 import com.oracle.svm.interpreter.debug.DebuggerEventsFeature;
 import jdk.graal.compiler.options.Option;
@@ -46,6 +47,7 @@ public final class JDWPOptions {
             if (newValue) {
                 InterpreterOptions.DebuggerWithInterpreter.update(values, true);
                 DebuggerEventsFeature.DebuggerOptions.DebuggerEvents.update(values, true);
+                SubstrateOptions.EnableJVMCIGuest.update(values, true);
             }
         }
     };
@@ -53,6 +55,6 @@ public final class JDWPOptions {
     @Option(help = "Specify JDWP options")//
     public static final RuntimeOptionKey<String> JDWPOptions = new RuntimeOptionKey<>(null);
 
-    @Option(help = "Enable JDWP specifc logging", type = OptionType.Expert) //
+    @Option(help = "Enable JDWP specific logging", type = OptionType.Expert) //
     public static final RuntimeOptionKey<Boolean> JDWPTrace = new RuntimeOptionKey<>(false);
 }

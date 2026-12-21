@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,33 +24,40 @@
  */
 package com.oracle.svm.core.graal.meta;
 
+import static jdk.graal.compiler.vector.phases.NodeVectorizationPhase.Options.VectorizeAllocation;
+import static jdk.graal.compiler.vector.replacements.VectorIntrinsics.Options.Vectorization;
+
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import jdk.graal.compiler.core.common.memory.BarrierType;
 
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.config.ObjectLayout;
+import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.graal.nodes.FloatingWordCastNode;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.graal.nodes.SubstrateCompressionNode;
 import com.oracle.svm.core.graal.nodes.SubstrateFieldLocationIdentity;
 import com.oracle.svm.core.graal.nodes.SubstrateNarrowOopStamp;
+import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
+import com.oracle.svm.core.graal.word.SubstrateWordTypes;
+import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.core.heap.ReferenceAccess;
-import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
-import com.oracle.svm.core.meta.SharedField;
+import com.oracle.svm.jvmci.shared.meta.SharedField;
 import com.oracle.svm.core.snippets.SubstrateIsArraySnippets;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
-import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.spi.ForeignCallsProvider;
 import jdk.graal.compiler.core.common.spi.MetaAccessExtensionProvider;
 import jdk.graal.compiler.core.common.type.AbstractObjectStamp;
@@ -61,12 +68,16 @@ import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.TypeReference;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node;
+import jdk.graal.compiler.nodes.AbstractBeginNode;
+import jdk.graal.compiler.nodes.BeginNode;
 import jdk.graal.compiler.nodes.CompressionNode.CompressionOp;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.DeadEndNode;
 import jdk.graal.compiler.nodes.FieldLocationIdentity;
 import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.FixedWithNextNode;
+import jdk.graal.compiler.nodes.IfNode;
+import jdk.graal.compiler.nodes.LogicNode;
 import jdk.graal.compiler.nodes.NamedLocationIdentity;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.StructuredGraph;
@@ -76,7 +87,12 @@ import jdk.graal.compiler.nodes.calc.LeftShiftNode;
 import jdk.graal.compiler.nodes.calc.NarrowNode;
 import jdk.graal.compiler.nodes.calc.UnsignedRightShiftNode;
 import jdk.graal.compiler.nodes.calc.ZeroExtendNode;
+import jdk.graal.compiler.nodes.extended.BranchProbabilityNode;
+import jdk.graal.compiler.nodes.extended.BytecodeExceptionNode.BytecodeExceptionKind;
+import jdk.graal.compiler.nodes.extended.GuardingNode;
 import jdk.graal.compiler.nodes.extended.LoadHubNode;
+import jdk.graal.compiler.nodes.java.AbstractNewArrayNode;
+import jdk.graal.compiler.nodes.java.NewArrayNode;
 import jdk.graal.compiler.nodes.memory.ReadNode;
 import jdk.graal.compiler.nodes.memory.address.AddressNode;
 import jdk.graal.compiler.nodes.memory.address.OffsetAddressNode;
@@ -91,9 +107,12 @@ import jdk.graal.compiler.replacements.IsArraySnippets;
 import jdk.graal.compiler.replacements.SnippetCounter.Group;
 import jdk.graal.compiler.replacements.nodes.AssertionNode;
 import jdk.graal.compiler.vector.architecture.VectorArchitecture;
+import jdk.graal.compiler.vector.replacements.VectorSnippets;
+import jdk.graal.compiler.word.WordTypes;
 import jdk.vm.ci.code.CodeUtil;
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
@@ -104,20 +123,20 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
     private RuntimeConfiguration runtimeConfig;
     private final DynamicHubOffsets dynamicHubOffsets;
     private final AbstractObjectStamp hubStamp;
+    private final WordTypes wordTypes;
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateBasicLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
                     MetaAccessExtensionProvider metaAccessExtensionProvider,
                     TargetDescription target, VectorArchitecture vectorArchitecture) {
-        super(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, ReferenceAccess.singleton().haveCompressedReferences(), vectorArchitecture);
+        super(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider, target, true, vectorArchitecture);
         lowerings = new HashMap<>();
 
         AbstractObjectStamp hubRefStamp = StampFactory.objectNonNull(TypeReference.createExactTrusted(metaAccess.lookupJavaType(DynamicHub.class)));
-        if (ReferenceAccess.singleton().haveCompressedReferences()) {
-            hubRefStamp = SubstrateNarrowOopStamp.compressed(hubRefStamp, ReferenceAccess.singleton().getCompressEncoding());
-        }
+        hubRefStamp = SubstrateNarrowOopStamp.compressed(hubRefStamp, ReferenceAccess.singleton().getCompressEncoding());
         hubStamp = hubRefStamp;
         dynamicHubOffsets = DynamicHubOffsets.singleton();
+        wordTypes = new SubstrateWordTypes(metaAccess, SubstrateTarget.getWordKind());
     }
 
     @Override
@@ -125,6 +144,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
         this.runtimeConfig = runtimeConfig;
         this.isArraySnippets = new IsArraySnippets.Templates(new SubstrateIsArraySnippets(), options, providers);
         initialize(options, Group.NullFactory, providers);
+        providers.getReplacements().registerSnippetTemplateCache(new VectorSnippets.Templates(options, Group.NullFactory, providers, SubstrateTarget.singleton(), vectorArchitecture));
     }
 
     @Override
@@ -137,7 +157,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
     }
 
     protected ObjectLayout getObjectLayout() {
-        return ConfigurationValues.getObjectLayout();
+        return ObjectLayout.singleton();
     }
 
     @Override
@@ -147,13 +167,46 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
 
     @Override
     public void lower(Node n, LoweringTool tool) {
-        if (n instanceof AssertionNode) {
+        if (lowerVectorNode(n, tool)) {
+            return;
+        } else if (n instanceof AssertionNode) {
             lowerAssertionNode((AssertionNode) n);
         } else if (n instanceof DeadEndNode) {
             lowerDeadEnd((DeadEndNode) n);
         } else {
             super.lower(n, tool);
         }
+    }
+
+    @Override
+    public boolean supportsOptimizedFilling(OptionValues options) {
+        /* Vector fill loops increase code size at allocation sites, so enable them by default only at -O3. */
+        boolean vectorizeAllocation = VectorizeAllocation.hasBeenSet(options) ? VectorizeAllocation.getValue(options) : SubstrateOptions.isMaximumOptimizationLevel();
+        return SubstrateOptions.useLIRBackend() && !SubstrateOptions.useEconomyCompilerConfig() && Vectorization.getValue(options) && vectorizeAllocation &&
+                        vectorArchitecture != null && vectorArchitecture.getMaxVectorLength(StampFactory.forKind(JavaKind.Long)) > 1;
+    }
+
+    @Override
+    protected GuardingNode createNegativeArrayLengthGuard(AbstractNewArrayNode newArray, LogicNode condition, LoweringTool tool) {
+        if (!SubstrateUtil.HOSTED) {
+            return tool.createGuard(newArray, condition, jdk.vm.ci.meta.DeoptimizationReason.RuntimeConstraint, jdk.vm.ci.meta.DeoptimizationAction.None,
+                            jdk.vm.ci.meta.SpeculationLog.NO_SPECULATION, true, null);
+        }
+
+        StructuredGraph graph = newArray.graph();
+        ThrowBytecodeExceptionNode throwBytecodeExceptionNode = graph.add(new ThrowBytecodeExceptionNode(BytecodeExceptionKind.NEGATIVE_ARRAY_SIZE, Arrays.asList(newArray.length())));
+        throwBytecodeExceptionNode.setStateBefore(newArray.stateBefore());
+        BeginNode success = graph.add(new BeginNode());
+        IfNode ifNode = graph.add(new IfNode(condition, throwBytecodeExceptionNode, success, BranchProbabilityNode.DEOPT_PROFILE));
+        AbstractBeginNode noDeoptSuccessor = ifNode.falseSuccessor();
+        newArray.replaceAtPredecessor(ifNode);
+        success.setNext(newArray);
+        return noDeoptSuccessor;
+    }
+
+    @Override
+    protected boolean lowerNewArrayToVector(NewArrayNode newArray, LoweringTool tool) {
+        return super.lowerNewArrayToVector(newArray, tool, wordTypes.asKind(newArray.elementType()));
     }
 
     @Override
@@ -204,7 +257,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
              * are loading the hub from a constant we want to still fold it.
              */
             Stamp loadHubStamp = tool.getStampProvider().createHubStamp(((ObjectStamp) object.stamp(NodeView.DEFAULT)));
-            ValueNode synonym = LoadHubNode.findSynonym(object, loadHubStamp, tool.getMetaAccess(), tool.getConstantReflection());
+            ValueNode synonym = LoadHubNode.findSynonym(object, loadHubStamp, tool);
             if (synonym != null) {
                 return synonym;
             }
@@ -276,7 +329,7 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
     }
 
     private static void lowerAssertionNode(AssertionNode n) {
-        // we discard the assertion if it was not handled by any other lowering
+        // GR-77807: silently discards any runtime-checked assertions (dynamicAssert).
         n.graph().removeFixed(n);
     }
 
@@ -292,9 +345,5 @@ public abstract class SubstrateBasicLoweringProvider extends DefaultJavaLowering
     @Override
     protected ValueNode newCompressionNode(CompressionOp op, ValueNode value) {
         return new SubstrateCompressionNode(op, value, ReferenceAccess.singleton().getCompressEncoding());
-    }
-
-    public boolean targetingLLVM() {
-        return false;
     }
 }

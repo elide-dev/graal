@@ -27,21 +27,24 @@ package com.oracle.svm.hosted.pltgot;
 import java.lang.reflect.Method;
 
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.nativeimage.c.function.CFunction;
 
+import com.oracle.svm.core.ExplicitCallingConventionGuestValue;
+import com.oracle.objectfile.ObjectFile;
 import com.oracle.objectfile.SectionName;
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
 import com.oracle.svm.core.graal.code.StubCallingConvention;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionKind;
-import com.oracle.svm.core.jdk.InternalVMMethod;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.core.pltgot.MethodAddressResolutionPolicy;
 import com.oracle.svm.core.pltgot.PLTGOTConfiguration;
-import com.oracle.svm.core.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.code.RegisterConfig;
@@ -52,87 +55,112 @@ public abstract class HostedPLTGOTConfiguration extends PLTGOTConfiguration {
     protected MethodAddressResolutionSupport methodAddressResolutionSupport;
     private final GOTEntryAllocator gotEntryAllocator = new GOTEntryAllocator();
 
-    private final PLTSectionSupport pltSectionSupport;
-    private HostedMetaAccess hostedMetaAccess;
+    private final PLTSupport pltSupport;
+    private HostedMethod resolverHostedMethod;
 
     @SuppressWarnings("this-escape")
     public HostedPLTGOTConfiguration() {
-        this.pltSectionSupport = new PLTSectionSupport(getArchSpecificPLTStubGenerator());
+        this.pltSupport = new PLTSupport(createArchSpecificPLTStubGenerator());
     }
 
     public static HostedPLTGOTConfiguration singleton() {
         return (HostedPLTGOTConfiguration) ImageSingletons.lookup(PLTGOTConfiguration.class);
     }
 
-    public static boolean canBeCalledViaPLTGOT(SharedMethod method) {
-        if (AnnotationUtil.isAnnotationPresent(method, CEntryPoint.class)) {
-            return false;
+    /**
+     * Tests whether the target's calling convention conflicts with PLT/GOT resolution on AMD64.
+     * Methods which calling convention conflicts with PLT/GOT resolution can't be called through
+     * this mechanism.
+     */
+    public static boolean conflictsWithPLTGOTCallingConvention(SharedMethod method) {
+        ExplicitCallingConventionGuestValue ecc = ExplicitCallingConventionGuestValue.get(method);
+        /*
+         * Methods that use ForwardReturnValue calling convention can't be resolved with PLT/GOT
+         * on AMD64 because AMD64MethodAddressResolutionDispatcher.resolveMethodAddress uses the
+         * same calling convention, and we can't save the callers value of the `rax` register on
+         * AMD64 without spilling it.
+         */
+        return Platform.includedIn(Platform.AMD64.class) && ecc != null && ecc.value().equals(SubstrateCallingConventionKind.ForwardReturnValue);
+    }
+
+    /**
+     * The PLT/GOT calls use image heap base register to read GOT table and because of that those calls must not
+     * and happen before image heap base register is initialized.
+     * <p>
+     * This method checks whether a {@code callee} is possibly called before image heap is initialized
+     * by checking whether it contains annotations that methods that are used in early isolate initialisation
+     * have, such as {@link com.oracle.svm.shared.Uninterruptible} or {@link SubstrateForeignCallTarget}.
+     * <p>
+     * A resolver can decide to redirect a callee containing such annotation through PLT/GOT for call-sites
+     * that happen after the image heap has been initialized if they don't {@link #conflictsWithPLTGOTCallingConvention(SharedMethod)}.
+    */
+    public static boolean calledBeforeHeapBaseIsInitialized(SharedMethod callee) {
+        // GR-74938 Refine this annotation heuristic using caller context and reachability analysis.
+        if (GuestAnnotationAccess.isAnnotationPresent(callee, CEntryPoint.class)) {
+            return true;
         }
-        if (AnnotationUtil.isAnnotationPresent(method, CFunction.class)) {
-            return false;
+        if (GuestAnnotationAccess.isAnnotationPresent(callee, CFunction.class)) {
+            return true;
         }
-        if (AnnotationUtil.isAnnotationPresent(method, StubCallingConvention.class)) {
-            return false;
+        if (GuestAnnotationAccess.isAnnotationPresent(callee, StubCallingConvention.class)) {
+            return true;
         }
-        if (AnnotationUtil.isAnnotationPresent(method, Uninterruptible.class)) {
-            return false;
+        if (GuestAnnotationAccess.isAnnotationPresent(callee, GuestAccess.elements().Uninterruptible)) {
+            return true;
         }
-        if (AnnotationUtil.isAnnotationPresent(method, SubstrateForeignCallTarget.class)) {
-            return false;
+        if (GuestAnnotationAccess.isAnnotationPresent(callee, SubstrateForeignCallTarget.class)) {
+            return true;
         }
-        if (AnnotationUtil.isAnnotationPresent(method.getDeclaringClass(), InternalVMMethod.class)) {
-            return false;
+        if (GuestAnnotationAccess.isAnnotationPresent(callee.getDeclaringClass(), GuestAccess.elements().InternalVMMethod)) {
+            return true;
         }
-        ExplicitCallingConvention ecc = AnnotationUtil.getAnnotation(method, ExplicitCallingConvention.class);
-        if (ecc != null && ecc.value().equals(SubstrateCallingConventionKind.ForwardReturnValue)) {
-            /*
-             * Methods that use ForwardReturnValue calling convention can't be resolved with PLT/GOT
-             * on AMD64 because AMD64MethodAddressResolutionDispatcher.resolveMethodAddress uses the
-             * same calling convention, and we can't save the callers value of the `rax` register on
-             * AMD64 without spilling it.
-             */
-            return false;
-        }
-        return true;
+        return false;
+    }
+
+    /**
+     * A general check of whether a target method {@code callee} can be called via PLT/GOT
+     * across all possible caller contexts.
+     */
+    public static boolean canCallViaPLTGOT(SharedMethod callee) {
+        return !conflictsWithPLTGOTCallingConvention(callee) && !calledBeforeHeapBaseIsInitialized(callee);
     }
 
     public abstract Method getArchSpecificResolverAsMethod();
 
     public abstract Register getGOTPassingRegister(RegisterConfig registerConfig);
 
-    public abstract PLTStubGenerator getArchSpecificPLTStubGenerator();
+    public abstract PLTStubGenerator createArchSpecificPLTStubGenerator();
 
-    public void setHostedMetaAccess(HostedMetaAccess metaAccess) {
-        assert hostedMetaAccess == null : "The field hostedMetaAccess can't be set twice.";
-        this.hostedMetaAccess = metaAccess;
+    public void initializeArchSpecificResolverMethod(HostedMetaAccess metaAccess) {
+        assert resolverHostedMethod == null : "The field archSpecificResolverMethod can't be set twice.";
+        resolverHostedMethod = metaAccess.lookupJavaMethod(getArchSpecificResolverAsMethod());
     }
 
-    public MethodAddressResolutionSupport initializeMethodAddressResolutionSupport(MethodAddressResolutionSupport support) {
+    public void initializeMethodAddressResolutionSupport(MethodAddressResolutionSupport support) {
         assert methodAddressResolutionSupport == null : "The field methodAddressResolutionSupport can't be initialized twice.";
         methodAddressResolutionSupport = support;
-        if (PLTGOTOptions.PrintPLTGOTCallsInfo.getValue()) {
-            methodAddressResolutionSupport = new CollectPLTGOTCallSitesResolutionSupport(methodAddressResolutionSupport);
-        }
-        methodAddressResolver = getMethodAddressResolutionSupport().createMethodAddressResolver();
-        return methodAddressResolutionSupport;
+        methodAddressResolver = support.createMethodAddressResolver();
     }
 
+    @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public MethodAddressResolutionPolicy getMethodAddressResolutionPolicy() {
+        return getMethodAddressResolutionSupport();
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
     public MethodAddressResolutionSupport getMethodAddressResolutionSupport() {
         assert methodAddressResolutionSupport != null : "Must call initializeMethodAddressResolutionSupport before calling getMethodAddressResolutionSupport";
         return methodAddressResolutionSupport;
     }
 
-    public PLTSectionSupport getPLTSectionSupport() {
-        return pltSectionSupport;
-    }
-
-    public void markResolverMethodPatch() {
-        pltSectionSupport.markResolverMethodPatch(getArchSpecificResolverAsHostedMethod());
+    public PLTSupport getPLTSupport() {
+        return pltSupport;
     }
 
     public HostedMethod getArchSpecificResolverAsHostedMethod() {
-        assert hostedMetaAccess != null : "Must set hostedMetaAccess before calling getArchSpecificResolverAsHostedMethod";
-        return hostedMetaAccess.lookupJavaMethod(getArchSpecificResolverAsMethod());
+        assert resolverHostedMethod != null : "Must initialize archSpecificResolverMethod before calling getArchSpecificResolverAsHostedMethod";
+        return resolverHostedMethod;
     }
 
     public GOTEntryAllocator getGOTEntryAllocator() {
@@ -140,12 +168,24 @@ public abstract class HostedPLTGOTConfiguration extends PLTGOTConfiguration {
     }
 
     @Override
-    public boolean shouldCallViaPLTGOT(SharedMethod caller, SharedMethod callee) {
-        return methodAddressResolutionSupport.shouldCallViaPLTGOT(caller, callee);
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public int getOrAddMethodGOTEntry(SharedMethod method) {
+        return gotEntryAllocator.getOrAddMethodGOTEntry(method);
     }
 
-    @Override
-    public int getMethodGotEntry(SharedMethod method) {
-        return gotEntryAllocator.getMethodGotEntry(method);
+    record GOTSectionExtent(long endOffset, long bufferSize) {
+        static GOTSectionExtent forEntries(long entryCount, int entrySize, ObjectFile.Format format) {
+            long endOffset = Math.multiplyExact(entryCount, entrySize);
+            long bufferSize = endOffset;
+            if (format == ObjectFile.Format.MACH_O && endOffset == 0) {
+                assert HostedPLTGOTConfiguration.singleton().gotEntryAllocator.getGOT().length == 0 : "GOT table should be empty when padding GOT section size on Mach-O";
+                /*
+                 * Mach-O rejects symbols defined in zero-sized sections. Pad an empty section to
+                 * one entry of the specified size without moving the section end symbol.
+                 */
+                bufferSize = entrySize;
+            }
+            return new GOTSectionExtent(endOffset, bufferSize);
+        }
     }
 }

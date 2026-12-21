@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -22,7 +22,6 @@
  */
 package com.oracle.truffle.espresso.vmaccess;
 
-import static com.oracle.truffle.espresso.vmaccess.EspressoExternalConstantReflectionProvider.asObjectConstant;
 import static com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccess.throwHostException;
 
 import org.graalvm.polyglot.PolyglotException;
@@ -34,8 +33,8 @@ import com.oracle.truffle.espresso.jvmci.meta.AbstractEspressoResolvedJavaField;
 import com.oracle.truffle.espresso.jvmci.meta.AbstractEspressoResolvedJavaMethod;
 import com.oracle.truffle.espresso.jvmci.meta.EspressoBootstrapMethodInvocation;
 
-import jdk.vm.ci.common.JVMCIError;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -49,6 +48,24 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
     }
 
     @Override
+    public int lookupMethodHandleReferenceKind(int cpi) {
+        try {
+            return cpMirror.invokeMember("lookupMethodHandleReferenceKind", cpi).asInt();
+        } catch (PolyglotException e) {
+            throw throwHostException(e);
+        }
+    }
+
+    @Override
+    public int lookupMethodHandleReferenceIndex(int cpi) {
+        try {
+            return cpMirror.invokeMember("lookupMethodHandleReferenceIndex", cpi).asInt();
+        } catch (PolyglotException e) {
+            throw throwHostException(e);
+        }
+    }
+
+    @Override
     protected boolean loadReferencedType0(int cpi, int opcode) {
         try {
             return cpMirror.invokeMember("loadReferencedType", cpi, opcode).asBoolean();
@@ -59,15 +76,22 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
 
     @Override
     protected AbstractEspressoResolvedJavaField lookupResolvedField(int cpi, AbstractEspressoResolvedJavaMethod method, int opcode) {
-        Value methodMirror = null;
-        if (method != null) {
-            methodMirror = ((EspressoExternalResolvedJavaMethod) method).getMirror();
+        if (!(method instanceof EspressoExternalResolvedJavaMethod externalMethod)) {
+            throw new IllegalArgumentException("Expected an external Espresso method");
         }
-        Value resolved = cpMirror.invokeMember("lookupResolvedField", cpi, opcode, methodMirror);
+        Value methodMirror = externalMethod.getMirror();
+        Value resolved;
+        try {
+            resolved = cpMirror.invokeMember("lookupResolvedField", cpi, opcode, methodMirror);
+        } catch (PolyglotException e) {
+            throw throwHostException(e);
+        }
         if (resolved.isNull()) {
             return null;
         }
-        return new EspressoExternalResolvedJavaField(holder, resolved);
+        Value fieldHolderMeta = resolved.getMember("holder");
+        EspressoExternalResolvedInstanceType fieldHolder = new EspressoExternalResolvedInstanceType(holder.getAccess(), fieldHolderMeta);
+        return new EspressoExternalResolvedJavaField(fieldHolder, resolved, null);
     }
 
     @Override
@@ -92,16 +116,28 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
 
     @Override
     protected String lookupName(int cpi) {
-        return cpMirror.invokeMember("lookupName", cpi).asString();
+        try {
+            return cpMirror.invokeMember("lookupName", cpi).asString();
+        } catch (PolyglotException e) {
+            throw throwHostException(e);
+        }
     }
 
     @Override
     protected AbstractEspressoResolvedJavaMethod lookupResolvedMethod(int cpi, int opcode, AbstractEspressoResolvedJavaMethod caller) {
+        if (caller != null && !(caller instanceof EspressoExternalResolvedJavaMethod)) {
+            throw new IllegalArgumentException("Expected an external Espresso caller");
+        }
         Value callerMirror = null;
         if (caller != null) {
             callerMirror = ((EspressoExternalResolvedJavaMethod) caller).getMirror();
         }
-        Value resolved = cpMirror.invokeMember("lookupResolvedMethod", cpi, opcode, callerMirror);
+        Value resolved;
+        try {
+            resolved = cpMirror.invokeMember("lookupResolvedMethod", cpi, opcode, callerMirror);
+        } catch (PolyglotException e) {
+            throw throwHostException(e);
+        }
         if (resolved.isNull()) {
             return null;
         }
@@ -112,7 +148,7 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
         } else {
             methodHolder = new EspressoExternalResolvedInstanceType(holder.getAccess(), methodHolderMeta);
         }
-        return new EspressoExternalResolvedJavaMethod(methodHolder, resolved);
+        return new EspressoExternalResolvedJavaMethod(methodHolder, resolved, null);
     }
 
     @Override
@@ -167,19 +203,29 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
                 case CONSTANT_Float -> JavaConstant.forFloat(cpMirror.invokeMember("lookupConstant", cpi).asFloat());
                 case CONSTANT_Double -> JavaConstant.forDouble(cpMirror.invokeMember("lookupConstant", cpi).asDouble());
                 case CONSTANT_Class -> lookupType(cpi, 0);
-                case CONSTANT_String, CONSTANT_MethodHandle, CONSTANT_MethodType -> new EspressoExternalObjectConstant(holder.getAccess(), cpMirror.invokeMember("lookupConstant", cpi));
-                case CONSTANT_Dynamic -> switch (cpMirror.invokeMember("lookupDynamicKind", cpi).asInt()) {
-                    case 'Z' -> JavaConstant.forBoolean(cpMirror.invokeMember("lookupConstant", cpi).asBoolean());
-                    case 'B' -> JavaConstant.forByte(cpMirror.invokeMember("lookupConstant", cpi).asByte());
-                    case 'C' -> JavaConstant.forChar((char) cpMirror.invokeMember("lookupConstant", cpi).asInt());
-                    case 'S' -> JavaConstant.forShort(cpMirror.invokeMember("lookupConstant", cpi).asShort());
-                    case 'I' -> JavaConstant.forInt(cpMirror.invokeMember("lookupConstant", cpi).asInt());
-                    case 'J' -> JavaConstant.forLong(cpMirror.invokeMember("lookupConstant", cpi).asLong());
-                    case 'F' -> JavaConstant.forFloat(cpMirror.invokeMember("lookupConstant", cpi).asFloat());
-                    case 'D' -> JavaConstant.forDouble(cpMirror.invokeMember("lookupConstant", cpi).asDouble());
-                    case 'L' -> new EspressoExternalObjectConstant(holder.getAccess(), cpMirror.invokeMember("lookupConstant", cpi));
-                    default -> throw JVMCIError.shouldNotReachHere(cpMirror.invokeMember("lookupDynamicKind", cpi).toString());
-                };
+                case CONSTANT_String -> new EspressoExternalObjectConstant(holder.getAccess(), cpMirror.invokeMember("lookupConstant", cpi, true));
+                case CONSTANT_MethodHandle, CONSTANT_MethodType -> {
+                    Value constant = cpMirror.invokeMember("lookupConstant", cpi, resolve);
+                    if (constant.isNull()) {
+                        yield null;
+                    } else {
+                        yield new EspressoExternalObjectConstant(holder.getAccess(), constant);
+                    }
+                }
+                case CONSTANT_Dynamic -> {
+                    Value constant = cpMirror.invokeMember("lookupConstant", cpi, resolve);
+                    char kindChar = (char) cpMirror.invokeMember("lookupResolvedDynamicKind", cpi).asInt();
+                    JavaKind kind;
+                    if (kindChar == 'A') {
+                        kind = JavaKind.Object;
+                    } else if (kindChar == '-') {
+                        // this marks an unresolved entry
+                        yield null;
+                    } else {
+                        kind = JavaKind.fromPrimitiveOrVoidTypeChar(kindChar);
+                    }
+                    yield EspressoExternalConstantReflectionProvider.asJavaConstant(constant, kind, holder.getAccess());
+                }
                 default -> throw new IllegalArgumentException("Unsupported tag: " + getTagByteAt(cpi) + " (" + getTagByteAt(cpi) + ")");
             };
         } catch (PolyglotException e) {
@@ -195,7 +241,10 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
         } catch (PolyglotException e) {
             throw throwHostException(e);
         }
-        return asObjectConstant(value, holder.getAccess());
+        if (value.isNull()) {
+            return null;
+        }
+        return new EspressoExternalObjectConstant(holder.getAccess(), value);
     }
 
     @Override
@@ -212,21 +261,54 @@ final class EspressoExternalConstantPool extends AbstractEspressoConstantPool {
             throw throwHostException(e);
         }
         assert !value.isNull();
-        throw JVMCIError.unimplemented();
+        return asEspressoBootstrapMethodInvocation(value);
+    }
+
+    private EspressoBootstrapMethodInvocation asEspressoBootstrapMethodInvocation(Value value) {
+        boolean isIndy = value.getMember("isIndy").asBoolean();
+        int cpi = value.getMember("cpi").asInt();
+        Value methodMirror = value.getMember("bootstrapMethod");
+        EspressoExternalVMAccess access = holder.getAccess();
+        EspressoExternalResolvedJavaMethod method = methodMirror.isNull() ? null : new EspressoExternalResolvedJavaMethod(methodMirror, access);
+        String name = value.getMember("name").asString();
+        Value typeMirror = value.getMember("type");
+        EspressoExternalObjectConstant type = typeMirror.isNull() ? null : new EspressoExternalObjectConstant(access, typeMirror);
+        Value argumentIndices = value.getMember("staticArgumentIndices");
+        int[] staticArgumentIndices = new int[(int) argumentIndices.getArraySize()];
+        for (int i = 0; i < staticArgumentIndices.length; i++) {
+            staticArgumentIndices[i] = argumentIndices.getArrayElement(i).asInt();
+        }
+        boolean hasResolvedArguments = value.hasArrayElements();
+        int staticArgCount = hasResolvedArguments ? (int) value.getArraySize() / 2 : 0;
+        JavaConstant[] staticArguments = hasResolvedArguments ? new JavaConstant[staticArgCount] : null;
+        for (int i = 0; i < staticArgCount; i++) {
+            Value maybeEntryCPI = value.getArrayElement(2 * i + 1);
+            JavaConstant staticArgument;
+            if (maybeEntryCPI.isNull()) {
+                staticArgument = new EspressoExternalObjectConstant(access, value.getArrayElement(2 * i));
+            } else {
+                // unresolved dynamic entry
+                int entryCpi = maybeEntryCPI.asInt();
+                staticArgument = JavaConstant.forInt(entryCpi);
+            }
+            staticArguments[i] = staticArgument;
+        }
+        int methodHandleIndex = value.getMember("methodHandleIndex").asInt();
+        return new EspressoBootstrapMethodInvocation(isIndy, method, name, type, staticArguments, staticArgumentIndices, cpi, methodHandleIndex, this);
     }
 
     @Override
-    public BootstrapMethodInvocation lookupBootstrapMethodInvocation(int index, int opcode) {
+    public BootstrapMethodInvocation lookupBootstrapMethodInvocation(int index, int opcode, boolean resolve) {
         Value value;
         try {
-            value = cpMirror.invokeMember("lookupBootstrapMethodInvocation", index, opcode);
+            value = cpMirror.invokeMember("lookupBootstrapMethodInvocation", index, opcode, resolve);
         } catch (PolyglotException e) {
             throw throwHostException(e);
         }
         if (value.isNull()) {
             return null;
         }
-        throw JVMCIError.unimplemented();
+        return asEspressoBootstrapMethodInvocation(value);
     }
 
     @Override

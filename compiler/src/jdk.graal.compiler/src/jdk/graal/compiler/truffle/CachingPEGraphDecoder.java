@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,11 +29,9 @@ import java.util.function.Supplier;
 
 import org.graalvm.collections.EconomicMap;
 
-import jdk.graal.compiler.bytecode.BytecodeProvider;
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
-import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.debug.TimerKey;
 import jdk.graal.compiler.graph.SourceLanguagePositionProvider;
 import jdk.graal.compiler.java.GraphBuilderPhase;
@@ -96,7 +94,6 @@ public final class CachingPEGraphDecoder extends PEGraphDecoder {
                     InlineInvokePlugin[] inlineInvokePlugins,
                     ParameterPlugin parameterPlugin,
                     NodePlugin[] nodePlugins,
-                    ResolvedJavaMethod peRootForInlining,
                     SourceLanguagePositionProvider sourceLanguagePositionProvider,
                     BasePhase<? super CoreProviders> postParsingPhase,
                     EconomicMap<ResolvedJavaMethod, EncodedGraph> persistentGraphCache,
@@ -106,7 +103,7 @@ public final class CachingPEGraphDecoder extends PEGraphDecoder {
                     boolean needsExplicitException,
                     boolean forceLink) {
         super(architecture, graph, decodingProviders, loopExplosionPlugin,
-                        invocationPlugins, inlineInvokePlugins, parameterPlugin, nodePlugins, peRootForInlining, sourceLanguagePositionProvider,
+                        invocationPlugins, inlineInvokePlugins, parameterPlugin, nodePlugins, sourceLanguagePositionProvider,
                         new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), needsExplicitException, forceLink);
 
         this.truffleTypes = truffleTypes;
@@ -196,16 +193,7 @@ public final class CachingPEGraphDecoder extends PEGraphDecoder {
     }
 
     @Override
-    protected EncodedGraph lookupEncodedGraph(ResolvedJavaMethod method, BytecodeProvider intrinsicBytecodeProvider) {
-        if (intrinsicBytecodeProvider != null) {
-            /*
-             * intrinsicBytecodeProvider is read from
-             * InlineInvokePlugin.InlineInfo#getIntrinsicBytecodeProvider which is always null
-             * because the only source is PartialEvaluator#asInlineInfo
-             */
-            throw GraalError.shouldNotReachHere("dead path"); // ExcludeFromJacocoGeneratedReport
-        }
-
+    protected EncodedGraph lookupEncodedGraph(ResolvedJavaMethod method) {
         EncodedGraph result = localGraphCache.get(method);
         if (result != null) {
             return result;

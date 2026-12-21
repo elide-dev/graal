@@ -44,8 +44,10 @@ import java.util.Set;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageInfo;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.shared.util.LogUtils;
 
 import jdk.graal.compiler.util.json.JsonParser;
 import jdk.graal.compiler.util.json.JsonParserException;
@@ -81,8 +83,12 @@ public abstract class ConfigurationParser {
     public static final String MODULE_KEY = "module";
     public static final String GLOB_KEY = "glob";
     public static final String BUNDLE_KEY = "bundle";
+    public static final String REASON_KEY = "reason";
     private final EconomicMap<String, EconomicSet<String>> seenUnknownAttributesByType = EconomicMap.create();
     private final EnumSet<ConfigurationParserOption> parserOptions;
+    /* Build-time reporting state; the parser itself can also be used from image runtime code. */
+    @Platforms(Platform.HOSTED_ONLY.class) //
+    private static EconomicSet<String> usedMetadataFiles = EconomicSet.create();
 
     protected ConfigurationParser(EnumSet<ConfigurationParserOption> parserOptions) {
         this.parserOptions = parserOptions;
@@ -106,12 +112,34 @@ public abstract class ConfigurationParser {
     public void parseAndRegister(URI uri) throws IOException {
         try (Reader reader = openReader(uri)) {
             parseAndRegister(new JsonParser(reader).parse(), uri);
+            if (!ImageInfo.inImageRuntimeCode()) {
+                reportUsedMetadataFile(uri); // report if successfully parsed
+            }
         } catch (FileNotFoundException e) {
             /*
              * Ignore: *-config.json files can be missing when reachability-metadata.json is
              * present, and vice-versa
              */
         }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static void reportUsedMetadataFile(URI uri) {
+        // usedMetadataFiles should not be null in regular usecases, unless already read
+        // OmitPreviousConfigTests is an example where this unfortunately happens.
+        if (usedMetadataFiles != null) {
+            usedMetadataFiles.add(uri.toString());
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static EconomicSet<String> getUsedMetadataFiles() {
+        if (usedMetadataFiles == null) {
+            return null;
+        }
+        EconomicSet<String> set = usedMetadataFiles;
+        usedMetadataFiles = null; // avoid retaining memory here
+        return set;
     }
 
     protected static BufferedReader openReader(URI uri) throws IOException {
@@ -126,7 +154,7 @@ public abstract class ConfigurationParser {
 
     public Object getFromGlobalFile(Object json, String key) {
         EconomicMap<String, Object> map = asMap(json, "top level of reachability metadata file must be an object");
-        checkAttributes(map, "reachability metadata", Collections.emptyList(), List.of(REFLECTION_KEY, JNI_KEY, SERIALIZATION_KEY, RESOURCES_KEY, BUNDLES_KEY, FOREIGN_KEY, "reason", "comment"));
+        checkAttributes(map, "reachability metadata", Collections.emptyList(), List.of(REFLECTION_KEY, JNI_KEY, SERIALIZATION_KEY, RESOURCES_KEY, BUNDLES_KEY, FOREIGN_KEY, REASON_KEY, "comment"));
         return map.get(key);
     }
 
@@ -170,7 +198,7 @@ public abstract class ConfigurationParser {
             String message = "Unknown attribute(s) [" + String.join(", ", unknownAttributes) + "] in " + type;
             warnOrFailOnSchemaError(message);
 
-            EconomicSet<String> unknownAttributesForType = seenUnknownAttributesByType.computeIfAbsent(type, key -> EconomicSet.create());
+            EconomicSet<String> unknownAttributesForType = seenUnknownAttributesByType.computeIfAbsent(type, _ -> EconomicSet.create());
             unknownAttributesForType.addAll(unknownAttributes);
         }
     }
@@ -328,13 +356,10 @@ public abstract class ConfigurationParser {
     }
 
     protected ConfigurationMethodDescriptor parseMethod(EconomicMap<String, Object> methodJson) {
-        checkAttributes(methodJson, "method descriptor", List.of(NAME_KEY), List.of(PARAMETER_TYPES_KEY));
+        checkAttributes(methodJson, "method descriptor", List.of(NAME_KEY, PARAMETER_TYPES_KEY));
         String name = asString(methodJson.get(NAME_KEY));
-        List<NamedConfigurationTypeDescriptor> parameterTypes = null;
-        if (methodJson.containsKey(PARAMETER_TYPES_KEY)) {
-            List<?> parameterTypesStrings = asList(methodJson.get(PARAMETER_TYPES_KEY), "parameter types list");
-            parameterTypes = parameterTypesStrings.stream().map(s -> NamedConfigurationTypeDescriptor.fromJSONName(asString(s))).toList();
-        }
+        List<?> parameterTypesStrings = asList(methodJson.get(PARAMETER_TYPES_KEY), "parameter types list");
+        List<NamedConfigurationTypeDescriptor> parameterTypes = parameterTypesStrings.stream().map(s -> NamedConfigurationTypeDescriptor.fromJSONName(asString(s))).toList();
         return new ConfigurationMethodDescriptor(name, parameterTypes);
     }
 }

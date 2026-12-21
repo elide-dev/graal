@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,25 +24,26 @@
  */
 package com.oracle.svm.core.code;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.core.code.CodeInfoDecoder.FrameInfoState.NO_SUCCESSOR_INDEX_MARKER;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.util.Arrays;
 
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.c.NonmovableArray;
+import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.core.c.NonmovableArrays;
-import com.oracle.svm.core.c.NonmovableObjectArray;
+import com.oracle.svm.guest.staging.core.c.NonmovableObjectArray;
 import com.oracle.svm.core.code.CodeInfoDecoder.FrameInfoState;
 import com.oracle.svm.core.code.FrameInfoQueryResult.ValueInfo;
 import com.oracle.svm.core.code.FrameInfoQueryResult.ValueType;
-import com.oracle.svm.core.heap.RestrictHeapAccess;
-import com.oracle.svm.core.jdk.UninterruptibleUtils;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
+import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.util.NonmovableByteArrayTypeReader;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.type.CompressibleConstant;
 import jdk.graal.compiler.core.common.util.TypeConversion;
@@ -372,7 +373,7 @@ public class FrameInfoDecoder {
         return result;
     }
 
-    @Uninterruptible(reason = "Some allocators are interruptible.", calleeMustBe = false)
+    @Uninterruptible(reason = "Some allocators are interruptible.", mayBeInlined = true, calleeMustBe = false)
     private static FrameInfoQueryResult newFrameInfoQueryResult(FrameInfoQueryResultAllocator resultAllocator) {
         return resultAllocator.newFrameInfoQueryResult();
     }
@@ -433,10 +434,13 @@ public class FrameInfoDecoder {
             if (deoptMethodIndex < 0) {
                 /*
                  * Negative number is a reference to the target method (runtime compilations only).
+                 * The method can also be recorded for interpreter methods that do not have an AOT
+                 * deopt target so stack walking can recover the Ristretto source information from
+                 * the interpreter method.
                  */
                 cur.deoptMethod = (SharedMethod) NonmovableArrays.getObject(CodeInfoAccess.getObjectConstants(info), -1 - deoptMethodIndex);
                 cur.deoptMethodOffset = cur.deoptMethod.getImageCodeDeoptOffset();
-                assert cur.deoptMethodOffset != 0;
+                assert cur.deoptMethodOffset != 0 || cur.deoptMethod.hasInterpreterMethod();
             } else if (deoptMethodIndex > 0) {
                 /*
                  * Positive number is a directly encoded method offset (AOT compilations only, to
@@ -456,9 +460,14 @@ public class FrameInfoDecoder {
                 /* This is the first frame, i.e., the top frame that will be returned. */
                 int numVirtualObjects = readBuffer.getUVInt();
                 virtualObjects = newValueInfoArrayArray(valueInfoAllocator, numVirtualObjects);
+                /*
+                 * An allocator that discards virtual objects may reuse the storage holding the
+                 * frame's locals. Consume the virtual-object encodings without touching that storage.
+                 */
+                ValueInfoAllocator virtualObjectAllocator = virtualObjects == null ? CodeInfoDecoder.DummyValueInfoAllocator.SINGLETON : valueInfoAllocator;
                 for (int i = 0; i < numVirtualObjects; i++) {
                     int numValues = readBuffer.getUVInt();
-                    ValueInfo[] decodedValues = decodeValues(valueInfoAllocator, constantAccess, numValues, readBuffer, CodeInfoAccess.getObjectConstants(info));
+                    ValueInfo[] decodedValues = decodeValues(virtualObjectAllocator, constantAccess, numValues, readBuffer, CodeInfoAccess.getObjectConstants(info));
                     if (virtualObjects != null) {
                         virtualObjects[i] = decodedValues;
                     }
@@ -483,7 +492,7 @@ public class FrameInfoDecoder {
         return result;
     }
 
-    @Uninterruptible(reason = "Some allocators are interruptible.", calleeMustBe = false)
+    @Uninterruptible(reason = "Some allocators are interruptible.", mayBeInlined = true, calleeMustBe = false)
     private static ValueInfo[][] newValueInfoArrayArray(ValueInfoAllocator valueInfoAllocator, int numVirtualObjects) {
         return valueInfoAllocator.newValueInfoArrayArray(numVirtualObjects);
     }
@@ -519,17 +528,17 @@ public class FrameInfoDecoder {
         return valueInfos;
     }
 
-    @Uninterruptible(reason = "Some allocators are interruptible.", calleeMustBe = false)
+    @Uninterruptible(reason = "Some allocators are interruptible.", mayBeInlined = true, calleeMustBe = false)
     private static void decodeConstant(ValueInfoAllocator valueInfoAllocator, ConstantAccess constantAccess, NonmovableObjectArray<?> frameInfoObjectConstants, ValueInfo valueInfo) {
         valueInfoAllocator.decodeConstant(valueInfo, frameInfoObjectConstants, constantAccess);
     }
 
-    @Uninterruptible(reason = "Some allocators are interruptible.", calleeMustBe = false)
+    @Uninterruptible(reason = "Some allocators are interruptible.", mayBeInlined = true, calleeMustBe = false)
     private static ValueInfo[] newValueInfoArray(ValueInfoAllocator valueInfoAllocator, int numValues) {
         return valueInfoAllocator.newValueInfoArray(numValues);
     }
 
-    @Uninterruptible(reason = "Some allocators are interruptible.", calleeMustBe = false)
+    @Uninterruptible(reason = "Some allocators are interruptible.", mayBeInlined = true, calleeMustBe = false)
     private static ValueInfo newValueInfo(ValueInfoAllocator valueInfoAllocator) {
         return valueInfoAllocator.newValueInfo();
     }

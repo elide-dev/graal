@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,9 +24,15 @@
  */
 package com.oracle.svm.core;
 
-import static com.oracle.svm.core.option.RuntimeOptionKey.RuntimeOptionKeyFlag.Immutable;
-import static com.oracle.svm.core.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RegisterForIsolateArgumentParser;
-import static com.oracle.svm.core.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RelevantForCompilationIsolates;
+import static com.oracle.svm.core.SubstrateControlFlowIntegrity.Options.CFI;
+import static com.oracle.svm.core.SubstrateOptions.OptimizationLevel.O2;
+import static com.oracle.svm.core.SubstrateOptions.OptimizationLevel.O3;
+import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.Immutable;
+import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RegisterForIsolateArgumentParser;
+import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RelevantForCompilationIsolates;
+import static com.oracle.svm.guest.staging.option.RuntimeOptionValidators.NON_NEGATIVE;
+import static com.oracle.svm.guest.staging.option.RuntimeOptionValidators.NOT_ENABLED_ON_WINDOWS;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.core.common.SpectrePHTMitigations.None;
 import static jdk.graal.compiler.core.common.SpectrePHTMitigations.Options.SpectrePHTBarriers;
 import static jdk.graal.compiler.options.OptionType.Expert;
@@ -34,11 +40,18 @@ import static jdk.graal.compiler.options.OptionType.User;
 import static org.graalvm.nativeimage.impl.InternalPlatform.NATIVE_ONLY;
 import static org.graalvm.nativeimage.impl.InternalPlatform.PLATFORM_JNI;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.UnmodifiableEconomicMap;
@@ -49,59 +62,81 @@ import org.graalvm.nativeimage.Platform.HOSTED_ONLY;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
-import com.oracle.svm.core.c.libc.LibCBase;
-import com.oracle.svm.core.c.libc.MuslLibC;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.shared.c.libc.LibCBase;
+import com.oracle.svm.shared.c.libc.MuslLibC;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.heap.ReferenceHandler;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.VectorAPIEnabled;
-import com.oracle.svm.core.option.APIOption;
-import com.oracle.svm.core.option.APIOptionGroup;
-import com.oracle.svm.core.option.AccumulatingLocatableMultiOptionValue;
-import com.oracle.svm.core.option.BundleMember;
 import com.oracle.svm.core.option.GCOptionValue;
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.option.HostedOptionValues;
-import com.oracle.svm.core.option.LayerVerifiedOption;
-import com.oracle.svm.core.option.LayerVerifiedOption.Kind;
-import com.oracle.svm.core.option.LayerVerifiedOption.Severity;
-import com.oracle.svm.core.option.OptionMigrationMessage;
-import com.oracle.svm.core.option.ReplacingLocatableMultiOptionValue;
-import com.oracle.svm.core.option.RuntimeOptionKey;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
-import com.oracle.svm.core.pltgot.PLTGOTConfiguration;
+import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMOperationControl;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.TimeUtils;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.util.JVMCIReflectionUtil;
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.guest.staging.IsolateArgumentParser;
+import com.oracle.svm.guest.staging.SubstrateGuestOptions;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.option.APIOption;
+import com.oracle.svm.shared.option.APIOptionGroup;
+import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
+import com.oracle.svm.shared.option.BundleMember;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.option.LayerVerifiedOption;
+import com.oracle.svm.shared.option.LayerVerifiedOption.Kind;
+import com.oracle.svm.shared.option.LayerVerifiedOption.Severity;
+import com.oracle.svm.shared.option.OptionMigrationMessage;
+import com.oracle.svm.shared.option.ReplacingLocatableMultiOptionValue;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.TimeUtils;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.asm.amd64.AMD64Assembler;
 import jdk.graal.compiler.core.common.GraalOptions;
-import jdk.graal.compiler.core.common.NumUtil;
+import jdk.graal.compiler.core.phases.LowTier;
+import jdk.graal.compiler.core.phases.MidTier;
+import jdk.graal.compiler.duplication.phases.PullThroughPhiPhase;
+import jdk.graal.compiler.loop.phases.CountedStripMiningReassociationPhase;
+import jdk.graal.compiler.loop.phases.LoopInversionPhase;
+import jdk.graal.compiler.loop.phases.LoopRotationPhase;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionStability;
 import jdk.graal.compiler.options.OptionType;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.common.DeadCodeEliminationPhase;
+import jdk.graal.compiler.phases.schedule.PartialRedundancySchedulePhase;
+import jdk.graal.compiler.vector.phases.ConditionalMoveOptimizationPhase;
+import jdk.graal.compiler.vector.phases.LoopVectorizationPhase;
+import jdk.graal.compiler.vector.replacements.VectorIntrinsics;
 import jdk.internal.misc.Unsafe;
 import jdk.vm.ci.amd64.AMD64;
+import jdk.vm.ci.code.CodeUtil;
 
 public class SubstrateOptions {
 
+    @Option(help = "Check for stack overflow in method prologue")//
+    public static final HostedOptionKey<Boolean> StackOverflowCheckInPrologue = new HostedOptionKey<>(true);
+    @Option(help = "Check for safepoints in method epilogue")//
+    public static final HostedOptionKey<Boolean> SafepointCheckInEpilogue = new HostedOptionKey<>(true);
+    @Option(help = "Enable use of priority inlining during AOT compilation.")//
+    public static final HostedOptionKey<Boolean> AOTPriorityInline = new HostedOptionKey<>(true);
+    @Option(help = "Perform method-based checks during inlining.", type = OptionType.Debug)//
+    public static final HostedOptionKey<Boolean> UseMethodChecks = new HostedOptionKey<>(true);
     @Option(help = "Deprecated, option no longer has any effect.", deprecated = true, deprecationMessage = "It no longer has any effect, and no replacement is available")//
     static final HostedOptionKey<Boolean> ParseOnce = new HostedOptionKey<>(true);
     @Option(help = "Deprecated, option no longer has any effect.", deprecated = true, deprecationMessage = "It no longer has any effect, and no replacement is available")//
     static final HostedOptionKey<Boolean> ParseOnceJIT = new HostedOptionKey<>(true);
+    public static final String OPTIMIZE_DEFAULT_VALUE = "2";
+
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
     @Option(help = "Preserve the local variable information for every Java source line to allow line-by-line stepping in the debugger. Allow the lookup of Java-level method information, e.g., in stack traces.")//
     public static final HostedOptionKey<Boolean> SourceLevelDebug = new HostedOptionKey<>(false);
@@ -150,18 +185,13 @@ public class SubstrateOptions {
     @Option(help = "Selects the libc implementation to use. Available implementations: glibc, musl, bionic")//
     public static final HostedOptionKey<String> UseLibC = new HostedOptionKey<>(null) {
         @Override
-        public String getValueOrDefault(UnmodifiableEconomicMap<OptionKey<?>, Object> values) {
-            if (!values.containsKey(this)) {
+        public String getValue(OptionValues values) {
+            if (!hasBeenSet(values)) {
                 return Platform.includedIn(Platform.ANDROID.class)
                                 ? "bionic"
                                 : System.getProperty("substratevm.HostLibC", "glibc");
             }
-            return (String) values.get(this);
-        }
-
-        @Override
-        public String getValue(OptionValues values) {
-            return getValueOrDefault(values.getMap());
+            return super.getValue(values);
         }
     };
 
@@ -190,11 +220,13 @@ public class SubstrateOptions {
     @Option(help = "Builds image with libstdc++ statically linked into the image (if needed)", type = Expert, stability = OptionStability.EXPERIMENTAL)//
     public static final HostedOptionKey<Boolean> StaticLibStdCpp = new HostedOptionKey<>(false);
 
+    @Option(help = "Enable JVMCI in the guest", type = Expert, stability = OptionStability.EXPERIMENTAL)//
+    public static final HostedOptionKey<Boolean> EnableJVMCIGuest = new HostedOptionKey<>(false);
+
     public static final String IMAGE_CLASSPATH_PREFIX = "-imagecp";
     public static final String IMAGE_MODULEPATH_PREFIX = "-imagemp";
     public static final String KEEP_ALIVE_PREFIX = "-keepalive";
     private static ValueUpdateHandler<OptimizationLevel> optimizeValueUpdateHandler;
-    public static OptionEnabledHandler<Boolean> imageLayerEnabledHandler;
     public static OptionEnabledHandler<Boolean> imageLayerCreateEnabledHandler;
 
     @Fold
@@ -225,6 +257,15 @@ public class SubstrateOptions {
             }
             return false;
         };
+    }
+
+    @Fold
+    public static boolean useCompressedReferences() {
+        Boolean value = ConcealedOptions.UseCompressedReferences.getValue();
+        if (value != null) {
+            return value;
+        }
+        return true;
     }
 
     /**
@@ -275,7 +316,7 @@ public class SubstrateOptions {
     @APIOption(name = "-O", valueSeparator = APIOption.NO_SEPARATOR)//
     @Option(help = "Control code optimizations: b - optimize for fastest build time, s - optimize for size, " +
                     "0 - no optimizations, 1 - basic optimizations, 2 - advanced optimizations, 3 - all optimizations for best performance.", type = OptionType.User)//
-    public static final HostedOptionKey<String> Optimize = new HostedOptionKey<>("2") {
+    public static final HostedOptionKey<String> Optimize = new HostedOptionKey<>(OPTIMIZE_DEFAULT_VALUE) {
 
         @Override
         protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
@@ -315,8 +356,9 @@ public class SubstrateOptions {
             GraalOptions.OptimizeLongJumps.update(values, !newLevel.isOneOf(OptimizationLevel.O0, OptimizationLevel.BUILD_TIME));
 
             if (newLevel == OptimizationLevel.SIZE) {
-                configureOs(values);
+                configureOptimizeForCodeSize(values, true, true, true);
             }
+            SubstrateOptions.AOTPriorityInline.update(values, newLevel.isOneOf(O2, O3));
 
             if (optimizeValueUpdateHandler != null) {
                 optimizeValueUpdateHandler.onValueUpdate(values, newLevel);
@@ -325,19 +367,58 @@ public class SubstrateOptions {
         }
     };
 
-    public static void configureOs(EconomicMap<OptionKey<?>, Object> values) {
-        enableForOs(GraalOptions.ReduceCodeSize, values);
-        enableForOs(ReduceImplicitExceptionStackTraceInformation, values);
-        enableForOs(GraalOptions.OptimizeLongJumps, values);
+    public static void configureOptimizeForCodeSize(EconomicMap<OptionKey<?>, Object> values,
+                    boolean disableVectorization,
+                    boolean disableLoopOptimizations,
+                    boolean disablePEA) {
+        enable(GraalOptions.ReduceCodeSize, values);
+        enable(ReduceImplicitExceptionStackTraceInformation, values);
+        enable(GraalOptions.OptimizeLongJumps, values);
+
+        /* Control flow duplication almost always increases code size. */
+        disable(GraalOptions.OptDuplication, values);
+        disable(PullThroughPhiPhase.Options.OptPullThroughPhi, values);
+
+        /* Partial redundancy scheduling duplicates operations and can increase code size. */
+        disable(PartialRedundancySchedulePhase.Options.PartialRedundancyScheduling, values);
 
         /*
-         * Remove all loop optimizations that can increase code size, i.e., duplicate a loop body
-         * somehow.
+         * Expanding checkcasts for performance increases code size.
          */
-        disableForOs(GraalOptions.LoopPeeling, values);
-        disableForOs(GraalOptions.LoopUnswitch, values);
-        disableForOs(GraalOptions.FullUnroll, values);
-        disableForOs(GraalOptions.PartialUnroll, values);
+        disable(GraalOptions.EarlyExpandCheckCast, values);
+
+        /* Breaking chained phis can increase code size by adding copies. */
+        disable(LowTier.Options.BreakChainedPhis, values);
+
+        if (disableLoopOptimizations) {
+            /*
+             * Remove all loop optimizations that can increase code size, i.e., duplicate a loop
+             * body somehow.
+             */
+            disable(GraalOptions.LoopPeeling, values);
+            disable(GraalOptions.LoopUnswitch, values);
+            disable(GraalOptions.FullUnroll, values);
+            disable(GraalOptions.PartialUnroll, values);
+            disable(LoopVectorizationPhase.Options.VectorizeLoops, values);
+            disable(MidTier.Options.OptimisticAliasingAnalysis, values);
+            disable(MidTier.Options.StripMineCountedLoops, values);
+            disable(MidTier.Options.StripMineNonCountedLoops, values);
+            disable(MidTier.Options.StripMiningPreparationPhases, values);
+            disable(LoopInversionPhase.Options.LoopInversion, values);
+            disable(LoopRotationPhase.Options.LoopRotation, values);
+            disable(CountedStripMiningReassociationPhase.Options.StripMiningReassociation, values);
+        }
+
+        /*
+         * Exact math operations can fan out
+         */
+        disable(MidTier.Options.OptExactArithmetic, values);
+
+        if (disableVectorization) {
+            disable(VectorIntrinsics.Options.Vectorization, values);
+        }
+
+        enable(ConditionalMoveOptimizationPhase.Options.CMoveALot, values);
 
         /*
          * Do not align code to further reduce code size.
@@ -347,17 +428,19 @@ public class SubstrateOptions {
         GraalOptions.IsolatedLoopHeaderAlignment.update(values, 0);
         // We cannot check for architecture at the moment because ImageSingletons has not been
         // initialized yet
-        disableForOs(AMD64Assembler.Options.UseBranchesWithin32ByteBoundary, values);
+        disable(AMD64Assembler.Options.UseBranchesWithin32ByteBoundary, values);
 
-        /*
-         * Do not run PEA - it can fan out allocations too much.
-         */
-        disableForOs(GraalOptions.PartialEscapeAnalysis, values);
+        if (disablePEA) {
+            /*
+             * Do not run PEA - it can fan out allocations too much.
+             */
+            disable(GraalOptions.PartialEscapeAnalysis, values);
+        }
 
         /*
          * Do not fan out division.
          */
-        disableForOs(GraalOptions.OptimizeDiv, values);
+        disable(GraalOptions.OptimizeDiv, values);
 
         /*
          * Do more conditional elimination.
@@ -367,22 +450,27 @@ public class SubstrateOptions {
         /*
          * Every dead code elimination should be non-optional
          */
-        disableForOs(DeadCodeEliminationPhase.Options.ReduceDCE, values);
+        disable(DeadCodeEliminationPhase.Options.ReduceDCE, values);
+
+        /*
+         * Disable AOT Inlining
+         */
+        disable(SubstrateOptions.AOTPriorityInline, values);
     }
 
     /**
-     * Sets {@code key} to false in {@code values} as a consequence of {@code -Os} having been
-     * specified. This silently overrides any existing value for {@code key} in {@code values}.
+     * Sets {@code key} to false in {@code values}. This silently overrides any existing value for
+     * {@code key} in {@code values}.
      */
-    public static void disableForOs(OptionKey<Boolean> key, EconomicMap<OptionKey<?>, Object> values) {
+    public static void disable(OptionKey<Boolean> key, EconomicMap<OptionKey<?>, Object> values) {
         key.update(values, false);
     }
 
     /**
-     * Sets {@code key} to true in {@code values} as a consequence of {@code -Os} having been
-     * specified. This silently overrides any existing value for {@code key} in {@code values}.
+     * Sets {@code key} to true in {@code values}. This silently overrides any existing value for
+     * {@code key} in {@code values}.
      */
-    public static void enableForOs(OptionKey<Boolean> key, EconomicMap<OptionKey<?>, Object> values) {
+    public static void enable(OptionKey<Boolean> key, EconomicMap<OptionKey<?>, Object> values) {
         key.update(values, true);
     }
 
@@ -433,17 +521,22 @@ public class SubstrateOptions {
 
     @Fold
     public static boolean useEconomyCompilerConfig() {
-        return useEconomyCompilerConfig(HostedOptionValues.singleton());
+        return useEconomyCompilerConfig(HostedOptionValues.singleton().get());
     }
 
     @Fold
     public static boolean useCodeSizeCompilerConfig() {
-        return useCodeSizeCompilerConfig(HostedOptionValues.singleton());
+        return useCodeSizeCompilerConfig(HostedOptionValues.singleton().get());
     }
 
     @Fold
     public static boolean isMaximumOptimizationLevel() {
-        return optimizationLevel() == OptimizationLevel.O3;
+        return optimizationLevel() == O3;
+    }
+
+    public static boolean isMaximumOptimizationLevel(UnmodifiableEconomicMap<OptionKey<?>, Object> values) {
+        String level = (String) values.get(Optimize, Optimize.getDefaultValue());
+        return parseOptimizationLevel(level) == O3;
     }
 
     public interface ValueUpdateHandler<T> {
@@ -456,10 +549,6 @@ public class SubstrateOptions {
 
     public static void setOptimizeValueUpdateHandler(ValueUpdateHandler<OptimizationLevel> updateHandler) {
         SubstrateOptions.optimizeValueUpdateHandler = updateHandler;
-    }
-
-    public static void setImageLayerEnabledHandler(OptionEnabledHandler<Boolean> updateHandler) {
-        SubstrateOptions.imageLayerEnabledHandler = updateHandler;
     }
 
     public static void setImageLayerCreateEnabledHandler(OptionEnabledHandler<Boolean> updateHandler) {
@@ -489,6 +578,10 @@ public class SubstrateOptions {
     @BundleMember(role = BundleMember.Role.Input)//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Paths> CLibraryPath = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Paths.buildWithCommaDelimiter());
 
+    @Option(help = "Pass the provided raw option that will be appended to the linker command to produce the final binary. The possible options are platform specific and passed through without any validation.", //
+                    stability = OptionStability.STABLE)//
+    public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> NativeLinkerOption = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.build());
+
     @Option(help = "Path passed to the linker as the -rpath (list of comma-separated directories)")//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> LinkerRPath = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
 
@@ -503,7 +596,7 @@ public class SubstrateOptions {
 
     @Platforms(HOSTED_ONLY.class)
     public static Path getImagePath() {
-        return getImagePath(HostedOptionValues.singleton());
+        return getImagePath(HostedOptionValues.singleton().get());
     }
 
     public static final class GCGroup implements APIOptionGroup {
@@ -531,10 +624,9 @@ public class SubstrateOptions {
                         ReplacingLocatableMultiOptionValue.DelimitedString newValue) {
 
             if (newValue.contains(GCOptionValue.G1.getValue())) {
-                SubstrateOptions.SpawnIsolates.update(values, true);
                 SubstrateOptions.AllowVMInternalThreads.update(values, true);
                 SubstrateOptions.ConcealedOptions.UseDedicatedVMOperationThread.update(values, true);
-                SubstrateOptions.ConcealedOptions.SupportCompileInIsolates.update(values, false);
+                SubstrateOptions.SupportCompileInIsolates.update(values, false);
             }
 
             super.onValueUpdate(values, oldValue, newValue);
@@ -581,7 +673,8 @@ public class SubstrateOptions {
             protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, Boolean oldValue, Boolean newValue) {
                 if (newValue) {
                     SubstrateOptions.SupportedGCs.update(values, ReplacingLocatableMultiOptionValue.DelimitedString.buildWithCommaDelimiter(GCOptionValue.Epsilon.getValue()));
-                } else if (((AccumulatingLocatableMultiOptionValue.Strings) values.get(SubstrateOptions.SupportedGCs)).contains(GCOptionValue.Epsilon.getValue())) {
+                } else if (values.containsKey(SubstrateOptions.SupportedGCs) &&
+                                ((ReplacingLocatableMultiOptionValue.DelimitedString) values.get(SubstrateOptions.SupportedGCs)).contains(GCOptionValue.Epsilon.getValue())) {
                     SubstrateOptions.SupportedGCs.update(values, ReplacingLocatableMultiOptionValue.DelimitedString.buildWithCommaDelimiter());
                 }
             }
@@ -611,23 +704,11 @@ public class SubstrateOptions {
     @Option(help = "Enable detection and runtime container configuration support.")//
     public static final HostedOptionKey<Boolean> UseContainerSupport = new HostedOptionKey<>(true);
 
-    @Option(help = "The size of each thread stack at run-time, in bytes.", type = OptionType.User)//
-    public static final RuntimeOptionKey<Long> StackSize = new RuntimeOptionKey<>(0L);
-
     @Option(help = "Deprecated, has no effect.", deprecated = true) //
     public static final HostedOptionKey<Long> InternalThreadStackSize = new HostedOptionKey<>(0L);
 
-    /**
-     * Cached value of {@link ConcealedOptions#MaxJavaStackTraceDepth}. Also used as default value.
-     */
-    private static int maxJavaStackTraceDepth = 1024;
-
-    /**
-     * Cached accessor for {@link ConcealedOptions#MaxJavaStackTraceDepth}.
-     */
-    public static int maxJavaStackTraceDepth() {
-        return maxJavaStackTraceDepth;
-    }
+    @Option(help = "The maximum number of lines in the stack trace for Java exceptions (0 means all)", type = OptionType.User)//
+    public static final RuntimeOptionKey<Integer> MaxJavaStackTraceDepth = new RuntimeOptionKey<>(1024);
 
     /* Same option name and specification as the Java HotSpot VM. */
     @Option(help = "Maximum total size of NIO direct-buffer allocations", type = OptionType.Expert)//
@@ -649,8 +730,12 @@ public class SubstrateOptions {
     public static final HostedOptionKey<Boolean> NoDirectRelocationsInText = new HostedOptionKey<>(true);
 
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
-    @Option(help = "Support multiple isolates.", deprecated = true, deprecationMessage = "This option disables a major feature of GraalVM Native Image and will be removed in a future release") //
-    public static final HostedOptionKey<Boolean> SpawnIsolates = new HostedOptionKey<>(true);
+    @Option(help = "Deprecated. Isolate support is always enabled.", deprecated = true, deprecationMessage = "Isolate support is always enabled.") //
+    public static final HostedOptionKey<Boolean> SpawnIsolates = new HostedOptionKey<>(true, optionKey -> {
+        if (!optionKey.getValue()) {
+            throw UserError.invalidOptionValue(optionKey, false, "Isolate support can no longer be disabled.");
+        }
+    });
 
     @Option(help = "At CEntryPoints check that the passed IsolateThread is valid.") //
     public static final HostedOptionKey<Boolean> CheckIsolateThreadAtEntry = new HostedOptionKey<>(false);
@@ -672,22 +757,76 @@ public class SubstrateOptions {
     @Option(help = "Trace all native tool invocations as part of image building", type = User)//
     public static final HostedOptionKey<Boolean> TraceNativeToolUsage = new HostedOptionKey<>(false);
 
-    @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
-    @Option(help = "Prefix that is added to the names of entry point methods.")//
-    public static final HostedOptionKey<String> EntryPointNamePrefix = new HostedOptionKey<>("");
-
-    @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
-    @Option(help = "Prefix that is added to the names of API functions.", stability = OptionStability.STABLE)//
-    public static final HostedOptionKey<String> APIFunctionPrefix = new HostedOptionKey<>("graal_");
-
-    @APIOption(name = "enable-http", fixedValue = "http", customHelp = "enable http support in the generated image")//
-    @APIOption(name = "enable-https", fixedValue = "https", customHelp = "enable https support in the generated image")//
-    @APIOption(name = "enable-url-protocols")//
+    private static final String DEPRECATION_MESSAGE_ENABLE_HTTP = """
+                    Use reachability metadata instead. Add this entry to META-INF/native-image/reachability-metadata.json:
+                    {
+                      "reflection": [
+                        {
+                          "type": "sun.net.www.protocol.http.Handler",
+                          "methods": [
+                            {
+                              "name": "<init>",
+                              "parameterTypes": []
+                            }
+                          ]
+                        }
+                      ]
+                    }""";
+    private static final String DEPRECATION_MESSAGE_ENABLE_HTTPS = """
+                    Use reachability metadata instead. Add this entry to META-INF/native-image/reachability-metadata.json:
+                    {
+                      "reflection": [
+                        {
+                          "type": "sun.net.www.protocol.https.Handler",
+                          "methods": [
+                            {
+                              "name": "<init>",
+                              "parameterTypes": []
+                            }
+                          ]
+                        }
+                      ]
+                    }""";
+    @APIOption(name = "enable-http", fixedValue = "http", customHelp = "enable http support in the generated image", deprecated = DEPRECATION_MESSAGE_ENABLE_HTTP)//
+    @APIOption(name = "enable-https", fixedValue = "https", customHelp = "enable https support in the generated image", deprecated = DEPRECATION_MESSAGE_ENABLE_HTTPS)//
+    @APIOption(name = "enable-url-protocols", deprecated = "Use reachability metadata instead.")//
     @Option(help = "List of comma separated URL protocols to enable.")//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> EnableURLProtocols = new HostedOptionKey<>(
                     AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
 
-    @Option(help = "List of comma separated URL protocols that must never be included.")//
+    @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
+    @Option(help = "URL protocol and URI scheme for embedded resources. Select an unused scheme to avoid collisions with application filesystem providers.", type = OptionType.Expert)//
+    public static final HostedOptionKey<String> ResourceProtocol = new HostedOptionKey<>("resource", SubstrateOptions::validateResourceProtocol) {
+        @Override
+        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
+            super.onValueUpdate(values, oldValue, newValue);
+            // Leave non-ASCII input for validation, since Unicode case folding can produce ASCII.
+            if (newValue.chars().allMatch(c -> c <= 0x7f)) {
+                values.put(this, newValue.toLowerCase(Locale.ROOT));
+            }
+        }
+    };
+
+    private static void validateResourceProtocol(HostedOptionKey<String> optionKey) {
+        String scheme = optionKey.getValue();
+        // URL.of forbids overriding file and jrt handlers; URL parsing treats url: as a special prefix.
+        if (scheme.equals("file") || scheme.equals("jrt") || scheme.equals("url")) {
+            throw UserError.invalidOptionValue(optionKey, scheme, "The URI scheme is reserved by the JDK and cannot be used for embedded resources");
+        }
+        try {
+            if (scheme.equals(new URI(scheme, "/", null).getScheme())) {
+                return;
+            }
+        } catch (URISyntaxException e) {
+            // Report the invalid option below.
+        }
+        throw UserError.invalidOptionValue(optionKey, optionKey.getValue(),
+                        "Expected a non-empty URI scheme starting with an ASCII letter and containing only ASCII letters, digits, '+', '-', or '.'");
+    }
+
+    private static final String DEPRECATION_MESSAGE_DISABLE_URL_PROTOCOLS = "Non-default URL protocols are disabled unless registered in reachability metadata. " +
+                    "This option has no reachability-metadata replacement for default protocols such as file and resource.";
+    @Option(help = "List of comma separated URL protocols that must never be included.", deprecated = true, deprecationMessage = DEPRECATION_MESSAGE_DISABLE_URL_PROTOCOLS)//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> DisableURLProtocols = new HostedOptionKey<>(
                     AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
 
@@ -839,13 +978,33 @@ public class SubstrateOptions {
         }
     }
 
+    @Option(help = "Allocate memory for identity hash codes only for those objects that need it.", type = Expert)//
+    public static final HostedOptionKey<Boolean> OptionalIdentityHashCodes = new HostedOptionKey<>(null, optionKey -> {
+        if (!Boolean.TRUE.equals(optionKey.getValue())) {
+            return;
+        }
+
+        if (!useSerialGC() && !useEpsilonGC()) {
+            throw UserError.abort("The option '" + optionKey.getName() + "' can only be used together with the serial ('--gc=serial') or the epsilon garbage collector ('--gc=epsilon').");
+        }
+        if (!canUseOptionalIdentityHashCodes()) {
+            throw UserError.abort("Option %s cannot be used together with %s or %s.",
+                            SubstrateOptionsParser.commandArgument(optionKey, "+"),
+                            SubstrateOptionsParser.commandArgument(ConcealedOptions.UseCompressedReferences, "-"),
+                            SubstrateOptionsParser.commandArgument(ConcealedOptions.UseCompressedReferenceShift, "-"));
+        }
+    });
+
+    public static boolean canUseOptionalIdentityHashCodes() {
+        return useCompressedReferences() && ConcealedOptions.UseCompressedReferenceShift.getValue();
+    }
+
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
     @Option(help = "Fill unused and freed native memory with sentinel values. Needs NMT.", type = OptionType.Debug) //
     public static final HostedOptionKey<Boolean> ZapNativeMemory = new HostedOptionKey<>(false, SubstrateOptions::validateZapNativeMemory);
 
     private static void validateZapNativeMemory(HostedOptionKey<Boolean> optionKey) {
-        boolean value = optionKey.getValue();
-        if (value && !VMInspectionOptions.hasNativeMemoryTrackingSupport()) {
+        if (optionKey.getValue() && !VMInspectionOptions.hasNativeMemoryTrackingSupport()) {
             throw UserError.abort("The option '" + optionKey.getName() + "' can only be enabled if NMT is enabled as well ('--enable-monitoring=nmt').");
         }
     }
@@ -873,8 +1032,24 @@ public class SubstrateOptions {
     @Option(help = "Parse and consume standard options and system properties from the command line arguments when the VM is created.", stability = OptionStability.STABLE)//
     public static final HostedOptionKey<Boolean> ParseRuntimeOptions = new HostedOptionKey<>(true);
 
-    @Option(help = "Initialize the VM and run startup hooks.")//
-    public static final HostedOptionKey<Boolean> InitializeVM = new HostedOptionKey<>(true);
+    @Option(help = """
+                    Enable strict handling of Java VM options at image run time.
+
+                    When disabled, the VM consumes only the historical options:
+
+                     * -Dname=value and -Dname
+                     * -Xms, -Xmx, -Xmn, -Xss
+                     * Native Image runtime -XX: options
+
+                    Furthermore:
+                     * Java-looking arguments are passed to application main, or
+                       silently ignored by JNI_CreateJavaVM / graal_create_isolate.
+                     * Direct -Djdk.module.* properties are treated as ordinary properties.
+
+                    When enabled, supported Java VM options are parsed, recognized but unsupported
+                    options are rejected, and `--` separates VM options from application arguments
+                    for Java main entry points.""", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> StrictRuntimeJavaOptions = new HostedOptionKey<>(false);
 
     @Option(help = "Enable wildcard expansion in command line arguments on Windows.")//
     public static final HostedOptionKey<Boolean> EnableWildcardExpansion = new HostedOptionKey<>(true);
@@ -909,9 +1084,29 @@ public class SubstrateOptions {
     @Option(help = "Saves stack base pointer on the stack on method entry.")//
     public static final HostedOptionKey<Boolean> PreserveFramePointer = new HostedOptionKey<>(false);
 
+    /** Whether {@code FramePointerPhase} is enabled in general (not all methods are supported). */
     @Fold
-    public static boolean hasFramePointer() {
-        /* We always push a frame pointer to a stack on AArch64 and RISCV64. */
+    public static boolean useFramePointerPhase() {
+        Boolean value = ConcealedOptions.UseFramePointerPhase.getValue();
+        if (value != null) {
+            return value;
+        }
+        return Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && Platform.includedIn(Platform.AMD64.class);
+    }
+
+    private static void validateUseFramePointerPhase(HostedOptionKey<Boolean> optionKey) {
+        if (optionKey.hasBeenSet() && optionKey.getValue() && !Platform.includedIn(Platform.AMD64.class)) {
+            throw UserError.invalidOptionValue(optionKey, true, "FramePointerPhase is supported only on AMD64.");
+        }
+    }
+
+    /**
+     * Whether frames have a frame pointer slot. Note that the slot might just contain a spilled
+     * register value and not a valid frame pointer unless {@link #PreserveFramePointer} is enabled.
+     */
+    @Fold
+    public static boolean hasFramePointerSlot() {
+        /* We always push the frame pointer register to the stack on AArch64 and RISCV64. */
         return SubstrateOptions.PreserveFramePointer.getValue() || Platform.includedIn(Platform.AARCH64.class) || Platform.includedIn(Platform.RISCV64.class);
     }
 
@@ -928,13 +1123,6 @@ public class SubstrateOptions {
         @Override
         protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
             if ("llvm".equals(newValue)) {
-                boolean isLLVMBackendMissing = JVMCIReflectionUtil.bootModuleLayer().findModule("org.graalvm.nativeimage.llvm").isEmpty();
-                if (isLLVMBackendMissing) {
-                    throw UserError.invalidOptionValue(CompilerBackend, newValue,
-                                    "The LLVM backend for GraalVM Native Image is missing and needs to be built from source. " +
-                                                    "For instructions, please see https://github.com/oracle/graal/blob/master/docs/reference-manual/native-image/LLVMBackend.md.");
-                }
-
                 /* See GR-14405, https://github.com/oracle/graal/issues/1056 */
                 GraalOptions.EmitStringSubstitutions.update(values, false);
                 /*
@@ -1042,7 +1230,21 @@ public class SubstrateOptions {
     }
 
     private static int defaultCodeAlignment() {
-        return ConfigurationValues.getTarget().arch instanceof AMD64 ? 32 : 16;
+        return SubstrateTarget.getArchitecture() instanceof AMD64 ? 32 : 16;
+    }
+
+    private static void validateCodeAlignment(HostedOptionKey<Integer> optionKey) {
+        /*
+         * Executable memory can be committed directly, and therefore placed at a randomized
+         * address, whenever the virtual-memory granularity is a multiple of the requested
+         * alignment. Every supported runtime page size is a multiple of MINIMUM_PAGE_SIZE, so
+         * any divisor of it is compatible with randomized mappings on all supported systems.
+         */
+        if (RandomizeRuntimeCodeCache.getValue() && MINIMUM_PAGE_SIZE % runtimeCodeAlignment() != 0) {
+            throw UserError.invalidOptionValue(optionKey, optionKey.getValue(),
+                            String.format("Runtime code alignment must evenly divide the minimum supported runtime page size (%d bytes) when %s is enabled. Use a compatible alignment or disable runtime code cache randomization",
+                                            MINIMUM_PAGE_SIZE, SubstrateOptionsParser.commandArgument(RandomizeRuntimeCodeCache, "+")));
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -1077,7 +1279,7 @@ public class SubstrateOptions {
     };
 
     private static void validateGenerateDebugInfo(HostedOptionKey<Integer> optionKey) {
-        if (OS.getCurrent() == OS.DARWIN && optionKey.hasBeenSet() && optionKey.getValue() > 0) {
+        if (OS.DARWIN.isCurrent() && optionKey.hasBeenSet() && optionKey.getValue() > 0) {
             LogUtils.warning("Using %s is not supported on macOS", SubstrateOptionsParser.commandArgument(optionKey, optionKey.getValue().toString()));
         }
     }
@@ -1112,14 +1314,14 @@ public class SubstrateOptions {
     }
 
     @Option(help = "Use a separate file for debug info.")//
-    public static final HostedOptionKey<Boolean> StripDebugInfo = new HostedOptionKey<>(OS.getCurrent() != OS.DARWIN, SubstrateOptions::validateStripDebugInfo);
+    public static final HostedOptionKey<Boolean> StripDebugInfo = new HostedOptionKey<>(!OS.DARWIN.isCurrent(), SubstrateOptions::validateStripDebugInfo);
 
     private static void validateStripDebugInfo(HostedOptionKey<Boolean> optionKey) {
         Boolean optionValue = optionKey.getValue();
-        if (OS.getCurrent() == OS.DARWIN && optionKey.hasBeenSet() && optionKey.getValue()) {
+        if (OS.DARWIN.isCurrent() && optionKey.hasBeenSet() && optionKey.getValue()) {
             throw UserError.invalidOptionValue(optionKey, optionValue, "The option is not supported on macOS");
         }
-        if (OS.getCurrent() == OS.WINDOWS && optionKey.hasBeenSet() && !optionKey.getValue()) {
+        if (OS.WINDOWS.isCurrent() && optionKey.hasBeenSet() && !optionKey.getValue()) {
             throw UserError.invalidOptionValue(optionKey, optionValue, "The option is not supported on Windows (debug info is always generated in a separate file)");
         }
     }
@@ -1140,39 +1342,137 @@ public class SubstrateOptions {
     @Option(help = "Provide java.lang.Terminator exit handlers. Default value is true for executables and false for shared libraries because this option installs signal handlers.", type = Expert, stability = OptionStability.EXPERIMENTAL)//
     protected static final HostedOptionKey<Boolean> InstallExitHandlers = new HostedOptionKey<>(null) {
         @Override
-        public Boolean getValueOrDefault(UnmodifiableEconomicMap<OptionKey<?>, Object> values) {
-            if (values.containsKey(this)) {
-                return (Boolean) values.get(this);
-            }
-            /*
-             * GR-70850: ImageInfo.isExecutable is inconsistent across layers. Since only an
-             * executable application layer is currently supported on Layered Images, the current
-             * solution is to enable this by default.
-             */
-            return ImageInfo.isExecutable() || ImageLayerBuildingSupport.buildingImageLayer();
-        }
-
-        @Override
         public Boolean getValue(OptionValues values) {
-            return getValueOrDefault(values.getMap());
+            if (!hasBeenSet(values)) {
+                return isExecutableHelper();
+            }
+            return super.getValue(values);
         }
     };
 
-    @Fold
-    public static boolean supportCompileInIsolates() {
-        UserError.guarantee(!ConcealedOptions.SupportCompileInIsolates.getValue() || SpawnIsolates.getValue(),
-                        "Option %s must be enabled to support isolated compilations through option %s",
-                        SpawnIsolates.getName(),
-                        ConcealedOptions.SupportCompileInIsolates.getName());
-        return ConcealedOptions.SupportCompileInIsolates.getValue();
+    @Option(help = "Support runtime compilation in separate isolates (enable at runtime with option CompileInIsolates).") //
+    public static final HostedOptionKey<Boolean> SupportCompileInIsolates = new HostedOptionKey<>(true);
+
+    @Option(help = "Compile the application for GraalOS.", type = OptionType.User) //
+    public static final HostedOptionKey<Boolean> GraalOS = new HostedOptionKey<>(false, SubstrateOptions::validateGraalOSOption) {
+        @Override
+        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, Boolean oldValue, Boolean newValue) {
+            super.onValueUpdate(values, oldValue, newValue);
+            if (newValue) {
+                // in GraalOS mode, we default to a maximum of 16GB of reserved address space
+                if (!values.containsKey(ConcealedOptions.MaxReservedAddressSpaceSize)) {
+                    ConcealedOptions.MaxReservedAddressSpaceSize.update(values, 16L << 30);
+                }
+                // GraalOS treats non-null mmap addresses as explicit placements, so disable runtime code cache randomization.
+                if (!values.containsKey(SubstrateOptions.RandomizeRuntimeCodeCache)) {
+                    SubstrateOptions.RandomizeRuntimeCodeCache.update(values, false);
+                }
+                // compiling in Isolates would reserve too much additional address space
+                if (!values.containsKey(SubstrateOptions.SupportCompileInIsolates)) {
+                    SubstrateOptions.SupportCompileInIsolates.update(values, false);
+                }
+                // in GraalOS mode, we default to full software CFI
+                if (!values.containsKey(CFI)) {
+                    CFI.update(values, SubstrateControlFlowIntegrity.CFIOptions.SW);
+                }
+                // static linking of JDK libs, but dynamic linking against musl
+                if (!values.containsKey(SubstrateOptions.StaticExecutableWithDynamicLibC)) {
+                    SubstrateOptions.StaticExecutableWithDynamicLibC.update(values, true);
+                }
+                // position-independent executable (retain relocation info)
+                // needed because -pie is not the default with StaticExecutableWithDynamicLibC
+                NativeLinkerOption.update(values, "-pie");
+
+                boolean cfiEnabled = values.get(CFI, CFI.getDefaultValue()) == SubstrateControlFlowIntegrity.CFIOptions.SW;
+
+                if (!values.containsKey(SubstrateOptions.UseLibC)) {
+                    // change default libc (both in option and system property)
+                    String libc = cfiEnabled ? "musl-swcfi" : "musl";
+                    SubstrateOptions.UseLibC.update(values, libc);
+                    System.setProperty("substratevm.HostLibC", libc);
+
+                    /*
+                     * Unfortunately, CLibraryPath is initialized based on the libc option in an
+                     * earlier phase, so we need to patch it from "glibc" to the actual libc we want
+                     * to use.
+                     */
+                    AccumulatingLocatableMultiOptionValue<?> cLibPath = (AccumulatingLocatableMultiOptionValue<?>) values.get(SubstrateOptions.CLibraryPath);
+                    if (cLibPath == null) {
+                        throw UserError.abort("'%s' must be set when building with '%s'.", SubstrateOptionsParser.commandArgument(SubstrateOptions.CLibraryPath, ""),
+                                        SubstrateOptionsParser.commandArgument(GraalOS, "+"));
+                    }
+                    List<?> cLibPaths = cLibPath.values();
+                    if (cLibPaths == null) {
+                        throw UserError.abort("'%s' must be set when building with '%s'.", SubstrateOptionsParser.commandArgument(SubstrateOptions.CLibraryPath, ""),
+                                        SubstrateOptionsParser.commandArgument(GraalOS, "+"));
+                    }
+                    AccumulatingLocatableMultiOptionValue<Path> newCLibPaths = AccumulatingLocatableMultiOptionValue.Paths.buildWithCustomDelimiter(cLibPath.getDelimiter());
+                    for (Object pathObj : cLibPaths) {
+                        Path path = (Path) pathObj;
+                        if (path.endsWith("glibc")) {
+                            Path parent = path.getParent();
+                            if (parent == null) {
+                                throw UserError.abort("Invalid top-level directory for '%s' in '%s'.", path, SubstrateOptionsParser.commandArgument(SubstrateOptions.CLibraryPath,
+                                                cLibPaths.stream().map(Object::toString).collect(Collectors.joining(cLibPath.getDelimiter()))));
+                            }
+                            Path newPath = parent.resolve(libc);
+                            newCLibPaths.valueUpdate(newPath);
+                        } else {
+                            newCLibPaths.valueUpdate(path);
+                        }
+                    }
+                    values.put(SubstrateOptions.CLibraryPath, newCLibPaths);
+                }
+                // for SW-CFI, we know the path to the compiler toolchain
+                if (cfiEnabled && !values.containsKey(SubstrateOptions.CCompilerPath)) {
+                    String toolchain = "musl-swcfi";
+                    Path path = Paths.get(System.getProperty("java.home")).resolve(Paths.get("lib", "toolchains", toolchain, "bin", "clang"));
+                    if (path == null || !Files.exists(path)) {
+                        throw VMError.shouldNotReachHere("Toolchain compiler \"%s\" not found in %s", toolchain, path);
+                    }
+                    try {
+                        path = path.toRealPath();
+                    } catch (IOException e) {
+                        throw VMError.shouldNotReachHere("Toolchain compiler \"%s\" not found in %s", toolchain, path);
+                    }
+                    SubstrateOptions.CCompilerPath.update(values, path.toString());
+                }
+                // disable container support in GraalOS [GR-64318]
+                SubstrateOptions.UseContainerSupport.update(values, false);
+            }
+        }
+    };
+
+    private static void validateGraalOSOption(HostedOptionKey<Boolean> optionKey) {
+        if (optionKey.getValue()) {
+            if (!Platform.includedIn(Platform.LINUX_AMD64.class)) {
+                throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The option is only supported on Linux/amd64.");
+            }
+
+            if (SubstrateOptions.StaticExecutable.getValue()) {
+                throw UserError.invalidOptionValue(SubstrateOptions.StaticExecutable, true,
+                                "Fully static executables are not supported for GraalOS; use '--static-nolibc' instead");
+            }
+
+            /*
+             * Ensure that these options are enabled for GraalOS, even if the default changes to
+             * "false".
+             */
+            if (!SubstrateOptions.NoDirectRelocationsInText.getValue()) {
+                throw UserError.invalidOptionValue(SubstrateOptions.NoDirectRelocationsInText, false, "Needs to be enabled for GraalOS");
+            }
+            if (!SubstrateOptions.StaticExecutableWithDynamicLibC.getValue()) {
+                throw UserError.invalidOptionValue(SubstrateOptions.StaticExecutableWithDynamicLibC, false, "Needs to be enabled for GraalOS");
+            }
+        }
     }
 
     public static boolean shouldCompileInIsolates() {
         /*
-         * If SupportCompileInIsolates is unset, CompileInIsolates becomes unreachable because this
-         * expression is folded, and cannot be used at runtime.
+         * If SupportCompileInIsolates is disabled, CompileInIsolates becomes unreachable because
+         * this expression is folded, and cannot be used at runtime.
          */
-        return supportCompileInIsolates() && ConcealedOptions.CompileInIsolates.getValue();
+        return SupportCompileInIsolates.getValue() && ConcealedOptions.CompileInIsolates.getValue();
     }
 
     @Option(help = "Options that are passed to each compilation isolate. Individual arguments are separated by spaces. Arguments that contain spaces need to be enclosed by single quotes.") //
@@ -1184,21 +1484,9 @@ public class SubstrateOptions {
     /** Query these options only through an appropriate method. */
     public static class ConcealedOptions {
 
-        @Option(help = "Support runtime compilation in separate isolates (enable at runtime with option CompileInIsolates).") //
-        public static final HostedOptionKey<Boolean> SupportCompileInIsolates = new HostedOptionKey<>(null) {
-            @Override
-            public Boolean getValueOrDefault(UnmodifiableEconomicMap<OptionKey<?>, Object> values) {
-                if (!values.containsKey(this)) {
-                    return SpawnIsolates.getValueOrDefault(values);
-                }
-                return super.getValueOrDefault(values);
-            }
-
-            @Override
-            public Boolean getValue(OptionValues values) {
-                return getValueOrDefault(values.getMap());
-            }
-        };
+        /** Use {@link com.oracle.svm.core.heap.ReferenceAccess#getMaxAddressSpaceSize()} instead. */
+        @Option(help = "Maximum allowed address space size for the Java heap (0: no limit).", type = OptionType.Expert) //
+        public static final HostedOptionKey<Long> MaxReservedAddressSpaceSize = new HostedOptionKey<>(0L);
 
         @Option(help = "Activate runtime compilation in separate isolates (enable support during image build with option SupportCompileInIsolates).") //
         public static final RuntimeOptionKey<Boolean> CompileInIsolates = new RuntimeOptionKey<>(true, RelevantForCompilationIsolates);
@@ -1215,20 +1503,22 @@ public class SubstrateOptions {
         @Option(help = "Flag to disable jvmstat instrumentation for performance testing.")//
         public static final RuntimeOptionKey<Boolean> UsePerfData = new RuntimeOptionKey<>(true, RegisterForIsolateArgumentParser);
 
-        /** Use {@link SubstrateOptions#maxJavaStackTraceDepth()} instead. */
-        @Option(help = "The maximum number of lines in the stack trace for Java exceptions (0 means all)", type = OptionType.User)//
-        public static final RuntimeOptionKey<Integer> MaxJavaStackTraceDepth = new RuntimeOptionKey<>(maxJavaStackTraceDepth) {
-            @Override
-            protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, Integer oldValue, Integer newValue) {
-                super.onValueUpdate(values, oldValue, newValue);
-                maxJavaStackTraceDepth = newValue;
-            }
-        };
+        @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error) //
+        @Option(help = "Enable FramePointerPhase for methods that modify the stack pointer. Enabled by default for Windows on AMD64.")//
+        public static final HostedOptionKey<Boolean> UseFramePointerPhase = new HostedOptionKey<>(null, SubstrateOptions::validateUseFramePointerPhase);
+
+        @Option(help = "Use compressed references (32-bit instead of 64-bit references to Java objects).", stability = OptionStability.STABLE) //
+        @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error) //
+        public static final HostedOptionKey<Boolean> UseCompressedReferences = new HostedOptionKey<>(null);
+
+        @Option(help = "Use bit-shifting to enlarge the address range with narrow references.") //
+        @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error) //
+        public static final HostedOptionKey<Boolean> UseCompressedReferenceShift = new HostedOptionKey<>(true);
 
         /** Use {@link SubstrateOptions#getPageSize()} instead. */
         @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
         @Option(help = "The largest page size of machines that can run the image. The default of 0 automatically selects a typically suitable value.")//
-        protected static final HostedOptionKey<Integer> PageSize = new HostedOptionKey<>(0);
+        protected static final HostedOptionKey<Integer> PageSize = new HostedOptionKey<>(0, SubstrateOptions::validatePageSize);
 
         @Option(help = "Physical memory size (in bytes). By default, the value is queried from the OS/container during VM startup.", type = OptionType.Expert)//
         public static final RuntimeOptionKey<Long> MaxRAM = new RuntimeOptionKey<>(0L, RegisterForIsolateArgumentParser);
@@ -1244,7 +1534,7 @@ public class SubstrateOptions {
          */
         @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
         @Option(help = "Alignment of AOT and JIT compiled code in bytes. The default of 0 automatically selects a suitable value.")//
-        public static final HostedOptionKey<Integer> CodeAlignment = new HostedOptionKey<>(0);
+        public static final HostedOptionKey<Integer> CodeAlignment = new HostedOptionKey<>(0, SubstrateOptions::validateCodeAlignment);
 
         @OptionMigrationMessage("Use the '-o' option instead.")//
         @Option(help = "Directory of the image file to be generated", type = OptionType.User)//
@@ -1252,15 +1542,11 @@ public class SubstrateOptions {
 
         /** Use {@link SubstrateOptions#hasDumpRuntimeCompiledMethodsSupport()} instead. */
         @Option(help = "Dump the instructions of runtime compiled methods in temporary files.") //
-        public static final RuntimeOptionKey<Boolean> DumpRuntimeCompiledMethods = new RuntimeOptionKey<>(false, key -> {
-            if (key.hasBeenSet() && Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)) {
-                throw UserError.invalidOptionValue(key, key.getValue(), "Dumping runtime compiled code is not supported on Windows.");
-            }
-        });
+        public static final RuntimeOptionKey<Boolean> DumpRuntimeCompiledMethods = new RuntimeOptionKey<>(false, null, NOT_ENABLED_ON_WINDOWS);
 
         @Option(help = "Avoid linker relocations for code and instead emit address computations.", type = OptionType.Expert) //
         @LayerVerifiedOption(severity = Severity.Error, kind = Kind.Changed, positional = false) //
-        public static final HostedOptionKey<Boolean> RelativeCodePointers = new HostedOptionKey<>(false, SubstrateOptions::validateRelativeCodePointers);
+        public static final HostedOptionKey<Boolean> RelativeCodePointers = new HostedOptionKey<>(true, SubstrateOptions::validateRelativeCodePointers);
 
         /** Use {@link SubstrateOptions#getTearDownWarningNanos()} instead. */
         @Option(help = "The number of seconds that the isolate teardown can take before warnings are printed. Disabled if less or equal to 0.")//
@@ -1280,43 +1566,86 @@ public class SubstrateOptions {
             }
         });
 
+        /** Use {@link SubstrateOptions#usePextInterfaceHashing()} instead. */
+        @Option(help = "Use PEXT to compute interface hash-table indices. Selected automatically for open type world interface hashing on AMD64 targets with BMI2. Can be disabled on CPUs with slow PEXT.", type = OptionType.Debug) //
+        @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error) //
+        public static final HostedOptionKey<Boolean> UsePextInterfaceHashing = new HostedOptionKey<>(null, key -> {
+            if (Boolean.TRUE.equals(key.getValue())) {
+                UserError.guarantee(useInterfaceHashing() && !useClosedTypeWorldHubLayout(), "UsePextInterfaceHashing requires open type world interface hashing.");
+                UserError.guarantee(SubstrateTarget.getArchitecture() instanceof AMD64 arch && arch.getFeatures().contains(AMD64.CPUFeature.BMI2),
+                                "UsePextInterfaceHashing requires BMI2 in the target CPU baseline (for example, -march=x86-64-v3).");
+            }
+        });
+
+        /** Use {@link SubstrateOptions#isSignalHandlingAllowed()} instead. */
+        @Option(help = "Enables signal handling", stability = OptionStability.EXPERIMENTAL, type = Expert)//
+        public static final RuntimeOptionKey<Boolean> EnableSignalHandling = new RuntimeOptionKey<>(null, RegisterForIsolateArgumentParser) {
+            @Override
+            protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, Boolean oldValue, Boolean newValue) {
+                if (!SubstrateUtil.HOSTED && !SubstrateGuestOptions.installSignalHandlersEarly()) {
+                    /*
+                     * If signal handlers are not installed during early VM startup, then it is fine
+                     * if this option value changes after early startup. We need to copy the new
+                     * value to the isolate argument parser though to ensure that the values there
+                     * are up-to-date as well.
+                     */
+                    int optionIndex = IsolateArgumentParser.getOptionIndex(EnableSignalHandling);
+                    IsolateArgumentParser.singleton().setBooleanOptionValue(optionIndex, newValue);
+                }
+                super.onValueUpdate(values, oldValue, newValue);
+            }
+        };
+
         /** Use {@link SubstrateOptions#useRistretto()} instead. */
         @Option(help = "Prepare native image to compile bytecodes at runtime.")//
-        public static final HostedOptionKey<Boolean> GraalJITCompileAtRuntime = new HostedOptionKey<>(false, actualValue -> {
+        public static final HostedOptionKey<Boolean> GraalJITCompileAtRuntime = new HostedOptionKey<>(false, ConcealedOptions::validateGraalJITCompileAtRuntime) {
+            @Override
+            protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, Boolean oldValue, Boolean newValue) {
+                super.onValueUpdate(values, oldValue, newValue);
+                if (newValue) {
+                    SubstrateOptions.SupportCompileInIsolates.update(values, false);
+                    SubstrateOptions.EnableJVMCIGuest.update(values, true);
+                }
+            }
+        };
+
+        private static void validateGraalJITCompileAtRuntime(HostedOptionKey<Boolean> actualValue) {
             if (actualValue.getValue()) {
                 if (!RuntimeClassLoading.Options.RuntimeClassLoading.getValue()) {
                     throw UserError.abort("Cannot enable Ristretto compilation if RuntimeClassLoading is not enabled.");
                 }
+                if (SubstrateOptions.SupportCompileInIsolates.getValue()) {
+                    throw UserError.abort("Cannot enable Ristretto compilation if SupportCompileInIsolates is enabled.");
+                }
+                if (RecurringCallbackSupport.ConcealedOptions.SupportRecurringCallback.getValue()) {
+                    throw UserError.abort("Cannot enable Ristretto compilation if SupportRecurringCallback is enabled.");
+                }
             }
-        });
+        }
+
+        /** Use {@link SubstrateOptions#isForeignAPIEnabled} instead. */
+        @Option(help = "Support for calls via the Java Foreign Function and Memory API", type = Expert) //
+        public static final HostedOptionKey<Boolean> ForeignAPISupport = new HostedOptionKey<>(null, ConcealedOptions::validateForeignAPISupport);
+
+        private static void validateForeignAPISupport(HostedOptionKey<Boolean> optionKey) {
+            if (Boolean.TRUE.equals(optionKey.getValue()) && useLLVMBackend()) {
+                throw UserError.invalidOptionValue(optionKey, true, "Support for the Foreign Function and Memory API is not available with the LLVM backend.");
+            }
+        }
     }
 
     @Option(help = "Overwrites the available number of processors provided by the OS. Any value <= 0 means using the processor count from the OS.")//
     public static final RuntimeOptionKey<Integer> ActiveProcessorCount = new RuntimeOptionKey<>(-1, RegisterForIsolateArgumentParser, RelevantForCompilationIsolates);
 
+    @Option(help = "Include WhiteBox API to be used at run-time with the `-XX:+WhiteBoxAPI` option.", type = OptionType.Debug)//
+    public static final HostedOptionKey<Boolean> IncludeWhiteBoxAPI = new HostedOptionKey<>(false);
+
+    /// Enables the HotSpot-compatible WhiteBox API for boot-loaded test classes at run-time.
+    @Option(help = "Enable the HotSpot-compatible WhiteBox API for boot-loaded test classes.", type = OptionType.Debug)//
+    public static final RuntimeOptionKey<Boolean> WhiteBoxAPI = new RuntimeOptionKey<>(false);
+
     @Option(help = "For internal purposes only. Disables type id result verification even when running with assertions enabled.", stability = OptionStability.EXPERIMENTAL, type = OptionType.Debug)//
     public static final HostedOptionKey<Boolean> DisableTypeIdResultVerification = new HostedOptionKey<>(true);
-
-    @Option(help = "Enables signal handling", stability = OptionStability.EXPERIMENTAL, type = Expert)//
-    public static final RuntimeOptionKey<Boolean> EnableSignalHandling = new RuntimeOptionKey<>(null, Immutable) {
-        @Override
-        public Boolean getValueOrDefault(UnmodifiableEconomicMap<OptionKey<?>, Object> values) {
-            if (values.containsKey(this)) {
-                return (Boolean) values.get(this);
-            }
-            /*
-             * GR-70850: ImageInfo.isExecutable is inconsistent across layers. Since only an
-             * executable application layer is currently supported on Layered Images, the current
-             * solution is to enable this by default.
-             */
-            return ImageInfo.isExecutable() || ImageLayerBuildingSupport.buildingImageLayer();
-        }
-
-        @Override
-        public Boolean getValue(OptionValues values) {
-            return getValueOrDefault(values.getMap());
-        }
-    };
 
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
     @Option(help = "Determines if the system locale should be used at run-time. If this is disabled, the locale 'en-US' will be used instead.", stability = OptionStability.EXPERIMENTAL, type = Expert)//
@@ -1335,11 +1664,6 @@ public class SubstrateOptions {
 
     @Option(help = "Create a heap dump and exit.")//
     public static final RuntimeOptionKey<Boolean> DumpHeapAndExit = new RuntimeOptionKey<>(false, Immutable);
-
-    @Option(help = "Name of a csv file into which image heap metadata should be dumped. " +
-                    "This csv file will be located in the same directory as the image. " +
-                    "If this option is an empty string, the metadata will not be dumped.") //
-    public static final HostedOptionKey<String> ImageHeapMetadataDumpFileName = new HostedOptionKey<>("");
 
     @Option(help = "Print some VM information and exit.")//
     public static final RuntimeOptionKey<Boolean> PrintVMInfoAndExit = new RuntimeOptionKey<>(false, Immutable);
@@ -1365,7 +1689,7 @@ public class SubstrateOptions {
         return getImagePath().resolve(reportsPath).toString();
     }
 
-    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
+    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
     public static class ReportingSupport {
         Path reportsPath;
 
@@ -1373,6 +1697,12 @@ public class SubstrateOptions {
             this.reportsPath = reportingPath;
         }
     }
+
+    /**
+     * Minimum runtime page size for AMD64IndexOfZeroOp and AArch64IndexOfZeroOp. If we ever target
+     * a system with a smaller page size, this would need to be configurable.
+     */
+    public static final int MINIMUM_PAGE_SIZE = 4096;
 
     @Fold
     public static int getPageSize() {
@@ -1384,8 +1714,18 @@ public class SubstrateOptions {
              */
             return Math.max(64 * 1024, Unsafe.getUnsafe().pageSize());
         }
-        assert value > 0 : value;
+        VMError.guarantee(value >= MINIMUM_PAGE_SIZE && CodeUtil.isPowerOf2(value), "page size must be greater or equal to 4KB and a power of 2");
         return value;
+    }
+
+    private static void validatePageSize(HostedOptionKey<Integer> optionKey) {
+        int value = optionKey.getValue();
+        if (value == 0) {
+            return;
+        }
+        if (value < MINIMUM_PAGE_SIZE || !CodeUtil.isPowerOf2(value)) {
+            throw UserError.invalidOptionValue(ConcealedOptions.PageSize, value, "page size must be greater or equal to 4KB and a power of 2");
+        }
     }
 
     @Option(help = "Specifies how many details are printed for certain diagnostic thunks, e.g.: 'DumpThreads:1,DumpRegisters:2'. " +
@@ -1416,6 +1756,9 @@ public class SubstrateOptions {
     @Option(help = "Enable runtime instantiation of reflection objects for non-invoked methods.", type = OptionType.Expert, deprecated = true)//
     public static final HostedOptionKey<Boolean> ConfigureReflectionMetadata = new HostedOptionKey<>(true);
 
+    @Option(help = "Print a list of parsed metadata configuration files.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> ReportUsedMetadataFiles = new HostedOptionKey<>(false);
+
     @Option(help = "Include a list of methods included in the image for runtime inspection.", type = OptionType.Expert)//
     public static final HostedOptionKey<Boolean> IncludeMethodData = new HostedOptionKey<>(false);
 
@@ -1429,15 +1772,10 @@ public class SubstrateOptions {
     public static final HostedOptionKey<Boolean> RunMainInNewThread = new HostedOptionKey<>(false) {
         @Override
         public Boolean getValue(OptionValues values) {
-            return getValueOrDefault(values.getMap());
-        }
-
-        @Override
-        public Boolean getValueOrDefault(UnmodifiableEconomicMap<OptionKey<?>, Object> values) {
-            if (!values.containsKey(this) && Platform.includedIn(Platform.LINUX.class) && LibCBase.targetLibCIs(MuslLibC.class)) {
+            if (!hasBeenSet(values) && Platform.includedIn(Platform.LINUX.class) && LibCBase.targetLibCIs(MuslLibC.class)) {
                 return true;
             }
-            return (Boolean) values.get(this, this.getDefaultValue());
+            return super.getValue(values);
         }
     };
 
@@ -1485,6 +1823,7 @@ public class SubstrateOptions {
     @Option(help = "Deprecated, option no longer has any effect.", deprecated = true, deprecationMessage = "It no longer has any effect, and no replacement is available")//
     public static final HostedOptionKey<Boolean> UseOldMethodHandleIntrinsics = new HostedOptionKey<>(false);
 
+    @BundleMember(role = BundleMember.Role.InputReference, valuePrefix = "path=", delimiter = ",")//
     @Option(help = "file:doc-files/PreserveHelp.txt")//
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> Preserve = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.build());
 
@@ -1492,16 +1831,21 @@ public class SubstrateOptions {
     public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> IgnorePreserveForClasses = new HostedOptionKey<>(
                     AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter());
 
-    @Option(help = "Support for calls via the Java Foreign Function and Memory API", type = Expert) //
-    public static final HostedOptionKey<Boolean> ForeignAPISupport = new HostedOptionKey<>(true);
+    @Option(help = "Include JNI metadata for preserved types.")//
+    public static final HostedOptionKey<Boolean> PreserveIncludesJNI = new HostedOptionKey<>(true);
 
     @Fold
     public static boolean isForeignAPIEnabled() {
-        return SubstrateOptions.ForeignAPISupport.getValue();
+        Boolean value = ConcealedOptions.ForeignAPISupport.getValue();
+        if (value != null) {
+            return value;
+        }
+        /* Enabled by default but disabled for the LLVM backend. */
+        return !useLLVMBackend();
     }
 
     @Option(help = "Support for intrinsics from the Java Vector API", type = Expert) //
-    public static final HostedOptionKey<Boolean> VectorAPISupport = new HostedOptionKey<>(false);
+    public static final HostedOptionKey<Boolean> VectorAPISupport = new HostedOptionKey<>(true);
 
     @Option(help = "Enable support for Arena.ofShared ", type = Expert)//
     public static final HostedOptionKey<Boolean> SharedArenaSupport = new HostedOptionKey<>(true, key -> {
@@ -1540,18 +1884,30 @@ public class SubstrateOptions {
     @Option(help = "Use the closed type world dynamic hub representation. This is only allowed when the option ClosedTypeWorld is also set to true.", type = OptionType.Expert) //
     public static final HostedOptionKey<Boolean> ClosedTypeWorldHubLayout = new HostedOptionKey<>(true);
 
-    @Option(help = "Defines a threshold for interfaceIDs which can be covered by hashing if UseInterfaceHashing is enabled. Must be <= 65535 (ushort max). Larger interfaceIDs are handled by the slow path.", type = OptionType.Debug) //
-    public static final HostedOptionKey<Integer> InterfaceHashingMaxId = new HostedOptionKey<>(0xffff, key -> {
+    @Option(help = "Maximum interface ID eligible for hashing with UseInterfaceHashing. Must be between 0 and 65535, the current hash construction limit. Larger IDs remain supported through iterative lookup.", type = OptionType.Debug) //
+    public static final HostedOptionKey<Integer> InterfaceHashingMaxId = new HostedOptionKey<>(DynamicHubUtils.MAX_HASHED_INTERFACE_ID, key -> {
         if (key.hasBeenSet()) {
             UserError.guarantee(useInterfaceHashing(), "Interface hashing needs to be enabled for the InterfaceHashingMaxId to be used. " +
                             "Enable interface hashing with %s",
                             SubstrateOptionsParser.commandArgument(ConcealedOptions.UseInterfaceHashing, "+"));
         }
         int value = key.getValue();
-        if (!NumUtil.isUShort(value)) {
-            UserError.invalidOptionValue(key, value, "The specified value must be <= 65535 (ushort max)");
+        if (value < 0 || value > DynamicHubUtils.MAX_HASHED_INTERFACE_ID) {
+            UserError.invalidOptionValue(key, value, "The specified value must be between 0 and " + DynamicHubUtils.MAX_HASHED_INTERFACE_ID + " (the current hash construction limit)");
         }
     });
+
+    /**
+     * Returns whether open type world interface hash tables use PEXT to compute table indices.
+     * The choice is fixed during image building based on the target CPU features and applies to
+     * all image layers and runtime-loaded classes, keeping table construction and lookup consistent.
+     */
+    @Fold
+    public static boolean usePextInterfaceHashing() {
+        return !Boolean.FALSE.equals(ConcealedOptions.UsePextInterfaceHashing.getValue()) && useInterfaceHashing() && !useClosedTypeWorldHubLayout() &&
+                        SubstrateTarget.getArchitecture() instanceof AMD64 arch &&
+                        arch.getFeatures().contains(AMD64.CPUFeature.BMI2);
+    }
 
     @Fold
     public static boolean useClosedTypeWorldHubLayout() {
@@ -1576,7 +1932,30 @@ public class SubstrateOptions {
         return InterfaceHashingMaxId.getValue();
     }
 
+    /** By default, signal handling is only allowed for executables. */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static boolean isSignalHandlingAllowed() {
+        int optionIndex = IsolateArgumentParser.getOptionIndex(ConcealedOptions.EnableSignalHandling);
+        if (IsolateArgumentParser.singleton().isNull(optionIndex)) {
+            return isExecutableHelper();
+        }
+        return IsolateArgumentParser.singleton().getBooleanOptionValue(optionIndex);
+    }
+
+    /**
+     * When building the initial layer, it's impossible to know if the application layer will be an
+     * executable, or a shared library. For this reason, the exit handlers should always be
+     * installed in the initial layer and the decision to run it or not is delayed to run time.
+     */
+    @Fold
+    static boolean isExecutableHelper() {
+        return ImageLayerBuildingSupport.buildingInitialLayer() || ImageInfo.isExecutable();
+    }
+
     public static class TruffleStableOptions {
+
+        @Option(help = "Enable the auxiliary engine cache features at runtime.", stability = OptionStability.STABLE) //
+        public static final HostedOptionKey<Boolean> AuxiliaryEngineCache = new HostedOptionKey<>(false);
 
         @Option(help = "Automatically copy the necessary language resources to the resources directory next to the produced image.", type = User, stability = OptionStability.STABLE)//
         public static final HostedOptionKey<Boolean> CopyLanguageResources = new HostedOptionKey<>(false);
@@ -1623,25 +2002,23 @@ public class SubstrateOptions {
 
     @Fold
     public static boolean useRelativeCodePointers() {
-        return ConcealedOptions.RelativeCodePointers.getValue();
+        return ConcealedOptions.RelativeCodePointers.getValue() &&
+                        (Platform.includedIn(PLATFORM_JNI.class) || Platform.includedIn(NATIVE_ONLY.class)) &&
+                        !useLLVMBackend();
     }
 
+    /** @see #useRelativeCodePointers() */
     private static void validateRelativeCodePointers(HostedOptionKey<Boolean> optionKey) {
-        if (optionKey.getValue()) {
-            String enabledOption = SubstrateOptionsParser.commandArgument(optionKey, "+");
-
-            UserError.guarantee(Platform.includedIn(PLATFORM_JNI.class) || Platform.includedIn(NATIVE_ONLY.class), "%s is supported only with hardware target platforms.", enabledOption);
-
-            // The concept of a code base would need to be introduced in the LLVM backend first.
-            UserError.guarantee(!useLLVMBackend(), "%s is currently not supported with the LLVM backend.", enabledOption);
-
-            /*
-             * Code offsets of PLT stubs cannot be predetermined because the PLT is separate from
-             * the text section and has its own base address. It would need to become a part of the
-             * text section (e.g., by turning it into a compilation unit).
-             */
-            UserError.guarantee(!PLTGOTConfiguration.isEnabled(), "%s cannot be used together with PLT/GOT.", enabledOption);
+        if (!optionKey.hasBeenSet() || !optionKey.getValue()) {
+            return;
         }
+
+        String enabledOption = SubstrateOptionsParser.commandArgument(optionKey, "+");
+
+        UserError.guarantee(Platform.includedIn(PLATFORM_JNI.class) || Platform.includedIn(NATIVE_ONLY.class), "%s is supported only with hardware target platforms.", enabledOption);
+
+        // The concept of a code base would need to be introduced in the LLVM backend first.
+        UserError.guarantee(!useLLVMBackend(), "%s is currently not supported with the LLVM backend.", enabledOption);
     }
 
     public static boolean hasDumpRuntimeCompiledMethodsSupport() {
@@ -1701,5 +2078,26 @@ public class SubstrateOptions {
     public static boolean useRistretto() {
         return ConcealedOptions.GraalJITCompileAtRuntime.getValue();
     }
+
+    @Option(type = Expert, help = "Support for continuations which are used by virtual threads. " +
+                    "If disabled, virtual threads can be started but each of them is backed by a platform thread.") //
+    public static final HostedOptionKey<Boolean> VMContinuations = new HostedOptionKey<>(true);
+
+    @Option(help = "Maximum random offset in bytes applied to entry points of runtime-installed methods, to make them less predictable. " +
+                    "The effective padding is rounded up to architecture-specific alignment.", type = Expert) //
+    public static final RuntimeOptionKey<Integer> MaxRuntimeCodeOffset = new RuntimeOptionKey<>(0, NON_NEGATIVE, null, RelevantForCompilationIsolates);
+
+    @Option(help = "Emit fast path in monitor snippets", type = Expert) //
+    public static final HostedOptionKey<Boolean> UseMonitorFastPath = new HostedOptionKey<>(true);
+
+    @Option(help = "Map the runtime code cache at pseudo-random addresses. This fragments the virtual address space, which can make subsequent reservations of very large contiguous ranges harder to satisfy.", type = Expert) //
+    public static final HostedOptionKey<Boolean> RandomizeRuntimeCodeCache = new HostedOptionKey<>(true);
+
+    @Option(help = "Size in bytes of an address space to reserve for auxiliary images.", stability = OptionStability.STABLE)//
+    public static final HostedOptionKey<Long> ReservedAuxiliaryImageBytes = new HostedOptionKey<>(0L, optionKey -> {
+        if (optionKey.getValue() < 0) {
+            throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The value must be non-negative");
+        }
+    });
 
 }

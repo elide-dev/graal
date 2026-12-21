@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.hosted.phases;
 
-import static com.oracle.svm.core.SubstrateUtil.toUnboxedClass;
+import static com.oracle.svm.shared.util.SubstrateUtil.toUnboxedClass;
 import static jdk.graal.compiler.bytecode.Bytecodes.LDC2_W;
 
 import java.lang.classfile.Opcode;
@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 import com.oracle.graal.pointsto.constraints.TypeInstantiationException;
 import com.oracle.graal.pointsto.constraints.UnresolvedElementException;
@@ -50,12 +51,11 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.svm.common.meta.MultiMethod;
-import com.oracle.svm.core.ForeignSupport;
-import com.oracle.svm.core.bootstrap.BootstrapMethodConfiguration;
-import com.oracle.svm.core.bootstrap.BootstrapMethodConfiguration.BootstrapMethodRecord;
+import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.bootstrap.BootstrapMethodInfo;
 import com.oracle.svm.core.bootstrap.BootstrapMethodInfo.ExceptionWrapper;
+import com.oracle.svm.core.bootstrap.BootstrapMethodInfoCache;
+import com.oracle.svm.core.bootstrap.BootstrapMethodInfoCache.BootstrapMethodRecord;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
 import com.oracle.svm.core.graal.nodes.DeoptEntryBeginNode;
 import com.oracle.svm.core.graal.nodes.DeoptEntryNode;
@@ -63,23 +63,27 @@ import com.oracle.svm.core.graal.nodes.DeoptEntrySupport;
 import com.oracle.svm.core.graal.nodes.DeoptProxyAnchorNode;
 import com.oracle.svm.core.graal.nodes.FieldOffsetNode;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.core.imagelayer.LayeredFoldSupport;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.core.nodes.foreign.ScopedMethodNode;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.core.util.UserError.UserException;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.hosted.ExceptionSynthesizer;
 import com.oracle.svm.hosted.LinkAtBuildTimeSupport;
 import com.oracle.svm.hosted.SharedArenaSupport;
+import com.oracle.svm.hosted.bootstrap.BootstrapMethodConfiguration;
 import com.oracle.svm.hosted.code.FactoryMethodSupport;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.nodes.DeoptProxyNode;
 import com.oracle.svm.hosted.substitute.SubstitutionType;
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.shared.ScopedMemoryAccessSubstitution;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
-import com.oracle.svm.util.ReflectionUtil;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.calc.Condition;
@@ -218,6 +222,24 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
         }
 
         @Override
+        public ValueNode executeFold(ResolvedJavaMethod targetMethod, ValueNode[] arguments, Supplier<JavaConstant> operation) {
+            if (ImageLayerBuildingSupport.buildingImageLayer()) {
+                return LayeredFoldSupport.singleton().resolve(this, targetMethod, arguments, operation);
+            }
+            return ConstantNode.forConstant(operation.get(), getMetaAccess(), getGraph());
+        }
+
+        /**
+         * Enables parser-created allocation OOME exception edges only when the current block is
+         * inside a supported OOME-catching region and the current method can support those edges. For
+         * more information, see {@link OOMEExceptionEdgePolicy}.
+         */
+        @Override
+        public boolean currentBlockCatchesOOME() {
+            return OOMEExceptionEdgePolicy.supportsOOMEExceptionEdges(method) && super.currentBlockCatchesOOME();
+        }
+
+        @Override
         protected BciBlockMapping generateBlockMap() {
             if (isDeoptimizationEnabled() && isMethodDeoptTarget()) {
                 /*
@@ -252,7 +274,7 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                 }
             }
 
-            if (!isMethodDeoptTarget() && graph.method() != null) {
+            if (!isMethodDeoptTarget() && graph.method() != null && SharedArenaSupport.isAvailable()) {
                 /*
                  * A note on deoptimization, runtime compilation and shared arena support on svm: We
                  * instrument the runtime compiled versions of methods correctly. But instrumenting
@@ -269,10 +291,10 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                  */
                 try {
                     graph.getDebug().dump(DebugContext.VERY_DETAILED_LEVEL, graph, "Before instrumenting @Scoped method");
-                    if (AnnotationUtil.isAnnotationPresent(method, ForeignSupport.Scoped.class) && SharedArenaSupport.isAvailable()) {
+                    if (GuestAnnotationAccess.isAnnotationPresent(method, ScopedMemoryAccessSubstitution.class)) {
                         // substituted, only add the scoped node
                         introduceScopeNodes();
-                    } else if (AnnotationUtil.isAnnotationPresent(method, SharedArenaSupport.SCOPED_ANNOTATION) && SharedArenaSupport.isAvailable()) {
+                    } else if (GuestAnnotationAccess.isAnnotationPresent(method, SharedArenaSupport.SCOPED_ANNOTATION)) {
                         // not substituted, also instrument
                         instrumentScopedMethod();
                     }
@@ -831,7 +853,7 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
              * This method is currently not able to replace
              * ExceptionSynthesizer.throwException(GraphBuilderContext, Method, String) because
              * there are places where GraphBuilderContext.getMetaAccess() does not contain a
-             * UniverseMetaAccess (e.g. in case of ParsingReason.EarlyClassInitializerAnalysis). If
+             * UniverseMetaAccess (e.g. in case of ParsingReason.AutomaticUnsafeTransformation). If
              * we can access the ParsingReason in here we will be able to get rid of throwException.
              */
             var errorCtor = ReflectionUtil.lookupConstructor(throwableClass, String.class);
@@ -852,7 +874,11 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
             if (linkAtBuildTime) {
                 reportUnresolvedElement("type", type.toJavaName());
             } else {
-                ExceptionSynthesizer.throwException(this, NoClassDefFoundError.class, type.toJavaName());
+                String message = type.toJavaName();
+                if (lastUnresolvedElementException != null && lastUnresolvedElementException.getCause() != null) {
+                    message += " [" + lastUnresolvedElementException.getCause() + "]";
+                }
+                ExceptionSynthesizer.throwException(this, NoClassDefFoundError.class, message);
             }
         }
 
@@ -970,11 +996,6 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
         @Override
         protected void emitCheckForInvokeSuperSpecial(ValueNode[] args) {
             /* Not implemented in SVM (GR-4854) */
-        }
-
-        @Override
-        protected boolean canInlinePartialIntrinsicExit() {
-            return false;
         }
 
         @Override
@@ -1223,8 +1244,8 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
              * Only methods which can deoptimize need to consider live locals from asynchronous
              * exception handlers.
              */
-            if (method instanceof MultiMethod) {
-                return ((MultiMethod) method).getMultiMethodKey() == SubstrateCompilationDirectives.RUNTIME_COMPILED_METHOD;
+            if (method instanceof MethodVariant) {
+                return ((MethodVariant) method).getMethodVariantKey() == SubstrateCompilationDirectives.RUNTIME_COMPILED_METHOD;
             }
 
             /*
@@ -1414,7 +1435,8 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                     return ex;
                 }
 
-                if (bootstrap != null) {
+                // Handles without a method representation must go through normal constant resolution.
+                if (bootstrap != null && bootstrap.getMethod() != null) {
                     Executable bootstrapMethod = OriginalMethodProvider.getJavaMethod(bootstrap.getMethod());
 
                     /*
@@ -1442,12 +1464,12 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                         }
                     }
 
-                    if (!BootstrapMethodConfiguration.singleton().isCondyAllowedAtBuildTime(bootstrapMethod)) {
+                    if (!BootstrapMethodConfiguration.singleton().isCondyAllowedAtBuildTime(bootstrap.getMethod())) {
                         int parameterLength = bootstrap.getMethod().getParameters().length;
                         List<JavaConstant> staticArguments = bootstrap.getStaticArguments();
                         boolean isVarargs = bootstrap.getMethod().isVarArgs();
-                        Class<?> typeClass = getSnippetReflection().asObject(Class.class, bootstrap.getType());
-                        boolean isPrimitive = typeClass.isPrimitive();
+                        ResolvedJavaType type = getConstantReflection().asJavaType(bootstrap.getType());
+                        boolean isPrimitive = type.isPrimitive();
 
                         for (JavaConstant argument : staticArguments) {
                             if (argument.getJavaKind().isObject()) {
@@ -1458,7 +1480,7 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                             }
                         }
 
-                        if (isBootstrapInvocationInvalid(bootstrap, parameterLength, staticArguments, isVarargs, typeClass)) {
+                        if (isBootstrapInvocationInvalid(bootstrap, parameterLength, staticArguments, isVarargs, type)) {
                             /*
                              * The number of provided arguments does not match the signature of the
                              * bootstrap method or the provided type does not match the return type
@@ -1470,13 +1492,13 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                         }
 
                         Object resolvedObject = resolveLinkedObject(bci(), cpi, opcode, bootstrap, parameterLength, staticArguments, isVarargs, isPrimitive);
-                        if (resolvedObject instanceof Throwable) {
+                        if (resolvedObject instanceof Throwable || resolvedObject instanceof UnresolvedJavaType) {
                             return resolvedObject;
                         }
                         ValueNode resolvedObjectNode = (ValueNode) resolvedObject;
 
-                        if (typeClass.isPrimitive()) {
-                            JavaKind constantKind = getMetaAccessExtensionProvider().getStorageKind(getMetaAccess().lookupJavaType(typeClass));
+                        if (type.isPrimitive()) {
+                            JavaKind constantKind = getMetaAccessExtensionProvider().getStorageKind(type);
                             resolvedObjectNode = append(UnboxNode.create(getMetaAccess(), getConstantReflection(), resolvedObjectNode, constantKind));
                         }
 
@@ -1512,8 +1534,8 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
 
                 /* Step 1: Initialize the BootstrapMethodInfo. */
 
-                BootstrapMethodRecord bootstrapMethodRecord = new BootstrapMethodRecord(bci, cpi, ((AnalysisMethod) method).getMultiMethod(MultiMethod.ORIGINAL_METHOD));
-                BootstrapMethodInfo bootstrapMethodInfo = BootstrapMethodConfiguration.singleton().getBootstrapMethodInfoCache().computeIfAbsent(bootstrapMethodRecord,
+                BootstrapMethodRecord bootstrapMethodRecord = new BootstrapMethodRecord(bci, cpi, ((AnalysisMethod) method).getMethodVariant(MethodVariant.ORIGINAL_METHOD));
+                BootstrapMethodInfo bootstrapMethodInfo = BootstrapMethodInfoCache.singleton().getBootstrapMethodInfoCache().computeIfAbsent(bootstrapMethodRecord,
                                 _ -> new BootstrapMethodInfo());
                 ConstantNode bootstrapMethodInfoNode = ConstantNode.forConstant(getSnippetReflection().forObject(bootstrapMethodInfo), getMetaAccess(), getGraph());
 
@@ -1748,11 +1770,12 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
              * types in the bootstrap method declaration are detected in
              * {@link java.lang.invoke.MethodHandle#invoke(Object...)}.
              */
-            private boolean isBootstrapInvocationInvalid(BootstrapMethodInvocation bootstrap, int parameterLength, List<JavaConstant> staticArgumentsList, boolean isVarargs, Class<?> typeClass) {
+            private boolean isBootstrapInvocationInvalid(BootstrapMethodInvocation bootstrap, int parameterLength, List<JavaConstant> staticArgumentsList, boolean isVarargs, ResolvedJavaType type) {
                 ResolvedJavaMethod bootstrapMethod = bootstrap.getMethod();
+                JavaType returnType = bootstrapMethod.getSignature().getReturnType(null);
                 return (isVarargs && parameterLength > (3 + staticArgumentsList.size())) || (!isVarargs && parameterLength != (3 + staticArgumentsList.size())) ||
-                                (bootstrapMethod.getSignature().getReturnType(null) instanceof UnresolvedJavaType) ||
-                                !(OriginalClassProvider.getJavaClass(bootstrapMethod.getSignature().getReturnType(null)).isAssignableFrom(typeClass) || bootstrapMethod.isConstructor()) ||
+                                (returnType instanceof UnresolvedJavaType) ||
+                                !(((ResolvedJavaType) returnType).isAssignableFrom(type) || bootstrapMethod.isConstructor()) ||
                                 !checkBootstrapParameters(bootstrapMethod, bootstrap.getStaticArguments(), true);
             }
 

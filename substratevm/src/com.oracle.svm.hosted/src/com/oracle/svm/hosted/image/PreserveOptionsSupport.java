@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -32,7 +32,10 @@ import static com.oracle.svm.core.metadata.MetadataTracer.Options.MetadataTracin
 import static com.oracle.svm.hosted.SecurityServicesFeature.Options.AdditionalSecurityProviders;
 import static com.oracle.svm.hosted.jdk.localization.LocalizationFeature.Options.AddAllCharsets;
 import static com.oracle.svm.hosted.jdk.localization.LocalizationFeature.Options.IncludeAllLocales;
+import static com.oracle.svm.hosted.reflect.ReflectionFeature.findCallerSensitiveAdapterMethod;
 
+import java.io.Serializable;
+import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -41,7 +44,7 @@ import java.security.Provider;
 import java.security.Security;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.List;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.stream.Stream;
@@ -59,16 +62,19 @@ import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.ClassInclusionPolicy;
 import com.oracle.graal.pointsto.ClassInclusionPolicy.DefaultAllInclusionPolicy;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.jdk.localization.BundleContentSubstitutedLocalizationSupport;
-import com.oracle.svm.core.option.AccumulatingLocatableMultiOptionValue;
-import com.oracle.svm.core.option.LocatableMultiOptionValue;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
 import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.hosted.GuestTypes;
 import com.oracle.svm.hosted.NativeImageClassLoaderSupport;
 import com.oracle.svm.hosted.driver.IncludeOptionsSupport;
+import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
+import com.oracle.svm.shared.option.LocatableMultiOptionValue;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 
+import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -159,22 +165,21 @@ public class PreserveOptionsSupport extends IncludeOptionsSupport {
         }
 
         if (classLoaderSupport.isPreserveAll()) {
-            /* Include all parts of native image that are stripped */
-            AddAllCharsets.update(hostedValues, true);
-            IncludeAllLocales.update(hostedValues, true);
-            AllowJRTFileSystem.update(hostedValues, true);
-
-            /* Should be removed with GR-61365 */
-            var missingJDKProtocols = List.of("http", "https", "ftp", "jar", "mailto", "jrt", "jmod");
-            for (String missingProtocol : missingJDKProtocols) {
-                EnableURLProtocols.update(hostedValues, missingProtocol);
-            }
-
-            AdditionalSecurityProviders.update(hostedValues, getSecurityProvidersCSV());
+            enableAllJDKFeatures(hostedValues);
 
             /* Allow metadata tracing in preserve all images */
             MetadataTracingSupport.update(hostedValues, true);
         }
+    }
+
+    public static void enableAllJDKFeatures(EconomicMap<OptionKey<?>, Object> hostedValues) {
+        /* Include all parts of native image that are stripped */
+        AddAllCharsets.update(hostedValues, true);
+        IncludeAllLocales.update(hostedValues, true);
+        AllowJRTFileSystem.update(hostedValues, true);
+
+        EnableURLProtocols.update(hostedValues, "all");
+        AdditionalSecurityProviders.update(hostedValues, getSecurityProvidersCSV());
     }
 
     private static String getSecurityProvidersCSV() {
@@ -201,11 +206,11 @@ public class PreserveOptionsSupport extends IncludeOptionsSupport {
         return t2Depth - t1Depth;
     };
 
-    public static void registerPreservedClasses(BigBang bb, NativeImageClassLoaderSupport classLoaderSupport) {
+    public static void registerPreservedClasses(BigBang bb, GuestTypes guestTypes) {
         Set<String> classesOrPackagesToIgnore = SubstrateOptions.IgnorePreserveForClasses.getValue().valuesAsSet();
         ClassInclusionPolicy classInclusionPolicy = new DefaultAllInclusionPolicy("included by " + SubstrateOptionsParser.commandArgument(Preserve, ""));
         classInclusionPolicy.setBigBang(bb);
-        var classesToPreserve = classLoaderSupport.getClassesToPreserve()
+        var classesToPreserve = guestTypes.getTypesToPreserve()
                         .filter(classInclusionPolicy::isOriginalTypeIncluded)
                         .filter(t -> !(classesOrPackagesToIgnore.contains(JVMCIReflectionUtil.getPackageName(t)) || classesOrPackagesToIgnore.contains(t.toClassName())))
                         .sorted(PRESERVED_CLASSES_COMPARATOR)
@@ -217,55 +222,36 @@ public class PreserveOptionsSupport extends IncludeOptionsSupport {
         final RuntimeProxyRegistrySupport proxy = ImageSingletons.lookup(RuntimeProxyRegistrySupport.class);
         final RuntimeSerializationSupport<AccessCondition> serialization = RuntimeSerializationSupport.singleton();
         final AccessCondition always = AccessCondition.unconditional();
+        final Set<String> preservedClassNames = new HashSet<>();
 
         classesToPreserve.forEach(c -> {
-            registerType(reflection, c);
+            preservedClassNames.add(c.getName());
+            registerPreservedClass(bb, reflection, resources, proxy, always, c);
+        });
 
-            /* Register array types for each type up to dimension 2 */
-            Class<?> arrayType = c.arrayType();
-            registerType(reflection, arrayType);
-            registerType(reflection, arrayType.arrayType());
-
-            /* Register every single-interface proxy */
-            // GR-62293 can't register proxies from jdk modules.
-            if (c.getModule() == null && c.isInterface()) {
-                proxy.registerProxy(always, true, c);
+        if (SubstrateOptions.JNI.getValue() && SubstrateOptions.PreserveIncludesJNI.getValue()) {
+            RuntimeJNIAccessSupport jni = ImageSingletons.lookup(RuntimeJNIAccessSupport.class);
+            for (Class<?> primitive : new Class<?>[]{boolean.class, byte.class, char.class, short.class, int.class, long.class, float.class, double.class}) {
+                Class<?> arrayType = primitive.arrayType();
+                jni.register(always, true, arrayType);
+                jni.register(always, true, arrayType.arrayType());
             }
+        }
 
-            try {
-                for (Field declaredField : c.getDeclaredFields()) {
-                    reflection.register(always, false, true, declaredField);
+        bb.getHostVM().registerClassReachabilityListener((access, reachedClass) -> {
+            if (LambdaUtils.isLambdaClass(reachedClass)) {
+                String capturingClass = LambdaUtils.capturingClass(reachedClass.getName());
+                if (!preservedClassNames.contains(capturingClass)) {
+                    return;
                 }
-            } catch (LinkageError e) {
-                /* If we can't link we can not register for reflection */
-            }
-            if (SubstrateOptions.JNI.getValue()) {
-                final RuntimeJNIAccessSupport jni = ImageSingletons.lookup(RuntimeJNIAccessSupport.class);
-                jni.register(always, true, c);
-                try {
-                    for (Method declaredMethod : c.getDeclaredMethods()) {
-                        jni.register(always, false, true, declaredMethod);
-                    }
-                    for (Constructor<?> declaredConstructor : c.getDeclaredConstructors()) {
-                        jni.register(always, false, true, declaredConstructor);
-                    }
-                    for (Field declaredField : c.getDeclaredFields()) {
-                        jni.register(always, false, true, declaredField);
-                    }
-                } catch (LinkageError e) {
-                    /* If we can't link we can not register for JNI and reflection */
+                registerPreservedClass(bb, reflection, resources, proxy, always, reachedClass);
+                registerPreservedClassHierarchyMetadata(reflection, serialization, always, reachedClass);
+                if (Serializable.class.isAssignableFrom(reachedClass)) {
+                    serialization.registerIncludingAssociatedClasses(always, true, reachedClass);
+                    serialization.register(always, true, SerializedLambda.class);
+                    serialization.registerLambdaCapturingClass(always, capturingClass);
                 }
-            }
-
-            // if we register as unsafe allocated earlier there are build-time
-            // initialization errors
-            if (!(c.isArray() || c.isInterface() || c.isPrimitive() || Modifier.isAbstract(c.getModifiers()))) {
-                reflection.registerUnsafeAllocation(always, true, c);
-            }
-
-            /* Register resource bundles */
-            if (BundleContentSubstitutedLocalizationSupport.isBundleSupported(c)) {
-                resources.addResourceBundles(always, true, c.getTypeName());
+                access.requireAnalysisIteration();
             }
         });
 
@@ -275,31 +261,103 @@ public class PreserveOptionsSupport extends IncludeOptionsSupport {
          * upwards multiple times when caching is implemented.
          */
         classesToPreserve.reversed().forEach(c -> {
-            reflection.registerAllFields(always, true, c);
-            reflection.registerAllMethodsQuery(always, false, true, c);
-            serialization.register(always, true, c);
+            registerPreservedClassHierarchyMetadata(reflection, serialization, always, c);
         });
 
-        for (String className : classLoaderSupport.getClassNamesToPreserve()) {
+        for (String className : guestTypes.getClassNamesToPreserve()) {
             if (!classesOrPackagesToIgnore.contains(className)) {
                 reflection.registerClassLookup(always, true, className);
             }
         }
     }
 
-    public static void registerType(RuntimeReflectionSupport reflection, Class<?> c) {
+    private static void registerPreservedClass(BigBang bb, RuntimeReflectionSupport reflection,
+                    RuntimeResourceSupport<AccessCondition> resources, RuntimeProxyRegistrySupport proxy,
+                    AccessCondition always, Class<?> c) {
+        registerType(bb, reflection, c);
+
+        /* Register array types for each type up to dimension 2 */
+        registerType(bb, reflection, c.arrayType());
+        registerType(bb, reflection, c.arrayType().arrayType());
+
+        /* Register every single-interface proxy */
+        // GR-62293 can't register proxies from named JDK modules.
+        if (!c.getModule().isNamed() && c.isInterface()) {
+            proxy.registerProxy(always, true, c);
+        }
+
+        try {
+            for (Field declaredField : c.getDeclaredFields()) {
+                reflection.register(always, false, true, declaredField);
+            }
+        } catch (LinkageError e) {
+            /* If we can't link we can not register for reflection */
+        }
+        if (SubstrateOptions.JNI.getValue() && SubstrateOptions.PreserveIncludesJNI.getValue()) {
+            final RuntimeJNIAccessSupport jni = ImageSingletons.lookup(RuntimeJNIAccessSupport.class);
+            jni.register(always, true, c);
+            jni.register(always, true, c.arrayType());
+            jni.register(always, true, c.arrayType().arrayType());
+            try {
+                for (Method declaredMethod : c.getDeclaredMethods()) {
+                    jni.register(always, true, declaredMethod);
+                }
+                for (Constructor<?> declaredConstructor : c.getDeclaredConstructors()) {
+                    jni.register(always, true, declaredConstructor);
+                }
+                for (Field declaredField : c.getDeclaredFields()) {
+                    jni.register(always, false, true, declaredField);
+                }
+            } catch (LinkageError e) {
+                /* If we can't link we can not register for JNI and reflection */
+            }
+        }
+
+        // if we register as unsafe allocated earlier there are build-time
+        // initialization errors
+        if (!(c.isArray() || c.isInterface() || c.isPrimitive() || Modifier.isAbstract(c.getModifiers()))) {
+            reflection.registerUnsafeAllocation(always, true, c);
+        }
+
+        /* Register resource bundles */
+        if (BundleContentSubstitutedLocalizationSupport.isBundleSupported(c)) {
+            resources.addResourceBundles(always, true, c.getTypeName());
+        }
+    }
+
+    private static void registerPreservedClassHierarchyMetadata(RuntimeReflectionSupport reflection,
+                    RuntimeSerializationSupport<AccessCondition> serialization, AccessCondition always, Class<?> c) {
+        try {
+            reflection.register(always, false, true, c.getFields());
+            reflection.register(always, true, c.getMethods());
+        } catch (LinkageError e) {
+            /* If we can't link we can not register fields and methods */
+        }
+        serialization.register(always, true, c);
+    }
+
+    public static void registerType(BigBang bb, RuntimeReflectionSupport reflection, Class<?> c) {
         AccessCondition always = AccessCondition.unconditional();
         reflection.register(always, true, c);
+        try {
+            reflection.register(always, false, true, c.getDeclaredFields());
+            Method[] declaredMethods = c.getDeclaredMethods();
+            reflection.register(always, true, declaredMethods);
+            if (!SubstrateOptions.PreserveIncludesJNI.getValue() && RuntimeClassLoading.isSupported()) {
+                registerAdaptedCallerSensitiveMethods(bb, declaredMethods);
+            }
+            reflection.register(always, true, c.getDeclaredConstructors());
+        } catch (LinkageError e) {
+            /* If we can't link we can not register fields and methods */
+        }
+    }
 
-        reflection.registerAllDeclaredFields(always, true, c);
-        reflection.registerAllDeclaredMethodsQuery(always, false, true, c);
-        reflection.registerAllDeclaredConstructorsQuery(always, false, true, c);
-        reflection.registerAllConstructorsQuery(always, false, true, c);
-        reflection.registerAllClassesQuery(always, true, c);
-        reflection.registerAllDeclaredClassesQuery(always, true, c);
-        reflection.registerAllNestMembersQuery(always, true, c);
-        reflection.registerAllPermittedSubclassesQuery(always, true, c);
-        reflection.registerAllRecordComponentsQuery(always, c);
-        reflection.registerAllSignersQuery(always, c);
+    private static void registerAdaptedCallerSensitiveMethods(BigBang bb, Method[] declaredMethods) {
+        for (Method declaredMethod : declaredMethods) {
+            if (findCallerSensitiveAdapterMethod(declaredMethod) != null) {
+                // Reflection only preserves the caller-sensitive adapter method as an entry point
+                bb.addRootMethod(declaredMethod, false, "Preserved CallerSensitive method for which an adapter exists with Crema enabled and -PreserveIncludesJNI");
+            }
+        }
     }
 }

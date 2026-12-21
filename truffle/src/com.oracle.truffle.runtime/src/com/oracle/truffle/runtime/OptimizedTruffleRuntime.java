@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -43,10 +43,9 @@ package com.oracle.truffle.runtime;
 import static com.oracle.truffle.runtime.OptimizedRuntimeOptions.CompilerIdleDelay;
 
 import java.io.PrintStream;
-import java.lang.annotation.Annotation;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
-import java.lang.reflect.AnnotatedElement;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.nio.Buffer;
@@ -88,13 +87,9 @@ import com.oracle.truffle.api.Assumption;
 import com.oracle.truffle.api.CallTarget;
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.CompilerDirectives;
-import com.oracle.truffle.api.CompilerDirectives.CompilationFinal;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.ExactMath;
 import com.oracle.truffle.api.HostCompilerDirectives;
-import com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterSwitch;
-import com.oracle.truffle.api.HostCompilerDirectives.InliningCutoff;
-import com.oracle.truffle.api.HostCompilerDirectives.InliningRoot;
 import com.oracle.truffle.api.OptimizationFailedException;
 import com.oracle.truffle.api.RootCallTarget;
 import com.oracle.truffle.api.Truffle;
@@ -118,8 +113,6 @@ import com.oracle.truffle.api.impl.ThreadLocalHandshake;
 import com.oracle.truffle.api.nodes.ExplodeLoop;
 import com.oracle.truffle.api.nodes.LoopNode;
 import com.oracle.truffle.api.nodes.Node;
-import com.oracle.truffle.api.nodes.Node.Child;
-import com.oracle.truffle.api.nodes.Node.Children;
 import com.oracle.truffle.api.nodes.RepeatingNode;
 import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.api.nodes.SlowPathException;
@@ -132,10 +125,7 @@ import com.oracle.truffle.api.source.Source;
 import com.oracle.truffle.api.source.SourceSection;
 import com.oracle.truffle.api.strings.AbstractTruffleString;
 import com.oracle.truffle.api.strings.TruffleString;
-import com.oracle.truffle.compiler.ConstantFieldInfo;
-import com.oracle.truffle.compiler.HostMethodInfo;
 import com.oracle.truffle.compiler.OptimizedAssumptionDependency;
-import com.oracle.truffle.compiler.PartialEvaluationMethodInfo;
 import com.oracle.truffle.compiler.TruffleCompilable;
 import com.oracle.truffle.compiler.TruffleCompilationSupport;
 import com.oracle.truffle.compiler.TruffleCompiler;
@@ -151,15 +141,12 @@ import com.oracle.truffle.runtime.debug.TraceCompilationPolymorphismListener;
 import com.oracle.truffle.runtime.debug.TraceSplittingListener;
 import com.oracle.truffle.runtime.serviceprovider.TruffleRuntimeServices;
 
-import jdk.vm.ci.code.BailoutException;
 import jdk.vm.ci.code.InstalledCode;
 import jdk.vm.ci.code.stack.InspectedFrame;
 import jdk.vm.ci.code.stack.InspectedFrameVisitor;
 import jdk.vm.ci.code.stack.StackIntrospection;
 import jdk.vm.ci.meta.JavaConstant;
-import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.MetaAccessProvider;
-import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.SpeculationLog;
@@ -171,50 +158,6 @@ import jdk.vm.ci.services.Services;
 public abstract class OptimizedTruffleRuntime implements TruffleRuntime, TruffleCompilerRuntime {
 
     private static final int JAVA_SPECIFICATION_VERSION = Runtime.version().feature();
-
-    private static final class Lazy {
-        /**
-         * True if the {@link InliningRoot} annotation is supported by the compiler.
-         */
-        private static final boolean INLINING_ROOT_SUPPORTED = findInliningRootSupported();
-        private static final MethodHandle GET_ANNOTATION = findGetAnnotation();
-
-        @SuppressWarnings("deprecation")
-        private static boolean findInliningRootSupported() {
-            try {
-                HostMethodInfo.class.getDeclaredConstructor(boolean.class, boolean.class, boolean.class, boolean.class, boolean.class);
-                return true;
-            } catch (NoSuchMethodException e) {
-                return false;
-            }
-        }
-
-        private static MethodHandle findGetAnnotation() {
-            /*
-             * In JDK versions prior to 25.1, ResolvedJavaType implemented AnnotatedElement, and the
-             * Graal compiler queried the Truffle runtime to retrieve annotation values.
-             *
-             * Starting with JDK 25.1, ResolvedJavaType no longer implements AnnotatedElement.
-             * Instead, the Graal compiler directly reads annotation values using the
-             * jdk.graal.compiler.annotation API.
-             *
-             * As a result, on JDK 25.1 and later, the Truffle runtime is never queried by the Graal
-             * compiler to obtain annotation values. For compatibility, getAnnotation is still
-             * supported when Truffle runs on GraalVM versions older than 25.1.
-             */
-            if (AnnotatedElement.class.isAssignableFrom(ResolvedJavaType.class)) {
-                try {
-                    Method method = AnnotatedElement.class.getDeclaredMethod("getAnnotation", Class.class);
-                    return MethodHandles.lookup().unreflect(method);
-                } catch (NoSuchMethodException | IllegalAccessException e) {
-                    throw new InternalError(e);
-                }
-            } else {
-                return null;
-            }
-        }
-
-    }
 
     /**
      * Used only to reset state for native image compilation.
@@ -243,7 +186,8 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
 
     private EngineCacheSupport engineCacheSupport;
     private final Iterable<Class<?>> extraLookupTypes;
-    private UnmodifiableEconomicMap<String, Class<?>> lookupTypes;
+    private final UnmodifiableEconomicMap<String, Class<?>> hostLookupTypes;
+    private UnmodifiableEconomicMap<String, Class<?>> guestLookupTypes;
     private final FloodControlHandler floodControlHandler;
     private final List<OptionDescriptors> extensionOptionDescriptors;
     protected volatile OptionDescriptors engineOptions;
@@ -255,6 +199,7 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
     public OptimizedTruffleRuntime(TruffleCompilationSupport compilationSupport, Iterable<Class<?>> extraLookupTypes) {
         this.compilationSupport = compilationSupport;
         this.extraLookupTypes = extraLookupTypes;
+        this.hostLookupTypes = initHostLookupTypes();
         List<OptionDescriptors> options = new ArrayList<>();
         EngineCacheSupport support = loadEngineCacheSupport(options);
         this.engineCacheSupport = support == null ? new EngineCacheSupport.Disabled() : support;
@@ -272,7 +217,10 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
     }
 
     protected EngineCacheSupport loadEngineCacheSupport(List<OptionDescriptors> options) {
-        return loadGraalRuntimeServiceProvider(EngineCacheSupport.class, options, false);
+        DebugEngineCacheSupport debugEngineCacheSupport = new DebugEngineCacheSupport();
+        OptionDescriptors serviceOptions = debugEngineCacheSupport.getEngineOptions();
+        options.add(serviceOptions);
+        return debugEngineCacheSupport;
     }
 
     public abstract ThreadLocalHandshake getThreadLocalHandshake();
@@ -291,16 +239,19 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
     }
 
     /**
-     * Returns a set of classes that need to be initialized before compilations can be performed.
+     * Loads the guest compilation lookup types if needed and returns all known types, including
+     * the host compilation types.
+     *
+     * @return the classes known to the Truffle compiler
      */
     public final Iterable<Class<?>> getLookupTypes() {
-        return getLookupTypesMap().getValues();
+        return getGuestLookupTypes().getValues();
     }
 
-    private UnmodifiableEconomicMap<String, Class<?>> getLookupTypesMap() {
-        UnmodifiableEconomicMap<String, Class<?>> map = this.lookupTypes;
+    private UnmodifiableEconomicMap<String, Class<?>> getGuestLookupTypes() {
+        UnmodifiableEconomicMap<String, Class<?>> map = this.guestLookupTypes;
         if (map == null) {
-            this.lookupTypes = map = initLookupTypes(extraLookupTypes);
+            this.guestLookupTypes = map = initGuestLookupTypes();
         }
         return map;
     }
@@ -401,51 +352,40 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         return bestFactory;
     }
 
-    @Override
-    @SuppressWarnings("deprecation")
-    public ConstantFieldInfo getConstantFieldInfo(ResolvedJavaField field) {
-        if (getAnnotation(Child.class, field) != null) {
-            return ConstantFieldInfo.CHILD;
-        }
-        if (getAnnotation(Children.class, field) != null) {
-            return ConstantFieldInfo.CHILDREN;
-        }
-        CompilationFinal cf = getAnnotation(CompilationFinal.class, field);
-        if (cf != null) {
-            int dimensions = actualStableDimensions(field, cf.dimensions());
-            return ConstantFieldInfo.forDimensions(dimensions);
-        }
-        return null;
-    }
-
-    private static int actualStableDimensions(ResolvedJavaField field, int dimensions) {
-        if (dimensions == 0) {
-            return 0;
-        }
-        int arrayDim = getArrayDimensions(field.getType());
-        if (dimensions < 0) {
-            if (dimensions != -1) {
-                throw new IllegalArgumentException("Negative @CompilationFinal dimensions");
-            }
-            return arrayDim;
-        }
-        if (dimensions > arrayDim) {
-            throw new IllegalArgumentException(String.format("@CompilationFinal(dimensions=%d) exceeds declared array dimensions (%d) of field %s", dimensions, arrayDim, field));
-        }
-        return dimensions;
-    }
-
-    private static int getArrayDimensions(JavaType type) {
-        int dimensions = 0;
-        for (JavaType componentType = type; componentType.isArray(); componentType = componentType.getComponentType()) {
-            dimensions++;
-        }
-        return dimensions;
-    }
-
-    @SuppressWarnings("deprecation")
-    private static UnmodifiableEconomicMap<String, Class<?>> initLookupTypes(Iterable<Class<?>> extraTypes) {
+    /*
+     * Keep this map in sync with the named types in TruffleKnownHostTypes. Truffle host
+     * optimizations only run once the runtime has been initialized and registered, but can run
+     * before any guest compilation is scheduled. Load these types during runtime initialization so
+     * that every libgraal isolate can find them without loading them on a compiler thread.
+     */
+    private static UnmodifiableEconomicMap<String, Class<?>> initHostLookupTypes() {
         EconomicMap<String, Class<?>> m = EconomicMap.create();
+        for (Class<?> c : new Class<?>[]{
+                        OptimizedCallTarget.class,
+                        CompilerDirectives.class,
+                        CompilerDirectives.TruffleBoundary.class,
+                        HostCompilerDirectives.class,
+                        HostCompilerDirectives.BytecodeInterpreterSwitch.class,
+                        HostCompilerDirectives.BytecodeInterpreterFetchOpcode.class,
+                        HostCompilerDirectives.BytecodeInterpreterHandler.class,
+                        HostCompilerDirectives.BytecodeInterpreterHandlerConfig.class,
+                        HostCompilerDirectives.InliningCutoff.class,
+                        HostCompilerDirectives.InliningRoot.class,
+        }) {
+            m.put(c.getName(), c);
+        }
+        return m;
+    }
+
+    /*
+     * Keep this map in sync with the named types in KnownTruffleTypes. It includes the host map
+     * for types shared by both compilation modes. On HotSpot, scheduling the first guest
+     * compilation loads these types before the compiler runs, so engines that only interpret do
+     * not have to load guest-only types at runtime startup.
+     */
+    @SuppressWarnings("deprecation")
+    private UnmodifiableEconomicMap<String, Class<?>> initGuestLookupTypes() {
+        EconomicMap<String, Class<?>> m = EconomicMap.create(hostLookupTypes);
         for (Class<?> c : new Class<?>[]{
                         Node.class,
                         Node.Child.class,
@@ -453,20 +393,12 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
                         RootNode.class,
                         UnexpectedResultException.class,
                         SlowPathException.class,
-                        OptimizedCallTarget.class,
                         OptimizedDirectCallNode.class,
                         OptimizedAssumption.class,
-                        HostCompilerDirectives.class,
-                        CompilerDirectives.class,
                         CompilerDirectives.CompilationFinal.class,
-                        CompilerDirectives.TruffleBoundary.class,
                         CompilerDirectives.ValueType.class,
                         CompilerDirectives.EarlyInline.class,
                         CompilerDirectives.EarlyEscapeAnalysis.class,
-                        HostCompilerDirectives.BytecodeInterpreterSwitch.class,
-                        HostCompilerDirectives.BytecodeInterpreterSwitchBoundary.class,
-                        HostCompilerDirectives.InliningCutoff.class,
-                        HostCompilerDirectives.InliningRoot.class,
                         InlineDecision.class,
                         CompilerAsserts.class,
                         ExactMath.class,
@@ -514,7 +446,7 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         // initialize values
         FrameSlotKind.values();
 
-        for (Class<?> c : extraTypes) {
+        for (Class<?> c : extraLookupTypes) {
             m.put(c.getName(), c);
         }
         for (TruffleTypes s : TruffleRuntimeServices.load(TruffleTypes.class)) {
@@ -575,12 +507,22 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
      */
     @Override
     public ResolvedJavaType resolveType(MetaAccessProvider metaAccess, String className, boolean required) {
-        Class<?> c = getLookupTypesMap().get(className);
+        return resolveLookupType(metaAccess, className, required, getGuestLookupTypes(), "initGuestLookupTypes");
+    }
+
+    @Override
+    public ResolvedJavaType resolveHostType(MetaAccessProvider metaAccess, String className, boolean required) {
+        return resolveLookupType(metaAccess, className, required, hostLookupTypes, "initHostLookupTypes");
+    }
+
+    private static ResolvedJavaType resolveLookupType(MetaAccessProvider metaAccess, String className, boolean required, UnmodifiableEconomicMap<String, Class<?>> types,
+                    String initializer) {
+        Class<?> c = types.get(className);
         if (c == null) {
             if (!required) {
                 return null;
             }
-            String msg = String.format("%s (need to update %s.initLookupTypes?)", className, OptimizedTruffleRuntime.class.getName());
+            String msg = String.format("%s (need to update %s.%s?)", className, OptimizedTruffleRuntime.class.getName(), initializer);
             throw new NoClassDefFoundError(msg);
         }
         ResolvedJavaType type = metaAccess.lookupJavaType(c);
@@ -606,104 +548,6 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         }
     }
 
-    @Override
-    @SuppressWarnings("deprecation")
-    public HostMethodInfo getHostMethodInfo(ResolvedJavaMethod method) {
-        if (Lazy.INLINING_ROOT_SUPPORTED) {
-            return new HostMethodInfo(isTruffleBoundary(method),
-                            isBytecodeInterpreterSwitch(method),
-                            isBytecodeInterpreterSwitchBoundary(method),
-                            isInliningCutoff(method),
-                            isInliningRoot(method));
-        } else {
-            return new HostMethodInfo(isTruffleBoundary(method),
-                            isBytecodeInterpreterSwitch(method),
-                            isBytecodeInterpreterSwitchBoundary(method),
-                            isInliningCutoff(method));
-        }
-    }
-
-    private static boolean isBytecodeInterpreterSwitch(ResolvedJavaMethod method) {
-        return getAnnotation(BytecodeInterpreterSwitch.class, method) != null;
-    }
-
-    private static boolean isInliningCutoff(ResolvedJavaMethod method) {
-        return getAnnotation(InliningCutoff.class, method) != null;
-    }
-
-    private static boolean isInliningRoot(ResolvedJavaMethod method) {
-        return getAnnotation(InliningRoot.class, method) != null;
-    }
-
-    @SuppressWarnings("deprecation")
-    private static boolean isBytecodeInterpreterSwitchBoundary(ResolvedJavaMethod method) {
-        return getAnnotation(com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterSwitchBoundary.class, method) != null;
-    }
-
-    private static boolean isTruffleBoundary(ResolvedJavaMethod method) {
-        return getAnnotation(TruffleBoundary.class, method) != null;
-    }
-
-    @Override
-    @SuppressWarnings("deprecation")
-    public PartialEvaluationMethodInfo getPartialEvaluationMethodInfo(ResolvedJavaMethod method) {
-        TruffleBoundary truffleBoundary = getAnnotation(TruffleBoundary.class, method);
-        TruffleCallBoundary truffleCallBoundary = getAnnotation(TruffleCallBoundary.class, method);
-        return new PartialEvaluationMethodInfo(getLoopExplosionKind(method),
-                        getInlineKind(truffleBoundary, truffleCallBoundary, method, true),
-                        getInlineKind(truffleBoundary, truffleCallBoundary, method, false),
-                        method.canBeInlined(),
-                        isSpecializationMethod(method));
-    }
-
-    private static boolean isSpecializationMethod(ResolvedJavaMethod method) {
-        return getAnnotation(Specialization.class, method) != null;
-    }
-
-    private static LoopExplosionKind getLoopExplosionKind(ResolvedJavaMethod method) {
-        ExplodeLoop explodeLoop = getAnnotation(ExplodeLoop.class, method);
-        if (explodeLoop == null) {
-            return LoopExplosionKind.NONE;
-        }
-        switch (explodeLoop.kind()) {
-            case FULL_UNROLL:
-                return LoopExplosionKind.FULL_UNROLL;
-            case FULL_UNROLL_UNTIL_RETURN:
-                return LoopExplosionKind.FULL_UNROLL_UNTIL_RETURN;
-            case FULL_EXPLODE:
-                return LoopExplosionKind.FULL_EXPLODE;
-            case FULL_EXPLODE_UNTIL_RETURN:
-                return LoopExplosionKind.FULL_EXPLODE_UNTIL_RETURN;
-            case MERGE_EXPLODE:
-                return LoopExplosionKind.MERGE_EXPLODE;
-            default:
-                throw new InternalError(String.format("Unknown Truffle LoopExplosionKind %s", explodeLoop.kind()));
-        }
-    }
-
-    private static InlineKind getInlineKind(TruffleBoundary truffleBoundary, TruffleCallBoundary truffleCallBoundary, ResolvedJavaMethod method, boolean duringPartialEvaluation) {
-        if (truffleBoundary != null) {
-            if (duringPartialEvaluation) {
-                // Since this method is invoked by the bytecode parser plugins, which can be invoked
-                // by the partial evaluator, we want to prevent inlining across the boundary during
-                // partial evaluation,
-                // even if the TruffleBoundary allows inlining after partial evaluation.
-                if (truffleBoundary.transferToInterpreterOnException()) {
-                    return InlineKind.DO_NOT_INLINE_WITH_SPECULATIVE_EXCEPTION;
-                } else {
-                    return InlineKind.DO_NOT_INLINE_WITH_EXCEPTION;
-                }
-            } else if (!truffleBoundary.allowInlining()) {
-                return InlineKind.DO_NOT_INLINE_WITH_EXCEPTION;
-            }
-        } else if (truffleCallBoundary != null) {
-            return InlineKind.DO_NOT_INLINE_WITH_EXCEPTION;
-        } else if (JFRListener.isInstrumented(method)) {
-            return InlineKind.DO_NOT_INLINE_WITH_EXCEPTION;
-        }
-        return InlineKind.INLINE;
-    }
-
     public final void initializeKnownMethods(MetaAccessProvider metaAccess) {
         knownMethods = new KnownMethods(metaAccess);
     }
@@ -724,15 +568,6 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
             throw new IllegalArgumentException("Repeating node must be of type Node.");
         }
         return OptimizedOSRLoopNode.create(repeatingNode);
-    }
-
-    /**
-     * @deprecated do not use just here for compatibility with older SubstrateTruffleRuntime.
-     */
-    @SuppressWarnings("static-method")
-    @Deprecated
-    protected final LoopNodeFactory getLoopNodeFactory() {
-        return null;
     }
 
     public final EngineCacheSupport getEngineCacheSupport() {
@@ -797,6 +632,17 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
      */
     private static final class FrameVisitor<T> implements InspectedFrameVisitor<T> {
 
+        private static final MethodHandle GET_LOCAL_INT;
+        static {
+            try {
+                // Keep source builds compatible with stock JDKs; primitive-local support is required
+                // when walking optimized frames.
+                GET_LOCAL_INT = MethodHandles.lookup().findVirtual(InspectedFrame.class, "getLocalInt", MethodType.methodType(int.class, int.class));
+            } catch (NoSuchMethodException | IllegalAccessException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
         private final FrameInstanceVisitor<T> visitor;
         private final KnownMethods methods;
 
@@ -812,13 +658,21 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         }
 
         /**
-         * A Truffle {@link FrameInstance} logically consists of three components: a
-         * {@link com.oracle.truffle.api.frame.Frame frame}, a {@link CallTarget call target}, and a
-         * {@link Node call node}. These objects are spread across multiple native
-         * {@link InspectedFrame InspectedFrames}, so this visitor remembers previously-seen native
-         * frames (as necessary) in order to construct Truffle {@link FrameInstance FrameInstances}.
-         *
-         * For example, consider this sample stack trace:
+         * Visits selected native frames from the innermost to the outermost guest call. A Truffle
+         * {@link FrameInstance} combines the executing guest's
+         * {@link com.oracle.truffle.api.frame.Frame frame} and {@link CallTarget call target} with
+         * its call-site {@link Node location} and bytecode index. The call-site metadata describes
+         * where this guest calls the next inner guest, not where this guest was called. Thus,
+         * the innermost guest has no call-site metadata.
+         * <p>
+         * On the regular call-target path, the guest frame and call target come from
+         * {@link OptimizedCallTarget#executeRootNode(VirtualFrame, CompilationState)}. The location
+         * and explicit bytecode index come from a previously visited {@code callDirect},
+         * {@code callIndirect}, or {@code callInlined} frame. The runtime-support
+         * {@link OptimizedRuntimeSupport#callInlined(Node, CallTarget, Object[])} wrapper supplies a
+         * location but no explicit bytecode index. A missing explicit index is represented by
+         * {@code -1}, allowing {@link FrameInstance#getBytecodeIndex()} to ask the guest root for it.
+         * For example:
          *
          * <pre>
          *  ... -> executeRootNode(A) -> callDirect -> executeRootNode(B) -> callDirect -> executeRootNode(C)
@@ -827,18 +681,29 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
          *                  FrameInstance(A)                    FrameInstance(B)           FrameInstance(C)
          * </pre>
          *
-         * Method C is at the top of the stack (it has not called another guest method). Thus, it
-         * does not have a call node. Its call target and frame are the first two parameters of
-         * executeRootNode(C) {@link InspectedFrame}, so we can construct a {@link FrameInstance}
-         * using this frame.
+         * Visiting {@code executeRootNode(C)} emits C without a call node. The next
+         * {@code callDirect} frame supplies B's call-site metadata, remembered in
+         * {@link #callNodeFrame} until {@code executeRootNode(B)} emits B. The same process emits A.
+         * <p>
+         * The interpreter fast path combines both roles in
+         * {@link OptimizedCallTarget#callRoot(Node, int, RootNode, Object[])}. Its non-null frame
+         * local and root parameter identify the executing guest, while its location and bytecode
+         * index describe the call made by the caller. For example:
          *
-         * Down the stack, method B calls C, so it does have a call node. This node is a parameter
-         * to the callDirect {@link InspectedFrame}, so we remember this frame and use it to
-         * construct a {@link FrameInstance} when we reach executeRootNode(B). We construct a
-         * {@link FrameInstance} for A the same way.
+         * <pre>
+         *  ... -> callRoot(A) -> callRoot(B) -> callRoot(C)
+         *         (A's frame)    (B's frame,   (C's frame,
+         *                        A's call)    B's call)
+         * </pre>
          *
-         *
-         * OSR complicates things. Consider this sample stack trace:
+         * Visiting {@code callRoot(C)} emits C, then retains that native frame as B's call site.
+         * Visiting {@code callRoot(B)} uses it to emit B, then retains B's native frame for A. A
+         * {@code callRoot} invocation can have a null frame when it delegates to the regular
+         * call-target path; in this case, the frame was already captured while visiting
+         * {@code executeRootNode}, so only the call-site metadata is retained. This avoids emitting
+         * the guest twice and supports mixed fast-path and regular calls.
+         * <p>
+         * OSR must not appear as an additional guest call. Consider:
          *
          * <pre>
          *  ... -> executeRootNode(A) -> callOSR -> executeRootNode(A_OSR) -> callDirect -> ...
@@ -847,38 +712,72 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
          *                                    FrameInstance(A)
          * </pre>
          *
-         * With OSR, the program state may be inconsistent between OSR and non-OSR frames. The OSR
-         * frame (executeRootNode(A_OSR)) contains the most up-to-date Truffle
-         * {@link com.oracle.truffle.api.frame.Frame}, so we remember it. OSR should be transparent,
-         * so the call target is obtained from the non-OSR frame (executeRootNode(A)).
+         * The first OSR frame encountered is retained in {@link #osrFrame}, without emitting a
+         * guest frame. When the enclosing non-OSR guest is reached, an
+         * {@link OptimizedOSRFrameInstance} combines that guest's call target with the current OSR
+         * execution state. This also applies when the non-OSR guest uses {@code callRoot}.
+         * <p>
+         * {@link #skipFrames} counts logical guest frames, not call-site wrappers or OSR frames.
+         * OSR frames encountered while skipping are ignored. After visiting a guest, pending OSR
+         * and call-site state is cleared. A fast-path {@code callRoot} frame instead retains itself
+         * as the next caller's call site, including when its guest frame is skipped.
          */
         @Override
         public T visitFrame(InspectedFrame frame) {
-            if (frame.isMethod(methods.callDirectMethod) || frame.isMethod(methods.callIndirectMethod) || frame.isMethod(methods.callInlinedMethod) ||
+            boolean callRoot = frame.isMethod(methods.callRootMethod);
+            if (callRoot) {
+                if (frame.getLocal(OptimizedFrameInstance.CALL_ROOT_FRAME_INDEX) == null) {
+                    /* This callRoot invocation took the regular call-target path. */
+                    callNodeFrame = frame;
+                    return null;
+                }
+            } else if (frame.isMethod(methods.callDirectMethod) || frame.isMethod(methods.callIndirectMethod) || frame.isMethod(methods.callInlinedMethod) ||
                             frame.isMethod(methods.callInlinedCallMethod)) {
                 callNodeFrame = frame;
                 return null;
-            }
-            assert frame.isMethod(methods.callTargetMethod);
-            if (isOSRFrame(frame)) {
-                if (skipFrames == 0 && osrFrame == null) {
-                    osrFrame = frame;
-                }
-                return null;
-            } else if (skipFrames > 0) {
-                skipFrames--;
-                return null;
             } else {
-                try {
-                    if (osrFrame != null) {
-                        return visitor.visitFrame(new OptimizedOSRFrameInstance(frame, callNodeFrame, osrFrame));
-                    } else {
-                        return visitor.visitFrame(new OptimizedFrameInstance(frame, callNodeFrame));
+                assert frame.isMethod(methods.callTargetMethod);
+                if (isOSRFrame(frame)) {
+                    if (skipFrames == 0 && osrFrame == null) {
+                        osrFrame = frame;
                     }
-                } finally {
-                    osrFrame = null;
-                    callNodeFrame = null;
+                    return null;
+                } else if (skipFrames > 0) {
+                    skipFrames--;
+                    return null;
                 }
+            }
+            try {
+                if (skipFrames > 0) {
+                    skipFrames--;
+                    return null;
+                }
+                int bytecodeIndex = readBytecodeIndex(callNodeFrame);
+                OptimizedFrameInstance frameInstance;
+                if (osrFrame != null) {
+                    frameInstance = new OptimizedOSRFrameInstance(frame, callNodeFrame, bytecodeIndex, osrFrame);
+                } else {
+                    int frameIndex = callRoot ? OptimizedFrameInstance.CALL_ROOT_FRAME_INDEX : OptimizedFrameInstance.FRAME_INDEX;
+                    frameInstance = new OptimizedFrameInstance(frame, callNodeFrame, bytecodeIndex, frameIndex);
+                }
+                return visitor.visitFrame(frameInstance);
+            } finally {
+                osrFrame = null;
+                callNodeFrame = callRoot ? frame : null;
+            }
+        }
+
+        private int readBytecodeIndex(InspectedFrame inspectedFrame) {
+            if (inspectedFrame == null || inspectedFrame.isMethod(methods.callInlinedCallMethod)) {
+                return -1;
+            }
+            try {
+                return (int) GET_LOCAL_INT.invokeExact(inspectedFrame, OptimizedFrameInstance.CALL_NODE_BYTECODE_INDEX_NOTIFY_INDEX);
+            } catch (StackOverflowError e) {
+                // Stack walking can run while a guest language is handling a stack overflow.
+                throw e;
+            } catch (Throwable t) {
+                throw CompilerDirectives.shouldNotReachHere("Failed to read the call-site bytecode index", t);
             }
         }
 
@@ -890,7 +789,8 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
     private <T> T iterateImpl(FrameInstanceVisitor<T> visitor, final int skip) {
         KnownMethods methods = getKnownMethods();
         FrameVisitor<T> jvmciVisitor = new FrameVisitor<>(visitor, methods, skip);
-        return getStackIntrospection().iterateFrames(methods.anyFrameMethod, methods.anyFrameMethod, 0, jvmciVisitor);
+        ResolvedJavaMethod[] anyFrameMethods = methods.getAnyFrameMethods();
+        return getStackIntrospection().iterateFrames(anyFrameMethods, anyFrameMethods, 0, jvmciVisitor);
     }
 
     protected abstract StackIntrospection getStackIntrospection();
@@ -969,7 +869,8 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
         }
         compileImpl(callTarget, task);
 
-        if (oldBlockCompilations == null && callTarget.blockCompilations != null) {
+        List<OptimizedCallTarget> newBlockCompilations = callTarget.blockCompilations;
+        if (oldBlockCompilations == null && newBlockCompilations != null && !newBlockCompilations.isEmpty()) {
             // retry with block compilations
             ((CompilationTask) task).reset();
             listeners.onCompilationQueued(callTarget, task.tier());
@@ -1013,6 +914,14 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
 
     public abstract BackgroundCompileQueue getCompileQueue();
 
+    protected boolean supportsExactGeneratedProxyCall(@SuppressWarnings("unused") Method method) {
+        return false;
+    }
+
+    protected void setExactGeneratedProxyEntries(@SuppressWarnings("unused") Method[] entries) {
+        throw CompilerDirectives.shouldNotReachHere("Exact generated proxy entries are not supported by this runtime");
+    }
+
     @SuppressWarnings("unused")
     protected void onEngineCreated(EngineData engine) {
     }
@@ -1026,7 +935,14 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
     @SuppressWarnings("try")
     public CompilationTask submitForCompilation(OptimizedCallTarget optimizedCallTarget, boolean lastTierCompilation) {
         Priority priority = new Priority(optimizedCallTarget.getCallAndLoopCount(), lastTierCompilation ? Priority.Tier.LAST : Priority.Tier.FIRST);
-        return getCompileQueue().submitCompilation(priority, optimizedCallTarget);
+        return getCompileQueue().submitCompilation(priority, optimizedCallTarget, CompilationTask.SubmissionReason.EXPLICIT);
+    }
+
+    @SuppressWarnings("try")
+    public CompilationTask submitForCompilation(OptimizedCallTarget optimizedCallTarget, boolean lastTierCompilation, CompilationTask.SubmissionReason submissionReason) {
+        BackgroundCompileQueue compileQueue = getCompileQueue();
+        Priority priority = new Priority(optimizedCallTarget.getCallAndLoopCount(), lastTierCompilation ? Priority.Tier.LAST : Priority.Tier.FIRST);
+        return compileQueue.submitCompilation(priority, optimizedCallTarget, submissionReason);
     }
 
     @SuppressWarnings("all")
@@ -1135,12 +1051,15 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
     }
 
     public final class KnownMethods {
+
         public final ResolvedJavaMethod callDirectMethod;
         public final ResolvedJavaMethod callInlinedMethod;
         public final ResolvedJavaMethod callIndirectMethod;
         public final ResolvedJavaMethod callTargetMethod;
         public final ResolvedJavaMethod callInlinedCallMethod;
-        public final ResolvedJavaMethod[] anyFrameMethod;
+        public final ResolvedJavaMethod callRootMethod;
+
+        private final ResolvedJavaMethod[] anyFrameMethods;
 
         public KnownMethods(MetaAccessProvider metaAccess) {
             this.callDirectMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_DIRECT);
@@ -1148,13 +1067,13 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
             this.callInlinedMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_INLINED);
             this.callInlinedCallMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_INLINED_CALL);
             this.callTargetMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_TARGET_METHOD);
-            this.anyFrameMethod = new ResolvedJavaMethod[]{callDirectMethod, callIndirectMethod, callInlinedMethod, callTargetMethod, callInlinedCallMethod};
+            this.callRootMethod = metaAccess.lookupJavaMethod(OptimizedFrameInstance.CALL_ROOT);
+            this.anyFrameMethods = new ResolvedJavaMethod[]{callDirectMethod, callIndirectMethod, callInlinedMethod, callTargetMethod, callInlinedCallMethod, callRootMethod};
         }
-    }
 
-    @Override
-    public boolean isValueType(ResolvedJavaType type) {
-        return getAnnotation(CompilerDirectives.ValueType.class, type) != null;
+        public ResolvedJavaMethod[] getAnyFrameMethods() {
+            return anyFrameMethods;
+        }
     }
 
     @Override
@@ -1194,55 +1113,6 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
     @SuppressWarnings("unused")
     final boolean isSuppressedCompilationFailure(Throwable throwable) {
         return compilationSupport.isSuppressedCompilationFailure(throwable);
-    }
-
-    // https://bugs.openjdk.java.net/browse/JDK-8209535
-
-    private static BailoutException handleAnnotationFailure(NoClassDefFoundError e, String attemptedAction) {
-        throw new BailoutException(e, "Error while %s. " +
-                        "This usually means that the unresolved type is in the signature of some other " +
-                        "method or field in the same class. This can be resolved by modifying the relevant class path " +
-                        "or module path such that it includes the missing type.",
-                        attemptedAction);
-    }
-
-    private static <T extends Annotation> T getAnnotation(Class<T> annotationClass, ResolvedJavaMethod method) {
-        validateLegacyJVMCI();
-        try {
-            return annotationClass.cast(Lazy.GET_ANNOTATION.invoke(method, (AnnotatedElement) annotationClass));
-        } catch (NoClassDefFoundError e) {
-            throw handleAnnotationFailure(e, String.format("querying %s for presence of a %s annotation", method.format("%H.%n(%p)"), annotationClass.getName()));
-        } catch (Throwable t) {
-            throw new InternalError(t);
-        }
-    }
-
-    private static <T extends Annotation> T getAnnotation(Class<T> annotationClass, ResolvedJavaField field) {
-        validateLegacyJVMCI();
-        try {
-            return annotationClass.cast(Lazy.GET_ANNOTATION.invoke(field, (AnnotatedElement) annotationClass));
-        } catch (NoClassDefFoundError e) {
-            throw handleAnnotationFailure(e, String.format("querying %s for presence of a %s annotation", field.format("%H.%n(%p)"), annotationClass.getName()));
-        } catch (Throwable t) {
-            throw new InternalError(t);
-        }
-    }
-
-    private static <T extends Annotation> T getAnnotation(Class<T> annotationClass, ResolvedJavaType type) {
-        validateLegacyJVMCI();
-        try {
-            return annotationClass.cast(Lazy.GET_ANNOTATION.invoke(type, (AnnotatedElement) annotationClass));
-        } catch (NoClassDefFoundError e) {
-            throw handleAnnotationFailure(e, String.format("querying %s for presence of a %s annotation", type.toJavaName(), annotationClass.getName()));
-        } catch (Throwable t) {
-            throw new InternalError(t);
-        }
-    }
-
-    private static void validateLegacyJVMCI() {
-        if (Lazy.GET_ANNOTATION == null) {
-            throw new AssertionError("Must not be called on graalvm 25.1 or newer.");
-        }
     }
 
     /**

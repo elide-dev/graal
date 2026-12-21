@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -43,8 +43,15 @@ package com.oracle.truffle.api.bytecode;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.dsl.Bind;
 import com.oracle.truffle.api.exception.AbstractTruffleException;
+import com.oracle.truffle.api.frame.Frame;
 import com.oracle.truffle.api.frame.VirtualFrame;
+import com.oracle.truffle.api.instrumentation.EventContext;
+import com.oracle.truffle.api.instrumentation.ExecutionEventListener;
+import com.oracle.truffle.api.instrumentation.ExecutionEventNode;
+import com.oracle.truffle.api.instrumentation.InstrumentableNode;
+import com.oracle.truffle.api.instrumentation.StandardTags;
 import com.oracle.truffle.api.nodes.ControlFlowException;
+import com.oracle.truffle.api.source.Source;
 import com.oracle.truffle.api.source.SourceSection;
 
 /**
@@ -79,8 +86,73 @@ public interface BytecodeRootNode {
     Object execute(VirtualFrame frame);
 
     /**
+     * Optional hook invoked to convert a value received from tag instrumentation before it resumes
+     * guest-language execution. Instruments can introduce values by returning a non-{@code null}
+     * value from an unwind callback such as
+     * {@link ExecutionEventNode#onUnwind(VirtualFrame, Object)} or
+     * {@link ExecutionEventListener#onUnwind(EventContext, VirtualFrame, Object)}. Such values are
+     * interop values and may need to be converted to a representation supported by the guest
+     * language.
+     *
+     * @param value the interop value received from tag instrumentation
+     * @return the value to resume execution with
+     * @see EventContext#createUnwind(Object)
+     * @since 25.2
+     */
+    @SuppressWarnings("unused")
+    default Object interceptIncomingValue(Object value) {
+        return value;
+    }
+
+    /**
+     * Optional hook invoked to convert every guest-language value before it is exposed to tag
+     * instrumentation. This can be used to replace an internal representation with an
+     * interop-capable value. The original value continues to be used for guest-language execution.
+     * <p>
+     * The returned value must be an interop value or {@code null}. For values reported after
+     * successful execution of a standard tag, this requirement is checked when Java assertions are
+     * enabled, and a violation results in a {@link ClassCastException}. Values not subject to this
+     * check are passed to tag instrumentation unchanged. The hook is not invoked when the
+     * instrumented operation does not produce a value.
+     *
+     * @param value the guest-language value being exposed to tag instrumentation
+     * @return the interop value to report to tag instrumentation
+     * @since 25.2
+     */
+    @SuppressWarnings("unused")
+    default Object interceptOutgoingValue(Object value) {
+        return value;
+    }
+
+    /**
+     * Supplies the node object for a tagged bytecode region. The generated instrumentation node
+     * delegates {@link InstrumentableNode#getNodeObject()} to this hook. The default returns
+     * {@code null}, which instrumentation treats as an empty node object.
+     * <p>
+     * Use the supplied node's tags and source sections to identify the region and expose language
+     * metadata. Source sections can be absent if source information has not been materialized
+     * or the parser did not supply a source section. The result must satisfy the interop and
+     * tag-specific contracts of {@link InstrumentableNode#getNodeObject()}. For example,
+     * {@link StandardTags.ReadVariableTag} and {@link StandardTags.WriteVariableTag} require a
+     * node object with the variable name.
+     * <p>
+     * The same restrictions and usage details of {@link InstrumentableNode#getNodeObject()} also
+     * apply to this method. Since bytecode indices are not stable, they should not be used to
+     * identify the node's code region (unless accompanied by a {@link BytecodeNode}).
+     *
+     * @param node the tagged region belonging to this root
+     * @return an interop node object, or {@code null} if no properties are available
+     * @since 25.6
+     */
+    @SuppressWarnings("unused")
+    default Object getInstrumentationNodeObject(TagTreeNode node) {
+        return null;
+    }
+
+    /**
      * Optional hook invoked when a {@link ControlFlowException} is thrown during execution. This
-     * hook can do one of four things:
+     * hook is not invoked for exceptions configured by
+     * {@link GenerateBytecode#unwindExceptions()}. It can do one of four things:
      *
      * <ol>
      * <li>It can return a value. The value will be returned from the root node (this can be used to
@@ -107,8 +179,9 @@ public interface BytecodeRootNode {
     /**
      * Optional hook invoked when an internal exception (i.e., anything other than
      * {@link AbstractTruffleException} or {@link ControlFlowException}) is thrown during execution.
-     * This hook can be used to convert such exceptions into guest-language exceptions that can be
-     * handled by guest code.
+     * This hook is not invoked for exceptions configured by
+     * {@link GenerateBytecode#unwindExceptions()}. It can be used to convert other exceptions into
+     * guest-language exceptions that can be handled by guest code.
      * <p>
      * For example, if a Java {@link StackOverflowError} is thrown, this hook can be used to return
      * a guest-language equivalent exception that the guest code understands.
@@ -134,8 +207,9 @@ public interface BytecodeRootNode {
 
     /**
      * Optional hook invoked when an {@link AbstractTruffleException} is thrown during execution.
-     * This hook can be used to preprocess the exception or replace it with another exception before
-     * it is handled.
+     * This hook is not invoked for exceptions configured by
+     * {@link GenerateBytecode#unwindExceptions()}. It can be used to preprocess other exceptions or
+     * replace them with another exception before they are handled.
      *
      * @param ex the Truffle exception
      * @param frame the frame at the point the exception was thrown
@@ -147,6 +221,29 @@ public interface BytecodeRootNode {
     @SuppressWarnings("unused")
     default AbstractTruffleException interceptTruffleException(AbstractTruffleException ex, VirtualFrame frame, BytecodeNode bytecodeNode, int bytecodeIndex) {
         return ex;
+    }
+
+    /**
+     * Optional hook invoked when executing bytecode transitions from one bytecode node to another.
+     * Transitions are emitted only for on-stack changes observed during execution, for example when
+     * moving from uncached to cached tier, when reparsing updates the bytecode due to
+     * {@link BytecodeConfig} changes and execution continues in the new bytecode node, or when
+     * deoptimization transfers execution from Truffle runtime-compiled code back to the
+     * interpreter.
+     * <p>
+     * The frame is only valid during the invocation of this method. The transition object may
+     * outlive the execution of this method.
+     * <p>
+     * Engine-level transition logging (via {@code engine.TraceBytecodeTransition}) is always
+     * performed independently of this hook. Override this method only to add interpreter-specific
+     * behaviour on top of the engine logging.
+     *
+     * @param transition describes the transition that occurred
+     * @param frame the current execution frame
+     * @since 25.1
+     */
+    @SuppressWarnings("unused")
+    default void traceTransition(BytecodeTransition transition, Frame frame) {
     }
 
     /**
@@ -182,6 +279,18 @@ public interface BytecodeRootNode {
     }
 
     /**
+     * Returns the source for this root node. If no source information is available, returns
+     * {@code null}.
+     * <p>
+     * This method will be generated by the Bytecode DSL. Do not override.
+     *
+     * @since 25.1
+     */
+    default Source getSource() {
+        return null;
+    }
+
+    /**
      * Returns the source section for this root node and materializes source information if it was
      * not yet materialized.
      *
@@ -190,6 +299,20 @@ public interface BytecodeRootNode {
      */
     default SourceSection ensureSourceSection() {
         return getBytecodeNode().ensureSourceInformation().getSourceSection();
+    }
+
+    /**
+     * Returns the source section for this root node and materializes source information with
+     * content if it was not yet materialized.
+     * <p>
+     * This method can only be used if the interpreter declares a
+     * {@link GenerateBytecode#sourceContentSupplier() source content supplier}.
+     *
+     * @see BytecodeNode#ensureSourceInformationWithContent()
+     * @since 25.1
+     */
+    default SourceSection ensureSourceSectionWithContent() {
+        return getBytecodeNode().ensureSourceInformationWithContent().getSourceSection();
     }
 
     /**

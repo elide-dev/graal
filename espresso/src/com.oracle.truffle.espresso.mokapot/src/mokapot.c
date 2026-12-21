@@ -192,6 +192,10 @@ JNIEXPORT jstring JNICALL JVM_InternString(JNIEnv *env, jstring str) {
   return (*getEnv())->JVM_InternString(env, str);
 }
 
+JNIEXPORT jboolean JNICALL JVM_AOTEndRecording(JNIEnv *env) {
+  return JNI_FALSE;
+}
+
 JNIEXPORT jlong JNICALL JVM_CurrentTimeMillis(JNIEnv *env, jclass ignored) {
   IMPLEMENTED(JVM_CurrentTimeMillis);
   return (*getEnv())->JVM_CurrentTimeMillis(env, ignored);
@@ -1446,8 +1450,8 @@ JNIEXPORT jobjectArray JNICALL JVM_ConstantPoolGetNameAndTypeRefInfoAt(JNIEnv *e
 }
 
 JNIEXPORT jbyte JNICALL JVM_ConstantPoolGetTagAt(JNIEnv *env, jobject unused, jobject jcpool, jint index) {
-  UNIMPLEMENTED(JVM_ConstantPoolGetTagAt);
-  return 0;
+  IMPLEMENTED(JVM_ConstantPoolGetTagAt);
+  return (*getEnv())->JVM_ConstantPoolGetTagAt(env, unused, jcpool, index);
 }
 
 JNIEXPORT void JNICALL JVM_DefineModule(JNIEnv *env, jobject module, jboolean is_open, jstring version,
@@ -2228,12 +2232,10 @@ _JNI_IMPORT_OR_EXPORT_ jint JNICALL JNI_CreateJavaVM(JavaVM **vm_ptr, void **pen
     }
 
     params.version = 4;
-    char ignore_unrecognized_arguments = initArgs->ignoreUnrecognized == JNI_TRUE ? 1 : 0;
-    char exit_on_arg_parse_fail = 0;
-    params._reserved_1 = isolate_argc;
-    params._reserved_2 = isolate_argv;
-    params._reserved_3 = ignore_unrecognized_arguments;
-    params._reserved_4 = exit_on_arg_parse_fail;
+    char ignore_unrecognized_args = initArgs->ignoreUnrecognized == JNI_TRUE ? 1 : 0;
+    params.argc = isolate_argc;
+    params.argv = isolate_argv;
+    params.ignore_unrecognized_args = ignore_unrecognized_args;
 
     if (libjavavm->create_isolate(&params, &isolate, &thread) != 0) {
         if (isolate_argv != NULL) free(isolate_argv);

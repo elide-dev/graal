@@ -166,7 +166,6 @@ suite = {
                         "jdk.graal.compiler.nodes.memory",
                         "jdk.graal.compiler.nodes.memory.address",
                         "jdk.graal.compiler.nodes.spi",
-                        "jdk.graal.compiler.options",
                         "jdk.graal.compiler.phases.tiers",
                         "jdk.graal.compiler.phases.util",
                         "jdk.graal.compiler.replacements",
@@ -202,6 +201,7 @@ suite = {
                 ],
                 "requiresConcealed": {
                     "jdk.graal.compiler": [
+                        "jdk.graal.compiler.annotation",
                         "jdk.graal.compiler.api.replacements",
                         "jdk.graal.compiler.core.common.spi",
                         "jdk.graal.compiler.debug",

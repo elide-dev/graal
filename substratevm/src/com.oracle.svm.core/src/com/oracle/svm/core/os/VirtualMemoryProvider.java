@@ -24,13 +24,16 @@
  */
 package com.oracle.svm.core.os;
 
-import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.word.Word;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
+import org.graalvm.word.impl.Word;
+
+import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+
+import jdk.graal.compiler.api.replacements.Fold;
 
 /**
  * Primitive operations for low-level virtual memory management.
@@ -59,7 +62,7 @@ public interface VirtualMemoryProvider {
         int FUTURE_EXECUTE = (1 << 3);
     }
 
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     static VirtualMemoryProvider get() {
         return ImageSingletons.lookup(VirtualMemoryProvider.class);
     }

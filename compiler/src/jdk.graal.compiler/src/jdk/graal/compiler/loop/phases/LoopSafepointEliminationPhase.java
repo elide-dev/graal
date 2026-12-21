@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -31,14 +31,17 @@ import org.graalvm.collections.EconomicMap;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.Stamp;
+import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.GraphState;
 import jdk.graal.compiler.nodes.Invoke;
 import jdk.graal.compiler.nodes.LoopBeginNode;
 import jdk.graal.compiler.nodes.LoopBeginNode.SafepointState;
 import jdk.graal.compiler.nodes.LoopEndNode;
+import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.nodes.StructuredGraph.ScheduleResult;
 import jdk.graal.compiler.nodes.cfg.ControlFlowGraph;
 import jdk.graal.compiler.nodes.cfg.HIRBlock;
 import jdk.graal.compiler.nodes.extended.ForeignCall;
@@ -62,9 +65,14 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
     }
 
     /**
-     * Models SafepointState transforms that can be applied to all loops in a graph.
+     * Records the safepoint-state updates selected by this phase before mutating the graph. The
+     * optimizer may inspect and update loop-end, loop-exit, and guest loop-begin safepoint states
+     * in several steps; keeping the updates in a plan avoids transient graph states that would
+     * violate invariants such as enabling guest safepoints both at a {@link LoopBeginNode} and at
+     * its {@link LoopEndNode loop ends}.
      */
     public static class LoopSafepointPlan {
+        /** Planned state updates for every loop begin in the graph, initialized from the graph. */
         private final EconomicMap<LoopBeginNode, SafepointStateEffect> loopStates;
 
         public LoopSafepointPlan(StructuredGraph g) {
@@ -75,13 +83,33 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
         }
 
         /**
-         * Apply all safepoint effects on all loops, that is, enable/disable loop safepoint on loop
-         * ends and exits.
+         * Applies all planned safepoint-state updates to their loops. For each loop, this updates
+         * the host loop-end safepoints, the guest loop-begin or loop-end safepoints, and the
+         * loop-exit safepoints.
          */
         public void apply() {
             for (SafepointStateEffect loopPlan : loopStates.getValues()) {
                 loopPlan.apply();
             }
+        }
+
+        /**
+         * If a loop has multiple back-edges that would each receive a guest safepoint, replace them
+         * by a single guest safepoint at the loop begin.
+         */
+        public void switchGuestSafepointsToLoopBeginIfMultipleBackEdges(Loop loop) {
+            loopStates.get(loop.loopBegin()).switchGuestSafepointsToLoopBeginIfMultipleBackEdges();
+        }
+
+        /**
+         * Plans the guest safepoint state for {@code loop}'s {@link LoopBeginNode}. Enabling this
+         * state means guest safepoint insertion emits one safepoint at the loop begin instead of
+         * emitting guest safepoints at the loop's back-edges. The per-loop effect enforces that this
+         * state can only be enabled when all guest loop-end safepoints for the same loop are
+         * disabled.
+         */
+        public void setGuestLoopBeginState(Loop loop, SafepointState state) {
+            loopStates.get(loop.loopBegin()).setGuestLoopBeginState(state);
         }
 
         public void setGuestEndStateAllEnds(Loop loop, SafepointState state) {
@@ -112,7 +140,17 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
     }
 
     /**
-     * Models SafepointState transforms that can be {@linkplain #apply applied} to a single loop.
+     * Models safepoint-state transforms that can be {@linkplain #apply applied} to a single loop.
+     *
+     * The planned guest safepoint locations are mutually exclusive:
+     *
+     * <pre>{@code
+     * guestLoopBeginState.canSafepoint() => all guestEndStates cannot safepoint
+     * any guestEndState.canSafepoint()  => guestLoopBeginState cannot safepoint
+     * }</pre>
+     *
+     * This mirrors the invariant enforced by {@link LoopBeginNode} and {@link LoopEndNode} setters,
+     * but catches invalid transitions while the plan is still being built.
      */
     public static class SafepointStateEffect {
         /**
@@ -132,6 +170,13 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
          */
         private final LoopBeginNode loopBegin;
 
+        /**
+         * The guest safepoint state assigned to the loop begin of this loop. New loop begins start
+         * with {@link SafepointState#OPTIMIZER_DISABLED}; the plan is initialized from the current
+         * {@link LoopBeginNode#getGuestLoopBeginSafepointState()} value.
+         */
+        private SafepointState guestLoopBeginState;
+
         public SafepointStateEffect(LoopBeginNode lb) {
             this.loopBegin = lb;
             endStates = EconomicMap.create();
@@ -142,6 +187,7 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
                 guestEndStates.put(len, len.getGuestSafepointState());
             }
             exitState = lb.getLoopExitsSafepointState();
+            guestLoopBeginState = lb.getGuestLoopBeginSafepointState();
         }
 
         public SafepointState getExitState() {
@@ -160,6 +206,25 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
             return guestEndStates;
         }
 
+        public SafepointState getGuestLoopBeginState() {
+            return guestLoopBeginState;
+        }
+
+        /**
+         * Sets the planned guest safepoint state for the loop begin. A state that can safepoint is
+         * rejected if any planned guest loop-end safepoint for the same loop can also safepoint.
+         */
+        public void setGuestLoopBeginState(SafepointState newState) {
+            if (newState.canSafepoint()) {
+                for (LoopEndNode len : loopBegin.loopEnds()) {
+                    SafepointState guestEndState = guestEndStates.get(len);
+                    GraalError.guarantee(!guestEndState.canSafepoint(),
+                                    "Cannot enable a guest safepoint at the loop begin while a guest safepoint at a loop end is enabled, loopBeginState=%s, loopEndState=%s", newState, guestEndState);
+                }
+            }
+            guestLoopBeginState = newState;
+        }
+
         public void setEndState(LoopEndNode len, SafepointState newState) {
             endStates.put(len, newState);
         }
@@ -171,19 +236,66 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
         }
 
         public void setGuestEndStateAllEnds(SafepointState newState) {
+            GraalError.guarantee(!newState.canSafepoint() || !guestLoopBeginState.canSafepoint(),
+                            "Cannot enable guest safepoints at loop ends while a guest safepoint at the loop begin is enabled, loopEndsState=%s, loopBeginState=%s", newState, guestLoopBeginState);
             for (LoopEndNode len : loopBegin.loopEnds()) {
                 guestEndStates.put(len, newState);
             }
         }
 
         public void setGuestEndState(LoopEndNode len, SafepointState newState) {
+            GraalError.guarantee(!newState.canSafepoint() || !guestLoopBeginState.canSafepoint(),
+                            "Cannot enable a guest safepoint at a loop end while a guest safepoint at the loop begin is enabled, loopEndState=%s, loopBeginState=%s", newState, guestLoopBeginState);
             guestEndStates.put(len, newState);
         }
 
+        /**
+         * Replaces duplicated guest safepoints on multiple back-edges by a single guest safepoint at
+         * the loop begin.
+         *
+         * <pre>{@code
+         * if count(loopEnds where guestEndState.canSafepoint()) > 1:
+         *     disable guest safepoints on all loop ends
+         *     enable guest safepoint at loop begin
+         * }</pre>
+         *
+         * Loops with a single back-edge keep the safepoint at the loop end, and loops whose guest
+         * safepoints are permanently disabled keep {@link SafepointState#MUST_NEVER_SAFEPOINT}.
+         */
+        public void switchGuestSafepointsToLoopBeginIfMultipleBackEdges() {
+            if (loopBegin.getLoopEndCount() < 2 || guestLoopBeginState == SafepointState.MUST_NEVER_SAFEPOINT) {
+                return;
+            }
+            int guestSafepointedBackEdges = 0;
+            for (LoopEndNode len : loopBegin.loopEnds()) {
+                if (guestEndStates.get(len).canSafepoint()) {
+                    guestSafepointedBackEdges++;
+                    if (guestSafepointedBackEdges > 1) {
+                        setGuestEndStateAllEnds(SafepointState.OPTIMIZER_DISABLED);
+                        setGuestLoopBeginState(SafepointState.ENABLED);
+                        return;
+                    }
+                }
+            }
+        }
+
+        /**
+         * Applies the planned states to the graph. When enabling a guest safepoint at the loop
+         * begin, guest safepoints on loop ends are disabled first so the graph never temporarily has
+         * guest safepoints enabled at both locations.
+         */
         public void apply() {
             for (LoopEndNode len : loopBegin.loopEnds()) {
                 len.setSafepointState(endStates.get(len));
-                len.setGuestSafepointState(guestEndStates.get(len));
+            }
+            if (guestLoopBeginState.canSafepoint()) {
+                loopBegin.setGuestSafepoint(SafepointState.OPTIMIZER_DISABLED);
+                loopBegin.setGuestLoopBeginSafepoint(guestLoopBeginState);
+            } else {
+                loopBegin.setGuestLoopBeginSafepoint(guestLoopBeginState);
+                for (LoopEndNode len : loopBegin.loopEnds()) {
+                    len.setGuestSafepointState(guestEndStates.get(len));
+                }
             }
             loopBegin.setLoopExitSafepoint(exitState);
         }
@@ -194,18 +306,19 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
 
     public static boolean loopIsInIterationRange(Loop loop, long distance) {
         final Stamp limitStamp = loop.counted().getTripCountLimit().stamp(NodeView.DEFAULT);
-        if (limitStamp instanceof IntegerStamp) {
-            final IntegerStamp limitIStamp = (IntegerStamp) limitStamp;
-            final long upperBoundLimit = limitIStamp.upperBound();
+        if (limitStamp instanceof IntegerStamp limitIStamp) {
             final Stamp startStamp = loop.counted().getBodyIVStart().stamp(NodeView.DEFAULT);
-            if (startStamp instanceof IntegerStamp) {
-                final IntegerStamp startIStamp = (IntegerStamp) startStamp;
-                final long lowerBoundStart = startIStamp.lowerBound();
-                if (IntegerStamp.subtractionOverflows(upperBoundLimit, lowerBoundStart, 64)) {
+            if (startStamp instanceof IntegerStamp startIStamp) {
+                final boolean ascending = loop.counted().getDirection() == InductionVariable.Direction.Up;
+                final IntegerStamp lowerStamp = ascending ? startIStamp : limitIStamp;
+                final IntegerStamp upperStamp = ascending ? limitIStamp : startIStamp;
+                final long lowerBound = lowerStamp.lowerBound();
+                final long upperBound = upperStamp.upperBound();
+                if (IntegerStamp.subtractionOverflows(upperBound, lowerBound, 64)) {
                     return false;
                 }
                 try {
-                    final long startToLimitDistance = NumUtil.safeAbs(upperBoundLimit - lowerBoundStart);
+                    final long startToLimitDistance = NumUtil.safeAbs(upperBound - lowerBound);
 
                     /*
                      * Divide the distance by the absolute value of the stride. For non-constant
@@ -231,6 +344,43 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
         return loopIsInIterationRange(loop, IntegerRangeDistance);
     }
 
+    /**
+     * Determines if the compiler's optimizer believes this is a lightweight loop. The compiler
+     * removes safepoint polls on loop ends for loops that iterate over the {@code 32 bit int}
+     * range. This is a heuristic and a trade-off between latency and throughput because long
+     * running loops without safepoint polls increase the time-to-safepoint.
+     */
+    public static boolean loopIsLightweight(Loop loop, ScheduleResult schedule) {
+        /*
+         * The estimation of loop wall clock time in cycles is done by using the frequencies
+         * computed by the control flow graph. Since we do not want a single loop delaying
+         * safepoints too much we need to take the local loop frequency for all the code inside the
+         * loop. It does not matter what the frequency to the start block is. Whenever we execute a
+         * loop, it alone must not increase the time to safepoint too much.
+         */
+        final double loopEntryFrequency = schedule.blockFor(loop.loopBegin().forwardEnd()).getRelativeFrequency();
+        double cost = 0;
+        for (Node node : loop.whole().nodes()) {
+            HIRBlock block = schedule.getNodeToBlockMap().get(node);
+            // phis are not scheduled with all scheduling strategies
+            if (block != null) {
+                final double loopLocalFrequency = block.getRelativeFrequency() / loopEntryFrequency;
+                cost += node.estimatedNodeCycles().value * loopLocalFrequency;
+            }
+        }
+        return cost <= MAX_NON_SAFEPOINT_LOOP_TIME;
+    }
+
+    /**
+     * Maximum number of cycles for a loop to execute before another safepoint is reached. We assume
+     * on a 4 GHz machine the time-to-safepoint should never be more than 1 millisecond. 4 GHz means
+     * 4*10^9 Hz / second. So divided by 1000ms we get the number of cycles per MS the loop should
+     * not exceed.
+     */
+    //@formatter:off
+    private static final double MAX_NON_SAFEPOINT_LOOP_TIME = 4D * Math.pow(10D, 9D)/* == 4 GHz */ / 1000D /* ms */;
+    //@formatter:on
+
     @Override
     public Optional<NotApplicable> notApplicableTo(GraphState graphState) {
         return NotApplicable.unlessRunAfter(this, GraphState.StageFlag.LOOP_OVERFLOWS_CHECKED, graphState);
@@ -244,10 +394,17 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
     public static class SafepointOptimizer {
         private final StructuredGraph graph;
         private final MidTierContext context;
+        private final boolean simulateOnly;
 
         public SafepointOptimizer(StructuredGraph graph, MidTierContext context) {
+            this(graph, context, false);
+        }
+
+        /** Creates an optimizer that can either apply or conservatively simulate safepoint removal. */
+        public SafepointOptimizer(StructuredGraph graph, MidTierContext context, boolean simulateOnly) {
             this.graph = graph;
             this.context = context;
+            this.simulateOnly = simulateOnly;
         }
 
         /**
@@ -317,6 +474,7 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
             for (Loop loop : loops.loops()) {
                 if (!allowGuestSafepoints()) {
                     graphWidePlan.setGuestEndStateAllEnds(loop, SafepointState.MUST_NEVER_SAFEPOINT);
+                    graphWidePlan.setGuestLoopBeginState(loop, SafepointState.MUST_NEVER_SAFEPOINT);
                 }
                 if (!loop.loopBegin().canEndsSafepoint() && !loop.loopBegin().canEndsGuestSafepoint()) {
                     /*
@@ -337,6 +495,7 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
                         loopEndSafepointsDisabled = loop.loopBegin().getLoopEndCount();
                     }
                 }
+                graphWidePlan.switchGuestSafepointsToLoopBeginIfMultipleBackEdges(loop);
                 if (!loop.loopBegin().canExitsSafepoint()) {
                     continue;
                 }
@@ -418,6 +577,23 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
                                 return false;
                             }
                         }
+                        /*
+                         * Two cases permit removing this loop's safepoint: both the checked IV and its
+                         * root are proved non-overflowing, or the loop is a non-counted strip-mined inner
+                         * loop with its own bound. For an ordinary widened test such as (long) i < limit,
+                         * the proof must cover the updated int counter i as well as its long conversion.
+                         *
+                         * Non-counted strip mining supplies a separate bound: for a unit-stride strip, it
+                         * tests int (i - stripStart) against the strip size. Here i is the reused root IV and
+                         * i - stripStart is the checked distance. With stripStart = MAX_VALUE and i =
+                         * MIN_VALUE after one increment, the int subtraction gives 1, so overflow of i does
+                         * not lose the iteration count. The bounded inner strip returns to the outer
+                         * safepoint. Other counted loops need the checked-IV and root proofs below before
+                         * their safepoints can be removed.
+                         */
+                        if (!(loop.loopBegin().isNonCountedStripMinedInner() || loop.counted().loopAndRootCanNeverOverflow())) {
+                            return false;
+                        }
                         safepointPlan.setEndStateAllEnds(loop, SafepointState.OPTIMIZER_DISABLED);
                         if (stripMinedInner) {
                             /*
@@ -444,6 +620,10 @@ public class LoopSafepointEliminationPhase extends BasePhase<MidTierContext> {
          * that we can drop the safepoint because the body of the loop executes quickly enough.
          */
         public boolean loopIsInBriefRange(Loop loop) {
+            if (simulateOnly) {
+                int innerLoopTrips = CountedStripMiningPhase.Options.CountedStripMiningInnerLoopTrips.getValue(loop.loopBegin().getOptions());
+                return loopIsInIterationRange(loop, innerLoopTrips);
+            }
             return iterationRangeIsIn32Bit(loop);
         }
 

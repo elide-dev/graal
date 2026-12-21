@@ -24,7 +24,10 @@
  */
 package com.oracle.svm.core.genscavenge.remset;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.core.genscavenge.remset.CardTable.DIRTY_ENTRY;
+import static com.oracle.svm.core.genscavenge.remset.CardTable.OLD_ONLY_ENTRY;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.shared.Uninterruptible.CORE_GC_CODE;
 
 import java.util.List;
 
@@ -32,9 +35,9 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.AlwaysInline;
-import com.oracle.svm.core.Uninterruptible;
+import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk.AlignedHeader;
 import com.oracle.svm.core.genscavenge.GCImpl;
 import com.oracle.svm.core.genscavenge.HeapChunk;
@@ -42,24 +45,32 @@ import com.oracle.svm.core.genscavenge.HeapImpl;
 import com.oracle.svm.core.genscavenge.HeapParameters;
 import com.oracle.svm.core.genscavenge.ObjectHeaderImpl;
 import com.oracle.svm.core.genscavenge.SerialGCOptions;
+import com.oracle.svm.core.genscavenge.Space;
 import com.oracle.svm.core.genscavenge.UnalignedHeapChunk.UnalignedHeader;
 import com.oracle.svm.core.genscavenge.graal.SubstrateCardTableBarrierSet;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
 import com.oracle.svm.core.heap.PodReferenceMapDecoder;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.UninterruptibleObjectReferenceVisitor;
 import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.DynamicHubSupport;
-import com.oracle.svm.core.hub.HubType;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.hub.HubType;
+import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
 import com.oracle.svm.core.image.ImageHeapObject;
-import com.oracle.svm.core.metaspace.Metaspace;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
-import com.oracle.svm.core.util.HostedByteBufferPointer;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
+import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
+import com.oracle.svm.shared.util.VMError;
 
+import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.nodes.gc.BarrierSet;
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -67,6 +78,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * A card table based remembered set where the {@link CardTable} and the {@link FirstObjectTable}
  * are placed in the individual {@link HeapChunk}s.
  */
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
 public class CardTableBasedRememberedSet implements RememberedSet {
     @Platforms(Platform.HOSTED_ONLY.class)
     public CardTableBasedRememberedSet() {
@@ -160,6 +172,9 @@ public class CardTableBasedRememberedSet implements RememberedSet {
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public boolean hasRememberedSet(UnsignedWord header) {
+        if (!GraalDirectives.inIntrinsic()) { // too expensive and not necessary in write barriers
+            assert !ObjectHeaderImpl.isMarkedHeader(header) : "use hasRememberedSetInGC";
+        }
         return ObjectHeaderImpl.hasRememberedSet(header);
     }
 
@@ -187,38 +202,47 @@ public class CardTableBasedRememberedSet implements RememberedSet {
     @Override
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public void dirtyCardIfNecessary(Object holderObject, Object object, Pointer objRef) {
-        if (holderObject == null || object == null) {
+    public void updateCardIfNecessaryInGC(Object holderObject, Object object, Pointer objRef) {
+        assert object != null;
+        if (holderObject == null) {
             return;
         }
 
         assert !HeapImpl.getHeapImpl().isInImageHeap(object) : "should never be called for references to image heap objects";
 
-        if (cardNeedsDirtying(holderObject, object)) {
-            if (ObjectHeaderImpl.isAlignedObject(holderObject)) {
-                AlignedChunkRememberedSet.dirtyCardForObject(holderObject, false);
-            } else {
-                assert ObjectHeaderImpl.isUnalignedObject(holderObject);
-                UnalignedChunkRememberedSet.dirtyCardForObject(holderObject, objRef, false);
+        if (GCImpl.getGCImpl().isCompleteCollection()) {
+            if (HeapImpl.usesImageHeapCardMarking() && HeapImpl.getHeapImpl().isInImageHeap(holderObject) || Metaspace.singleton().isInAddressSpace(holderObject)) {
+                /*
+                 * Full GC leaves no young objects, but image heap and metaspace cards must still
+                 * record references into the runtime heap so future full collections find these roots.
+                 * Record them as old-only when enabled. Later GC stores may conservatively dirty the card.
+                 */
+                byte cardState = SerialGCOptions.SkipOldOnlyCardsInYoungGC.getValue() ? OLD_ONLY_ENTRY : DIRTY_ENTRY;
+                updateCardInGC(holderObject, objRef, cardState);
             }
+        } else if (cardNeedsDirtyingInYoungGC(holderObject, object)) {
+            updateCardInGC(holderObject, objRef, DIRTY_ENTRY);
         }
     }
 
     @AlwaysInline("GC performance")
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private boolean cardNeedsDirtying(Object holderObject, Object object) {
-        assert holderObject != null && object != null;
-
-        if (GCImpl.getGCImpl().isCompleteCollection()) {
-            /*
-             * After a full GC, the young generation is empty. So, there would be nothing to do.
-             * However, we want to keep track of all the references that the image heap or metaspace
-             * have to the runtime heap (regardless of the runtime heap generation). We clean and
-             * remark those only during complete collections.
-             */
-            return HeapImpl.usesImageHeapCardMarking() && HeapImpl.getHeapImpl().isInImageHeap(holderObject) ||
-                            SerialGCOptions.useRememberedSet() && Metaspace.singleton().isInAddressSpace(holderObject);
+    private static void updateCardInGC(Object holderObject, Pointer objRef, byte cardState) {
+        if (ObjectHeaderImpl.isAlignedObject(holderObject)) {
+            AlignedChunkRememberedSet.updateCardForObjectInGC(holderObject, cardState);
+        } else {
+            assert ObjectHeaderImpl.isUnalignedObject(holderObject);
+            /* Stored continuations use imprecise card marking, so their scanner checks at the start of the object. */
+            Pointer address = holderObject instanceof StoredContinuation ? Word.objectToUntrackedPointer(holderObject) : objRef;
+            UnalignedChunkRememberedSet.updateCardForObjectInGC(holderObject, address, cardState);
         }
+    }
+
+    @AlwaysInline("GC performance")
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean cardNeedsDirtyingInYoungGC(Object holderObject, Object object) {
+        assert holderObject != null && object != null;
+        assert !GCImpl.getGCImpl().isCompleteCollection();
 
         /*
          * If we don't have any survivor spaces, then there is nothing to do because the young
@@ -232,12 +256,40 @@ public class CardTableBasedRememberedSet implements RememberedSet {
          * Dirty the card table for references from the image heap, metaspace, or old generation to
          * the young generation.
          */
-        if (HeapImpl.getHeapImpl().getYoungGeneration().contains(object)) {
-            ObjectHeader oh = Heap.getHeap().getObjectHeader();
-            UnsignedWord objectHeader = oh.readHeaderFromObject(holderObject);
-            return hasRememberedSet(objectHeader);
+        return isInYoungGenerationInGC(object) && hasRememberedSetInGC(holderObject);
+    }
+
+    @AlwaysInline("GC performance")
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean isInYoungGenerationInGC(Object object) {
+        Space space = HeapChunk.getSpace(HeapChunk.getEnclosingHeapChunk(object));
+        if (!HeapImpl.usesImageHeapCardMarking()) {
+            return space.isYoungSpace();
         }
-        return false;
+        /* If the object has no remembered set (bit), it must be in the young generation. */
+        UnsignedWord header = Heap.getHeap().getObjectHeader().readHeaderFromObject(object);
+        if (ObjectHeaderImpl.isMarkedHeader(header)) {
+            /* Cannot tell from a marked object header, so we need to access the chunk's Space. */
+            return space.isYoungSpace();
+        }
+        boolean young = !ObjectHeaderImpl.hasRememberedSet(header);
+        assert young == space.isYoungSpace();
+        return young;
+    }
+
+    @AlwaysInline("GC performance")
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean hasRememberedSetInGC(Object holderObject) {
+        UnsignedWord holderHeader = Heap.getHeap().getObjectHeader().readHeaderFromObject(holderObject);
+        if (ObjectHeaderImpl.isMarkedHeader(holderHeader)) {
+            /* Cannot tell from a marked object header, so we need to access the chunk's Space. */
+            Space space = HeapChunk.getSpace(HeapChunk.getEnclosingHeapChunk(holderObject));
+            boolean isInImageHeap = (space == null);
+            assert !isInImageHeap : "image heap objects should never be marked";
+            /* All objects outside of the young generation (or image heap) have a remembered set. */
+            return !space.isYoungSpace();
+        }
+        return ObjectHeaderImpl.hasRememberedSet(holderHeader);
     }
 
     @Override
@@ -275,7 +327,7 @@ public class CardTableBasedRememberedSet implements RememberedSet {
     }
 
     @Override
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = CORE_GC_CODE)
     public void walkDirtyObjects(AlignedHeader firstAlignedChunk, UnalignedHeader firstUnalignedChunk, UnalignedHeader lastUnalignedChunk, UninterruptibleObjectVisitor visitor,
                     UninterruptibleObjectReferenceVisitor refVisitor, boolean clean) {
         AlignedHeader aChunk = firstAlignedChunk;

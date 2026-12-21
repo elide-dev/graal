@@ -23,7 +23,6 @@
 package com.oracle.truffle.espresso.impl;
 
 import java.util.Set;
-import java.util.function.Function;
 
 import com.oracle.truffle.api.Assumption;
 import com.oracle.truffle.api.CompilerDirectives;
@@ -59,6 +58,7 @@ import com.oracle.truffle.espresso.classfile.descriptors.Symbol;
 import com.oracle.truffle.espresso.classfile.descriptors.Type;
 import com.oracle.truffle.espresso.constantpool.RuntimeConstantPool;
 import com.oracle.truffle.espresso.descriptors.EspressoSymbols.Names;
+import com.oracle.truffle.espresso.impl.LinkedKlassFieldLayout.HiddenField;
 import com.oracle.truffle.espresso.jdwp.api.FieldBreakpoint;
 import com.oracle.truffle.espresso.jdwp.api.FieldRef;
 import com.oracle.truffle.espresso.jdwp.api.TagConstants;
@@ -68,6 +68,7 @@ import com.oracle.truffle.espresso.runtime.EspressoException;
 import com.oracle.truffle.espresso.runtime.staticobject.FieldStorageObject;
 import com.oracle.truffle.espresso.runtime.staticobject.StaticObject;
 import com.oracle.truffle.espresso.shared.meta.FieldAccess;
+import com.oracle.truffle.espresso.substitutions.JavaType;
 import com.oracle.truffle.espresso.substitutions.standard.Target_sun_misc_Unsafe;
 
 /**
@@ -145,19 +146,29 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
         return linkedField.getParserField().getAttributes();
     }
 
-    @SuppressWarnings("unchecked")
     public final Symbol<ModifiedUTF8> getGenericSignature() {
         if (genericSignature == null) {
-            SignatureAttribute attr = getAttribute(SignatureAttribute.NAME, SignatureAttribute.class);
-            if (attr == null) {
-                genericSignature = ModifiedUTF8.fromSymbol(getType());
-            } else {
-                genericSignature = (Symbol<ModifiedUTF8>) pool.utf8At(attr.getSignatureIndex(), "generic signature");
-            }
+            Symbol<ModifiedUTF8> rawSignature = getRawGenericSignature();
+            genericSignature = rawSignature != null ? rawSignature : ModifiedUTF8.fromSymbol(getType());
         }
         return genericSignature;
     }
 
+    /**
+     * Returns the Signature attribute value, or {@code null} when the attribute is absent. Unlike
+     * {@link #getGenericSignature()}, this method does not substitute the field descriptor.
+     * Reflection mirrors require the nullable raw value to match HotSpot semantics and distinguish
+     * an absent Signature attribute from an explicitly present signature equal to the descriptor.
+     */
+    @SuppressWarnings("unchecked")
+    public final Symbol<ModifiedUTF8> getRawGenericSignature() {
+        SignatureAttribute attr = getAttribute(SignatureAttribute.NAME, SignatureAttribute.class);
+        return attr == null ? null : (Symbol<ModifiedUTF8>) pool.utf8At(attr.getSignatureIndex(), "generic signature");
+    }
+
+    /**
+     * @see HiddenField
+     */
     public final boolean isHidden() {
         return linkedField.isHidden();
     }
@@ -223,21 +234,32 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
         }
     }
 
-    public static Field getReflectiveFieldRoot(StaticObject seed, Meta meta) {
-        StaticObject curField = seed;
-        Field target = null;
-        while (target == null) {
-            target = (Field) meta.HIDDEN_FIELD_KEY.getHiddenObject(curField);
-            if (target == null) {
-                curField = meta.java_lang_reflect_Field_root.getObject(curField);
+    //@formatter:off
+    /// Gets the [Field] value associated with `reflectField`.
+    ///
+    /// ```
+    /// while (reflectField.0vmField == null) {
+    ///     reflectField = reflectField.root;
+    /// }
+    /// reflectField.0vmField
+    /// ```
+    //@formatter:on
+    public static Field getVMField(@JavaType(java.lang.reflect.Field.class) StaticObject reflectField, Meta meta) {
+        StaticObject curField = reflectField;
+        do {
+            Field target = (Field) meta.java_lang_reflect_Field_0vmField.getHiddenObject(curField);
+            if (target != null) {
+                return target;
             }
-        }
-        return target;
+            curField = meta.java_lang_reflect_Field_root.getObject(curField);
+        } while (StaticObject.notNull(curField));
+        CompilerDirectives.transferToInterpreterAndInvalidate();
+        throw EspressoError.shouldNotReachHere("Could not find non-null Field.0vmField");
     }
 
     @Override
-    public final void checkLoadingConstraints(StaticObject loader1, StaticObject loader2, Function<String, RuntimeException> errorHandler) {
-        getDeclaringKlass().getContext().getRegistries().checkLoadingConstraint(getType(), loader1, loader2, errorHandler);
+    public final void checkLoadingConstraints(StaticObject loader1, StaticObject loader2) {
+        getDeclaringKlass().getContext().getRegistries().checkLoadingConstraint(getType(), loader1, loader2);
     }
 
     // region FieldAccess impl
@@ -1033,7 +1055,7 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
                             /* modifiers */ getModifiers(),
                             /* trustedFinal */ isTrustedFinal(),
                             /* slot */ getSlot(),
-                            /* signature */ meta.toGuestString(getGenericSignature()),
+                            /* signature */ meta.toGuestString(getRawGenericSignature()),
                             /* annotations */ runtimeVisibleAnnotations);
         } else {
             meta.java_lang_reflect_Field_init.invokeDirectSpecial(
@@ -1043,11 +1065,11 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
                             /* type */ resolveTypeKlass().mirror(),
                             /* modifiers */ getModifiers(),
                             /* slot */ getSlot(),
-                            /* signature */ meta.toGuestString(getGenericSignature()),
+                            /* signature */ meta.toGuestString(getRawGenericSignature()),
                             /* annotations */ runtimeVisibleAnnotations);
         }
-        meta.HIDDEN_FIELD_KEY.setHiddenObject(instance, this);
-        meta.HIDDEN_FIELD_RUNTIME_VISIBLE_TYPE_ANNOTATIONS.setHiddenObject(instance, runtimeVisibleTypeAnnotations);
+        meta.java_lang_reflect_Field_0vmField.setHiddenObject(instance, this);
+        meta.java_lang_reflect_Field_0runtimeVisibleTypeAnnotations.setHiddenObject(instance, runtimeVisibleTypeAnnotations);
         return instance;
     }
 
@@ -1110,6 +1132,8 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
                         ReadMember.OFFSET,
                         ReadMember.NAME,
                         ReadMember.TYPE,
+                        ReadMember.HOLDER,
+                        ReadMember.CONSTANT_VALUE_INDEX,
         };
         String[] invocableMembers = {
                         InvokeMember.READ,
@@ -1128,6 +1152,8 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
         static final String OFFSET = "offset";
         static final String NAME = "name";
         static final String TYPE = "type";
+        static final String HOLDER = "holder";
+        static final String CONSTANT_VALUE_INDEX = "constantValueIndex";
 
         @Specialization(guards = "FLAGS.equals(member)")
         static int getFlags(Field receiver, @SuppressWarnings("unused") String member) {
@@ -1152,6 +1178,18 @@ public class Field extends Member<Type> implements FieldRef, TruffleObject, Fiel
         static String getType(Field receiver, @SuppressWarnings("unused") String member) {
             assert EspressoLanguage.get(null).isExternalJVMCIEnabled();
             return receiver.getType().toString();
+        }
+
+        @Specialization(guards = "HOLDER.equals(member)")
+        static ObjectKlass holder(Field receiver, @SuppressWarnings("unused") String member) {
+            assert EspressoLanguage.get(null).isExternalJVMCIEnabled();
+            return receiver.getDeclaringKlass();
+        }
+
+        @Specialization(guards = "CONSTANT_VALUE_INDEX.equals(member)")
+        static int getConstantValueIndex(Field receiver, @SuppressWarnings("unused") String member) {
+            assert EspressoLanguage.get(null).isExternalJVMCIEnabled();
+            return receiver.getConstantValueIndex();
         }
 
         @Fallback

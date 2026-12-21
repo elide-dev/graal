@@ -132,20 +132,9 @@ meth public final java.lang.Throwable fillInStackTrace()
 supr java.lang.Exception
 hfds serialVersionUID
 
-CLSS public abstract interface com.oracle.truffle.api.object.BooleanLocation
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public abstract boolean getBoolean(com.oracle.truffle.api.object.DynamicObject,boolean)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public abstract boolean getBoolean(com.oracle.truffle.api.object.DynamicObject,com.oracle.truffle.api.object.Shape)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public abstract void setBoolean(com.oracle.truffle.api.object.DynamicObject,boolean,com.oracle.truffle.api.object.Shape) throws com.oracle.truffle.api.object.FinalLocationException
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-
 CLSS public abstract interface com.oracle.truffle.api.object.DoubleLocation
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 meth public abstract double getDouble(com.oracle.truffle.api.object.DynamicObject,boolean)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public abstract double getDouble(com.oracle.truffle.api.object.DynamicObject,com.oracle.truffle.api.object.Shape)
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 meth public abstract void setDouble(com.oracle.truffle.api.object.DynamicObject,double,com.oracle.truffle.api.object.Shape) throws com.oracle.truffle.api.object.FinalLocationException
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
@@ -169,6 +158,7 @@ innr public abstract static PutConstantNode
 innr public abstract static PutNode
 innr public abstract static RemoveKeyNode
 innr public abstract static ResetShapeNode
+innr public abstract static SetAllPropertyFlagsNode
 innr public abstract static SetDynamicTypeNode
 innr public abstract static SetPropertyFlagsNode
 innr public abstract static SetShapeFlagsNode
@@ -277,8 +267,7 @@ meth public final void executeWithFlagsIfPresent(com.oracle.truffle.api.object.D
 meth public static com.oracle.truffle.api.object.DynamicObject$PutAllNode create()
 meth public static com.oracle.truffle.api.object.DynamicObject$PutAllNode getUncached()
 supr com.oracle.truffle.api.nodes.Node
-hfds PUT_CACHE_LIMIT
-hcls PutAllCache,PutAllPlan
+hcls PutAllPlan
 
 CLSS public abstract static com.oracle.truffle.api.object.DynamicObject$PutConstantNode
  outer com.oracle.truffle.api.object.DynamicObject
@@ -318,6 +307,17 @@ meth public static com.oracle.truffle.api.object.DynamicObject$ResetShapeNode cr
 meth public static com.oracle.truffle.api.object.DynamicObject$ResetShapeNode getUncached()
 supr com.oracle.truffle.api.nodes.Node
 
+CLSS public abstract static com.oracle.truffle.api.object.DynamicObject$SetAllPropertyFlagsNode
+ outer com.oracle.truffle.api.object.DynamicObject
+meth public final void execute(com.oracle.truffle.api.object.DynamicObject,java.lang.Object[],int)
+meth public final void execute(com.oracle.truffle.api.object.DynamicObject,java.lang.Object[],int[])
+meth public final void executeAdd(com.oracle.truffle.api.object.DynamicObject,java.lang.Object[],int)
+meth public final void executeRemove(com.oracle.truffle.api.object.DynamicObject,java.lang.Object[],int)
+meth public final void executeRemoveAndAdd(com.oracle.truffle.api.object.DynamicObject,java.lang.Object[],int,int)
+meth public static com.oracle.truffle.api.object.DynamicObject$SetAllPropertyFlagsNode create()
+meth public static com.oracle.truffle.api.object.DynamicObject$SetAllPropertyFlagsNode getUncached()
+supr com.oracle.truffle.api.nodes.Node
+
 CLSS public abstract static com.oracle.truffle.api.object.DynamicObject$SetDynamicTypeNode
  outer com.oracle.truffle.api.object.DynamicObject
 meth public abstract boolean execute(com.oracle.truffle.api.object.DynamicObject,java.lang.Object)
@@ -355,7 +355,7 @@ supr com.oracle.truffle.api.nodes.Node
 CLSS public final com.oracle.truffle.api.object.DynamicObjectFactory
 cons public init()
 supr java.lang.Object
-hcls ContainsKeyNodeGen,CopyPropertiesNodeGen,GetDynamicTypeNodeGen,GetKeyArrayNodeGen,GetNodeGen,GetPropertyArrayNodeGen,GetPropertyFlagsNodeGen,GetPropertyNodeGen,GetShapeFlagsNodeGen,IsSharedNodeGen,MarkSharedNodeGen,PutAllNodeGen,PutConstantNodeGen,PutNodeGen,RemoveKeyNodeGen,ResetShapeNodeGen,SetDynamicTypeNodeGen,SetPropertyFlagsNodeGen,SetShapeFlagsNodeGen,UpdateShapeNodeGen
+hcls ContainsKeyNodeGen,CopyPropertiesNodeGen,GetDynamicTypeNodeGen,GetKeyArrayNodeGen,GetNodeGen,GetPropertyArrayNodeGen,GetPropertyFlagsNodeGen,GetPropertyNodeGen,GetShapeFlagsNodeGen,IsSharedNodeGen,MarkSharedNodeGen,PutAllNodeGen,PutConstantNodeGen,PutNodeGen,RemoveKeyNodeGen,ResetShapeNodeGen,SetAllPropertyFlagsNodeGen,SetDynamicTypeNodeGen,SetPropertyFlagsNodeGen,SetShapeFlagsNodeGen,UpdateShapeNodeGen
 
 CLSS public abstract com.oracle.truffle.api.object.DynamicObjectLibrary
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="25.1")
@@ -394,7 +394,7 @@ hfds FACTORY,UNCACHED
 CLSS public final com.oracle.truffle.api.object.FinalLocationException
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 supr com.oracle.truffle.api.nodes.SlowPathException
-hfds INSTANCE,serialVersionUID
+hfds serialVersionUID
 
 CLSS public final com.oracle.truffle.api.object.HiddenKey
 cons public init(java.lang.String)
@@ -415,8 +415,6 @@ CLSS public abstract interface com.oracle.truffle.api.object.IntLocation
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 meth public abstract int getInt(com.oracle.truffle.api.object.DynamicObject,boolean)
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public abstract int getInt(com.oracle.truffle.api.object.DynamicObject,com.oracle.truffle.api.object.Shape)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 meth public abstract void setInt(com.oracle.truffle.api.object.DynamicObject,int,com.oracle.truffle.api.object.Shape) throws com.oracle.truffle.api.object.FinalLocationException
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 
@@ -424,18 +422,10 @@ CLSS public abstract com.oracle.truffle.api.object.Location
 meth protected double getDouble(com.oracle.truffle.api.object.DynamicObject,boolean) throws com.oracle.truffle.api.nodes.UnexpectedResultException
 meth protected int getInt(com.oracle.truffle.api.object.DynamicObject,boolean) throws com.oracle.truffle.api.nodes.UnexpectedResultException
 meth protected long getLong(com.oracle.truffle.api.object.DynamicObject,boolean) throws com.oracle.truffle.api.nodes.UnexpectedResultException
-meth protected static com.oracle.truffle.api.object.FinalLocationException finalLocation() throws com.oracle.truffle.api.object.FinalLocationException
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth protected static com.oracle.truffle.api.object.IncompatibleLocationException incompatibleLocation() throws com.oracle.truffle.api.object.IncompatibleLocationException
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public boolean canSet(java.lang.Object)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 meth public boolean canStore(java.lang.Object)
 meth public boolean equals(java.lang.Object)
 meth public boolean isAssumedFinal()
 meth public boolean isConstant()
-meth public boolean isDeclared()
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 meth public boolean isFinal()
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="25.1")
 meth public boolean isPrimitive()
@@ -452,35 +442,9 @@ meth public java.lang.Object getConstantValue()
 meth public java.lang.String toString()
 meth public void set(com.oracle.truffle.api.object.DynamicObject,java.lang.Object,com.oracle.truffle.api.object.Shape) throws com.oracle.truffle.api.object.FinalLocationException,com.oracle.truffle.api.object.IncompatibleLocationException
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public void set(com.oracle.truffle.api.object.DynamicObject,java.lang.Object,com.oracle.truffle.api.object.Shape,com.oracle.truffle.api.object.Shape) throws com.oracle.truffle.api.object.IncompatibleLocationException
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 supr java.lang.Object
 hfds FINAL_ASSUMPTION_UPDATER,field,finalAssumption,index
 hcls LocationVisitor,UncheckedIncompatibleLocationException
-
-CLSS public abstract interface com.oracle.truffle.api.object.LongLocation
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public abstract long getLong(com.oracle.truffle.api.object.DynamicObject,boolean)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public abstract long getLong(com.oracle.truffle.api.object.DynamicObject,com.oracle.truffle.api.object.Shape)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public abstract void setLong(com.oracle.truffle.api.object.DynamicObject,long,com.oracle.truffle.api.object.Shape) throws com.oracle.truffle.api.object.FinalLocationException
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-
-CLSS public com.oracle.truffle.api.object.ObjectType
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-cons public init()
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public boolean equals(com.oracle.truffle.api.object.DynamicObject,java.lang.Object)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public int hashCode(com.oracle.truffle.api.object.DynamicObject)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public java.lang.Class<?> dispatch()
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public java.lang.String toString(com.oracle.truffle.api.object.DynamicObject)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-supr java.lang.Object
-hfds DEFAULT
 
 CLSS public final com.oracle.truffle.api.object.Property
 meth public boolean equals(java.lang.Object)
@@ -488,19 +452,14 @@ meth public boolean isHidden()
 meth public com.oracle.truffle.api.object.Location getLocation()
 meth public int getFlags()
 meth public int hashCode()
-meth public java.lang.Object get(com.oracle.truffle.api.object.DynamicObject,boolean)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
-meth public java.lang.Object get(com.oracle.truffle.api.object.DynamicObject,com.oracle.truffle.api.object.Shape)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 meth public java.lang.Object getKey()
 meth public java.lang.String toString()
-meth public static com.oracle.truffle.api.object.Property create(java.lang.Object,com.oracle.truffle.api.object.Location,int)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 supr java.lang.Object
 hfds flags,key,location
 
 CLSS public final com.oracle.truffle.api.object.PropertyGetter
 meth public boolean accepts(com.oracle.truffle.api.object.DynamicObject)
+meth public com.oracle.truffle.api.object.Shape getShape()
 meth public double getDouble(com.oracle.truffle.api.object.DynamicObject) throws com.oracle.truffle.api.nodes.UnexpectedResultException
 meth public int getFlags()
 meth public int getInt(com.oracle.truffle.api.object.DynamicObject) throws com.oracle.truffle.api.nodes.UnexpectedResultException
@@ -522,6 +481,7 @@ meth protected com.oracle.truffle.api.object.Shape setDynamicType(java.lang.Obje
 meth protected com.oracle.truffle.api.object.Shape setFlags(int)
 meth public boolean allPropertiesMatch(java.util.function.Predicate<com.oracle.truffle.api.object.Property>)
 meth public boolean check(com.oracle.truffle.api.object.DynamicObject)
+ anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="25.7")
 meth public boolean hasProperty(java.lang.Object)
 meth public boolean isLeaf()
 meth public boolean isShared()
@@ -533,8 +493,6 @@ meth public com.oracle.truffle.api.object.Property getFirstProperty()
 meth public com.oracle.truffle.api.object.Property getLastProperty()
 meth public com.oracle.truffle.api.object.Property getProperty(java.lang.Object)
 meth public com.oracle.truffle.api.object.PropertyGetter makePropertyGetter(java.lang.Object)
-meth public com.oracle.truffle.api.object.Shape defineProperty(java.lang.Object,java.lang.Object,int)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.2")
 meth public com.oracle.truffle.api.object.Shape getRoot()
 meth public com.oracle.truffle.api.object.Shape makeSharedShape()
 meth public com.oracle.truffle.api.object.Shape tryMerge(com.oracle.truffle.api.object.Shape)
@@ -571,7 +529,7 @@ meth public com.oracle.truffle.api.object.Shape$Builder shared(boolean)
 meth public com.oracle.truffle.api.object.Shape$Builder sharedData(java.lang.Object)
 meth public com.oracle.truffle.api.object.Shape$Builder singleContextAssumption(com.oracle.truffle.api.Assumption)
 supr java.lang.Object<com.oracle.truffle.api.object.Shape$Builder>
-hfds allowImplicitCastIntToDouble,allowImplicitCastIntToLong,dynamicType,layoutClass,layoutLookup,properties,propertyAssumptions,shapeFlags,shared,sharedData,singleContextAssumption
+hfds DEFAULT_DYNAMIC_TYPE,allowImplicitCastIntToDouble,allowImplicitCastIntToLong,dynamicType,layoutClass,layoutLookup,properties,propertyAssumptions,shapeFlags,shared,sharedData,singleContextAssumption
 
 CLSS public final static com.oracle.truffle.api.object.Shape$DerivedBuilder
  outer com.oracle.truffle.api.object.Shape

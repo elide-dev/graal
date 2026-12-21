@@ -83,6 +83,17 @@ final class Target_com_oracle_truffle_espresso_jvmci_meta_EspressoMetaAccessProv
         }
     }
 
+    static StaticObject toJVMCIType(Klass klass, Meta meta) {
+        if (klass.isArray()) {
+            StaticObject jvmciMirror = meta.jvmci.EspressoResolvedArrayType.allocateInstance(meta.getContext());
+            ArrayKlass arrayKlass = (ArrayKlass) klass;
+            meta.jvmci.EspressoResolvedArrayType_init.invokeDirectSpecial(jvmciMirror, toJVMCIElementalType(arrayKlass.getElementalType(), meta), arrayKlass.getDimension(), arrayKlass.mirror());
+            return jvmciMirror;
+        } else {
+            return toJVMCIElementalType(klass, meta);
+        }
+    }
+
     static StaticObject toJVMCIObjectType(Klass klass, DirectCallNode objectTypeConstructor, DirectCallNode arrayTypeConstructor, DirectCallNode forBasicType, EspressoContext context, Meta meta) {
         if (klass.isArray()) {
             StaticObject jvmciMirror = meta.jvmci.EspressoResolvedArrayType.allocateInstance(context);
@@ -137,14 +148,14 @@ final class Target_com_oracle_truffle_espresso_jvmci_meta_EspressoMetaAccessProv
 
     static StaticObject toJVMCIInstanceType(ObjectKlass klass, DirectCallNode objectTypeConstructor, EspressoContext context, Meta meta) {
         StaticObject jvmciMirror = meta.jvmci.EspressoResolvedInstanceType.allocateInstance(context);
-        meta.jvmci.HIDDEN_OBJECTKLASS_MIRROR.setHiddenObject(jvmciMirror, klass);
+        meta.jvmci.EspressoResolvedInstanceType_0vmKlass.setHiddenObject(jvmciMirror, klass);
         objectTypeConstructor.call(jvmciMirror);
         return jvmciMirror;
     }
 
     static StaticObject toJVMCIInstanceType(ObjectKlass klass, Meta meta) {
         StaticObject jvmciMirror = meta.jvmci.EspressoResolvedInstanceType.allocateInstance(meta.getContext());
-        meta.jvmci.HIDDEN_OBJECTKLASS_MIRROR.setHiddenObject(jvmciMirror, klass);
+        meta.jvmci.EspressoResolvedInstanceType_0vmKlass.setHiddenObject(jvmciMirror, klass);
         meta.jvmci.EspressoResolvedInstanceType_init.invokeDirectSpecial(jvmciMirror);
         return jvmciMirror;
     }
@@ -176,7 +187,7 @@ final class Target_com_oracle_truffle_espresso_jvmci_meta_EspressoMetaAccessProv
             if (StaticObject.isNull(reflectionField)) {
                 throw meta.throwNullPointerExceptionBoundary();
             }
-            Field field = Field.getReflectiveFieldRoot(reflectionField, meta);
+            Field field = Field.getVMField(reflectionField, meta);
             StaticObject holderMirror = toJVMCIInstanceType(field.getDeclaringKlass(), objectTypeConstructor, context, meta);
             return toJVMCIField(field, holderMirror, fieldConstructor, context, meta);
         }
@@ -197,7 +208,7 @@ final class Target_com_oracle_truffle_espresso_jvmci_meta_EspressoMetaAccessProv
             if (StaticObject.isNull(reflectionObject)) {
                 throw meta.throwNullPointerExceptionBoundary();
             }
-            Method method = Method.getHostReflectiveMethodRoot(reflectionObject, meta);
+            Method method = Method.getVMMethod(reflectionObject, meta);
             StaticObject holderMirror = toJVMCIInstanceType(method.getDeclaringKlass(), objectTypeConstructor, context, meta);
             return toJVMCIMethod(method, holderMirror, methodConstructor, context, meta);
         }
@@ -218,7 +229,7 @@ final class Target_com_oracle_truffle_espresso_jvmci_meta_EspressoMetaAccessProv
             if (StaticObject.isNull(reflectionObject)) {
                 throw meta.throwNullPointerExceptionBoundary();
             }
-            Method method = Method.getHostReflectiveConstructorRoot(reflectionObject, meta);
+            Method method = Method.getVMMethodForConstructor(reflectionObject, meta);
             StaticObject holderMirror = toJVMCIInstanceType(method.getDeclaringKlass(), objectTypeConstructor, context, meta);
             return toJVMCIMethod(method, holderMirror, methodConstructor, context, meta);
         }

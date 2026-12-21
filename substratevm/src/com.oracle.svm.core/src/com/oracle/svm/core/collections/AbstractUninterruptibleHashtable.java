@@ -24,16 +24,18 @@
  */
 package com.oracle.svm.core.collections;
 
-import jdk.graal.compiler.word.Word;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.UnmanagedMemoryUtil;
-import com.oracle.svm.core.memory.NullableNativeMemory;
-import com.oracle.svm.core.nmt.NmtCategory;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.guest.staging.core.memory.NullableNativeMemory;
+import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
+import org.graalvm.word.impl.Word;
 
 /**
  * An uninterruptible hashtable with a fixed size that uses chaining in case of a collision.
@@ -131,8 +133,9 @@ public abstract class AbstractUninterruptibleHashtable implements Uninterruptibl
     }
 
     @Override
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public UninterruptibleEntry get(UninterruptibleEntry valueOnStack) {
+        assert valueOnStack.isNonNull();
         int index = Integer.remainderUnsigned(valueOnStack.getHash(), DEFAULT_TABLE_LENGTH);
         UninterruptibleEntry entry = table[index];
         while (entry.isNonNull()) {
@@ -169,6 +172,12 @@ public abstract class AbstractUninterruptibleHashtable implements Uninterruptibl
             UninterruptibleEntry newEntry = insertEntry(valueOnStack);
             return newEntry.isNonNull();
         }
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public boolean contains(UninterruptibleEntry valueOnStack) {
+        UninterruptibleEntry existingEntry = get(valueOnStack);
+        return existingEntry.isNonNull();
     }
 
     @Override

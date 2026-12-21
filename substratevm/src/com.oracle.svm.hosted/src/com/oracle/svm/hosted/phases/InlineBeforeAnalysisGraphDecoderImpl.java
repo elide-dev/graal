@@ -26,6 +26,7 @@ package com.oracle.svm.hosted.phases;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.meta.AnalysisField;
+import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.graal.pointsto.phases.InlineBeforeAnalysisGraphDecoder;
@@ -40,6 +41,7 @@ import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.java.LoadFieldNode;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public class InlineBeforeAnalysisGraphDecoderImpl extends InlineBeforeAnalysisGraphDecoder {
 
@@ -48,6 +50,16 @@ public class InlineBeforeAnalysisGraphDecoderImpl extends InlineBeforeAnalysisGr
 
     public InlineBeforeAnalysisGraphDecoderImpl(BigBang bb, InlineBeforeAnalysisPolicy policy, StructuredGraph graph, HostedProviders providers) {
         super(bb, policy, graph, providers, null);
+    }
+
+    /**
+     * Allows inline-before-analysis decoding to repair allocation OOME edges when the decoded callee
+     * is materialized under a supported OOME-catching context. For more information, see
+     * {@link OOMEExceptionEdgePolicy}.
+     */
+    @Override
+    protected boolean supportsOOMEExceptionEdgeRepair(ResolvedJavaMethod method, PEMethodScope caller, InvokeData invokeData) {
+        return super.supportsOOMEExceptionEdgeRepair(method, caller, invokeData) && OOMEExceptionEdgePolicy.supportsOOMEExceptionEdges(method);
     }
 
     @Override
@@ -103,6 +115,14 @@ public class InlineBeforeAnalysisGraphDecoderImpl extends InlineBeforeAnalysisGr
              * available, compute them if necessary.
              */
             processClassInitializer(field.getDeclaringClass());
+        }
+        if (!bb.getHostVM().allowAnalysisSpecialization((AnalysisMethod) graph.method())) {
+            /*
+             * Simulation and field interception below bypass the method's constant-field
+             * provider. Restricted source graphs must retain the runtime access, while still
+             * completing class-initialization metadata above.
+             */
+            return node;
         }
         ConstantNode canonicalized = simulateClassInitializerSupport.tryCanonicalize(bb, node);
         if (canonicalized != null) {

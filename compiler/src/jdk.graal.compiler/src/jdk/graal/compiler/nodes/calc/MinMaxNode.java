@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * Copyright (c) 2020, Arm Limited. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
@@ -71,6 +71,9 @@ public abstract class MinMaxNode<OP> extends BinaryArithmeticNode<OP> implements
         ValueNode ret = super.canonical(tool, forX, forY);
         if (ret != this) {
             return ret;
+        }
+        if (forX == forY) {
+            return forX;
         }
 
         NodeView view = NodeView.from(tool);
@@ -220,8 +223,20 @@ public abstract class MinMaxNode<OP> extends BinaryArithmeticNode<OP> implements
             // Match with a narrow compare but producing a wide result. Produce a narrow min/max and
             // extend later.
             extension = (IntegerConvertNode<?>) otherValue;
+            if (yValue.isJavaConstant() && !extension.convert(yValue.asJavaConstant(), null).equals(yValue.asJavaConstant())) {
+                // Extending the narrow min/max must also preserve the constant branch's value.
+                return null;
+            }
         } else if ((x instanceof SignExtendNode || x instanceof ZeroExtendNode) && ((IntegerConvertNode<?>) x).getValue() == otherValue) {
             // Match with a wide compare but producing a narrow result. Produce a narrow min/max.
+            if (x instanceof ZeroExtendNode zeroExtend && zeroExtend.getInputBits() < zeroExtend.getResultBits()) {
+                if (!((IntegerStamp) yValue.stamp(view)).isPositive()) {
+                    // The matched values must also agree after zero extension.
+                    return null;
+                }
+                // A signed comparison of zero-extended values uses unsigned order on narrow values.
+                signedness = Signedness.UNSIGNED;
+            }
             x = otherValue;
             y = yValue;
         } else {

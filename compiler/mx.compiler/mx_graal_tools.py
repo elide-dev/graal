@@ -23,7 +23,6 @@
 # questions.
 #
 
-from __future__ import print_function
 
 import os
 import re
@@ -109,7 +108,7 @@ def launch_netbeans_app(fullname, distname, mxname, args, launch_message=None):
         return min_version_spec <= version < next_version_spec
 
     jdkhome = None
-    if not '--jdkhome' in args:
+    if '--jdkhome' not in args:
         def _do_not_abort(msg):
             pass
 
@@ -144,19 +143,7 @@ def c1visualizer(args):
 c1visualizer.__doc__ = netbeans_docstring('C1 Visualizer', 'c1visualizer')
 
 
-def hsdis(args, copyToDir=None):
-    """download the hsdis library and copy it to a specific dir or to the current JDK
-
-    This is needed to support HotSpot's assembly dumping features.
-    On amd64 platforms, it downloads the Intel syntax version"""
-
-    parser = ArgumentParser(prog='hsdis')
-    args = parser.parse_args(args)
-
-    hsdis_syntax = mx.get_env('HSDIS_SYNTAX')
-    if hsdis_syntax:
-        mx.warn("The 'hsdis' function ignores the value of the 'HSDIS_SYNTAX' environment variable: " + hsdis_syntax)
-
+def get_hsdis_lib() -> str:
     hsdis_lib_name = 'HSDIS'
     hsdis_lib = mx.library(hsdis_lib_name)
 
@@ -166,10 +153,33 @@ def hsdis(args, copyToDir=None):
     hsdis_lib_path = hsdis_lib.get_path(resolve=True)
     hsdis_lib_files = os.listdir(hsdis_lib_path)
     if len(hsdis_lib_files) != 1:
-        mx.abort("hsdis library '{}' does not contain a single file: {}".format(hsdis_lib_name, hsdis_lib_files))
+        mx.abort(f"hsdis library '{hsdis_lib_name}' does not contain a single file: {hsdis_lib_files}")
     hsdis_lib_file = join(hsdis_lib_path, hsdis_lib_files[0])
+    return hsdis_lib_file
+
+def hsdis(args):
+    """download the hsdis library and copy it to a specific dir or to the current JDK
+
+    This is needed to support HotSpot's assembly dumping features.
+    On amd64 platforms, it downloads the Intel syntax version"""
+
+    parser = ArgumentParser(prog='hsdis')
+    parser.add_argument('-d', '--directory', action='store', help='Directory to copy hsdis to.')
+    parser.add_argument('-l', '--lib-prefix', action='store_true', help='Add lib prefix to filename if necessary.')
+    args = parser.parse_args(args)
+
+    hsdis_syntax = mx.get_env('HSDIS_SYNTAX')
+    if hsdis_syntax:
+        mx.warn("The 'hsdis' function ignores the value of the 'HSDIS_SYNTAX' environment variable: " + hsdis_syntax)
+
+    hsdis_lib_file = get_hsdis_lib()
+
+    libname = mx.add_lib_suffix('hsdis-' + mx.get_arch())
+    if args.lib_prefix and args.directory:
+        libname = mx.add_lib_prefix(libname)
 
     overwrite = True
+    copyToDir = args.directory
     if copyToDir is None:
         # Try install hsdis into JAVA_HOME
         overwrite = False
@@ -181,25 +191,40 @@ def hsdis(args, copyToDir=None):
             copyToDir = join(base, 'lib')
         elif mx.get_os() == 'windows':
             copyToDir = join(base, 'bin')
+        elif jdk.javaCompliance >= '11':
+            copyToDir = join(base, 'lib')
         else:
-            if jdk.javaCompliance >= '11':
-                copyToDir = join(base, 'lib')
-            else:
-                copyToDir = join(base, 'lib', mx.get_arch())
+            copyToDir = join(base, 'lib', mx.get_arch())
 
     if exists(copyToDir):
-        dest = join(copyToDir, mx.add_lib_suffix('hsdis-' + mx.get_arch()))
+        dest = join(copyToDir, libname)
         if exists(dest) and not overwrite:
             import filecmp
             # Only issue warning if existing lib is different
             if filecmp.cmp(hsdis_lib_file, dest) is False:
-                mx.warn('Not overwriting existing {} with {}'.format(dest, hsdis_lib_file))
+                mx.warn(f'Not overwriting existing {dest} with {hsdis_lib_file}')
         else:
             try:
                 shutil.copy(hsdis_lib_file, dest)
-                mx.log('Copied {} to {}'.format(hsdis_lib_file, dest))
-            except IOError as e:
-                mx.warn('Could not copy {} to {}: {}'.format(hsdis_lib_file, dest, str(e)))
+                mx.log(f'Copied {hsdis_lib_file} to {dest}')
+            except OSError as e:
+                mx.warn(f'Could not copy {hsdis_lib_file} to {dest}: {e}')
+
+def distool(args):
+    """disassemble annotated machine code embedded in text files
+
+    Run a tool over the input files to convert in place HexCodeFiles
+    embedded in cfg files and MachCode sections in hs_err_pid files to a
+    disassembled format.
+    """
+
+    # Explicitly resolve GRAAL_TEST to get a clearer
+    # error message if it has not been built.
+    mx.distribution('GRAAL_TEST').classpath_repr(True)
+
+    path = mx.classpath('GRAAL_TEST')
+    mx.run_java(['-ea', '-cp', path, f"-Dtest.jdk.graal.compiler.disassembler.path={get_hsdis_lib()}",
+                 "--enable-native-access=ALL-UNNAMED", 'jdk.graal.compiler.disassembler.DisassemblerTool'] + args)
 
 def hcfdis(args, cp=None):
     """disassemble HexCodeFiles embedded in text files
@@ -218,9 +243,9 @@ def hcfdis(args, cp=None):
 
     if args.map is not None:
         addressRE = re.compile(r'0[xX]([A-Fa-f0-9]+)')
-        with open(args.map) as fp:
+        with open(args.map, encoding='utf-8') as fp:
             lines = fp.read().splitlines()
-        symbols = dict()
+        symbols = {}
         for l in lines:
             addressAndSymbol = l.split(' ', 1)
             if len(addressAndSymbol) == 2:
@@ -229,7 +254,7 @@ def hcfdis(args, cp=None):
                     address = _long(address, 16)
                     symbols[address] = symbol
         for f in args.files:
-            with open(f) as fp:
+            with open(f, encoding='utf-8') as fp:
                 lines = fp.read().splitlines()
             updated = False
             for i in range(0, len(lines)):
@@ -244,7 +269,7 @@ def hcfdis(args, cp=None):
                         lines[i] = l
             if updated:
                 mx.log('updating ' + f)
-                with open('new_' + f, "w") as fp:
+                with open('new_' + f, "w", encoding='utf-8') as fp:
                     for l in lines:
                         print(l, file=fp)
 
@@ -271,6 +296,7 @@ def jol(args):
 
 mx.update_commands(_suite, {
     'c1visualizer' : [c1visualizer, ''],
+    'distool' : [distool, '[options]'],
     'hsdis': [hsdis, ''],
     'hcfdis': [hcfdis, ''],
     'igv' : [igv, ''],

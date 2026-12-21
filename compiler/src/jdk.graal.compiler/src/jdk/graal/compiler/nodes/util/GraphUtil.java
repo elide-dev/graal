@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -30,6 +30,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -41,6 +42,7 @@ import org.graalvm.collections.MapCursor;
 
 import jdk.graal.compiler.bytecode.Bytecode;
 import jdk.graal.compiler.code.SourceStackTraceBailoutException;
+import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.type.ObjectStamp;
 import jdk.graal.compiler.core.common.util.CompilationAlarm;
 import jdk.graal.compiler.debug.Assertions;
@@ -85,11 +87,13 @@ import jdk.graal.compiler.nodes.WithExceptionNode;
 import jdk.graal.compiler.nodes.debug.ControlFlowAnchored;
 import jdk.graal.compiler.nodes.extended.MultiGuardNode;
 import jdk.graal.compiler.nodes.extended.SwitchCaseProbabilityNode;
+import jdk.graal.compiler.nodes.java.LoadFieldNode;
 import jdk.graal.compiler.nodes.java.LoadIndexedNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.nodes.java.MonitorIdNode;
 import jdk.graal.compiler.nodes.memory.MemoryAnchorNode;
 import jdk.graal.compiler.nodes.memory.MemoryPhiNode;
+import jdk.graal.compiler.nodes.memory.ReadNode;
 import jdk.graal.compiler.nodes.spi.ArrayLengthProvider;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.nodes.spi.CoreProvidersDelegate;
@@ -870,7 +874,12 @@ public class GraphUtil {
 
             } else if (current instanceof ValuePhiNode phi) {
                 if (visitedPhiInputMap == null) {
-                    visitedPhiInputMap = EconomicMap.create();
+                    /*
+                     * We may look up array lengths during canonicalization of nodes that aren't
+                     * part of the graph yet. We must use the system hashcode for those,
+                     * Node.hashCode must only be called on nodes that are part of the graph.
+                     */
+                    visitedPhiInputMap = EconomicMap.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
                 }
                 return filterArrayLengthResult(phiArrayLength(phi, mode, constantReflection, visitedPhiInputMap), allowOnlyConstantResult);
 
@@ -934,7 +943,8 @@ public class GraphUtil {
             if (i == 0) {
                 assert singleLength == null;
                 singleLength = length;
-            } else if (singleLength == length) {
+            } else if (singleLength == length ||
+                            (singleLength.isJavaConstant() && length.isJavaConstant() && singleLength.asJavaConstant().equals(length.asJavaConstant()))) {
                 /* Nothing to do, still having a single length. */
             } else {
                 return null;
@@ -1111,11 +1121,12 @@ public class GraphUtil {
 
                     @Override
                     public FixedNode next() {
-                        try {
-                            return current;
-                        } finally {
-                            current = (FixedNode) current.predecessor();
+                        if (!hasNext()) {
+                            throw new NoSuchElementException();
                         }
+                        FixedNode result = current;
+                        current = (FixedNode) current.predecessor();
+                        return result;
                     }
                 };
             }
@@ -1272,7 +1283,7 @@ public class GraphUtil {
         } else {
             /* The source array is not virtualized, emit index loads. */
             ResolvedJavaType sourceType = StampTool.typeOrNull(sourceAlias, tool.getMetaAccess());
-            if (sourceType == null || !sourceType.isArray() || !newComponentType.isAssignableFrom(sourceType.getElementalType())) {
+            if (sourceType == null || !sourceType.isArray() || !newComponentType.isAssignableFrom(sourceType.getComponentType())) {
                 return;
             }
             for (int i = 0; i < readLength; i++) {
@@ -1531,6 +1542,9 @@ public class GraphUtil {
             for (Node successor : split.successors()) {
                 if (successor instanceof BeginNode begin && begin.next() instanceof FixedWithNextNode fwn) {
                     if (successor.hasUsages()) {
+                        return;
+                    }
+                    if (!GraalOptions.OptDeduplicateReadsAcrossBranches.getValue(split.getOptions()) && (fwn instanceof LoadFieldNode || fwn instanceof ReadNode)) {
                         return;
                     }
                     if (fwn instanceof AbstractBeginNode || fwn instanceof ControlFlowAnchored || fwn instanceof MemoryAnchorNode || fwn instanceof SwitchCaseProbabilityNode) {

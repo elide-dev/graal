@@ -22,8 +22,13 @@
  */
 package com.oracle.truffle.espresso.libs.libjava.impl;
 
+import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.espresso.libs.libjava.LibJava;
+import com.oracle.truffle.espresso.runtime.EspressoContext;
+import com.oracle.truffle.espresso.runtime.staticobject.StaticObject;
 import com.oracle.truffle.espresso.substitutions.EspressoSubstitutions;
+import com.oracle.truffle.espresso.substitutions.Inject;
+import com.oracle.truffle.espresso.substitutions.JavaType;
 import com.oracle.truffle.espresso.substitutions.Substitution;
 import com.oracle.truffle.espresso.vm.VM;
 
@@ -37,5 +42,13 @@ public final class Target_java_lang_Runtime {
     @Substitution
     public static int availableProcessors() {
         return VM.JVM_ActiveProcessorCount();
+    }
+
+    @Substitution(hasReceiver = true)
+    @TruffleBoundary
+    public static void gc(@SuppressWarnings("unused") @JavaType(Runtime.class) StaticObject self, @Inject EspressoContext context) {
+        if (context.getEnv().isNativeAccessAllowed()) {
+            System.gc();
+        }
     }
 }

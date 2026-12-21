@@ -43,7 +43,6 @@ package com.oracle.truffle.polyglot;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,6 +52,7 @@ import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.TruffleLanguage.ContextReference;
 import com.oracle.truffle.api.TruffleLanguage.LanguageReference;
+import com.oracle.truffle.api.TruffleOptions;
 import com.oracle.truffle.api.impl.AbstractFastThreadLocal;
 import com.oracle.truffle.api.nodes.EncapsulatingNodeReference;
 import com.oracle.truffle.api.nodes.Node;
@@ -67,7 +67,7 @@ import com.oracle.truffle.polyglot.EngineAccessor.AbstractClassLoaderSupplier;
 final class PolyglotFastThreadLocals {
 
     private static final AbstractFastThreadLocal IMPL = EngineAccessor.RUNTIME.getContextThreadLocal();
-    private static final ConcurrentHashMap<List<AbstractClassLoaderSupplier>, Map<String, LanguageCache>> CLASS_NAME_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<AbstractClassLoaderSupplier, Map<String, LanguageCache>> CLASS_NAME_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Class<?>, CachedReferences> CONTEXT_REFERENCE_CACHE = new ConcurrentHashMap<>();
     private static final Object NOT_ENTERED = new Object();
 
@@ -389,20 +389,20 @@ final class PolyglotFastThreadLocals {
     }
 
     private static int computeLanguageIndex(Class<?> languageClass, int offset) {
-        List<AbstractClassLoaderSupplier> loaders = EngineAccessor.locatorOrDefaultLoaders();
+        AbstractClassLoaderSupplier classLoaderSupplier = EngineAccessor.loader();
         int staticIndex;
         if (EngineAccessor.HOST.isHostLanguage(languageClass)) {
             staticIndex = PolyglotEngineImpl.HOST_LANGUAGE_INDEX;
         } else {
-            Map<String, LanguageCache> classNames = CLASS_NAME_CACHE.get(loaders);
+            Map<String, LanguageCache> classNames = CLASS_NAME_CACHE.get(classLoaderSupplier);
             if (classNames == null) {
                 classNames = new HashMap<>();
-                Map<String, LanguageCache> idToLanguage = LanguageCache.loadLanguages(loaders);
+                Map<String, LanguageCache> idToLanguage = LanguageCache.loadLanguages(classLoaderSupplier);
                 for (LanguageCache cache : idToLanguage.values()) {
                     classNames.put(cache.getClassName(), cache);
                 }
                 Map<String, LanguageCache> finalClassNames = classNames;
-                classNames = CLASS_NAME_CACHE.computeIfAbsent(loaders, (k) -> Collections.unmodifiableMap(finalClassNames));
+                classNames = CLASS_NAME_CACHE.computeIfAbsent(classLoaderSupplier, (k) -> Collections.unmodifiableMap(finalClassNames));
             }
             LanguageCache cache = classNames.get(languageClass.getName());
             if (cache == null) {
@@ -528,7 +528,7 @@ final class PolyglotFastThreadLocals {
 
         @Override
         public Object get(Node node) {
-            assert assertValidGet(index, LANGUAGE_CONTEXT_OFFSET, findContextClass(node, index), languageClass);
+            assert !TruffleOptions.DetailedAssertions || assertValidGet(index, LANGUAGE_CONTEXT_OFFSET, findContextClass(node, index), languageClass);
             return getLanguageContext(node, index);
         }
 
@@ -551,7 +551,7 @@ final class PolyglotFastThreadLocals {
 
         @Override
         public TruffleLanguage<Object> get(Node node) {
-            assert assertValidGet(index, LANGUAGE_SPI_OFFSET, languageClass, languageClass);
+            assert !TruffleOptions.DetailedAssertions || assertValidGet(index, LANGUAGE_SPI_OFFSET, languageClass, languageClass);
             return getLanguage(node, index, languageClass);
         }
 

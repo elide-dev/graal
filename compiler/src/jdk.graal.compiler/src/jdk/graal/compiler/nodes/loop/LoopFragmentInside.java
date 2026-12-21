@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -77,6 +77,7 @@ import jdk.graal.compiler.nodes.calc.AddNode;
 import jdk.graal.compiler.nodes.calc.CompareNode;
 import jdk.graal.compiler.nodes.calc.ConditionalNode;
 import jdk.graal.compiler.nodes.calc.IntegerBelowNode;
+import jdk.graal.compiler.nodes.calc.IntegerLessThanNode;
 import jdk.graal.compiler.nodes.calc.SubNode;
 import jdk.graal.compiler.nodes.extended.AnchoringNode;
 import jdk.graal.compiler.nodes.extended.GuardingNode;
@@ -88,6 +89,9 @@ import jdk.graal.compiler.nodes.memory.MemoryPhiNode;
 import jdk.graal.compiler.nodes.util.GraphUtil;
 import jdk.graal.compiler.nodes.util.IntegerHelper;
 
+/**
+ * Loop fragment that is capable of partially unrolling inverted loops.
+ */
 public class LoopFragmentInside extends LoopFragment {
 
     /**
@@ -130,7 +134,7 @@ public class LoopFragmentInside extends LoopFragment {
 
     @Override
     public LoopFragmentInside duplicate() {
-        assert !isDuplicate();
+        assert !isDuplicate() : this + " most not be a duplicate already";
         return new LoopFragmentInside(this);
     }
 
@@ -311,10 +315,11 @@ public class LoopFragmentInside extends LoopFragment {
             if (opaque == null || opaque.isDeleted()) {
                 ValueNode limit = counted.getLimit();
                 opaque = new OpaqueValueNode(AddNode.add(counterStride, counterStride, NodeView.DEFAULT));
-                ValueNode newLimit = partialUnrollOverflowCheck(opaque, limit, counted);
+                ValueNode newLimit = partialUnrollLimit(opaque, limit, counted);
                 GraalError.guarantee(condition.hasExactlyOneUsage(),
                                 "Unrolling loop %s with condition %s, which has multiple usages. Usages other than the loop exit check would get an incorrect condition.", loop.loopBegin(), condition);
-                condition.replaceFirstInput(limit, graph.addOrUniqueWithInputs(newLimit));
+                CompareNode limitCondition = ensureSignedLimitTestCondition(counted, condition);
+                limitCondition.replaceFirstInput(limit, graph.addOrUniqueWithInputs(newLimit));
                 opaqueUnrolledStrides.put(loop.loopBegin(), opaque);
             } else {
                 assert counted.getLimitCheckedIV().isConstantStride();
@@ -330,28 +335,86 @@ public class LoopFragmentInside extends LoopFragment {
         mainLoopBegin.getDebug().dump(DebugContext.VERBOSE_LEVEL, mainLoopBegin.graph(), "After insertWithinAfter %s", mainLoopBegin);
     }
 
-    public static ValueNode partialUnrollOverflowCheck(OpaqueNode opaque, ValueNode limit, CountedLoopInfo counted) {
+    /**
+     * Restores signed comparison before adapting a signed tail loop's limit. For example, a tail
+     * loop starting at -1 can test the incremented IV against 1. With tested stamps
+     * {@code i32 [0, 1]} and {@code i32 [1, 1]}, signed and unsigned comparisons are equivalent.
+     * Unrolling can move the limit across zero without arithmetic overflow:
+     *
+     * <pre>{@code
+     * int limit = 1;
+     * int unrolledStride = 2;
+     * int newLimit = limit - unrolledStride; // -1
+     * // Original test: 0 < 1 is true in both orderings.
+     * // Adjusted test: 0 < -1 is false, but compareUnsigned(0, -1) < 0 is true.
+     * }</pre>
+     *
+     * <p>The loop's trip-count arithmetic is signed. Replace the original {@link IntegerBelowNode}
+     * with {@link IntegerLessThanNode} while the old same-sign operands still make them equivalent,
+     * then let the caller install {@code newLimit}. Otherwise an unsigned comparison against -1
+     * can incorrectly continue the unrolled loop. The caller verifies that the condition has a
+     * single usage, so replacement affects only this loop's limit test.
+     */
+    private static CompareNode ensureSignedLimitTestCondition(CountedLoopInfo counted, CompareNode condition) {
+        if (!counted.isUnsignedCheck() && condition instanceof IntegerBelowNode) {
+            assert IntegerStamp.sameSign((IntegerStamp) condition.getX().stamp(NodeView.DEFAULT), (IntegerStamp) condition.getY().stamp(
+                            NodeView.DEFAULT)) : "Unsigned limit test must be equivalent to the signed test";
+            CompareNode signedCondition = condition.graph().addWithoutUnique(new IntegerLessThanNode(condition.getX(), condition.getY()));
+            condition.replaceAndDelete(signedCondition);
+            return signedCondition;
+        }
+        return condition;
+    }
+
+    public static ValueNode partialUnrollLimit(OpaqueNode opaque, ValueNode limit, CountedLoopInfo counted) {
         int bits = ((IntegerStamp) limit.stamp(NodeView.DEFAULT)).getBits();
         ValueNode newLimit = SubNode.create(limit, opaque, NodeView.DEFAULT);
         IntegerHelper helper = counted.getCounterIntegerHelper();
-        LogicNode overflowCheck;
         ConstantNode extremum;
         if (counted.getDirection() == InductionVariable.Direction.Up) {
-            // limit - counterStride could overflow negatively if limit - min <
-            // counterStride
             extremum = ConstantNode.forIntegerBits(bits, helper.minValue());
-            overflowCheck = IntegerBelowNode.create(SubNode.create(limit, extremum, NodeView.DEFAULT), opaque, NodeView.DEFAULT);
         } else {
             assert counted.getDirection() == InductionVariable.Direction.Down : counted.getDirection();
-            // limit - counterStride could overflow if max - limit < -counterStride
-            // i.e., counterStride < limit - max
             extremum = ConstantNode.forIntegerBits(bits, helper.maxValue());
-            overflowCheck = IntegerBelowNode.create(opaque, SubNode.create(limit, extremum, NodeView.DEFAULT), NodeView.DEFAULT);
         }
+        LogicNode overflowCheck = partialUnrollOverflowCheck(limit, newLimit, counted);
         return ConditionalNode.create(overflowCheck, extremum, newLimit, NodeView.DEFAULT);
     }
 
-    protected CompareNode placeNewSegmentAndCleanup(Loop loop, EconomicMap<Node, Node> new2OldPhis, @SuppressWarnings("unused") EconomicMap<Node, Node> originalPhi2Backedges) {
+    /**
+     * Determines whether adjusting a counted loop's limit after partial unrolling would overflow,
+     * that is, whether {@code newLimit = limit - opaque} would go past the minimum or maximum value
+     * in the counted loop's signed or unsigned ordering.
+     *
+     * <p>Partial unrolling uses the accumulated {@code opaque} stride to compute
+     * {@code newLimit = limit - opaque}. If that arithmetic would wrap, the caller selects the
+     * directional extremum for the same ordering instead of
+     * {@code newLimit}:
+     *
+     * <pre>{@code
+     * LogicNode overflowCheck = partialUnrollOverflowCheck(limit, newLimit, counted);
+     * return ConditionalNode.create(overflowCheck, extremum, newLimit, NodeView.DEFAULT);
+     * }</pre>
+     *
+     * <p>For an ascending loop, {@code opaque} is positive, so {@code newLimit} must be less than
+     * {@code limit}. If {@code newLimit} is greater than {@code limit} according to the loop's
+     * ordering, the subtraction went past the minimum value.
+     *
+     * <p>For a descending loop, {@code opaque} is negative, so {@code newLimit} must be greater than
+     * {@code limit}. If {@code newLimit} is less than {@code limit} according to the loop's
+     * ordering, the subtraction went past the maximum value.
+     */
+    private static LogicNode partialUnrollOverflowCheck(ValueNode limit, ValueNode newLimit, CountedLoopInfo counted) {
+        IntegerHelper helper = counted.getCounterIntegerHelper();
+        if (counted.getDirection() == InductionVariable.Direction.Up) {
+            return helper.createCompareNode(limit, newLimit, NodeView.DEFAULT);
+        } else {
+            assert counted.getDirection() == InductionVariable.Direction.Down : counted.getDirection();
+            return helper.createCompareNode(newLimit, limit, NodeView.DEFAULT);
+        }
+    }
+
+    protected CompareNode placeNewSegmentAndCleanup(Loop loop, EconomicMap<Node, Node> new2OldPhis, EconomicMap<Node, Node> originalPhi2Backedges) {
         CountedLoopInfo mainCounted = loop.counted();
         LoopBeginNode mainLoopBegin = loop.loopBegin();
         // Discard the segment entry and its flow, after if merging it into the loop
@@ -412,7 +475,7 @@ public class LoopFragmentInside extends LoopFragment {
                 newSegmentBegin.clearSuccessors();
                 if (newSegmentBegin.hasAnchored()) {
                     /*
-                     * LoopPartialUnrollPhase runs after guard lowering, thus we cannot see any
+                     * SimpleLoopPartialUnrollPhase runs after guard lowering, thus we cannot see any
                      * floating guards here except multi-guard nodes (pointing to abstract begins)
                      * and other anchored nodes. We need to ensure anything anchored on the original
                      * loop begin will be anchored on the unrolled iteration. Thus we create an
@@ -439,7 +502,56 @@ public class LoopFragmentInside extends LoopFragment {
             graph.getDebug().dump(DebugContext.DETAILED_LEVEL, graph, "After placing segment");
             return (CompareNode) loopTest.condition();
         } else {
-            throw GraalError.shouldNotReachHere("Cannot unroll inverted loop"); // ExcludeFromJacocoGeneratedReport
+            // INVERTED case
+
+            // Redirect anchors
+            AbstractBeginNode falseSuccessor = loopTest.falseSuccessor();
+            for (Node usage : falseSuccessor.anchored().snapshot()) {
+                usage.replaceFirstInput(falseSuccessor, newSegmentLoopTest.falseSuccessor());
+            }
+            AbstractBeginNode trueSuccessor = loopTest.trueSuccessor();
+            for (Node usage : trueSuccessor.anchored().snapshot()) {
+                usage.replaceFirstInput(trueSuccessor, newSegmentLoopTest.trueSuccessor());
+            }
+
+            mergeEarlyLoopExits(graph, mainLoopBegin, mainCounted, new2OldPhis, loop);
+
+            AbstractBeginNode newSegmentBegin = getDuplicatedNode(mainLoopBegin);
+
+            FixedWithNextNode oldSegementLastNode = (FixedWithNextNode) loopTest.predecessor();
+            oldSegementLastNode.setNext(null);
+            oldSegementLastNode.setNext(newSegmentBegin);
+
+            LoopEndNode len = loop.loopBegin().getSingleLoopEnd();
+            // no need to replace phis, they are correct
+
+            FixedWithNextNode oldLenEdge = (FixedWithNextNode) len.predecessor();
+            FixedNode oldLenNext = getDuplicatedNode(len);
+            oldLenEdge.setNext(null);
+            getDuplicatedNode(oldLenEdge).setNext(len);
+
+            LoopExitNode lex = (LoopExitNode) loop.counted().getCountedExit();
+            processInvertedExitProxies(loop, lex, originalPhi2Backedges);
+
+            FixedWithNextNode oldLexEdge = lex;
+            if (loopTest.trueSuccessor() == lex) {
+                loopTest.setTrueSuccessor(null);
+            } else {
+                loopTest.setFalseSuccessor(null);
+            }
+            getDuplicatedNode(oldLexEdge).setNext(lex);
+
+            // finally, remove the old test
+            GraphUtil.killCFG(loopTest);
+            GraphUtil.killCFG(oldLenNext);
+            graph.getDebug().dump(DebugContext.DETAILED_LEVEL, graph, "After placing segment");
+
+            // remove superfluous begin node
+            FixedWithNextNode fwn = (FixedWithNextNode) lex.predecessor();
+            GraphUtil.unlinkFixedNode(fwn);
+            fwn.safeDelete();
+
+            return (CompareNode) newSegmentLoopTest.condition();
         }
     }
 
@@ -941,5 +1053,39 @@ public class LoopFragmentInside extends LoopFragment {
             }
         }
         return newExit;
+    }
+
+    private void processInvertedExitProxies(Loop loop, LoopExitNode lex, EconomicMap<Node, Node> originalPhi2Backedges) {
+        for (ProxyNode proxy : lex.proxies().snapshot()) {
+            ValueNode originalNode = proxy.getOriginalNode();
+            ValueNode duplicatedPendant = getDuplicatedNode(originalNode);
+            if (duplicatedPendant == null) {
+                /*
+                 * Special case canonicalizations between pre/main/post insertion and unrolling: If
+                 * the node inside the loop canonicalizes to something above the loop we dont need
+                 * to reset it.
+                 */
+                if (loop.isOutsideLoop(originalNode)) {
+                    proxy.graph().getDebug().dump(DebugContext.VERY_DETAILED_LEVEL, proxy.graph(), "Ignoring proxy rewrite of %s since input %s is above the loop", proxy, originalNode);
+                    continue;
+                }
+                /*
+                 * We unrolled the inverted loop: if the original proxy proxied a phi (which is last
+                 * assigned at the loop end) it means it always took the value of the phi on the
+                 * last iteration not the current iteration. If we now unroll the new body after the
+                 * original one, the proxy must still proxy the value of the last iteration. That
+                 * is, the value at the end of iteration 1 (of 2 after unrolling) may be a phi node
+                 * as well. However, since cycles are resolved already at this point, we must use
+                 * the old original value.
+                 */
+                assert originalNode instanceof PhiNode p && p.merge() == loop.loopBegin() : originalNode + " " + ((PhiNode) originalNode).merge();
+                duplicatedPendant = (ValueNode) originalPhi2Backedges.get(originalNode);
+                assert duplicatedPendant != null;
+                GraalError.guarantee(duplicatedPendant != null, "Must have a pendant for proxy %s but node is null", proxy);
+            }
+            ValueNode replacement = proxy.duplicateOn(lex, duplicatedPendant);
+            proxy.graph().getDebug().dump(DebugContext.VERY_DETAILED_LEVEL, proxy.graph(), "Creating new proxy %s for proxy %s", replacement, proxy);
+            proxy.replaceAtUsages(replacement);
+        }
     }
 }

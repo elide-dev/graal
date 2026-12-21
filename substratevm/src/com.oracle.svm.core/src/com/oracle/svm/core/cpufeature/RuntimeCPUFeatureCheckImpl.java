@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -37,28 +37,24 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.CPUFeatureAccess;
-import com.oracle.svm.core.SubstrateTargetDescription;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredImageSingleton;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.jdk.RuntimeSupport;
-import com.oracle.svm.core.layeredimagesingleton.LayeredImageSingletonSupport;
-import com.oracle.svm.core.layeredimagesingleton.MultiLayeredImageSingleton;
-import com.oracle.svm.core.traits.BuiltinTraits.AllAccess;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.BuiltinTraits.PartiallyLayerAware;
-import com.oracle.svm.core.traits.BuiltinTraits.SingleLayer;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.MultiLayer;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
+import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;
+import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.MultiLayer;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.NumUtil;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node.NodeIntrinsicFactory;
 import jdk.graal.compiler.nodes.ConstantNode;
@@ -79,7 +75,6 @@ import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.riscv64.RISCV64;
 
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = Independent.class, other = PartiallyLayerAware.class)
 class RuntimeCPUFeatureCheckFeature implements InternalFeature {
 
     @Override
@@ -135,6 +130,12 @@ public final class RuntimeCPUFeatureCheckImpl {
         return MultiLayeredImageSingleton.getAllLayers(RuntimeCPUFeatureCheckImpl.class);
     }
 
+    /// Gets the singleton installed for the topmost runtime image layer.
+    public static RuntimeCPUFeatureCheckImpl runtimeLastLayer() {
+        var singletons = layeredSingletons();
+        return singletons[singletons.length - 1];
+    }
+
     /**
      * Stores the CPU features available at run time.
      *
@@ -178,7 +179,7 @@ public final class RuntimeCPUFeatureCheckImpl {
     @Platforms(Platform.HOSTED_ONLY.class)
     @SuppressWarnings("rawtypes")
     RuntimeCPUFeatureCheckImpl() {
-        Architecture arch = ConfigurationValues.getTarget().arch;
+        Architecture arch = SubstrateTarget.getArchitecture();
         Set<? extends Enum<?>> supportedFeatures = RuntimeCPUFeatureCheck.getSupportedFeatures(arch);
         int size = supportedFeatures.size();
         if (size == 0) {
@@ -269,12 +270,21 @@ public final class RuntimeCPUFeatureCheckImpl {
     }
 
     private byte getEncodingUnchecked(Enum<?> feature) {
-        return feature.ordinal() < enumToBitIndex.length ? enumToBitIndex[feature.ordinal()] : -1;
+        return enumToBitIndex != null && feature.ordinal() < enumToBitIndex.length ? enumToBitIndex[feature.ordinal()] : -1;
+    }
+
+    /// Determines whether `feature` is available on the current CPU.
+    ///
+    /// Returns `false` when `feature` is not eligible for a runtime CPU feature check. The
+    /// `cpuFeatureMask` stores unavailable features as set bits.
+    public boolean isAvailableAtRuntime(Enum<?> feature) {
+        byte encoding = getEncodingUnchecked(feature);
+        return encoding >= 0 && (cpuFeatureMask & (1 << encoding)) == 0;
     }
 
     private int getEncoding(Enum<?> feature) {
         if (SubstrateUtil.HOSTED) {
-            GraalError.guarantee(enumToBitIndex != null, "No features registered for run time feature check for platform %s", ConfigurationValues.getTarget().arch);
+            GraalError.guarantee(enumToBitIndex != null, "No features registered for run time feature check for platform %s", SubstrateTarget.getArchitecture());
         }
         byte code = getEncodingUnchecked(feature);
         if (SubstrateUtil.HOSTED) {
@@ -290,6 +300,10 @@ public final class RuntimeCPUFeatureCheckImpl {
 
     public static boolean intrinsify(GraphBuilderContext b, Enum<?> first, Enum<?>... rest) {
         return buildRuntimeCPUFeatureCheck(b, toEnumSet(first, rest));
+    }
+
+    public static boolean intrinsify(GraphBuilderContext b, EnumSet<?> set) {
+        return buildRuntimeCPUFeatureCheck(b, set);
     }
 
     /**
@@ -372,7 +386,7 @@ public final class RuntimeCPUFeatureCheckImpl {
      */
     @Fold
     public static boolean shouldCreateRuntimeFeatureCheck(EnumSet<?> features) {
-        SubstrateTargetDescription target = ConfigurationValues.getTarget();
+        SubstrateTarget target = SubstrateTarget.singleton();
         return containsAll(target.getRuntimeCheckedCPUFeatures(), features) && containsAll(RuntimeCPUFeatureCheck.getSupportedFeatures(target.arch), features);
     }
 
@@ -383,7 +397,7 @@ public final class RuntimeCPUFeatureCheckImpl {
 
     @Fold
     static EnumSet<?> getStaticFeatures() {
-        Architecture arch = ConfigurationValues.getTarget().arch;
+        Architecture arch = SubstrateTarget.getArchitecture();
         if (arch instanceof AMD64) {
             return ((AMD64) arch).getFeatures();
         } else if (arch instanceof AArch64) {

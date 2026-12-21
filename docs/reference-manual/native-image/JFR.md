@@ -15,8 +15,6 @@ GraalVM Native Image supports building a native executable with JFR events, and 
 
 JFR support is disabled by default and must be explicitly enabled at build time.
 
-> Note: JFR event recording is not yet available with Native Image on Windows.
-
 To build a native executable with JFR, use the `--enable-monitoring=jfr` option:
 ```shell
 native-image --enable-monitoring=jfr JavaApplication
@@ -85,6 +83,9 @@ Otherwise, this option expects a comma-separated list of tag combinations, each 
 
 This section outlines the JFR features that are available in Native Image.
 
+On Windows, Native Image supports local JFR recordings written to `.jfr` files. Remote JMX access to `FlightRecorderMXBean` and JFR control through `jcmd` are not currently available on Windows.
+The signal-handler-based execution sampler (`-H:+SignalHandlerBasedExecutionSampler`) uses POSIX `SIGPROF` support and is therefore not available on Windows; Windows uses the default recurring-callback sampler for JFR method profiling.
+
 ### Method Profiling and Stack Traces
 
 Method profiling in JFR supports two types of sampling: safepoint and asynchronous sampling.
@@ -132,6 +133,26 @@ Specifically, old object tracking is possible, but the path to the GC root infor
 JFR can be controlled using the Java Diagnostic Command utility (`jcmd`).
 To enable this functionality, `jcmd` support must be configured at build time.
 The following JFR commands are available with `jcmd`: `JFR.start`, `JFR.stop`, `JFR.check`, and `JFR.dump`.
+
+### Emergency Dumps
+
+JFR emergency dumping can save recorded data to a `.jfr` file when a fatal Java heap allocation failure terminates the application.
+
+Add `--enable-monitoring=jfr` to the `native-image` command that builds your application.
+When you launch the generated executable, pass `-XX:+ReportFatalErrorOnOutOfMemoryError` so Native Image treats an `OutOfMemoryError` from a Java heap allocation as fatal.
+Start a JFR recording because Native Image attempts the dump only if a recording is still running when the allocation fails.
+
+In this example, `-XX:StartFlightRecording` starts the recording when you launch `javaapplication`.
+
+```shell
+native-image --enable-monitoring=jfr -cp . JavaApplication -o javaapplication
+./javaapplication \
+  -XX:+ReportFatalErrorOnOutOfMemoryError \
+  -XX:StartFlightRecording=name=MyRecording
+```
+
+By default, Native Image saves the emergency dump as `svm_oom_pid_<PID>.jfr` in the working directory.
+To save it to a different directory, pass `-XX:FlightRecorderOptions=dumppath=<directory>` when you launch the executable.
 
 ### Built-In Events
 

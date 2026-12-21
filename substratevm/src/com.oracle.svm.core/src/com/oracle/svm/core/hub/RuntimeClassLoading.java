@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,9 +24,9 @@
  */
 package com.oracle.svm.core.hub;
 
+import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.Immutable;
 import static jdk.graal.compiler.options.OptionStability.EXPERIMENTAL;
 
-import java.security.ProtectionDomain;
 import java.util.function.BooleanSupplier;
 
 import org.graalvm.collections.EconomicMap;
@@ -34,20 +34,31 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.espresso.classfile.Constants;
+import com.oracle.svm.espresso.classfile.descriptors.Symbol;
+import com.oracle.svm.espresso.classfile.descriptors.Type;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
-import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class RuntimeClassLoading {
+    /**
+     * Marker for threads that must not load or define a new class. Queries that return an
+     * already-loaded class remain allowed.
+     */
+    public interface NoClassLoadingThread {
+    }
+
     public enum VerifyMode {
         /**
          * Disables bytecode verification for all class loaders.
@@ -82,32 +93,28 @@ public class RuntimeClassLoading {
                 if (newValue) {
                     /* requires open type world */
                     SubstrateOptions.ClosedTypeWorld.update(values, false);
-                    ClassForNameSupport.Options.ClassForNameRespectsClassLoader.update(values, true);
+                    ClassRegistries.Options.ClassForNameRespectsClassLoader.update(values, true);
                     PredefinedClassesSupport.Options.SupportPredefinedClasses.update(values, false);
+                    SubstrateOptions.EnableJVMCIGuest.update(values, true);
                 }
             }
         };
+
+        @Option(help = "Enable interpreter JNI registration fallback for non-registered AOT classes, methods, and fields. Requires runtime class loading.", stability = EXPERIMENTAL) //
+        public static final HostedOptionKey<Boolean> JNIRegistrationFallback = new HostedOptionKey<>(false, Options::validateJNIRegistrationFallback);
 
         private static void validateRuntimeClassLoading(HostedOptionKey<Boolean> optionKey) {
             if (!optionKey.getValue()) {
                 return;
             }
-            if (!SubstrateOptions.SpawnIsolates.getValue()) {
-                /*
-                 * A metaspace is only supported if there is a contiguous address space, which is
-                 * only the case with isolate support enabled.
-                 */
-                throw UserError.invalidOptionValue(RuntimeClassLoading, RuntimeClassLoading.getValue(),
-                                "Requires isolate support, please use " + SubstrateOptionsParser.commandArgument(SubstrateOptions.SpawnIsolates, "+"));
-            }
             if (SubstrateOptions.ClosedTypeWorld.getValue()) {
                 throw UserError.invalidOptionValue(RuntimeClassLoading, RuntimeClassLoading.getValue(),
                                 "Requires an open type world, please use " + SubstrateOptionsParser.commandArgument(SubstrateOptions.ClosedTypeWorld, "-"));
             }
-            if (!ClassForNameSupport.Options.ClassForNameRespectsClassLoader.getValue()) {
+            if (!ClassRegistries.Options.ClassForNameRespectsClassLoader.getValue()) {
                 throw UserError.invalidOptionValue(RuntimeClassLoading, RuntimeClassLoading.getValue(),
                                 "Requires Class.forName to respect the classloader argument, please use " +
-                                                SubstrateOptionsParser.commandArgument(ClassForNameSupport.Options.ClassForNameRespectsClassLoader, "+"));
+                                                SubstrateOptionsParser.commandArgument(ClassRegistries.Options.ClassForNameRespectsClassLoader, "+"));
             }
             if (PredefinedClassesSupport.Options.SupportPredefinedClasses.getValue()) {
                 throw UserError.invalidOptionValue(RuntimeClassLoading, RuntimeClassLoading.getValue(),
@@ -116,13 +123,66 @@ public class RuntimeClassLoading {
             }
         }
 
+        private static void validateJNIRegistrationFallback(HostedOptionKey<Boolean> optionKey) {
+            if (optionKey.getValue() && !RuntimeClassLoading.getValue()) {
+                throw UserError.invalidOptionValue(JNIRegistrationFallback, JNIRegistrationFallback.getValue(),
+                                "Requires runtime class loading, please use " + SubstrateOptionsParser.commandArgument(RuntimeClassLoading, "+"));
+            }
+        }
+
         @Option(help = "Verification mode for runtime class loading.") //
-        public static final HostedOptionKey<VerifyMode> ClassVerification = new HostedOptionKey<>(VerifyMode.REMOTE);
+        public static final RuntimeOptionKey<VerifyMode> ClassVerification = new RuntimeOptionKey<>(VerifyMode.REMOTE, Immutable);
+
+        @Option(help = "Trace runtime class loading events.") //
+        public static final RuntimeOptionKey<Boolean> TraceClassLoading = new RuntimeOptionKey<>(false, null, Options::validateTraceRuntimeClassLoading);
+
+        @Option(help = "Logs a stack trace when a class is defined. " +
+                        "The logging is applied to all classes whose fully qualified name contains this string. " +
+                        "(\"*\" matches any class.)") //
+        public static final RuntimeOptionKey<String> LogClassLoadingCauseFor = new RuntimeOptionKey<>(null, null, Options::validateLogClassLoadingCauseFor);
+
+        private static void validateTraceRuntimeClassLoading(RuntimeOptionKey<Boolean> optionKey) {
+            if (optionKey.getValue() && !isSupported()) {
+                throw RuntimeOptionValidation.abort("Option '" + optionKey.getName() + "' requires runtime class-loading support to be enabled via '-H:+RuntimeClassLoading'.");
+            }
+        }
+
+        private static void validateLogClassLoadingCauseFor(RuntimeOptionKey<String> optionKey) {
+            if (optionKey.getValue() != null && !isSupported()) {
+                throw RuntimeOptionValidation.abort("Option '" + optionKey.getName() + "' requires runtime class-loading support to be enabled via '-H:+RuntimeClassLoading'.");
+            }
+        }
     }
 
     @Fold
     public static boolean isSupported() {
         return Options.RuntimeClassLoading.getValue();
+    }
+
+    @Fold
+    public static boolean isJNIRegistrationFallbackSupported() {
+        return Options.JNIRegistrationFallback.getValue();
+    }
+
+    /**
+     * Fails if the current thread must not load or define a new class.
+     *
+     * @param typeOrNull the requested type, or null for an unnamed class definition
+     */
+    public static void guaranteeClassLoadingAllowed(Symbol<Type> typeOrNull) {
+        if (Thread.currentThread() instanceof NoClassLoadingThread) {
+            Log log = Log.log().string("Requested class: ");
+            if (typeOrNull == null) {
+                log.string("<unspecified>");
+            } else {
+                // Print the descriptor bytes without allocating a decoded name.
+                for (int i = 0; i < typeOrNull.length(); i++) {
+                    log.character((char) typeOrNull.unsignedByteAt(i));
+                }
+            }
+            log.newline();
+            throw VMError.shouldNotReachHere("Class loading is prohibited in the current thread");
+        }
     }
 
     public static Class<?> defineClass(ClassLoader loader, String expectedName, byte[] b, int off, int len, ClassDefinitionInfo info) {
@@ -165,102 +225,13 @@ public class RuntimeClassLoading {
     public static RuntimeException throwNoBytecodeClasses(String className) {
         assert !PredefinedClassesSupport.hasBytecodeClasses() && !RuntimeClassLoading.isSupported();
         throw VMError.unsupportedFeature(
-                        "Classes cannot be defined at runtime by default when using ahead-of-time Native Image compilation. Tried to define class '" + className + "'" + System.lineSeparator() +
+                        "Classes cannot be defined at runtime by default when using ahead-of-time Native Image compilation. Tried to define class:" + System.lineSeparator() + System.lineSeparator() +
+                                        "    " + className + System.lineSeparator() + System.lineSeparator() +
                                         DEFINITION_NOT_SUPPORTED_MESSAGE);
     }
 
-    public static final class ClassDefinitionInfo {
-        public static final ClassDefinitionInfo EMPTY = new ClassDefinitionInfo(null, null, null, false, false, false);
-
-        // Constructor for regular definition, but with a specified protection domain
-        public ClassDefinitionInfo(ProtectionDomain protectionDomain) {
-            this(protectionDomain, null, null, false, false, false);
-        }
-
-        // Constructor for Hidden class definition.
-        public ClassDefinitionInfo(ProtectionDomain protectionDomain, Class<?> dynamicNest, Object classData, boolean isStrongHidden, boolean forceAllowVMAnnotations) {
-            this(protectionDomain, dynamicNest, classData, true, isStrongHidden, forceAllowVMAnnotations);
-        }
-
-        private ClassDefinitionInfo(ProtectionDomain protectionDomain,
-                        Class<?> dynamicNest,
-                        Object classData,
-                        boolean isHidden,
-                        boolean isStrongHidden,
-                        boolean forceAllowVMAnnotations) {
-            assert !isStrongHidden || isHidden;
-            assert dynamicNest == null || isHidden;
-            assert classData == null || isHidden;
-            assert !forceAllowVMAnnotations || isHidden;
-            this.protectionDomain = protectionDomain;
-            this.dynamicNest = dynamicNest;
-            this.classData = classData;
-            this.isHidden = isHidden;
-            this.isStrongHidden = isStrongHidden;
-            this.forceAllowVMAnnotations = forceAllowVMAnnotations;
-        }
-
-        public final ProtectionDomain protectionDomain;
-
-        // Hidden class
-        public final Class<?> dynamicNest;
-        public final Object classData;
-        public final boolean isHidden;
-        public final boolean isStrongHidden;
-        public final boolean forceAllowVMAnnotations;
-
-        public boolean addedToRegistry() {
-            return !isHidden();
-        }
-
-        public boolean isHidden() {
-            return isHidden;
-        }
-
-        public boolean isStrongHidden() {
-            return isStrongHidden;
-        }
-
-        public boolean forceAllowVMAnnotations() {
-            return forceAllowVMAnnotations;
-        }
-
-        public int patchFlags(int classFlags) {
-            int flags = classFlags;
-            if (isHidden()) {
-                flags |= Constants.ACC_IS_HIDDEN_CLASS;
-            }
-            return flags;
-        }
-
-        @Override
-        public String toString() {
-            if (this == EMPTY) {
-                return "EMPTY";
-            }
-            if (!isHidden) {
-                return "ClassDefinitionInfo{protectionDomain=" + protectionDomain + "}";
-            }
-            return "ClassDefinitionInfo{" +
-                            "protectionDomain=" + protectionDomain +
-                            ", dynamicNest=" + dynamicNest +
-                            ", classData=" + classData +
-                            ", isHidden=" + isHidden +
-                            ", isStrongHidden=" + isStrongHidden +
-                            ", forceAllowVMAnnotations=" + forceAllowVMAnnotations +
-                            '}';
-        }
-    }
-
-    public static ResolvedJavaType createInterpreterType(DynamicHub hub, ResolvedJavaType analysisType) {
-        return CremaSupport.singleton().createInterpreterType(hub, analysisType);
-    }
-
     public static void ensureLinked(DynamicHub dynamicHub) {
-        if (dynamicHub.isLinked()) {
-            return;
-        }
-        // GR-59739 runtime linking
+        dynamicHub.getClassInitializationInfo().ensureLinked(dynamicHub);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)

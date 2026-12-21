@@ -24,6 +24,8 @@
  */
 package jdk.graal.compiler.hotspot.replaycomp;
 
+import java.util.Arrays;
+
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.printer.CanonicalStringGraphPrinter;
@@ -45,13 +47,6 @@ public sealed interface CompilationTaskProduct {
      * @param stackTrace the stack trace of the exception
      */
     record CompilationTaskException(String className, String stackTrace) implements CompilationTaskProduct {
-        /**
-         * Represents an unknown exception recorded by an earlier compiler version, which did not
-         * record this information. This is temporarily needed for compatibility with older replay
-         * files.
-         */
-        public static final CompilationTaskException UNKNOWN = new CompilationTaskException("unknown", "unknown");
-
         @Override
         public boolean isSuccess() {
             return false;
@@ -70,6 +65,13 @@ public sealed interface CompilationTaskProduct {
          */
         public String finalCanonicalGraph() {
             return CanonicalStringGraphPrinter.getCanonicalGraphString(graph, false, true);
+        }
+
+        /**
+         * Returns a hash of the emitted target code bytes for this compilation result.
+         */
+        public int targetCodeHash() {
+            return Arrays.hashCode(result.getTargetCode());
         }
 
         /**

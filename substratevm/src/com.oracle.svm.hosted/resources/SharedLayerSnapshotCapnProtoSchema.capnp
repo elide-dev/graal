@@ -4,7 +4,7 @@
 
 @0x9eb32e19f86ee174;
 using Java = import "/capnp/java.capnp";
-$Java.package("com.oracle.svm.hosted.imagelayer");
+$Java.package("com.oracle.svm.hosted.snapshot.capnproto.generated");
 $Java.outerClassname("SharedLayerSnapshotCapnProtoSchemaHolder");
 
 using TypeId = Int32;
@@ -55,15 +55,27 @@ struct PersistedAnalysisType {
   wrappedType :union {
     none @31 :Void; # default
     serializationGenerated :group {
-      rawDeclaringClass @32 :Text;
-      rawTargetConstructor @33 :Text;
+      rawDeclaringClassId @32 :TypeId;
+      rawTargetConstructorId @33 :TypeId;
     }
     lambda :group {
       capturingClass @34 :Text;
+      captureSite @37 :Text;
     }
     proxyType @35 :Void;
+    boundMethodHandleSpecies @38 :Text;
   }
   isRecord @36 :Bool;
+  # Always present; distinguishes uninstalled hubs from missing layout metadata.
+  objectLayout @38 :ObjectLayout;
+}
+
+struct ObjectLayout {
+  # A hub installed in this or an earlier layer fixes the object's layout.
+  installed @0 :Bool;
+  layoutEncoding @1 :Int32;
+  monitorOffset @2 :Int32;
+  identityHashOffset @3 :Int32;
 }
 
 struct ClassInitializationInfo {
@@ -106,6 +118,9 @@ struct PersistedAnalysisMethod {
   strengthenedGraphLocation @26 :Text;
   hostedMethodIndex @27 :HostedMethodIndex;
   compilationBehaviorOrdinal @28 :Int8;
+  # IDs of always-closed fields written by the unspecialized graph, captured before caller-specific inlining and graph optimizations.
+  closedFieldWrites @43 :List(FieldId);
+  isInlined @44 :Bool;
   wrappedMethod :union {
     none @29 :Void; # default
     factoryMethod :group {
@@ -158,6 +173,8 @@ struct PersistedAnalysisField {
   assignmentStatus @18 :Int32;
   simulatedFieldValue @19 :ConstantReference;
   updatableReceivers @20 :List(ConstantId);
+  # JVM type character of the field's storage kind.
+  storageKind @21 :UInt8;
 }
 
 struct CEntryPointLiteralReference {
@@ -176,12 +193,13 @@ struct ConstantReference {
     primitiveValue @3 :PrimitiveValue;
     methodPointer :group {
       methodId @4 :MethodId;
+      permitsRewriteToPLT @5 :Bool;
     }
     methodOffset :group {
-      methodId @5 :MethodId;
+      methodId @6 :MethodId;
     }
-    cEntryPointLiteralCodePointer @6 :CEntryPointLiteralReference;
-    cGlobalDataBasePointer @7 :Void;
+    cEntryPointLiteralCodePointer @7 :CEntryPointLiteralReference;
+    cGlobalDataBasePointer @8 :Void;
   }
 }
 
@@ -213,6 +231,10 @@ struct PersistedConstant {
         fieldConstant :group {
           originFieldId @13 :FieldId;
           requiresLateLoading @14 :Bool;
+        }
+        methodTypeConstant :group {
+          returnTypeId @19 :TypeId;
+          parameterTypeIds @20 :List(TypeId);
         }
       }
     }

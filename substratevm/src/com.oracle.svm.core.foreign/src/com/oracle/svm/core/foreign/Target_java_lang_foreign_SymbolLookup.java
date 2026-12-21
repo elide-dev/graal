@@ -38,9 +38,9 @@ import java.util.function.BiFunction;
 
 import org.graalvm.word.PointerBase;
 
-import com.oracle.svm.core.AlwaysInline;
-import com.oracle.svm.core.NeverInline;
-import com.oracle.svm.core.SubstrateUtil;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
@@ -48,7 +48,7 @@ import com.oracle.svm.core.jdk.NativeLibraries;
 import com.oracle.svm.core.jdk.PlatformNativeLibrarySupport;
 import com.oracle.svm.core.jdk.StackTraceUtils;
 import com.oracle.svm.core.jdk.Target_java_lang_Module;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 
 import jdk.internal.foreign.MemorySessionImpl;
 import jdk.internal.foreign.Utils;
@@ -74,7 +74,11 @@ public final class Target_java_lang_foreign_SymbolLookup {
     @CallerSensitive
     @NeverInline("Starting a stack walk in the caller frame")
     static SymbolLookup libraryLookup(String name, Arena arena) {
-        Util_java_lang_foreign_SymbolLookup.ensureNativeAccess(StackTraceUtils.getCallerClass(KnownIntrinsics.readCallerStackPointer(), true), SymbolLookup.class, "libraryLookup");
+        /*
+         * The --illegal-native-access check must use the direct caller's module. The stack walk
+         * starts in that caller's frame, even if the caller was inlined, so do not skip it.
+         */
+        Util_java_lang_foreign_SymbolLookup.ensureNativeAccess(StackTraceUtils.getCallerClass(KnownIntrinsics.readCallerStackPointer(), false), SymbolLookup.class, "libraryLookup");
         if (Utils.containsNullChars(name)) {
             throw new IllegalArgumentException("Cannot open library: " + name);
         }
@@ -85,7 +89,11 @@ public final class Target_java_lang_foreign_SymbolLookup {
     @CallerSensitive
     @NeverInline("Starting a stack walk in the caller frame")
     static SymbolLookup libraryLookup(Path path, Arena arena) {
-        Util_java_lang_foreign_SymbolLookup.ensureNativeAccess(StackTraceUtils.getCallerClass(KnownIntrinsics.readCallerStackPointer(), true), SymbolLookup.class, "libraryLookup");
+        /*
+         * The --illegal-native-access check must use the direct caller's module. The stack walk
+         * starts in that caller's frame, even if the caller was inlined, so do not skip it.
+         */
+        Util_java_lang_foreign_SymbolLookup.ensureNativeAccess(StackTraceUtils.getCallerClass(KnownIntrinsics.readCallerStackPointer(), false), SymbolLookup.class, "libraryLookup");
         if (path.getFileSystem() != FileSystems.getDefault()) {
             throw new IllegalArgumentException("Path not in default file system: " + path);
         }

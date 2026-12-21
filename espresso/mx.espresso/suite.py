@@ -1,5 +1,5 @@
 #
-# Copyright (c) 2017, 2024, Oracle and/or its affiliates. All rights reserved.
+# Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
 # DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
 #
 # This code is free software; you can redistribute it and/or modify it
@@ -24,8 +24,8 @@
 suite = {
     "mxversion": "7.65.0",
     "name": "espresso",
-    "version" : "25.1.0",
-    "release" : False,
+    "version_from" : "sdk",
+    "release_from" : "sdk",
     "groupId" : "org.graalvm.espresso",
     "url" : "https://www.graalvm.org/reference-manual/java-on-truffle/",
     "developer" : {
@@ -150,6 +150,8 @@ suite = {
                 "com.oracle.truffle.espresso",
                 "truffle:TRUFFLE_API",
             ],
+            "overlayTarget" : "com.oracle.truffle.espresso",
+            "multiReleaseJarVersion": "22",
             "javaCompliance": "22+",
             # GR-47124 spotbugs does not support jdk22
             "spotbugs": "false",
@@ -191,6 +193,7 @@ suite = {
                 "jdk.unsupported", # sun.misc.Signal
                 "java.management",
                 "jdk.management",
+                "jdk.nio.mapmode", # ExtendedMapMode
             ],
             "uses": [
                 "com.oracle.truffle.espresso.ffi.NativeAccess.Provider",
@@ -291,6 +294,21 @@ suite = {
             # spotbugs analysis to fail with "missing class" error.
             "spotbugs": "false",
 
+            "checkstyle": "com.oracle.truffle.espresso",
+        },
+
+        "com.oracle.truffle.espresso.vmaccess.guest": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "sdk:VMACCESS_GUEST",
+            ],
+            "requiresConcealed": {
+                "java.base": [
+                    "sun.reflect.annotation",
+                ],
+            },
+            "javaCompliance": "21+",
             "checkstyle": "com.oracle.truffle.espresso",
         },
 
@@ -461,7 +479,7 @@ suite = {
             "javaCompliance" : "17+",
             "spotbugs" : "false",
             "shadedDependencies" : [
-                "truffle:ASM_9.7.1",
+                "truffle:ASM_9.8",
             ],
             "class" : "ShadedLibraryProject",
             "shade" : {
@@ -498,12 +516,10 @@ suite = {
                 "sdk:TOOLS_FOR_STANDALONE",
             ],
             # optionally provides:
-            # - truffle-enterprise:TRUFFLE_ENTERPRISE
             # - regex:TREGEX
             # - espresso:ESPRESSO_RUNTIME_RESOURCES or espresso-tests:ESPRESSO_RUNTIME_RESOURCES
             "dynamicDependencies": "javavm_deps",
             "build_args": [
-                '-Dpolyglot.java.GuestFieldOffsetStrategy=graal',
                 '-R:+EnableSignalHandling',
                 '-R:+InstallSegfaultHandler',
                 '-H:+UnlockExperimentalVMOptions', '-H:-JNIExportSymbols', '-H:-UnlockExperimentalVMOptions',
@@ -568,7 +584,6 @@ suite = {
             "subDir": "src",
             "dependencies": [
                 "com.oracle.truffle.espresso",
-                "com.oracle.truffle.espresso.memory.panama",
             ],
             "distDependencies": [
                 "truffle:TRUFFLE_API",
@@ -900,6 +915,8 @@ suite = {
                     "dependency:espresso:HOTSWAP/*",
                     "dependency:espresso:CONTINUATIONS/*",
                     "dependency:espresso:ESPRESSO_JVMCI/*",
+                    "dependency:espresso:ESPRESSO_VMACCESS_GUEST/*",
+                    "dependency:sdk:VMACCESS_GUEST/*",
                     "dependency:espresso:ESPRESSO_IO/*",
                 ],
                 "./": {
@@ -957,6 +974,7 @@ suite = {
         },
 
         "ESPRESSO_IO": {
+            "class": "EspressoIODistribution",
             "subDir": "src",
             "dependencies": [
                 "com.oracle.truffle.espresso.io"
@@ -1039,6 +1057,22 @@ suite = {
             "maven": False,
         },
 
+        "ESPRESSO_VMACCESS_GUEST": {
+            "subDir": "src",
+            "moduleInfo": {
+                "name": "jdk.graal.compiler.espresso.vmaccess.guest",
+            },
+            "dependencies": [
+                "com.oracle.truffle.espresso.vmaccess.guest",
+            ],
+            "distDependencies": [
+                "sdk:VMACCESS_GUEST",
+            ],
+            "description": "Helper classes for espresso' external JVMCI implementation",
+            "useModulePath": True,
+            "maven": False,
+        },
+
         "JAVA_POM": {
             "class": "DynamicPOMDistribution",
             "description": "Java on Truffle (aka Espresso): a Java bytecode interpreter",
@@ -1072,7 +1106,6 @@ suite = {
             # - sulong:SULONG_CORE
             # - sulong:SULONG_NATIVE
             # - sulong:SULONG_NFI
-            # - truffle-enterprise:TRUFFLE_ENTERPRISE
             "dynamicDistDependencies": "jvm_standalone_deps",
             "maven": False,
         },

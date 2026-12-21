@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,34 +29,36 @@ import java.util.Objects;
 import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.EconomicSet;
 
 import com.oracle.graal.pointsto.api.HostVM;
+import com.oracle.graal.pointsto.meta.AnalysisField;
+import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.c.BoxedRelocatedPointer;
 import com.oracle.svm.core.code.ImageCodeInfo;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeCompilationAccessImpl;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.imagelayer.InitialLayerFeature;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerLoader;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * This feature contains some configs currently necessary to build an extension layer. We'll need
  * better mechanisms to avoid these workarounds.
  */
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
 final class ExtensionLayerImageFeature implements InternalFeature {
     private static final Object NULL_SUPER_CORE_TYPE = new Object();
 
@@ -94,6 +96,27 @@ final class ExtensionLayerImageFeature implements InternalFeature {
         access.registerAsInHeap(ReflectionUtil.lookupClass(false, "java.util.concurrent.ConcurrentHashMap$CounterCell"));
     }
 
+    /** Validate writes to always-closed fields recorded from a newly parsed or persisted method graph. */
+    static void checkNewClosedFieldWrites(AnalysisMethod method, Iterable<AnalysisField> closedFieldWrites) {
+        if (!method.analyzedInPriorLayer()) {
+            for (AnalysisField field : closedFieldWrites) {
+                /*
+                 * These fields are deliberately excluded from shared-layer mutation summaries to
+                 * retain closed-world optimizations. Reject new writes because their compatibility
+                 * with assumptions used to compile the shared layer is not established. A future
+                 * mechanism could record those assumptions and allow otherwise permitted writes
+                 * after verifying that they preserve all affected assumptions; compatibility with
+                 * the field's type bound alone is insufficient.
+                 */
+                if (field.isInSharedLayer()) {
+                    throw UserError.abort("Method %s writes field %s, which must remain closed across image layers. " +
+                                    "Analyze the write in the initial layer instead of delaying it to an extension layer.",
+                                    method.format("%H.%n(%p)"), field.format("%H.%n"));
+                }
+            }
+        }
+    }
+
     @Override
     public void beforeCompilation(BeforeCompilationAccess a) {
         BeforeCompilationAccessImpl access = (BeforeCompilationAccessImpl) a;
@@ -102,10 +125,20 @@ final class ExtensionLayerImageFeature implements InternalFeature {
         SVMImageLayerLoader imageLayerLoader = HostedImageLayerBuildingSupport.singleton().getLoader();
         EconomicMap<AnalysisType, Object> superCoreTypes = EconomicMap.create();
 
+        EconomicSet<ResolvedJavaType> extensionLayerCoreTypes = EconomicSet.create();
+        /*
+         * This type is meant to be only accessed in the application layer if the application needs
+         * a main routine, so it should not be checked here.
+         */
+        extensionLayerCoreTypes.add(GuestAccess.get().lookupType("com.oracle.svm.core.JavaRunMainRoutinePointerHolder"));
+
         for (var type : universe.getTypes()) {
+            if (extensionLayerCoreTypes.contains(type.getWrapped())) {
+                continue;
+            }
             /*
              * These checks allow to ensure that core types can be treated as closed (see
-             * PointsToAnalysis.isClosed(AnalysisType)).
+             * ExtensionPolicy.isTypeClosed(AnalysisType)).
              */
             boolean coreType = hostVM.isCoreType(type);
             if (coreType) {

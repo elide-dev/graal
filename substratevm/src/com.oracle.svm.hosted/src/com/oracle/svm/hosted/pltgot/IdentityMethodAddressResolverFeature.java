@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -33,21 +33,26 @@ import com.oracle.objectfile.BasicProgbitsSectionImpl;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.objectfile.SectionName;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.meta.MethodPointer;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.pltgot.IdentityMethodAddressResolver;
 import com.oracle.svm.core.pltgot.MethodAddressResolver;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.image.AbstractImage;
 import com.oracle.svm.hosted.image.NativeImage;
 import com.oracle.svm.hosted.image.RelocatableBuffer;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 /**
  * An example dynamic method address resolver implementation.
  *
  * The code of all reachable methods is located in the text section of the generated image. This
- * resolver introduces another section ('.svm_methodtable') that contains absolute addresses of
+ * resolver introduces another section ({@link #SVM_METHODTABLE}) that contains absolute addresses of
  * methods whose address is dynamically resolved. The methodtable section is the same size as the
  * GOT, and the index of any method is the same in both. This feature registers the
  * {@link IdentityMethodAddressResolver} resolver that, when a method is called for the first time,
@@ -55,7 +60,7 @@ import com.oracle.svm.hosted.image.RelocatableBuffer;
  * appropriate GOT entry and is used for subsequent calls of the same method.
  *
  */
-
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public class IdentityMethodAddressResolverFeature implements InternalFeature {
 
     // Restrict segment names to 16 chars on Mach-O.
@@ -67,35 +72,37 @@ public class IdentityMethodAddressResolverFeature implements InternalFeature {
 
     protected class IdentityMethodAddressResolverSupport implements MethodAddressResolutionSupport {
         @Override
-        public boolean shouldCallViaPLTGOT(@SuppressWarnings("unused") SharedMethod caller, SharedMethod callee) {
-            return HostedPLTGOTConfiguration.canBeCalledViaPLTGOT(callee);
+        public boolean shouldRewriteImageHeapRefViaPLTGOT(SharedMethod callee) {
+            return HostedPLTGOTConfiguration.canCallViaPLTGOT(callee);
         }
 
         @Override
-        public boolean shouldCallViaPLTGOT(SharedMethod callee) {
-            return HostedPLTGOTConfiguration.canBeCalledViaPLTGOT(callee);
+        public boolean shouldCallViaPLTGOT(@SuppressWarnings("unused") SharedMethod compilationRoot, SharedMethod callee) {
+            return HostedPLTGOTConfiguration.canCallViaPLTGOT(callee);
         }
 
         @Override
-        public void augmentImageObjectFile(ObjectFile imageObjectFile) {
+        public void augmentImage(AbstractImage abstractImage) {
+            ObjectFile imageObjectFile = abstractImage.getObjectFile();
             GOTEntryAllocator gotEntryAllocator = HostedPLTGOTConfiguration.singleton().getGOTEntryAllocator();
             SharedMethod[] got = gotEntryAllocator.getGOT();
-            long methodCount = got.length;
-            int wordSize = ConfigurationValues.getTarget().wordSize;
-            long gotSectionSize = methodCount * wordSize;
-            offsetsSectionBuffer = new RelocatableBuffer(gotSectionSize, imageObjectFile.getByteOrder());
+            int wordSize = SubstrateTarget.getWordSize();
+            HostedPLTGOTConfiguration.GOTSectionExtent methodTableExtent = HostedPLTGOTConfiguration.GOTSectionExtent.forEntries(got.length, wordSize,
+                            imageObjectFile.getFormat());
+            offsetsSectionBuffer = new RelocatableBuffer(methodTableExtent.bufferSize(), imageObjectFile.getByteOrder());
             offsetsSectionBufferImpl = new BasicProgbitsSectionImpl(offsetsSectionBuffer.getBackingArray());
             String name = SVM_METHODTABLE.getFormatDependentName(imageObjectFile.getFormat());
             ObjectFile.Section offsetsSection = imageObjectFile.newProgbitsSection(name, imageObjectFile.getPageSize(), true, false, offsetsSectionBufferImpl);
 
             ObjectFile.RelocationKind relocationKind = ObjectFile.RelocationKind.getDirect(wordSize);
             for (int gotEntryNo = 0; gotEntryNo < got.length; ++gotEntryNo) {
-                offsetsSectionBuffer.addRelocationWithoutAddend(gotEntryNo * wordSize, relocationKind, new MethodPointer(got[gotEntryNo], false));
+                offsetsSectionBuffer.addRelocationWithoutAddend(gotEntryNo * wordSize, relocationKind, MethodRefSupport.createMethodPointer(got[gotEntryNo], false));
             }
 
-            imageObjectFile.createDefinedSymbol(offsetsSection.getName(), offsetsSection, 0, 0, false, false);
-            imageObjectFile.createDefinedSymbol("__svm_methodtable_begin", offsetsSection, 0, wordSize, false, SubstrateOptions.InternalSymbolsAreGlobal.getValue());
-            imageObjectFile.createDefinedSymbol("__svm_methodtable_end", offsetsSection, gotSectionSize, wordSize, false, SubstrateOptions.InternalSymbolsAreGlobal.getValue());
+            imageObjectFile.createDefinedSymbol(offsetsSection.getName(), offsetsSection, 0, 0, false, false, false);
+            boolean internalSymbolsAreGlobal = SubstrateOptions.InternalSymbolsAreGlobal.getValue();
+            imageObjectFile.createDefinedSymbol("__svm_methodtable_begin", offsetsSection, 0, wordSize, false, internalSymbolsAreGlobal, internalSymbolsAreGlobal);
+            imageObjectFile.createDefinedSymbol("__svm_methodtable_end", offsetsSection, methodTableExtent.endOffset(), wordSize, false, internalSymbolsAreGlobal, internalSymbolsAreGlobal);
         }
 
         @Override

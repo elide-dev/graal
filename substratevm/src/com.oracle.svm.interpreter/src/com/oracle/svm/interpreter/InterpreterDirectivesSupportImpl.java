@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.interpreter;
 
-import static com.oracle.svm.hosted.pltgot.GOTEntryAllocator.GOT_NO_ENTRY;
 import static com.oracle.svm.interpreter.InterpreterUtil.traceInterpreter;
 import static com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod.EST_NO_ENTRY;
 
@@ -34,26 +33,31 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.jdk.InternalVMMethod;
-import com.oracle.svm.core.meta.MethodPointer;
+import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.pltgot.GOTAccess;
-import com.oracle.svm.core.pltgot.GOTHeapSupport;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterUniverse;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.RuntimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.debug.GraalError;
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 @InternalVMMethod
-final class InterpreterDirectivesSupportImpl implements InterpreterDirectivesSupport {
+@SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+public final class InterpreterDirectivesSupportImpl implements InterpreterDirectivesSupport {
     final Map<InterpreterResolvedJavaMethod, Long> rememberCompiledEntry = new HashMap<>();
 
     @Override
@@ -63,7 +67,7 @@ final class InterpreterDirectivesSupportImpl implements InterpreterDirectivesSup
         if (interpreterMethod == null) {
             return false;
         }
-        if (interpreterMethod.getGotOffset() == GOT_NO_ENTRY) {
+        if (interpreterMethod.getGOTOffset() == InterpreterSupport.singleton().getGOTNoEntry()) {
             return false;
         }
         if (interpreterMethod.getEnterStubOffset() == EST_NO_ENTRY) {
@@ -72,24 +76,18 @@ final class InterpreterDirectivesSupportImpl implements InterpreterDirectivesSup
 
         /* arguments to Log methods might have side-effects */
         if (InterpreterOptions.InterpreterTraceSupport.getValue()) {
-            traceInterpreter("[forceInterpreterExecution] ").string(interpreterMethod.toString()).newline();
+            traceInterpreter().string("[forceInterpreterExecution] ").string(interpreterMethod.toString()).newline();
         }
 
-        int estOffset = ConfigurationValues.getTarget().wordSize * interpreterMethod.getEnterStubOffset();
+        int estOffset = SubstrateTarget.getWordSize() * interpreterMethod.getEnterStubOffset();
         Pointer estBase = InterpreterStubTable.getBaseForEnterStubTable();
         UnsignedWord estEntry = estBase.add(estOffset).readWord(0);
 
-        WordBase previousEntry = GOTAccess.readFromGotEntry(interpreterMethod.getGotOffset());
+        WordBase previousEntry = GOTAccess.readFromGOTEntry(interpreterMethod.getGOTOffset());
         rememberCompiledEntry.put(interpreterMethod, previousEntry.rawValue());
-        writeGOTHelper(interpreterMethod, estEntry);
+        GOTAccess.writeToGOTEntry(interpreterMethod.getGOTOffset(), estEntry);
 
         return true;
-    }
-
-    private static void writeGOTHelper(InterpreterResolvedJavaMethod interpreterMethod, UnsignedWord estEntry) {
-        GOTHeapSupport.get().makeGOTWritable();
-        GOTAccess.writeToGotEntry(interpreterMethod.getGotOffset(), estEntry);
-        GOTHeapSupport.get().makeGOTReadOnly();
     }
 
     @Override
@@ -106,7 +104,7 @@ final class InterpreterDirectivesSupportImpl implements InterpreterDirectivesSup
             return;
         }
         long previousEntry = rememberCompiledEntry.get(interpreterMethod);
-        writeGOTHelper(interpreterMethod, Word.pointer(previousEntry));
+        GOTAccess.writeToGOTEntry(interpreterMethod.getGOTOffset(), Word.pointer(previousEntry));
     }
 
     private class InterpreterOpToken {
@@ -129,7 +127,7 @@ final class InterpreterDirectivesSupportImpl implements InterpreterDirectivesSup
 
         /* arguments to Log methods might have side-effects */
         if (InterpreterOptions.InterpreterTraceSupport.getValue()) {
-            traceInterpreter("[ensureInterpreterExecution] ").string(interpreterMethod.toString()).newline();
+            traceInterpreter().string("[ensureInterpreterExecution] ").string(interpreterMethod.toString()).newline();
         }
 
         for (InterpreterResolvedJavaMethod inliner : interpreterMethod.getInlinedBy()) {
@@ -176,7 +174,7 @@ final class InterpreterDirectivesSupportImpl implements InterpreterDirectivesSup
     @Override
     public Object callIntoUnknown(Object method, Object... args) {
         InterpreterResolvedJavaMethod interpreterMethod = getInterpreterMethod(method);
-        MethodPointer calleeFtnPtr = interpreterMethod.getNativeEntryPoint();
+        CFunctionPointer calleeFtnPtr = interpreterMethod.getNativeEntryPoint();
         try {
             return InterpreterStubSection.leaveInterpreter(calleeFtnPtr, interpreterMethod, args);
         } catch (Throwable e) {

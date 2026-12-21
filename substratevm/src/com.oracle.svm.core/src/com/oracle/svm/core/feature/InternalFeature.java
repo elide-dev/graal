@@ -43,8 +43,7 @@ import jdk.graal.compiler.phases.util.Providers;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
-public interface InternalFeature extends Feature {
-
+public interface InternalFeature extends InternalFeatureBridge {
     /**
      * Called to register foreign calls.
      *
@@ -55,21 +54,21 @@ public interface InternalFeature extends Feature {
     }
 
     /**
-     * Called to register Graal invocation plugins.
+     * Registers Graal invocation plugins. Repeat calls in the same parsing phase receive separate plugin collections.
      *
      * @param providers Providers that the lowering can use.
      * @param plugins Contains the invocation plugins to add to.
-     * @param reason The parsing phase that the plugins are registered for
+     * @param reason The parsing phase that the plugins are registered for.
      */
     default void registerInvocationPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
     }
 
     /**
-     * Called to register Graal node plugins.
+     * Registers Graal node plugins. Repeat calls in the same parsing phase receive separate plugin collections.
      *
      * @param providers Providers that the node plugins can use.
      * @param plugins The Plugins object where node plugins can be added to.
-     * @param reason The parsing phase that the plugins are registered for
+     * @param reason The parsing phase that the plugins are registered for.
      */
     default void registerGraphBuilderPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
     }
@@ -123,7 +122,7 @@ public interface InternalFeature extends Feature {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    interface AfterAbstractImageCreationAccess extends FeatureAccess {
+    interface AfterAbstractImageCreationAccess extends Feature.FeatureAccess, JVMCIFeatureAccess.FeatureAccess {
     }
 
     /**
@@ -139,9 +138,11 @@ public interface InternalFeature extends Feature {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    interface InternalFeatureAccess extends FeatureAccess {
+    interface InternalFeatureAccess extends Feature.FeatureAccess, JVMCIFeatureAccess.FeatureAccess {
+        @Override
         ResolvedJavaType findTypeByName(String className);
 
+        @Override
         MetaAccessProvider getMetaAccess();
     }
 }

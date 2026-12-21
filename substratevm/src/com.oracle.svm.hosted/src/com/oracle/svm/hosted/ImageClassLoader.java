@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,14 +28,14 @@ import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.annotation.Annotation;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.net.URI;
+import java.lang.annotation.AnnotationFormatError;
+import java.lang.reflect.AnnotatedElement;
 import java.net.URL;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.Enumeration;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -43,34 +43,46 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
+import com.oracle.svm.shared.option.HostedOptionValues;
 import org.graalvm.collections.EconomicSet;
+import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.core.BuildPhaseProvider;
+import com.oracle.graal.pointsto.ExtensionPolicy;
+import com.oracle.graal.pointsto.flow.MethodFlowsGraph;
+import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.util.GraalAccess;
+import com.oracle.svm.core.util.UserError;
+import com.oracle.svm.hosted.imagelayer.LayeredDispatchTableFeature;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.HostedModuleSupport;
 import com.oracle.svm.util.JVMCIReflectionUtil;
-import com.oracle.svm.util.LogUtils;
-import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.util.OriginalFieldProvider;
-import com.oracle.svm.util.OriginalMethodProvider;
 import com.oracle.svm.util.TypeResult;
 
-import jdk.graal.compiler.vmaccess.ResolvedJavaPackage;
-import jdk.graal.compiler.vmaccess.VMAccess;
+import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.vmaccess.ResolvedJavaModule;
+import jdk.graal.compiler.vmaccess.ResolvedJavaModuleLayer;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
-import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.annotation.Annotated;
 
 /**
  * This class maintains a dictionary of the classes {@linkplain #loadAllClasses() loaded} from the
- * Native Image class-path and module-path as well as their declared fields and methods.
+ * Native Image builder class-path and module-path. Until Terminus is done, it unfortunately also
+ * includes classes loaded from the application class-path and module-path. Terminus is working to
+ * ensure the latter are _only_ managed by {@link GuestTypes}.
  */
 public final class ImageClassLoader {
+    /**
+     * The types, methods and fields available in the guest context.
+     */
+    public final GuestTypes guestTypes;
 
     /**
      * The platform of the target image being built.
@@ -78,45 +90,53 @@ public final class ImageClassLoader {
     public final Platform platform;
 
     public final NativeImageClassLoaderSupport classLoaderSupport;
-    public final VMAccess vmAccess;
     public final DeadlockWatchdog watchdog;
 
     /**
-     * The set of types compatible with the {@linkplain #platform target platform} that will
-     * potentially end up in the image.
+     * The set of builder-context classes compatible with the {@linkplain #platform target platform}
+     * that should _not_ end up in the image. Once project Terminus is resolved, this should be
+     * deleted and only {@link #hostedOnlyClasses} remains.
      */
-    private final EconomicSet<ResolvedJavaType> applicationTypes = EconomicSet.create();
+    private final EconomicSet<Class<?>> builderClasses = EconomicSet.create();
 
     /**
-     * The set of methods declared by {@link #applicationTypes} that are compatible with the
-     * {@linkplain #platform target platform}.
+     * The set of hosted-only classes loaded from the Native Image class-path and module-path.
      */
-    private final EconomicSet<ResolvedJavaMethod> applicationMethods = EconomicSet.create();
+    private final EconomicSet<Class<?>> hostedOnlyClasses = EconomicSet.create();
 
     /**
-     * The set of fields declared by {@link #applicationTypes} that are compatible with the
-     * {@linkplain #platform target platform}.
-     */
-    private final EconomicSet<ResolvedJavaField> applicationFields = EconomicSet.create();
-
-    /**
-     * The set of hosted-only types loaded from the Native Image class-path and module-path.
-     */
-    private final EconomicSet<ResolvedJavaType> hostedOnlyTypes = EconomicSet.create();
-
-    /**
-     * Modules containing all {@code svm.core} and {@code svm.hosted} classes.
+     * Builder modules that comprise the Native Image builder. This does not describe which modules are
+     * visible in a guest VM access context.
      */
     private Set<Module> builderModules;
 
-    ImageClassLoader(Platform platform, NativeImageClassLoaderSupport classLoaderSupport, VMAccess vmAccess) {
+    /**
+     * Modules containing SVM runtime code rather than application code. Membership in this set is used
+     * by {@link SVMHost#isCoreType(ResolvedJavaType)} to classify SVM runtime types. In an open type
+     * world, {@link ExtensionPolicy#isTypeClosed(AnalysisType)} treats their type hierarchies as closed,
+     * {@link ExtensionPolicy#isFieldClosed(ResolvedJavaField)} treats their fields as closed by default, and
+     * {@link MethodFlowsGraph} excludes their methods from open-world saturation.
+     * <p>
+     * In layered builds, {@link ExtensionLayerImageFeature} requires these types and their subtypes to
+     * be complete in the initial layer, while {@link LayeredDispatchTableFeature} omits calls involving
+     * these modules from virtual-call roots persisted for later layers. At image run time,
+     * {@link #getDynamicHubClassLoader(Class)} assigns these classes the null class loader.
+     * <p>
+     * During the Terminus migration, non-isolated builds also include builder modules that still contain
+     * SVM runtime code.
+     */
+    private Set<ResolvedJavaModule> coreGuestModules;
+
+    ImageClassLoader(Platform platform, NativeImageClassLoaderSupport classLoaderSupport) {
         this.platform = platform;
-        this.vmAccess = vmAccess;
         this.classLoaderSupport = classLoaderSupport;
 
-        int watchdogInterval = SubstrateOptions.DeadlockWatchdogInterval.getValue(classLoaderSupport.getParsedHostedOptions());
-        boolean watchdogExitOnTimeout = SubstrateOptions.DeadlockWatchdogExitOnTimeout.getValue(classLoaderSupport.getParsedHostedOptions());
+        OptionValues parsedHostedOptions = classLoaderSupport.getParsedHostedOptions();
+        int watchdogInterval = SubstrateOptions.DeadlockWatchdogInterval.getValue(parsedHostedOptions);
+        boolean watchdogExitOnTimeout = SubstrateOptions.DeadlockWatchdogExitOnTimeout.getValue(parsedHostedOptions);
         this.watchdog = new DeadlockWatchdog(watchdogInterval, watchdogExitOnTimeout);
+        this.guestTypes = new GuestTypes(GuestAccess.get(), platform);
+        classLoaderSupport.getBuildClassPath().stream().map(Path::toUri).forEach(this.guestTypes.builderURILocations::add);
     }
 
     @SuppressWarnings("unused")
@@ -135,52 +155,8 @@ public final class ImageClassLoader {
             }
         }
         classLoaderSupport.allClassesLoaded();
-    }
+        guestTypes.reportBuilderClassesInApplication(classLoaderSupport.getParsedHostedOptions());
 
-    /**
-     * Registers the fields and methods declared by {@code applicationType} that are compatible with
-     * the {@linkplain #platform target platform}.
-     */
-    private void registerFieldsAndMethods(ResolvedJavaType applicationType) {
-        List<ResolvedJavaMethod> declaredMethods = null;
-        try {
-            declaredMethods = applicationType.getAllMethods(true);
-        } catch (LinkageError t) {
-            handleClassLoadingError(t, "getting all methods of %s", applicationType);
-        }
-        if (declaredMethods != null) {
-            for (ResolvedJavaMethod systemMethod : declaredMethods) {
-                if (isInPlatform(systemMethod)) {
-                    synchronized (applicationMethods) {
-                        applicationMethods.add(systemMethod);
-                    }
-                }
-            }
-        }
-
-        List<ResolvedJavaField> declaredFields = null;
-        try {
-            declaredFields = JVMCIReflectionUtil.getAllFields(applicationType);
-        } catch (LinkageError t) {
-            handleClassLoadingError(t, "getting all fields of %s", applicationType);
-        }
-        if (declaredFields != null) {
-            for (ResolvedJavaField systemField : declaredFields) {
-                if (isInPlatform(systemField)) {
-                    synchronized (applicationFields) {
-                        applicationFields.add(systemField);
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Determines if {@code element} is compatible with the {@linkplain #platform target platform}.
-     */
-    private boolean isInPlatform(Annotated element) {
-        Platforms platformAnnotation = classLoaderSupport.annotationExtractor.getAnnotation(element, Platforms.class);
-        return NativeImageGenerator.includedIn(platform, platformAnnotation);
     }
 
     /**
@@ -199,9 +175,9 @@ public final class ImageClassLoader {
         }
     }
 
-    private static ResolvedJavaType getEnclosingTypeOrNull(ResolvedJavaType javaType) {
+    private static Class<?> getEnclosingClassOrNull(Class<?> clazz) {
         try {
-            return javaType.getEnclosingType();
+            return clazz.getEnclosingClass();
         } catch (LinkageError e) {
             return null;
         }
@@ -227,7 +203,63 @@ public final class ImageClassLoader {
     }
 
     public boolean isCoreType(Class<?> clazz) {
-        return getBuilderModules().contains(clazz.getModule());
+        GuestAccess guestAccess = GuestAccess.get();
+        return isCoreType(guestAccess.lookupType(clazz));
+    }
+
+    public boolean isCoreType(ResolvedJavaType type) {
+        return getCoreGuestModules().contains(GuestAccess.get().getModule(type));
+    }
+
+    JavaConstant getDynamicHubClassLoader(ResolvedJavaType originalType, boolean isProxyClass) {
+        /* Proxy arrays inherit the remapped loader of their elemental proxy class. */
+        ResolvedJavaType elementalType = originalType.getElementalType();
+        boolean isElementalProxyClass = originalType.isArray() ? JVMCIReflectionUtil.isProxyClass(elementalType) : isProxyClass;
+        if (!isElementalProxyClass) {
+            return getReportedClassLoader(originalType);
+        }
+
+        ResolvedJavaType[] interfaces = elementalType.getInterfaces();
+        JavaConstant commonLoader = JavaConstant.NULL_POINTER;
+        ResolvedJavaType commonInterface = null;
+        for (ResolvedJavaType intf : interfaces) {
+            JavaConstant intfLoader = getReportedClassLoader(intf);
+            if (isSameOrParentGuestClassLoader(commonLoader, intfLoader)) {
+                commonLoader = intfLoader;
+                commonInterface = intf;
+            } else if (!isSameOrParentGuestClassLoader(intfLoader, commonLoader)) {
+                throw incompatibleGuestClassLoaders(commonInterface, commonLoader, intf, intfLoader);
+            }
+        }
+        return commonLoader;
+    }
+
+    private JavaConstant getReportedClassLoader(ResolvedJavaType type) {
+        if (isCoreType(type)) {
+            return JavaConstant.NULL_POINTER;
+        }
+        return JVMCIReflectionUtil.getClassLoader(type);
+    }
+
+    private static boolean isSameOrParentGuestClassLoader(JavaConstant parent, JavaConstant child) {
+        if (parent.isNull()) {
+            return true;
+        }
+        GuestAccess guestAccess = GuestAccess.get();
+        JavaConstant current = child;
+        while (!current.isNull()) {
+            if (parent.equals(current)) {
+                return true;
+            }
+            current = guestAccess.invoke(guestAccess.elements.java_lang_ClassLoader_getParent, current);
+        }
+        return false;
+    }
+
+    private static IllegalArgumentException incompatibleGuestClassLoaders(ResolvedJavaType firstInterface, JavaConstant firstLoader,
+                    ResolvedJavaType secondInterface, JavaConstant secondLoader) {
+        return new IllegalArgumentException("Proxy interfaces have incomparable effective class loaders: " +
+                        firstInterface.toClassName() + " (" + firstLoader + ") and " + secondInterface.toClassName() + " (" + secondLoader + ")");
     }
 
     /**
@@ -277,63 +309,92 @@ public final class ImageClassLoader {
      * enclosing classes and package are consulted as well.
      */
     public PlatformSupportResult isPlatformSupported(Annotated element, Platform thePlatform) {
-        if (element instanceof ResolvedJavaType javaType) {
-            PlatformSupportResult res = isPlatformSupported0(element, thePlatform);
+        return guestTypes.isPlatformSupported(element, thePlatform);
+    }
+
+    /* GR-79036: Unify this core-reflection path with guest type platform filtering. */
+    private static PlatformSupportResult isBuilderPlatformSupported(Class<?> clazz, Platform thePlatform) {
+        PlatformSupportResult res = isBuilderPlatformSupported0(clazz, thePlatform);
+        if (res == PlatformSupportResult.NO) {
+            return res;
+        }
+        Package p = clazz.getPackage();
+        if (p != null) {
+            res = res.and(isBuilderPlatformSupported0(p, thePlatform));
             if (res == PlatformSupportResult.NO) {
                 return res;
             }
-            ResolvedJavaPackage p = JVMCIReflectionUtil.getPackage(javaType);
-            if (p != null) {
-                res = res.and(isPlatformSupported0(p, thePlatform));
-                if (res == PlatformSupportResult.NO) {
-                    return res;
-                }
-            }
-            ResolvedJavaType enclosingType = getEnclosingTypeOrNull(javaType);
-            while (enclosingType != null && res != PlatformSupportResult.NO) {
-                res = res.and(isPlatformSupported0(enclosingType, thePlatform));
-                enclosingType = getEnclosingTypeOrNull(enclosingType);
-            }
-            return res;
-        } else {
-            return isPlatformSupported0(element, thePlatform);
         }
+        Class<?> enclosingClass = getEnclosingClassOrNull(clazz);
+        while (enclosingClass != null && res != PlatformSupportResult.NO) {
+            res = res.and(isBuilderPlatformSupported0(enclosingClass, thePlatform));
+            enclosingClass = getEnclosingClassOrNull(enclosingClass);
+        }
+        return res;
     }
 
-    /**
-     * Helper for {@link #isPlatformSupported(Annotated, Platform)}.
-     */
-    private PlatformSupportResult isPlatformSupported0(Annotated element, Platform thePlatform) {
+    private static PlatformSupportResult isBuilderPlatformSupported0(AnnotatedElement element, Platform thePlatform) {
         if (thePlatform == null) {
             return PlatformSupportResult.YES;
         }
-        Platforms platforms = classLoaderSupport.annotationExtractor.getAnnotation(element, Platforms.class);
+        Platforms platforms = getPlatformsAnnotation(element);
         if (platforms != null) {
-            if (Arrays.asList(platforms.value()).contains(Platform.HOSTED_ONLY.class)) {
-                return PlatformSupportResult.HOSTED;
-            } else if (!NativeImageGenerator.includedIn(thePlatform, platforms)) {
+            for (Class<? extends Platform> platformGroup : platforms.value()) {
+                if (platformGroup == Platform.HOSTED_ONLY.class) {
+                    return PlatformSupportResult.HOSTED;
+                }
+            }
+            if (!NativeImageGenerator.includedIn(thePlatform, platforms)) {
                 return PlatformSupportResult.NO;
             }
         }
         return PlatformSupportResult.YES;
     }
 
+    private static Platforms getPlatformsAnnotation(AnnotatedElement element) {
+        try {
+            Platforms platforms;
+            // Checkstyle: allow direct annotation access
+            platforms = element.getAnnotation(Platforms.class);
+            // Checkstyle: disallow direct annotation access
+            return platforms;
+        } catch (LinkageError | AnnotationFormatError e) {
+            return null;
+        }
+    }
+
     /**
-     * Registers an {@linkplain OriginalClassProvider#getOriginalType original type} loaded from the
-     * image class-path or module-path.
+     * Registers a class loaded from the image class-path or module-path.
      */
-    void registerType(ResolvedJavaType type) {
-        assert OriginalClassProvider.getOriginalType(type).equals(type) : type;
-        PlatformSupportResult res = isPlatformSupported(type, platform);
+    void registerClass(Class<?> clazz) {
+        PlatformSupportResult res;
+        try {
+            ResolvedJavaType type = GuestAccess.get().lookupType(clazz);
+            res = isPlatformSupported(type, platform);
+        } catch (LinkageError error) {
+            handleClassLoadingError(error, "host: getting @Platforms annotation value for %s", clazz);
+            res = PlatformSupportResult.NO;
+        }
+
+        registerClass(clazz, res);
+    }
+
+    /**
+     * Registers a class loaded from a builder module that is not visible to the guest context.
+     */
+    void registerBuilderClass(Class<?> clazz) {
+        registerClass(clazz, isBuilderPlatformSupported(clazz, platform));
+    }
+
+    private void registerClass(Class<?> clazz, PlatformSupportResult res) {
         if (res == PlatformSupportResult.HOSTED) {
-            synchronized (hostedOnlyTypes) {
-                hostedOnlyTypes.add(type);
+            synchronized (hostedOnlyClasses) {
+                hostedOnlyClasses.add(clazz);
             }
         } else if (res == PlatformSupportResult.YES) {
-            synchronized (applicationTypes) {
-                applicationTypes.add(type);
+            synchronized (builderClasses) {
+                builderClasses.add(clazz);
             }
-            registerFieldsAndMethods(type);
         }
     }
 
@@ -356,37 +417,10 @@ public final class ImageClassLoader {
     }
 
     /**
-     * Finds the type named by {@code name}.
-     *
-     * @param name the name of a class as expected by {@link Class#forName(String)}
-     * @return the found class or the error that occurred locating the type
-     */
-    public TypeResult<ResolvedJavaType> findType(String name) {
-        return findType(name, true);
-    }
-
-    /**
      * Find class, return result encoding class or failure reason.
      */
     public TypeResult<Class<?>> findClass(String name, boolean allowPrimitives) {
         return findClass(name, allowPrimitives, getClassLoader());
-    }
-
-    /**
-     * Find class, return result encoding class or failure reason.
-     */
-    public TypeResult<ResolvedJavaType> findType(String name, boolean allowPrimitives) {
-        try {
-            if (allowPrimitives && name.indexOf('.') == -1) {
-                ResolvedJavaType primitive = typeForPrimitive(name);
-                if (primitive != null) {
-                    return TypeResult.forType(name, primitive);
-                }
-            }
-            return TypeResult.forType(name, typeForName(name));
-        } catch (ClassNotFoundException | LinkageError ex) {
-            return TypeResult.forException(name, ex);
-        }
     }
 
     /**
@@ -421,21 +455,12 @@ public final class ImageClassLoader {
         };
     }
 
-    public static ResolvedJavaType typeForPrimitive(String name) {
-        Class<?> c = forPrimitive(name);
-        return c == null ? null : GraalAccess.lookupType(c);
-    }
-
-    public ResolvedJavaType typeForName(String className) throws ClassNotFoundException {
-        ResolvedJavaType type = vmAccess.lookupAppClassLoaderType(className);
-        if (type == null) {
-            throw new ClassNotFoundException(className);
-        }
-        return type;
-    }
-
     public Class<?> forName(String className) throws ClassNotFoundException {
-        return forName(className, false, getClassLoader());
+        return forName(className, false);
+    }
+
+    public Class<?> forName(String className, boolean initialize) throws ClassNotFoundException {
+        return forName(className, initialize, getClassLoader());
     }
 
     public static Class<?> forName(String className, boolean initialize, ClassLoader loader) throws ClassNotFoundException {
@@ -476,100 +501,42 @@ public final class ImageClassLoader {
     }
 
     public <T> List<Class<? extends T>> findSubclasses(Class<T> baseClass, boolean includeHostedOnly) {
-        ResolvedJavaType baseType = GraalAccess.lookupType(baseClass);
-        ArrayList<ResolvedJavaType> subtypes = new ArrayList<>();
-        addSubclasses(applicationTypes, baseType, subtypes);
+        ArrayList<Class<? extends T>> subclasses = new ArrayList<>();
+        addSubclasses(builderClasses, baseClass, subclasses);
         if (includeHostedOnly) {
-            addSubclasses(hostedOnlyTypes, baseType, subtypes);
+            addSubclasses(hostedOnlyClasses, baseClass, subclasses);
         }
-        ArrayList<Class<? extends T>> result = new ArrayList<>(subtypes.size());
-        for (ResolvedJavaType subtype : subtypes) {
-            result.add(OriginalClassProvider.getJavaClass(subtype).asSubclass(baseClass));
-        }
-        return result;
+
+        return subclasses;
     }
 
-    private static <T> void addSubclasses(EconomicSet<ResolvedJavaType> types, ResolvedJavaType baseClass, ArrayList<ResolvedJavaType> result) {
-        for (ResolvedJavaType systemType : types) {
-            if (baseClass.isAssignableFrom(systemType)) {
-                result.add(systemType);
+    private static <T> void addSubclasses(EconomicSet<Class<?>> classes, Class<T> baseClass, ArrayList<Class<? extends T>> result) {
+        for (Class<?> c : classes) {
+            if (baseClass.isAssignableFrom(c)) {
+                result.add(c.asSubclass(baseClass));
             }
         }
     }
 
     public List<Class<?>> findAnnotatedClasses(Class<? extends Annotation> annotationClass, boolean includeHostedOnly) {
-        ArrayList<ResolvedJavaType> types = new ArrayList<>();
-        addAnnotatedClasses(applicationTypes, annotationClass, types);
+        ArrayList<Class<?>> result = new ArrayList<>();
+        addAnnotatedClasses(builderClasses, annotationClass, result);
         if (includeHostedOnly) {
-            addAnnotatedClasses(hostedOnlyTypes, annotationClass, types);
-        }
-        ArrayList<Class<?>> result = new ArrayList<>(types.size());
-        for (ResolvedJavaType type : types) {
-            result.add(OriginalClassProvider.getJavaClass(type));
+            addAnnotatedClasses(hostedOnlyClasses, annotationClass, result);
         }
         return result;
     }
 
-    private void addAnnotatedClasses(EconomicSet<ResolvedJavaType> classes, Class<? extends Annotation> annotationClass, ArrayList<ResolvedJavaType> result) {
-        for (ResolvedJavaType systemType : classes) {
-            if (classLoaderSupport.annotationExtractor.getAnnotation(systemType, annotationClass) != null) {
-                result.add(systemType);
+    private static void addAnnotatedClasses(EconomicSet<Class<?>> classes, Class<? extends Annotation> annotationClass, ArrayList<Class<?>> result) {
+        for (Class<?> c : classes) {
+            if (AnnotationAccess.isAnnotationPresent(c, annotationClass)) {
+                result.add(c);
             }
         }
-    }
-
-    public List<Method> findAnnotatedMethods(Class<? extends Annotation> annotationClass) {
-        ArrayList<Method> result = new ArrayList<>();
-        for (ResolvedJavaMethod method : applicationMethods) {
-            if (classLoaderSupport.annotationExtractor.getAnnotation(method, annotationClass) != null) {
-                Method javaMethod = (Method) OriginalMethodProvider.getJavaMethod(method);
-                if (javaMethod != null) {
-                    result.add(javaMethod);
-                }
-            }
-        }
-        return result;
-    }
-
-    public List<Method> findAnnotatedMethods(Class<? extends Annotation>[] annotationClasses) {
-        ArrayList<Method> result = new ArrayList<>();
-        for (ResolvedJavaMethod method : applicationMethods) {
-            boolean match = true;
-            for (Class<? extends Annotation> annotationClass : annotationClasses) {
-                if (classLoaderSupport.annotationExtractor.getAnnotation(method, annotationClass) == null) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) {
-                Method javaMethod = (Method) OriginalMethodProvider.getJavaMethod(method);
-                if (javaMethod != null) {
-                    result.add(javaMethod);
-                }
-            }
-        }
-        return result;
-    }
-
-    public List<Field> findAnnotatedFields(Class<? extends Annotation> annotationClass) {
-        ArrayList<Field> result = new ArrayList<>();
-        for (ResolvedJavaField field : applicationFields) {
-            if (classLoaderSupport.annotationExtractor.getAnnotation(field, annotationClass) != null) {
-                Field javaField = OriginalFieldProvider.getJavaField(field);
-                if (javaField != null) {
-                    result.add(javaField);
-                }
-            }
-        }
-        return result;
     }
 
     public ClassLoader getClassLoader() {
         return classLoaderSupport.getClassLoader();
-    }
-
-    public static Optional<String> getMainClassFromModule(Object module) {
-        return NativeImageClassLoaderSupport.getMainClassFromModule(module);
     }
 
     public Optional<Module> findModule(String moduleName) {
@@ -588,35 +555,72 @@ public final class ImageClassLoader {
         return paths.stream().map(String::valueOf).collect(Collectors.joining(File.pathSeparator));
     }
 
-    public EconomicSet<String> classes(URI container) {
-        return classLoaderSupport.classes(container);
-    }
-
-    public EconomicSet<String> packages(URI container) {
-        return classLoaderSupport.packages(container);
-    }
-
-    public boolean noEntryForURI(EconomicSet<String> set) {
-        return classLoaderSupport.noEntryForURI(set);
-    }
-
     public Set<Module> getBuilderModules() {
         assert builderModules != null : "Builder modules not yet initialized.";
         return builderModules;
     }
 
     public void initBuilderModules() {
-        VMError.guarantee(BuildPhaseProvider.isFeatureRegistrationFinished() && ImageSingletons.contains(VMFeature.class),
-                        "Querying builder modules is only possible after feature registration is finished.");
-        Module m0 = ImageSingletons.lookup(VMFeature.class).getClass().getModule();
-        Module m1 = SVMHost.class.getModule();
-        builderModules = m0.equals(m1) ? Set.of(m0) : Set.of(m0, m1);
+        builderModules = Collections.unmodifiableSet(NativeImageGeneratorRunner.getNativeImageBuilderModules());
     }
 
-    /**
-     * Gets the set of types that will potentially end up in the image.
-     */
-    public EconomicSet<ResolvedJavaType> getApplicationTypes() {
-        return applicationTypes;
+    public Set<ResolvedJavaModule> getCoreGuestModules() {
+        assert coreGuestModules != null : "Core modules not yet initialized.";
+        return coreGuestModules;
+    }
+
+    public void initCoreModules() {
+        VMError.guarantee(BuildPhaseProvider.isFeatureRegistrationFinished(), "Querying core modules is only possible after feature registration is finished.");
+        GuestAccess guestAccess = GuestAccess.get();
+        Set<ResolvedJavaModule> modules = new LinkedHashSet<>();
+        /*
+         * Runtime code still spans host SVM modules until GR-76917 moves the remaining core runtime
+         * ownership to guest modules. Non-isolated HostVMAccess can resolve those host modules from
+         * host class literals, so include them here. Fully isolated Terminus excludes host-side
+         * modules because they are invisible to the guest.
+         */
+        if (!guestAccess.isFullyIsolated()) {
+            VMError.guarantee(ImageSingletons.contains(VMFeature.class), "Querying host-side core modules is only possible after VMFeature is available.");
+            modules.add(guestAccess.getModule(guestAccess.lookupType(ImageSingletons.lookup(VMFeature.class).getClass())));
+            modules.add(guestAccess.getModule(guestAccess.lookupType(SVMHost.class)));
+        }
+        ResolvedJavaModuleLayer guestModuleLayer = guestModuleLayer(guestAccess);
+        HostedModuleSupport.STANDARD_GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));
+        if (SubstrateOptions.EnableJVMCIGuest.getValue(HostedOptionValues.singleton().get())) {
+            HostedModuleSupport.JVMCI_GUEST_MODULES.forEach(moduleName -> addCoreModule(modules, guestModuleLayer, moduleName));
+        }
+        if (SubstrateOptions.useLLVMBackend()) {
+            String llvmBackendModule = "org.graalvm.nativeimage.llvm";
+            modules.add(guestAccess.bootModuleLayer().findModule(llvmBackendModule)
+                            .orElseThrow(() -> UserError.abort("The LLVM backend module '%s' is not available. Use --tool:llvm-backend or select a different compiler backend.",
+                                            llvmBackendModule)));
+        }
+        coreGuestModules = Collections.unmodifiableSet(modules);
+    }
+
+    private static void addCoreModule(Set<ResolvedJavaModule> modules, ResolvedJavaModuleLayer moduleLayer, String moduleName) {
+        ResolvedJavaModule module = moduleLayer.findModule(moduleName)
+                        .orElseThrow(() -> VMError.shouldNotReachHere("Could not resolve SVM core module in active VMAccess context: " + moduleName));
+        VMError.guarantee(moduleName.equals(module.getName()), "Expected to resolve SVM core module %s, got %s.", moduleName, module.getName());
+        modules.add(module);
+    }
+
+    private static ResolvedJavaModuleLayer guestModuleLayer(GuestAccess guestAccess) {
+        /*
+         * The guest module layer is not necessarily the boot module layer in HostVMAccess. Locate it
+         * through a dedicated marker in the pure guest module so all guest modules can be resolved
+         * uniformly. The builder module does not read the guest module, so the marker must be looked
+         * up by name rather than referenced with a class literal.
+         */
+        String markerClassName = "com.oracle.svm.guest.GuestModuleLayerMarker";
+        ResolvedJavaType markerType = guestAccess.lookupType(markerClassName);
+        VMError.guarantee(markerType != null, "Could not resolve guest module layer marker class %s.", markerClassName);
+        ResolvedJavaModule markerModule = guestAccess.getModule(markerType);
+        String markerModuleName = "org.graalvm.nativeimage.guest";
+        VMError.guarantee(markerModuleName.equals(markerModule.getName()), "Expected guest module layer marker class %s to resolve module %s, got %s.",
+                        markerClassName, markerModuleName, markerModule.getName());
+        ResolvedJavaModuleLayer moduleLayer = markerModule.getLayer();
+        VMError.guarantee(moduleLayer != null, "Guest module layer marker class %s is not in a module layer.", markerClassName);
+        return moduleLayer;
     }
 }

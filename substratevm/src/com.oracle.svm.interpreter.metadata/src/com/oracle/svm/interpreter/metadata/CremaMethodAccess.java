@@ -29,7 +29,7 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Method;
 import java.util.List;
 
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.registry.SymbolsSupport;
 import com.oracle.svm.espresso.classfile.attributes.LineNumberTableAttribute;
 import com.oracle.svm.espresso.classfile.descriptors.Name;
@@ -41,6 +41,7 @@ import com.oracle.svm.espresso.classfile.descriptors.Type;
 import com.oracle.svm.espresso.classfile.descriptors.TypeSymbols;
 import com.oracle.svm.espresso.shared.lookup.LookupSuccessInvocationFailure;
 import com.oracle.svm.espresso.shared.meta.MethodAccess;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
@@ -76,7 +77,7 @@ public interface CremaMethodAccess extends WithModifiers, MethodAccess<Interpret
     }
 
     static InterpreterResolvedJavaMethod toJVMCI(Executable executable) {
-        InterpreterResolvedObjectType holder = (InterpreterResolvedObjectType) DynamicHub.fromClass(executable.getDeclaringClass()).getInterpreterType();
+        InterpreterResolvedObjectType holder = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(executable.getDeclaringClass()));
         Symbol<Name> name;
         if (executable instanceof Constructor<?>) {
             name = ParserSymbols.ParserNames._init_;

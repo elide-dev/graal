@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -54,6 +54,9 @@ import org.graalvm.wasm.api.WebAssembly;
 import org.graalvm.wasm.debugging.representation.DebugPrimitiveValue;
 import org.graalvm.wasm.exception.WasmJsApiException;
 import org.graalvm.wasm.predefined.BuiltinModule;
+import org.graalvm.wasm.struct.WasmStructAccess;
+import org.graalvm.wasm.types.DefinedType;
+import org.graalvm.wasm.types.StructType;
 
 import com.oracle.truffle.api.CallTarget;
 import com.oracle.truffle.api.CompilerAsserts;
@@ -90,16 +93,27 @@ public final class WasmLanguage extends TruffleLanguage<WasmContext> {
     private static final LanguageReference<WasmLanguage> REFERENCE = LanguageReference.create(WasmLanguage.class);
 
     @CompilationFinal private volatile boolean isMultiContext;
+    @CompilationFinal private volatile WasmContextOptions contextOptions;
 
     private final ContextThreadLocal<MultiValueStack> multiValueStackThreadLocal = locals.createContextThreadLocal(((context, thread) -> new MultiValueStack()));
+    private final ContextThreadLocal<ReturnCallData> returnCallDataContextThreadLocal = locals.createContextThreadLocal(((context, thread) -> new ReturnCallData()));
 
     private final Map<BuiltinModule, WasmModule> builtinModules = new ConcurrentHashMap<>();
 
-    private final Map<SymbolTable.ClosedFunctionType, Integer> equivalenceClasses = new ConcurrentHashMap<>();
+    private final Map<DefinedType, Integer> equivalenceClasses = new ConcurrentHashMap<>();
+    private final Map<Integer, WasmStructAccess> structAccessesByEquivalenceClass = new ConcurrentHashMap<>();
     private int nextEquivalenceClass = SymbolTable.FIRST_EQUIVALENCE_CLASS;
-    private final Map<SymbolTable.ClosedFunctionType, CallTarget> interopCallAdapters = new ConcurrentHashMap<>();
+    private final Map<Integer, CallTarget> interopCallAdaptersByEquivalenceClass = new ConcurrentHashMap<>();
 
-    public int equivalenceClassFor(SymbolTable.ClosedFunctionType type) {
+    /**
+     * Computes the equivalence class of a top-level defined type. Every distinct top-level defined
+     * type has a unique equivalence class and two top-level defined types are equal iff their
+     * equivalence classes are equal.
+     * <p>
+     * These type equivalence classes are shared for all modules of all contexts in a given
+     * {@link WasmLanguage} instance.
+     */
+    public int equivalenceClassFor(DefinedType type) {
         CompilerAsserts.neverPartOfCompilation();
         Integer equivalenceClass = equivalenceClasses.get(type);
         if (equivalenceClass == null) {
@@ -116,22 +130,41 @@ public final class WasmLanguage extends TruffleLanguage<WasmContext> {
     }
 
     /**
-     * Gets or creates the interop call adapter for a function type. Always returns the same call
-     * target for any particular type.
+     * Gets or registers a canonical struct access object for a type equivalence class.
+     *
+     * Struct accesses are shared across modules to ensure type-equivalent structs use the same
+     * static shape and field properties.
      */
-    public CallTarget interopCallAdapterFor(SymbolTable.ClosedFunctionType type) {
+    public WasmStructAccess canonicalStructAccessFor(int equivalenceClass, StructType structType, WasmStructAccess superTypeAccess) {
         CompilerAsserts.neverPartOfCompilation();
-        CallTarget callAdapter = interopCallAdapters.get(type);
+        WasmStructAccess structAccess = structAccessesByEquivalenceClass.get(equivalenceClass);
+        if (structAccess == null) {
+            structAccess = structAccessesByEquivalenceClass.computeIfAbsent(equivalenceClass,
+                            k -> WasmStructAccess.create(structType, superTypeAccess, this));
+        }
+        return structAccess;
+    }
+
+    /**
+     * Gets or creates the interop call adapter for a top-level function type. Always returns the
+     * same call target for equivalent types.
+     */
+    public CallTarget interopCallAdapterFor(DefinedType type) {
+        CompilerAsserts.neverPartOfCompilation();
+        assert type.isFunctionType();
+        int equivalenceClass = type.typeEquivalenceClass();
+        assert equivalenceClass != SymbolTable.NO_EQUIVALENCE_CLASS;
+        CallTarget callAdapter = interopCallAdaptersByEquivalenceClass.get(equivalenceClass);
         if (callAdapter == null) {
-            callAdapter = interopCallAdapters.computeIfAbsent(type,
-                            k -> new InteropCallAdapterNode(this, k).getCallTarget());
+            callAdapter = interopCallAdaptersByEquivalenceClass.computeIfAbsent(equivalenceClass,
+                            k -> new InteropCallAdapterNode(this, type.asFunctionType()).getCallTarget());
         }
         return callAdapter;
     }
 
     @Override
     protected WasmContext createContext(Env env) {
-        WasmContext context = new WasmContext(env, this);
+        WasmContext context = new WasmContext(env, this, setContextOptions(env));
         if (env.isPolyglotBindingsAccessAllowed()) {
             env.exportSymbol("WebAssembly", new WebAssembly(context));
         }
@@ -145,7 +178,13 @@ public final class WasmLanguage extends TruffleLanguage<WasmContext> {
         final String moduleName = source.getName();
         final byte[] data = source.getBytes().toByteArray();
         ModuleLimits moduleLimits = JsConstants.JS_LIMITS;
+        final OptionValues sourceOptions = request.getOptionValues();
+        final var builtinSets = sourceOptions.get(WasmSourceOptions.BuiltinSets);
+        final String importedStringConstants = sourceOptions.hasBeenSet(WasmSourceOptions.ImportedStringConstants)
+                        ? sourceOptions.get(WasmSourceOptions.ImportedStringConstants)
+                        : null;
         final WasmModule module = context.readModule(moduleName, data, moduleLimits);
+        module.classifyImports(builtinSets, importedStringConstants);
         return new ParsedWasmModuleRootNode(this, module, source).getCallTarget();
     }
 
@@ -251,6 +290,11 @@ public final class WasmLanguage extends TruffleLanguage<WasmContext> {
     }
 
     @Override
+    protected OptionDescriptors getSourceOptionDescriptors() {
+        return new WasmSourceOptionsOptionDescriptors();
+    }
+
+    @Override
     protected void finalizeContext(WasmContext context) {
         super.finalizeContext(context);
         context.memoryContext().close();
@@ -259,11 +303,6 @@ public final class WasmLanguage extends TruffleLanguage<WasmContext> {
         } catch (IOException e) {
             throw new RuntimeException("Error while closing WasmFilesManager.");
         }
-    }
-
-    @Override
-    protected boolean isThreadAccessAllowed(Thread thread, boolean singleThreaded) {
-        return true;
     }
 
     @Override
@@ -281,6 +320,20 @@ public final class WasmLanguage extends TruffleLanguage<WasmContext> {
 
     public WasmModule getOrCreateBuiltinModule(BuiltinModule builtinModule, Function<? super BuiltinModule, ? extends WasmModule> factory) {
         return builtinModules.computeIfAbsent(builtinModule, factory);
+    }
+
+    public WasmContextOptions contextOptions() {
+        return contextOptions;
+    }
+
+    private WasmContextOptions setContextOptions(Env env) {
+        final WasmContextOptions previousOptions = this.contextOptions;
+        if (previousOptions == null) {
+            return this.contextOptions = WasmContextOptions.fromOptionValues(env.getOptions());
+        } else {
+            assert previousOptions.equals(WasmContextOptions.fromOptionValues(env.getOptions())) : env.getOptions();
+            return previousOptions;
+        }
     }
 
     @Override
@@ -337,5 +390,14 @@ public final class WasmLanguage extends TruffleLanguage<WasmContext> {
                 size = expectedSize;
             }
         }
+    }
+
+    public ReturnCallData returnCallData() {
+        return returnCallDataContextThreadLocal.get();
+    }
+
+    public static final class ReturnCallData {
+        public RootNode rootNode = null;
+        public Object[] args = null;
     }
 }

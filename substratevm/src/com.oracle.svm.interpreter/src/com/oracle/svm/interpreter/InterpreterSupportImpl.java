@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,182 +25,781 @@
 
 package com.oracle.svm.interpreter;
 
-import static com.oracle.svm.core.code.FrameSourceInfo.LINENUMBER_NATIVE;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionType;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Executable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.function.CodePointer;
+import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.SignedWord;
+import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.code.CodeInfoQueryResult;
 import com.oracle.svm.core.code.FrameInfoQueryResult;
+import com.oracle.svm.core.code.FrameInfoQueryResult.ValueType;
 import com.oracle.svm.core.code.FrameSourceInfo;
-import com.oracle.svm.core.graal.code.PreparedArgumentType;
+import com.oracle.svm.core.deopt.DeoptimizedFrame;
+import com.oracle.svm.core.deopt.Deoptimizer;
+import com.oracle.svm.core.deopt.SubstrateInstalledCode;
 import com.oracle.svm.core.graal.code.PreparedSignature;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionKind;
 import com.oracle.svm.core.heap.ReferenceAccess;
-import com.oracle.svm.core.heap.RestrictHeapAccess;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.core.hub.RuntimeReflectionMetadata;
+import com.oracle.svm.core.hub.crema.CremaResolvedJavaMethod;
+import com.oracle.svm.core.hub.registry.SymbolsSupport;
 import com.oracle.svm.core.interpreter.InterpreterFrameSourceInfo;
+import com.oracle.svm.core.interpreter.InterpreterJNIFieldIds;
+import com.oracle.svm.core.interpreter.InterpreterJNIMethodIds;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.jni.headers.JNIFieldId;
+import com.oracle.svm.core.jni.headers.JNIMethodId;
 import com.oracle.svm.espresso.classfile.descriptors.ByteSequence;
 import com.oracle.svm.espresso.classfile.descriptors.Name;
+import com.oracle.svm.espresso.classfile.descriptors.ParserSymbols;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
+import com.oracle.svm.espresso.classfile.descriptors.Type;
+import com.oracle.svm.espresso.shared.lookup.LookupSuccessInvocationFailure;
+import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
-import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
+import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
+import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.word.Word;
+import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.code.CallingConvention;
 import jdk.vm.ci.code.StackSlot;
 import jdk.vm.ci.meta.AllocatableValue;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.LineNumberTable;
+import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
+import jdk.vm.ci.meta.Signature;
 
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public final class InterpreterSupportImpl extends InterpreterSupport {
-    private static final int MAX_SYMBOL_LOG_LENGTH = 255;
+    /* The uniform handler ABI starts with the static long curBCI parameter. */
+    public static final int BYTECODE_HANDLER_BCI_LOCAL = 0;
 
+    private static final int MAX_SYMBOL_LOG_LENGTH = 255;
+    private static final String BYTECODE_ROOT_METHOD_NAME = "executeBodyFromBCI";
+
+    private final InterpreterFrameAccess frameAccess;
     private final int bciSlot;
+    private final int startBCISlot;
     private final int interpretedMethodSlot;
     private final int interpretedFrameSlot;
     private final int intrinsicMethodSlot;
     private final int intrinsicFrameSlot;
+    private final int interpreterJNIDowncallMethodSlot;
+    private final int gotNoEntry;
+    private final ConcurrentHashMap<PreparedSignature, PreparedSignature> preparedSignatures;
+    private final ConcurrentHashMap<PreparedSignature, PreparedSignature> preparedJNISignatures;
 
-    InterpreterSupportImpl(int bciSlot, int interpretedMethodSlot, int interpretedFrameSlot, int intrinsicMethodSlot, int intrinsicFrameSlot) {
+    public static InterpreterFrameAccess createHeapFrameAccess() {
+        return new HeapInterpreterFrame.Access();
+    }
+
+    public InterpreterSupportImpl(int bciSlot, int startBCISlot, int interpretedMethodSlot, int interpretedFrameSlot, int intrinsicMethodSlot, int intrinsicFrameSlot,
+                    int interpreterJNIDowncallMethodSlot, InterpreterFrameAccess frameAccess, int gotNoEntry) {
+        this.frameAccess = frameAccess;
         this.bciSlot = bciSlot;
+        this.startBCISlot = startBCISlot;
         this.interpretedMethodSlot = interpretedMethodSlot;
         this.interpretedFrameSlot = interpretedFrameSlot;
         this.intrinsicMethodSlot = intrinsicMethodSlot;
         this.intrinsicFrameSlot = intrinsicFrameSlot;
+        this.interpreterJNIDowncallMethodSlot = interpreterJNIDowncallMethodSlot;
+        this.gotNoEntry = gotNoEntry;
+        this.preparedSignatures = new ConcurrentHashMap<>();
+        this.preparedJNISignatures = new ConcurrentHashMap<>();
     }
 
     @Override
-    public PreparedSignature prepareSignature(ResolvedJavaMethod method) {
-        InterpreterResolvedJavaMethod interpreterMethod = (InterpreterResolvedJavaMethod) method;
+    public Executable getJNIMethodExecutable(JNIMethodId methodId) {
+        assert InterpreterJNIMethodIds.isInterpreterMethodId(methodId);
+        ResolvedJavaMethod method = InterpreterJNIMethodIds.getMethod(methodId);
+        if (method instanceof CremaResolvedJavaMethod cremaMethod) {
+            return RuntimeReflectionMetadata.fromResolvedMethod(cremaMethod);
+        } else if (method instanceof InterpreterResolvedJavaMethod interpreterMethod) {
+            Class<?> declaringClass = interpreterMethod.getDeclaringClass().getJavaClass();
+            MethodType methodType = MethodType.fromMethodDescriptorString(interpreterMethod.getSymbolicSignature().toString(), declaringClass.getClassLoader());
+            try {
+                return interpreterMethod.isConstructor() ? declaringClass.getDeclaredConstructor(methodType.parameterArray())
+                                : DynamicHub.fromClass(declaringClass).getDeclaredMethodByDescriptor(interpreterMethod.getName(), methodType.returnType(),
+                                                methodType.parameterArray());
+            } catch (NoSuchMethodException e) {
+                return null;
+            }
+        }
+        return null;
+    }
 
-        InterpreterUnresolvedSignature signature = interpreterMethod.getSignature();
-        boolean hasReceiver = interpreterMethod.hasReceiver();
-        InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
+    @Override
+    public boolean canCreateJNIMethodId(ResolvedJavaMethod method) {
+        return method instanceof InterpreterResolvedJavaMethod interpreterMethod && InterpreterToVM.canInvoke(interpreterMethod);
+    }
+
+    @Override
+    public JNIMethodId getOrCreateJNIMethodId(ResolvedJavaMethod method) {
+        assert canCreateJNIMethodId(method);
+        return ((InterpreterResolvedJavaMethod) method).getOrCreateJNIMethodId();
+    }
+
+    @Override
+    public ResolvedJavaMethod lookupMethodForJNI(Class<?> clazz, String name, String signature) {
+        if (clazz.isPrimitive()) {
+            return null;
+        }
+        Symbol<Name> symbolicName = SymbolsSupport.getNames().lookup(name);
+        if (symbolicName == null) {
+            return null;
+        }
+        var symbolicDescriptor = SymbolsSupport.getSignatures().lookupValidSignature(signature);
+        if (symbolicDescriptor == null) {
+            return null;
+        }
+        InterpreterResolvedObjectType type = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(clazz));
+        if (symbolicName == ParserSymbols.ParserNames._init_ || symbolicName == ParserSymbols.ParserNames._clinit_) {
+            return type.lookupDeclaredMethod(symbolicName, symbolicDescriptor);
+        }
+        try {
+            return type.lookupMethod(symbolicName, symbolicDescriptor);
+        } catch (LookupSuccessInvocationFailure e) {
+            return e.getResult();
+        }
+    }
+
+    @Override
+    public boolean canCreateJNIFieldId(ResolvedJavaField field) {
+        return field instanceof InterpreterResolvedJavaField interpreterField && interpreterField.canCreateJNIFieldId();
+    }
+
+    @Override
+    public JNIFieldId getOrCreateJNIFieldId(ResolvedJavaField field) {
+        assert canCreateJNIFieldId(field);
+        return ((InterpreterResolvedJavaField) field).getOrCreateJNIFieldId();
+    }
+
+    @Override
+    public ResolvedJavaField lookupFieldForJNI(Class<?> clazz, String name, String signature, boolean isStatic) {
+        if (clazz.isPrimitive() || clazz.isArray()) {
+            return null;
+        }
+        InterpreterResolvedObjectType type = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(clazz));
+        Symbol<Name> fieldName = SymbolsSupport.getNames().lookup(ByteSequence.create(name));
+        Symbol<Type> fieldType = SymbolsSupport.getTypes().lookupValidType(ByteSequence.create(signature));
+        if (fieldName == null || fieldType == null) {
+            return null;
+        }
+        return lookupInterpreterField(type, fieldName, fieldType, isStatic);
+    }
+
+    private static InterpreterResolvedJavaField lookupInterpreterField(InterpreterResolvedObjectType holder, Symbol<Name> name, Symbol<Type> type, boolean isStatic) {
+        for (InterpreterResolvedJavaField field : holder.getDeclaredFields()) {
+            if (name.equals(field.getSymbolicName()) && type.equals(field.getSymbolicType()) && field.isStatic() == isStatic) {
+                return field;
+            }
+        }
+        if (isStatic) {
+            for (InterpreterResolvedObjectType superInterface : holder.getInterfaces()) {
+                InterpreterResolvedJavaField field = lookupInterpreterField(superInterface, name, type, true);
+                if (field != null) {
+                    return field;
+                }
+            }
+        }
+        InterpreterResolvedObjectType superclass = holder.getSuperclass();
+        return superclass == null ? null : lookupInterpreterField(superclass, name, type, isStatic);
+    }
+
+    @Override
+    public ResolvedJavaField getJNIField(Class<?> clazz, JNIFieldId fieldId, boolean isStatic) {
+        if (clazz.isPrimitive() || !InterpreterJNIFieldIds.isInterpreterFieldId(fieldId)) {
+            return null;
+        }
+
+        ResolvedJavaField resolvedField = null;
+        if (isStatic) {
+            InterpreterResolvedObjectType type = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(InterpreterJNIFieldIds.getStaticFieldHolder(fieldId));
+            resolvedField = type.findStaticFieldWithOffset(InterpreterJNIFieldIds.getStaticFieldOffset(fieldId), null);
+        } else {
+            Object interpreterType = DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(clazz));
+            if (interpreterType instanceof InterpreterResolvedObjectType type) {
+                resolvedField = type.findInstanceFieldWithOffset(InterpreterJNIFieldIds.getInstanceFieldOffset(fieldId), null);
+            }
+        }
+        return resolvedField;
+    }
+
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public Object getJNIStaticFieldBase(JNIFieldId fieldId, boolean primitive) {
+        InterpreterResolvedObjectType type = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(InterpreterJNIFieldIds.getStaticFieldHolder(fieldId));
+        return type.getStaticStorage(primitive, InterpreterJNIFieldIds.getStaticFieldLayerNum(fieldId));
+    }
+
+    @Override
+    public int getGOTNoEntry() {
+        return gotNoEntry;
+    }
+
+    @Override
+    public PreparedSignature prepareSignature(Signature signature, boolean hasReceiver, ResolvedJavaType accessingClass) {
         int count = signature.getParameterCount(false);
-        PreparedArgumentType[] argumentTypes = new PreparedArgumentType[count + (hasReceiver ? 1 : 0)];
+
+        InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
+        int[] argumentTypes = new int[count + (hasReceiver ? 1 : 0)];
 
         // The calling convention is always used with a caller perspective, i.e. sp is unmodified.
         SubstrateCallingConventionType callingConventionType = SubstrateCallingConventionKind.Java.toType(true);
-        ResolvedJavaType accessingClass = interpreterMethod.getDeclaringClass();
-        JavaType thisType = interpreterMethod.hasReceiver() ? accessingClass : null;
+        JavaType thisType = hasReceiver ? accessingClass : null;
         JavaType returnType = signature.getReturnType(accessingClass);
         CallingConvention callingConvention = stubSection.registerConfig.getCallingConvention(callingConventionType, returnType, signature.toParameterTypes(thisType), stubSection.valueKindFactory);
 
+        int gpRegisterIndex = 0;
+        int fpRegisterIndex = 0;
+        int index = 0;
         if (hasReceiver) {
-            argumentTypes[0] = new PreparedArgumentType(JavaKind.Object, 0, true);
+            argumentTypes[0] = PreparedSignature.encodeArgumentType(JavaKind.Object, gpRegisterIndex, true);
+            index++;
+            gpRegisterIndex++;
         }
-        for (int i = 0; i < count; i++) {
-            int index = i + (hasReceiver ? 1 : 0);
+        for (int i = 0; i < count; i++, index++) {
             AllocatableValue allocatableValue = callingConvention.getArgument(index);
             JavaKind argKind = signature.getParameterKind(i);
-            int value = 0;
+            int value;
             if (allocatableValue instanceof StackSlot stackSlot) {
                 // Both, in the enter- and leavestub we want the "outgoing semantics".
                 value = stackSlot.getOffset(0);
+            } else if (argKind.isNumericFloat()) {
+                value = fpRegisterIndex++;
+            } else {
+                value = gpRegisterIndex++;
             }
             boolean isRegister = !(allocatableValue instanceof StackSlot);
-            argumentTypes[index] = new PreparedArgumentType(argKind, value, isRegister);
+            argumentTypes[index] = PreparedSignature.encodeArgumentType(argKind, value, isRegister);
         }
-        return new PreparedSignature(signature.getReturnKind(), argumentTypes, callingConvention.getStackSize());
+        return preparedSignature(signature.getReturnKind(), argumentTypes, callingConvention.getStackSize());
+    }
+
+    public PreparedSignature preparedSignature(JavaKind returnKind, int[] argumentTypes, int stackSize) {
+        return preparedSignatures.computeIfAbsent(new PreparedSignature(returnKind, argumentTypes, stackSize), Function.identity());
     }
 
     @Override
+    public PreparedSignature prepareJNIDowncallSignature(Signature signature, boolean hasReceiver, ResolvedJavaType accessingClass) {
+        InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
+        ResolvedJavaType wordType = DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(stubSection.target.wordJavaKind.toJavaClass()));
+
+        int parameterCount = signature.getParameterCount(false);
+        JavaType[] parameterTypes = new JavaType[parameterCount + 2];
+        int[] argumentTypes = new int[parameterTypes.length];
+        parameterTypes[0] = wordType;
+        parameterTypes[1] = wordType;
+        for (int i = 0; i < parameterCount; i++) {
+            JavaType parameterType = signature.getParameterType(i, accessingClass);
+            parameterTypes[i + 2] = parameterType.getJavaKind() == JavaKind.Object ? wordType : parameterType;
+        }
+
+        JavaType returnType = signature.getReturnType(accessingClass);
+        if (returnType.getJavaKind() == JavaKind.Object) {
+            returnType = wordType;
+        }
+
+        CallingConvention callingConvention = stubSection.registerConfig.getCallingConvention(SubstrateCallingConventionKind.Native.toType(true), returnType, parameterTypes,
+                        stubSection.valueKindFactory);
+        int gpRegisterIndex = 0;
+        int fpRegisterIndex = 0;
+        for (int i = 0; i < argumentTypes.length; i++) {
+            /*
+             * We need to keep using signature.getParameterKind here and not use parameterTypes
+             * since leaveInterpreterForJNIDowncall relies on that to decide what to wrap into a handle.
+             */
+            AllocatableValue allocatableValue = callingConvention.getArgument(i);
+            JavaKind argKind = i < 2 ? stubSection.target.wordJavaKind : signature.getParameterKind(i - 2);
+            int value;
+            if (allocatableValue instanceof StackSlot stackSlot) {
+                value = stackSlot.getOffset(0);
+            } else if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && Platform.includedIn(Platform.AMD64.class)) {
+                value = i;
+            } else if (argKind.isNumericFloat()) {
+                value = fpRegisterIndex++;
+            } else {
+                value = gpRegisterIndex++;
+            }
+            boolean isRegister = !(allocatableValue instanceof StackSlot);
+            argumentTypes[i] = PreparedSignature.encodeArgumentType(argKind, value, isRegister);
+        }
+        return preparedJNISignature(signature.getReturnKind(), argumentTypes, callingConvention.getStackSize());
+    }
+
+    public PreparedSignature preparedJNISignature(JavaKind returnKind, int[] argumentTypes, int stackSize) {
+        return preparedJNISignatures.computeIfAbsent(new PreparedSignature(returnKind, argumentTypes, stackSize), Function.identity());
+    }
+
+    @Override
+    public Class<?> toClass(ResolvedJavaType resolvedJavaType) {
+        /*
+         * A resolved java type, at runtime, will always have a Java class. Hence, the below will
+         * never throw the implicit NPE as checked by getJavaClass().
+         */
+        return ((InterpreterResolvedJavaType) resolvedJavaType).getJavaClass();
+    }
+
+    @Override
+    public PreparedSignature prepareJNIUpcallVarargsSignature(Signature signature, ResolvedJavaType accessingClass, boolean nonVirtual) {
+        InterpreterStubSection stubSection = ImageSingletons.lookup(InterpreterStubSection.class);
+
+        ResolvedJavaType wordType = DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(stubSection.target.wordJavaKind.toJavaClass()));
+
+        int parameterCount = signature.getParameterCount(false);
+        int startIndex = (nonVirtual ? 4 : 3);
+        JavaType[] parameterTypes = new JavaType[parameterCount + startIndex];
+        int[] argumentTypes = new int[parameterTypes.length];
+        parameterTypes[0] = wordType;
+        parameterTypes[1] = wordType;
+        parameterTypes[2] = wordType;
+        if (nonVirtual) {
+            parameterTypes[3] = wordType;
+        }
+        for (int i = 0; i < parameterCount; i++) {
+            parameterTypes[i + startIndex] = toJNIVarargsParameterType(signature, accessingClass, i, wordType);
+        }
+
+        JavaType returnType = signature.getReturnType(accessingClass);
+        if (returnType.getJavaKind() == JavaKind.Object) {
+            // handle
+            returnType = wordType;
+        }
+
+        CallingConvention callingConvention = stubSection.registerConfig.getCallingConvention(SubstrateCallingConventionKind.Native.toType(true), returnType, parameterTypes,
+                        stubSection.valueKindFactory);
+        int gpRegisterIndex = 0;
+        int fpRegisterIndex = 0;
+        for (int i = 0; i < argumentTypes.length; i++) {
+            JavaKind argKind = i < startIndex ? stubSection.target.wordJavaKind : toJNIVarargsParameterKind(signature.getParameterKind(i - startIndex), stubSection.target.wordJavaKind);
+            int value;
+            boolean isRegister = true;
+            if (callingConvention.getArgument(i) instanceof StackSlot stackSlot) {
+                value = stackSlot.getOffset(0);
+                isRegister = false;
+            } else if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && Platform.includedIn(Platform.AMD64.class)) {
+                value = i;
+            } else if (argKind == JavaKind.Float || argKind == JavaKind.Double) {
+                value = fpRegisterIndex++;
+            } else {
+                value = gpRegisterIndex++;
+            }
+            argumentTypes[i] = PreparedSignature.encodeArgumentType(argKind, value, isRegister);
+        }
+        return preparedJNISignature(signature.getReturnKind(), argumentTypes, PreparedSignature.UNKNOWN_STACK_SIZE);
+    }
+
+    private static JavaType toJNIVarargsParameterType(Signature signature, ResolvedJavaType accessingClass, int index, ResolvedJavaType wordType) {
+        JavaKind kind = signature.getParameterKind(index);
+        if (kind == JavaKind.Object) {
+            // handle
+            return wordType;
+        } else if (kind == JavaKind.Boolean || kind == JavaKind.Byte || kind == JavaKind.Short || kind == JavaKind.Char) {
+            // C varargs promote sub-words to int (C99, 6.5.2.2-6)
+            return DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(int.class));
+        } else if (kind == JavaKind.Float) {
+            // C varargs promote float to double (C99, 6.5.2.2-6)
+            return DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(double.class));
+        }
+        return signature.getParameterType(index, accessingClass);
+    }
+
+    private static JavaKind toJNIVarargsParameterKind(JavaKind kind, JavaKind wordKind) {
+        return switch (kind) {
+            case Boolean, Byte, Short, Char -> JavaKind.Int;
+            case Float -> JavaKind.Double;
+            case Object -> wordKind;
+            default -> kind;
+        };
+    }
+
+    @Override
+    public DeoptimizedFrame createInterpreterDeoptimizedFrame(SubstrateInstalledCode installedCode, Deoptimizer deoptimizer, CodePointer pc, FrameInfoQueryResult frameInfo,
+                    CodeInfoQueryResult physicalFrame, boolean eager) {
+        /*
+         * useRistretto() is a hosted fold. Keep the Ristretto-only deopt path behind it so
+         * no-Ristretto images do not retain the deopt support types at runtime.
+         */
+        if (!SubstrateOptions.useRistretto()) {
+            throw VMError.shouldNotReachHere("Interpreter deoptimization requires Ristretto.");
+        }
+        return RistrettoInterpreterSupport.singleton().createInterpreterDeoptimizedFrame(installedCode, deoptimizer, pc, frameInfo, physicalFrame, eager);
+    }
+
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public boolean isInterpreterDeoptReturnValueObject(FrameInfoQueryResult frameInfo) {
+        if (!SubstrateOptions.useRistretto()) {
+            return false;
+        }
+        return RistrettoInterpreterSupport.singleton().isInterpreterDeoptReturnValueObject(frameInfo);
+    }
+
+    /**
+     * Bridges the generic deoptimization stub ABI into the Ristretto-specific interpreter handoff.
+     *
+     * <p>
+     * When this hook runs, the raw GP/FP return registers still carry the compiled top-frame
+     * result, or the pending exception object if the deopt was taken on an exceptional edge. The
+     * Ristretto frame must snapshot that state before the stub tears down the compiled frame and
+     * tail-jumps into the typed interpreter entry point.
+     *
+     * <p>
+     * {@code gpReturnValueObject} is a best-effort decoded object value. It can be null even when the
+     * raw GP return value denotes an object, so the Ristretto frame keeps the raw register value as
+     * the fallback source of truth.
+     */
+    @Override
+    @Uninterruptible(reason = "Invoked from deoptimization stubs while transitioning to interpreter execution.")
+    public UnsignedWord continueInterpreterDeoptimization(DeoptimizedFrame frame, Pointer originalStackPointer, UnsignedWord gpReturnValue, UnsignedWord fpReturnValue,
+                    boolean hasException, Object gpReturnValueObject) {
+        if (!SubstrateOptions.useRistretto()) {
+            throw VMError.shouldNotReachHere("Interpreter deoptimization requires Ristretto.");
+        }
+        return RistrettoInterpreterSupport.singleton().continueInterpreterDeoptimization(frame, originalStackPointer, gpReturnValue, fpReturnValue, hasException, gpReturnValueObject);
+    }
+
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public boolean isInterpreterRoot(FrameInfoQueryResult frameInfo) {
-        return isInterpreterBytecodeRoot(frameInfo) || isInterpreterIntrinsicRoot(frameInfo);
+        return isInterpreterBytecodeRoot(frameInfo) || isInterpreterIntrinsicRoot(frameInfo) || isInterpreterJNIDowncallRoot(frameInfo);
     }
 
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public boolean isInterpreterBytecodeHandlerStub(FrameInfoQueryResult frameInfo) {
+        return FrameSourceInfo.MethodFlags.isBytecodeHandlerStub(frameInfo.getSourceMethodFlags());
+    }
+
+    @Override
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public int getInterpreterBytecodeHandlerBCI(FrameInfoQueryResult frameInfo, Pointer sp) {
+        /*
+         * Bytecode handlers and their generated stubs use a uniform ABI whose first argument is
+         * curBCI. The frame can therefore be either the Java handler inlined into the stub or the
+         * stub itself when an exceptional edge omits the inlined handler frame.
+         *
+         * Debugger-event delivery explicitly publishes the next BCI on the interpreter frame.
+         * TODO: An asynchronous stack walk directly inside prepareOpcodeForDispatch,
+         * processSingleStepForDispatch, or processBreakpointForDispatch could still observe this
+         * handler argument instead of the next BCI being prepared. These helpers do not suspend,
+         * but their BCI must be preserved explicitly if such asynchronous walks need to report the
+         * transition precisely.
+         */
+        return readBCISlot(frameInfo, sp, BYTECODE_HANDLER_BCI_LOCAL);
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static boolean isInterpreterBytecodeRoot(FrameInfoQueryResult frameInfo) {
-        return Interpreter.Root.class.equals(frameInfo.getSourceClass());
+        return frameInfo.getSourceClass() == Interpreter.Root.class && BYTECODE_ROOT_METHOD_NAME.equals(frameInfo.getSourceMethodName());
     }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static boolean isInterpreterIntrinsicRoot(FrameInfoQueryResult frameInfo) {
-        return Interpreter.IntrinsicRoot.class.equals(frameInfo.getSourceClass());
+        return frameInfo.getSourceClass() == Interpreter.IntrinsicRoot.class;
     }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static boolean isInterpreterJNIDowncallRoot(FrameInfoQueryResult frameInfo) {
+        return Interpreter.JNIDowncallRoot.class == frameInfo.getSourceClass();
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static int readInt(Pointer addr, SignedWord offset) {
         return addr.readInt(offset);
     }
 
     @SuppressWarnings("unchecked")
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static <T> T readObject(Pointer addr, SignedWord offset, boolean compressed) {
         Word p = ((Word) addr).add(offset);
         Object obj = ReferenceAccess.singleton().readObjectAt(p, compressed);
         return (T) obj;
     }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private InterpreterResolvedJavaMethod readInterpretedMethod(FrameInfoQueryResult frameInfo, Pointer sp) {
-        FrameInfoQueryResult.ValueInfo valueInfo = frameInfo.getValueInfos()[interpretedMethodSlot];
+        FrameInfoQueryResult.ValueInfo[] valueInfos = frameInfo.getValueInfos();
+        if (interpretedMethodSlot >= valueInfos.length) {
+            return null;
+        }
+        FrameInfoQueryResult.ValueInfo valueInfo = valueInfos[interpretedMethodSlot];
         return readObject(sp, Word.signed(valueInfo.getData()), valueInfo.isCompressedReference());
     }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private InterpreterResolvedJavaMethod readIntrinsicMethod(FrameInfoQueryResult frameInfo, Pointer sp) {
-        FrameInfoQueryResult.ValueInfo valueInfo = frameInfo.getValueInfos()[intrinsicMethodSlot];
+        FrameInfoQueryResult.ValueInfo[] valueInfos = frameInfo.getValueInfos();
+        if (intrinsicMethodSlot >= valueInfos.length) {
+            return null;
+        }
+        FrameInfoQueryResult.ValueInfo valueInfo = valueInfos[intrinsicMethodSlot];
         return readObject(sp, Word.signed(valueInfo.getData()), valueInfo.isCompressedReference());
     }
 
+    private InterpreterResolvedJavaMethod readInterpreterJNIDowncallMethod(FrameInfoQueryResult frameInfo, Pointer sp) {
+        FrameInfoQueryResult.ValueInfo[] valueInfos = frameInfo.getValueInfos();
+        if (interpreterJNIDowncallMethodSlot >= valueInfos.length) {
+            return null;
+        }
+        FrameInfoQueryResult.ValueInfo valueInfo = valueInfos[interpreterJNIDowncallMethodSlot];
+        return readObject(sp, Word.signed(valueInfo.getData()), valueInfo.isCompressedReference());
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int readBCISlot(FrameInfoQueryResult frameInfo, Pointer sp, int slot) {
+        FrameInfoQueryResult.ValueInfo[] valueInfos = frameInfo.getValueInfos();
+        if (valueInfos == null || slot >= valueInfos.length) {
+            return BytecodeFrame.UNKNOWN_BCI;
+        }
+        FrameInfoQueryResult.ValueInfo valueInfo = valueInfos[slot];
+        ValueType type = valueInfo.getType();
+        /*
+         * Frame metadata preserves the compiler's representation of a local. In particular, a BCI
+         * can be constant-folded before its first update, so ValueInfo.data is not necessarily a
+         * stack offset.
+         */
+        if (type == ValueType.StackSlot || type == ValueType.Register) {
+            return readInt(sp, Word.signed(valueInfo.getData()));
+        } else if (type == ValueType.Constant) {
+            return (int) valueInfo.getData();
+        } else if (type == ValueType.DefaultConstant) {
+            return 0;
+        }
+        return BytecodeFrame.UNKNOWN_BCI;
+    }
+
+    /**
+     * Reads the bytecode index for an interpreter root frame during stack walking.
+     *
+     * <p>
+     * {@code Interpreter.Root.executeBodyFromBCI(...)} writes two BCI-like locals into the root
+     * frame:
+     *
+     * <pre>
+     * startBCI = entry bytecode where this root started
+     * curBCI   = bytecode currently being executed
+     * </pre>
+     *
+     * Normal execution should publish {@code curBCI}. A narrow reporting-only window exists after
+     * the root frame has been created but before that slot has been written. In that window
+     * {@code startBCI} still names the same bytecode entry point, so stack walking falls back to it
+     * instead of reporting {@link BytecodeFrame#UNKNOWN_BCI}. If neither slot is available, keep
+     * the source location unknown rather than inventing a synthetic {@code 0} BCI.
+     */
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private int readBCI(FrameInfoQueryResult frameInfo, Pointer sp) {
-        FrameInfoQueryResult.ValueInfo valueInfo = frameInfo.getValueInfos()[bciSlot];
-        return readInt(sp, Word.signed(valueInfo.getData()));
+        int bci = readBCISlot(frameInfo, sp, bciSlot);
+        if (bci != BytecodeFrame.UNKNOWN_BCI) {
+            return bci;
+        }
+
+        /*
+         * Stack walking can observe executeBodyFromBCI after the root frame exists but before
+         * curBCI has been written into it, e.g. on a stack-overflow edge through the interpreter
+         * prologue. In that reporting-only window startBCI is still the exact bytecode entry point
+         * for the current root frame, so use it instead of propagating UNKNOWN_BCI. This is the
+         * narrow workaround that should be revisited in the context of GR-74439.
+         */
+        return readBCISlot(frameInfo, sp, startBCISlot);
     }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private InterpreterFrame readInterpreterFrame(FrameInfoQueryResult frameInfo, Pointer sp) {
-        FrameInfoQueryResult.ValueInfo valueInfo = frameInfo.getValueInfos()[interpretedFrameSlot];
-        return readObject(sp, Word.signed(valueInfo.getData()), valueInfo.isCompressedReference());
+        return readFrame(frameInfo, sp, interpretedFrameSlot);
     }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private InterpreterFrame readIntrinsicFrame(FrameInfoQueryResult frameInfo, Pointer sp) {
-        FrameInfoQueryResult.ValueInfo valueInfo = frameInfo.getValueInfos()[intrinsicFrameSlot];
-        return readObject(sp, Word.signed(valueInfo.getData()), valueInfo.isCompressedReference());
+        return readFrame(frameInfo, sp, intrinsicFrameSlot);
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    InterpreterFrame readFrame(FrameInfoQueryResult frameInfo, Pointer sp, int slot) {
+        FrameInfoQueryResult.ValueInfo[] valueInfos = frameInfo.getValueInfos();
+        if (slot >= valueInfos.length) {
+            return null;
+        }
+        return frameAccess.readFrame(sp, valueInfos[slot]);
     }
 
     @Override
-    public FrameSourceInfo getInterpretedMethodFrameInfo(FrameInfoQueryResult frameInfo, Pointer sp) {
+    public FrameSourceInfo getInterpretedMethodFrameInfo(FrameInfoQueryResult frameInfo, Pointer sp, int threadedHandlerBCI) {
         if (isInterpreterBytecodeRoot(frameInfo)) {
             InterpreterResolvedJavaMethod interpretedMethod = readInterpretedMethod(frameInfo, sp);
-            int bci = readBCI(frameInfo, sp);
             InterpreterFrame interpreterFrame = readInterpreterFrame(frameInfo, sp);
-            Class<?> interpretedClass = interpretedMethod.getDeclaringClass().getJavaClass();
-            String sourceMethodName = interpretedMethod.getName();
-            LineNumberTable lineNumberTable = interpretedMethod.getLineNumberTable();
-
-            int sourceLineNumber = -1; // unknown
-            if (lineNumberTable != null) {
-                sourceLineNumber = lineNumberTable.getLineNumber(bci);
-            }
-            return new InterpreterFrameSourceInfo(interpretedClass, sourceMethodName, sourceLineNumber, bci, interpretedMethod, interpreterFrame);
+            int bci = selectStackWalkBCI(getDebuggerEventBCI(interpreterFrame), threadedHandlerBCI, readBCI(frameInfo, sp));
+            return createInterpretedMethodFrameInfo(frameInfo, interpretedMethod, bci, interpreterFrame);
         }
         if (isInterpreterIntrinsicRoot(frameInfo)) {
             InterpreterResolvedJavaMethod intrinsicMethod = readIntrinsicMethod(frameInfo, sp);
             InterpreterFrame interpreterFrame = readIntrinsicFrame(frameInfo, sp);
-            Class<?> intrinsicClass = intrinsicMethod.getDeclaringClass().getJavaClass();
-            String sourceMethodName = intrinsicMethod.getName();
-            return new InterpreterFrameSourceInfo(intrinsicClass, sourceMethodName, LINENUMBER_NATIVE, -1, intrinsicMethod, interpreterFrame);
+            return createIntrinsicMethodFrameInfo(frameInfo, intrinsicMethod, interpreterFrame);
+        }
+        if (isInterpreterJNIDowncallRoot(frameInfo)) {
+            InterpreterResolvedJavaMethod nativeMethod = readInterpreterJNIDowncallMethod(frameInfo, sp);
+            return createNativeMethodFrameInfo(frameInfo, nativeMethod);
         }
         throw VMError.shouldNotReachHereAtRuntime();
     }
 
     @Override
+    @Uninterruptible(reason = "StoredContinuation must not move.", callerMustBe = true)
+    public void captureInterpretedMethodFrameInfo(FrameInfoQueryResult frameInfo, Pointer sp, InterpretedFrameData data) {
+        data.clear();
+        if (isInterpreterBytecodeRoot(frameInfo)) {
+            InterpreterFrame interpreterFrame = readInterpreterFrame(frameInfo, sp);
+            data.setInterpreted(frameInfo, readInterpretedMethod(frameInfo, sp), readBCI(frameInfo, sp), getDebuggerEventBCI(interpreterFrame), interpreterFrame);
+            return;
+        }
+        if (isInterpreterIntrinsicRoot(frameInfo)) {
+            data.setIntrinsic(frameInfo, readIntrinsicMethod(frameInfo, sp), readIntrinsicFrame(frameInfo, sp));
+            return;
+        }
+        throw VMError.shouldNotReachHereAtRuntime();
+    }
+
+    @Override
+    public FrameSourceInfo getInterpretedMethodFrameInfo(FrameInfoQueryResult frameInfo, InterpretedFrameData data, int threadedHandlerBCI) {
+        VMError.guarantee(data.isFor(frameInfo), "Captured interpreter frame data does not belong to this frame");
+        FrameSourceInfo sourceInfo;
+        if (data.isIntrinsic()) {
+            sourceInfo = createIntrinsicMethodFrameInfo(frameInfo, (InterpreterResolvedJavaMethod) data.getInterpretedMethod(), (InterpreterFrame) data.getInterpreterFrame());
+        } else {
+            int bci = selectStackWalkBCI(data.getDebuggerEventBCI(), threadedHandlerBCI, data.getBCI());
+            sourceInfo = createInterpretedMethodFrameInfo(frameInfo, (InterpreterResolvedJavaMethod) data.getInterpretedMethod(), bci, (InterpreterFrame) data.getInterpreterFrame());
+        }
+        if (sourceInfo == null) {
+            data.clear();
+        }
+        return sourceInfo;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    private static int getDebuggerEventBCI(InterpreterFrame interpreterFrame) {
+        return interpreterFrame != null ? interpreterFrame.getDebuggerEventBCI() : BytecodeFrame.UNKNOWN_BCI;
+    }
+
+    /**
+     * Selects the most precise BCI available for the reconstructed guest frame. An active debugger
+     * event reports the bytecode about to be dispatched, the threaded handler identifies the
+     * bytecode otherwise being executed, and the root BCI is the fallback outside threaded
+     * handlers.
+     */
+    private static int selectStackWalkBCI(int debuggerEventBCI, int threadedHandlerBCI, int rootBCI) {
+        if (debuggerEventBCI != BytecodeFrame.UNKNOWN_BCI) {
+            return debuggerEventBCI;
+        }
+        return threadedHandlerBCI != BytecodeFrame.UNKNOWN_BCI ? threadedHandlerBCI : rootBCI;
+    }
+
+    private static FrameSourceInfo createInterpretedMethodFrameInfo(FrameInfoQueryResult frameInfo, InterpreterResolvedJavaMethod interpretedMethod, int bci, InterpreterFrame interpreterFrame) {
+        if (interpretedMethod == null || interpreterFrame == null || bci == BytecodeFrame.UNKNOWN_BCI) {
+            StringBuilder sb = new StringBuilder("Failed to retrieve interpreter frame data (");
+            if (interpretedMethod == null) {
+                sb.append("no method;");
+            }
+            if (interpreterFrame == null) {
+                sb.append("no frame;");
+            }
+            if (bci == BytecodeFrame.UNKNOWN_BCI) {
+                sb.append("no bci;");
+            }
+            sb.append(") at ").append(frameInfo.getSourceReference());
+            VMError.shouldNotReachHere(sb.toString());
+        }
+        if (interpreterFrame.isHiddenFromStackWalking()) {
+            /*
+             * A compiled OSR continuation leaves its replaced interpreter activation on the
+             * physical stack. While that compiled continuation is the live logical frame, hide the
+             * stale interpreter activation from source-level Java stack walkers.
+             */
+            return null;
+        }
+        InterpreterFrameSourceInfo stackTraceCallerInfo = interpreterFrame.getStackTraceCallerInfo();
+        int flags = FrameSourceInfo.MethodFlags.computeSourceMethodFlags(interpretedMethod.getModifiers(), interpretedMethod.isHidden(), interpretedMethod.isLambdaFormCompiled());
+        return InterpreterFrameSourceInfo.forInterpretedMethod(interpretedMethod, bci, flags, interpreterFrame, stackTraceCallerInfo);
+    }
+
+    private static FrameSourceInfo createIntrinsicMethodFrameInfo(FrameInfoQueryResult frameInfo, InterpreterResolvedJavaMethod intrinsicMethod, InterpreterFrame interpreterFrame) {
+        if (intrinsicMethod == null || interpreterFrame == null) {
+            StringBuilder sb = new StringBuilder("Failed to retrieve interpreter intrinsic frame data (");
+            if (intrinsicMethod == null) {
+                sb.append("no intrinsic method;");
+            }
+            if (interpreterFrame == null) {
+                sb.append("no frame;");
+            }
+            sb.append(") at ").append(frameInfo.getSourceReference());
+            VMError.shouldNotReachHere(sb.toString());
+        }
+        int flags = FrameSourceInfo.MethodFlags.computeSourceMethodFlags(intrinsicMethod.getModifiers(), intrinsicMethod.isHidden(), intrinsicMethod.isLambdaFormCompiled());
+        return InterpreterFrameSourceInfo.forNativeMethod(intrinsicMethod, interpreterFrame, flags);
+    }
+
+    private static FrameSourceInfo createNativeMethodFrameInfo(FrameInfoQueryResult frameInfo, InterpreterResolvedJavaMethod nativeMethod) {
+        if (nativeMethod == null) {
+            VMError.shouldNotReachHere("Failed to retrieve interpreter JNI downcall method at " + frameInfo.getSourceReference());
+        }
+        return InterpreterFrameSourceInfo.forNativeMethod(nativeMethod, null, frameInfo.getSourceMethodFlags());
+    }
+
+    @Override
+    public FrameSourceInfo getSyntheticMethodFrameInfo(FrameInfoQueryResult frameInfo) {
+        if (!SubstrateOptions.useRistretto()) {
+            return null;
+        }
+        return RistrettoInterpreterSupport.singleton().getSyntheticMethodFrameInfo(frameInfo);
+    }
+
+    @Override
     @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Used for crash log")
-    public void logInterpreterFrame(Log log, FrameInfoQueryResult frameInfo, Pointer sp) {
+    public void logInterpreterFrame(Log log, FrameInfoQueryResult frameInfo, Pointer sp, int threadedHandlerBCI) {
         if (isInterpreterIntrinsicRoot(frameInfo)) {
             logInterpreterIntrinsicFrame(log, frameInfo, sp);
         } else if (isInterpreterBytecodeRoot(frameInfo)) {
-            logInterpreterBytecodeFrame(log, frameInfo, sp);
+            logInterpreterBytecodeFrame(log, frameInfo, sp, threadedHandlerBCI);
         } else {
             throw VMError.shouldNotReachHereAtRuntime();
         }
     }
 
-    private void logInterpreterBytecodeFrame(Log log, FrameInfoQueryResult frameInfo, Pointer sp) {
+    @Override
+    @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Used for crash log")
+    public boolean logRistrettoFrame(Log log, FrameInfoQueryResult frameInfo) {
+        if (!SubstrateOptions.useRistretto()) {
+            return false;
+        }
+        return RistrettoInterpreterSupport.singleton().logRistrettoFrame(log, frameInfo);
+    }
+
+    private void logInterpreterBytecodeFrame(Log log, FrameInfoQueryResult frameInfo, Pointer sp, int threadedHandlerBCI) {
         if (!frameInfo.hasLocalValueInfo()) {
             log.string("  missing local value info (bytecode)");
             return;
@@ -210,7 +809,8 @@ public final class InterpreterSupportImpl extends InterpreterSupport {
             log.string("  no interpreter method (bytecode)");
             return;
         }
-        int bci = readBCI(frameInfo, sp);
+        InterpreterFrame interpreterFrame = readInterpreterFrame(frameInfo, sp);
+        int bci = selectStackWalkBCI(getDebuggerEventBCI(interpreterFrame), threadedHandlerBCI, readBCI(frameInfo, sp));
         logInterpreterMethod(log, interpretedMethod, bci);
     }
 
@@ -272,15 +872,6 @@ public final class InterpreterSupportImpl extends InterpreterSupport {
         }
         if (byteSequence.length() > MAX_SYMBOL_LOG_LENGTH) {
             log.string("...");
-        }
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    @Override
-    public void buildMethodIdMapping(ResolvedJavaMethod[] encodedMethods) {
-        if (InterpreterOptions.DebuggerWithInterpreter.getValue()) {
-            assert ImageSingletons.contains(DebuggerSupport.class);
-            ImageSingletons.lookup(DebuggerSupport.class).buildMethodIdMapping(encodedMethods);
         }
     }
 }

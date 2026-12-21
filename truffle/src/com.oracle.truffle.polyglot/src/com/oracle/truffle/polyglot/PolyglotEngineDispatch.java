@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -43,6 +43,7 @@ package com.oracle.truffle.polyglot;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.Reference;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -53,6 +54,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
+import com.oracle.truffle.api.impl.TruffleVersions;
 import org.graalvm.options.OptionDescriptors;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
@@ -84,6 +86,11 @@ final class PolyglotEngineDispatch extends AbstractEngineDispatch {
     @Override
     public void setEngineAPIReference(Object oreceiver, Reference<Engine> engine) {
         ((PolyglotEngineImpl) oreceiver).setEngineAPIReference(engine);
+    }
+
+    @Override
+    public String toString(Object receiver, int identityHash, String isolate) {
+        return ((PolyglotEngineImpl) receiver).toEmbedderString(identityHash, isolate == null ? "NONE" : isolate, getImplementationName(receiver), getVersion(receiver));
     }
 
     @Override
@@ -202,7 +209,7 @@ final class PolyglotEngineDispatch extends AbstractEngineDispatch {
     public String getVersion(Object oreceiver) {
         PolyglotEngineImpl receiver = (PolyglotEngineImpl) oreceiver;
         try {
-            return receiver.getVersion();
+            return TruffleVersions.readTruffleAPIVersion().toString();
         } catch (Throwable t) {
             throw PolyglotImpl.guestToHostException(receiver, t);
         }
@@ -334,6 +341,12 @@ final class PolyglotEngineDispatch extends AbstractEngineDispatch {
     public boolean storeCache(Object engineReceiver, Path targetFile, long cancelledWord) {
         PolyglotEngineImpl engine = ((PolyglotEngineImpl) engineReceiver);
         return engine.storeCache(targetFile, cancelledWord);
+    }
+
+    @Override
+    public ByteBuffer persistCache(Object engineReceiver, Engine.CancellationCallback callback) {
+        PolyglotEngineImpl engine = ((PolyglotEngineImpl) engineReceiver);
+        return engine.persistCache(callback);
     }
 
 }

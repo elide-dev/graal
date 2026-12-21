@@ -11,11 +11,15 @@ mx --dynamicimports /substratevm build
 export JAVA_HOME=$(mx --dynamicimports /substratevm graalvm-home)
 ```
 
-To enable the LLVM backend, pass the `--tool:llvm` option to the `native-image` command. 
+To enable the LLVM backend, pass the `--tool:llvm-backend` option to the `native-image` command. 
 
-## Code Generation Options
+## Limitations
 
-* `-H:+BitcodeOptimizations`: enables aggressive optimizations at the LLVM bitcode level. This is experimental and may cause bugs.
+On AMD64 and AArch64 with the LLVM backend, the Graal compiler's vectorization optimizations remain enabled, but vector memory and arithmetic operations use scalar widths.
+LLVM may vectorize the generated bitcode during compilation.
+
+The LLVM backend does not support the [Foreign Function and Memory (FFM) API](https://www.graalvm.org/latest/reference-manual/native-image/native-code-interoperability/ffm-api/).
+Native Image disables FFM support when you select `--tool:llvm-backend`.
 
 ## Debugging Options
 

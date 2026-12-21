@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2019, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,11 +29,9 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.function.Function;
 
-import org.graalvm.nativeimage.ImageSingletons;
-
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstratePlatformConfigurationProvider;
@@ -97,16 +95,17 @@ public abstract class SharedRuntimeConfigurationBuilder {
 
         ConstantFieldProvider constantFieldProvider = createConstantFieldProvider();
 
+        SubstrateTarget target = SubstrateTarget.singleton();
         for (ConfigKind config : ConfigKind.values()) {
-            registerConfigs.put(config, ImageSingletons.lookup(SubstrateRegisterConfigFactory.class).newRegisterFactory(config, metaAccess, ConfigurationValues.getTarget(),
+            registerConfigs.put(config, SubstrateRegisterConfigFactory.singleton().newRegisterFactory(config, metaAccess, target,
                             SubstrateOptions.PreserveFramePointer.getValue()));
         }
 
-        WordTypes wordTypes = new SubstrateWordTypes(metaAccess, ConfigurationValues.getWordKind());
+        WordTypes wordTypes = new SubstrateWordTypes(metaAccess, target.wordJavaKind);
 
         ForeignCallsProvider foreignCalls = createForeignCallsProvider(registerConfigs.get(ConfigKind.NORMAL));
 
-        MetaAccessExtensionProvider metaAccessExtensionProvider = HostedConfiguration.instance().createCompilationMetaAccessExtensionProvider(metaAccess);
+        MetaAccessExtensionProvider metaAccessExtensionProvider = createMetaAccessExtensionProvider();
 
         StampProvider stampProvider = createStampProvider();
 
@@ -114,15 +113,16 @@ public abstract class SharedRuntimeConfigurationBuilder {
 
         LoopsDataProvider loopsDataProvider = GraalConfiguration.runtimeInstance().createLoopsDataProvider();
 
-        Providers p = createProviders(null, constantReflection, constantFieldProvider, foreignCalls, lowerer, null, stampProvider, snippetReflection, platformConfig, metaAccessExtensionProvider,
+        Providers providers = createProviders(null, constantReflection, constantFieldProvider, foreignCalls, lowerer, null, stampProvider, snippetReflection, platformConfig,
+                        metaAccessExtensionProvider,
                         wordTypes, loopsDataProvider);
 
         /*
          * Use the snippet reflection provider during image building replacement. It will be
          * replaced by the GraalGraphObjectReplacer for run time compilation.
          */
-        Replacements replacements = createReplacements(p);
-        p = (Providers) replacements.getProviders();
+        Replacements replacements = createReplacements(providers);
+        providers = (Providers) replacements.getProviders();
 
         EnumMap<ConfigKind, SubstrateBackend> backends = new EnumMap<>(ConfigKind.class);
         for (ConfigKind config : ConfigKind.values()) {
@@ -142,7 +142,7 @@ public abstract class SharedRuntimeConfigurationBuilder {
             }
         }
 
-        return new RuntimeConfiguration(p, backends, handlers);
+        return new RuntimeConfiguration(providers, backends, handlers);
     }
 
     protected abstract Providers createProviders(CodeCacheProvider codeCache, ConstantReflectionProvider constantReflection, ConstantFieldProvider constantFieldProvider,
@@ -154,6 +154,10 @@ public abstract class SharedRuntimeConfigurationBuilder {
 
     protected abstract ConstantFieldProvider createConstantFieldProvider();
 
+    protected MetaAccessExtensionProvider createMetaAccessExtensionProvider() {
+        return HostedConfiguration.instance().createCompilationMetaAccessExtensionProvider(metaAccess);
+    }
+
     private ForeignCallsProvider createForeignCallsProvider(RegisterConfig registerConfig) {
         return new SubstrateForeignCallsProvider(metaAccess, registerConfig);
     }
@@ -164,7 +168,7 @@ public abstract class SharedRuntimeConfigurationBuilder {
 
     protected abstract LoweringProvider createLoweringProvider(ForeignCallsProvider foreignCalls, MetaAccessExtensionProvider metaAccessExtensionProvider);
 
-    protected abstract Replacements createReplacements(Providers p);
+    protected abstract Replacements createReplacements(Providers providers);
 
     protected abstract CodeCacheProvider createCodeCacheProvider(RegisterConfig registerConfig);
 }

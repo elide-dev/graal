@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -35,7 +35,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.oracle.truffle.api.test.SubprocessTestUtils;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.polyglot.Context;
 import org.junit.Assert;
@@ -61,6 +60,7 @@ import com.oracle.truffle.api.nodes.DirectCallNode;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.api.profiles.InlinedCountingConditionProfile;
+import com.oracle.truffle.api.test.SubprocessTestUtils;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 import com.oracle.truffle.runtime.OptimizedDirectCallNode;
 
@@ -81,6 +81,7 @@ import jdk.graal.compiler.nodes.graphbuilderconf.InlineInvokePlugin.InlineInfo;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.Receiver;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
+import jdk.graal.compiler.nodes.java.NewArrayWithExceptionNode;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
@@ -156,6 +157,7 @@ public class HostInliningTest extends TruffleCompilerImplTest {
             runTest("testNativeCall");
             runTest("testBCDSLPrologIfVersion");
             runTest("testInliningRoot");
+            runTest("testCatchOOMEFromHostInlinedMethod");
         }).parameterizedBy(run).run();
     }
 
@@ -174,7 +176,6 @@ public class HostInliningTest extends TruffleCompilerImplTest {
         return o;
     }
 
-    @SuppressWarnings("unchecked")
     void runTest(String methodName) {
         // initialize the Truffle runtime to ensure that all intrinsics are applied
         Truffle.getRuntime();
@@ -219,8 +220,12 @@ public class HostInliningTest extends TruffleCompilerImplTest {
                 assertEquals(compareGraph, graph);
             }
 
-            assertInvokesFound(graph, notInlined != null ? (List<String>) notInlined.get("name", List.class) : null,
-                            notInlined != null ? (List<Integer>) notInlined.get("count", List.class) : null);
+            assertInvokesFound(graph, notInlined != null ? notInlined.getList("name", String.class) : null,
+                            notInlined != null ? notInlined.getList("count", Integer.class) : null);
+
+            if (AnnotationValueSupport.getAnnotationValue(method, ExpectOOMEExceptionEdge.class) != null) {
+                Assert.assertEquals("Host-inlined allocation must retain its OOME exception edge", 1, graph.getNodes().filter(NewArrayWithExceptionNode.class).count());
+            }
 
         } catch (Throwable e) {
             graph.getDebug().dump(DebugContext.BASIC_LEVEL, graph, "error graph");
@@ -315,7 +320,7 @@ public class HostInliningTest extends TruffleCompilerImplTest {
         if (explorationDepth != -1) {
             values.put(HostInliningPhase.Options.TruffleHostInliningMaxExplorationDepth, explorationDepth);
         }
-        OptionValues options = new OptionValues(getInitialOptions(), values);
+        OptionValues options = getInitialOptions().derive(values);
         return options;
     }
 
@@ -351,6 +356,23 @@ public class HostInliningTest extends TruffleCompilerImplTest {
     }
 
     static void trivialMethod() {
+    }
+
+    private static volatile Object allocationSink;
+
+    @BytecodeInterpreterSwitch
+    @ExpectOOMEExceptionEdge
+    private static int testCatchOOMEFromHostInlinedMethod(int value) {
+        try {
+            allocationSink = allocateArray(value);
+            return allocationSink == null ? -1 : 0;
+        } catch (OutOfMemoryError e) {
+            return 42;
+        }
+    }
+
+    private static int[] allocateArray(int length) {
+        return new int[length];
     }
 
     static void otherTrivalMethod() {
@@ -1030,6 +1052,11 @@ public class HostInliningTest extends TruffleCompilerImplTest {
         String[] name();
 
         int[] count();
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.METHOD)
+    @interface ExpectOOMEExceptionEdge {
     }
 
     @Retention(RetentionPolicy.RUNTIME)

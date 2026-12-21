@@ -22,8 +22,13 @@
  */
 package com.oracle.truffle.espresso.vmaccess;
 
+import static com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccess.throwHostException;
+
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Value;
 
 import com.oracle.truffle.espresso.jvmci.meta.AbstractEspressoResolvedArrayType;
@@ -37,9 +42,8 @@ import jdk.vm.ci.common.JVMCIError;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
-import jdk.vm.ci.meta.ResolvedJavaType;
 
-final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolvedInstanceType {
+final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolvedInstanceType implements EspressoExternalVMAccess.Element {
     private final EspressoExternalVMAccess access;
     /**
      * A handle to an espresso Klass.
@@ -97,7 +101,16 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     protected AbstractEspressoResolvedJavaRecordComponent[] getRecordComponents0() {
-        throw JVMCIError.unimplemented();
+        Value value = access.invokeJVMCIHelper("getRecordComponents", getMetaObject());
+        if (value.isNull()) {
+            return null;
+        }
+        int size = Math.toIntExact(value.getArraySize());
+        EspressoExternalResolvedJavaRecordComponent[] result = new EspressoExternalResolvedJavaRecordComponent[size];
+        for (int i = 0; i < size; i++) {
+            result[i] = new EspressoExternalResolvedJavaRecordComponent(this, i, value.getArrayElement(i));
+        }
+        return result;
     }
 
     private EspressoExternalResolvedInstanceType[] translateInstanceTypeArray(Value value) {
@@ -138,7 +151,13 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     protected EspressoExternalResolvedJavaMethod resolveMethod0(AbstractEspressoResolvedJavaMethod method, AbstractEspressoResolvedInstanceType callerType) {
-        throw JVMCIError.unimplemented();
+        EspressoExternalResolvedJavaMethod espressoMethod = (EspressoExternalResolvedJavaMethod) method;
+        EspressoExternalResolvedInstanceType espressoCallerType = (EspressoExternalResolvedInstanceType) callerType;
+        Value result = access.invokeJVMCIHelper("resolveMethod", getMetaObject(), espressoMethod.getMirror(), espressoCallerType.getMetaObject());
+        if (result.isNull()) {
+            return null;
+        }
+        return new EspressoExternalResolvedJavaMethod(result, access);
     }
 
     @Override
@@ -158,7 +177,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
         EspressoExternalResolvedJavaField[] result = new EspressoExternalResolvedJavaField[size];
         for (int i = 0; i < size; i++) {
             Value fieldMirror = value.getArrayElement(i);
-            result[i] = new EspressoExternalResolvedJavaField(this, fieldMirror);
+            result[i] = new EspressoExternalResolvedJavaField(this, fieldMirror, null);
         }
         return result;
     }
@@ -189,7 +208,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
         EspressoExternalResolvedJavaMethod[] result = new EspressoExternalResolvedJavaMethod[size];
         for (int i = 0; i < size; i++) {
             assert value.getArrayElement(i).getMember("holder").equals(getMetaObject());
-            result[i] = new EspressoExternalResolvedJavaMethod(this, value.getArrayElement(i));
+            result[i] = new EspressoExternalResolvedJavaMethod(this, value.getArrayElement(i), null);
         }
         return result;
     }
@@ -203,13 +222,13 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
         for (int i = 0; i < size; i++) {
             Value methodMeta = value.getArrayElement(i);
             EspressoExternalResolvedInstanceType methodHolder;
-            Value methodHolderMeta = methodMeta.invokeMember("holder");
+            Value methodHolderMeta = methodMeta.getMember("holder");
             if (metaObject.equals(methodHolderMeta)) {
                 methodHolder = this;
             } else {
                 methodHolder = new EspressoExternalResolvedInstanceType(getAccess(), methodHolderMeta);
             }
-            result[i] = new EspressoExternalResolvedJavaMethod(methodHolder, methodMeta);
+            result[i] = new EspressoExternalResolvedJavaMethod(methodHolder, methodMeta, null);
         }
         return result;
     }
@@ -267,7 +286,11 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     public void link() {
-        access.invokeJVMCIHelper("link", metaObject);
+        try {
+            access.invokeJVMCIHelper("link", metaObject);
+        } catch (PolyglotException e) {
+            throw throwHostException(e);
+        }
     }
 
     @Override
@@ -276,18 +299,17 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
     }
 
     @Override
-    public boolean isHidden() {
-        throw JVMCIError.unimplemented();
-    }
-
-    @Override
     public List<? extends JavaType> getPermittedSubclasses() {
-        throw JVMCIError.unimplemented();
+        Value permittedSubclasses = access.invokeJVMCIHelper("getPermittedSubclasses", getMetaObject());
+        if (permittedSubclasses.isNull()) {
+            return null;
+        }
+        return Collections.unmodifiableList(Arrays.asList(translateInstanceTypeArray(permittedSubclasses)));
     }
 
     @Override
     public boolean isRecord() {
-        throw JVMCIError.unimplemented();
+        return access.invokeJVMCIHelper("isRecord", getMetaObject()).asBoolean();
     }
 
     @Override
@@ -297,17 +319,28 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     public String getSourceFileName() {
-        return access.invokeJVMCIHelper("getSourceFileName", metaObject).asString();
+        return access.invokeJVMCIHelper("getSourceFileName", getMetaObject()).asString();
+    }
+
+    private boolean isLocalOrAnonymousClass() {
+        // JVM Spec 4.7.7: A class must have an EnclosingMethod
+        // attribute if and only if it is a local class or an
+        // anonymous class.
+        return access.invokeJVMCIHelper("hasEnclosingMethodInfo", metaObject).asBoolean();
     }
 
     @Override
     public boolean isLocal() {
-        throw JVMCIError.unimplemented();
+        return isLocalOrAnonymousClass() &&
+                        (isArray() || access.invokeJVMCIHelper("hasSimpleBinaryName", metaObject).asBoolean());
     }
 
     @Override
     public boolean isMember() {
-        throw JVMCIError.unimplemented();
+        if (isLocalOrAnonymousClass()) {
+            return false;
+        }
+        return !access.invokeJVMCIHelper("getEnclosingType", getMetaObject()).isNull();
     }
 
     @Override
@@ -321,8 +354,12 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
     }
 
     @Override
-    public ResolvedJavaType getEnclosingType() {
-        throw JVMCIError.unimplemented();
+    public EspressoExternalResolvedInstanceType getEnclosingType() {
+        Value value = access.invokeJVMCIHelper("getEnclosingType", getMetaObject());
+        if (value.isNull()) {
+            return null;
+        }
+        return new EspressoExternalResolvedInstanceType(access, value);
     }
 
     @Override
@@ -336,7 +373,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
         if (value.isNull()) {
             return null;
         }
-        return new EspressoExternalResolvedJavaMethod(this, value);
+        return new EspressoExternalResolvedJavaMethod(this, value, null);
     }
 
     @Override
@@ -346,7 +383,7 @@ final class EspressoExternalResolvedInstanceType extends AbstractEspressoResolve
 
     @Override
     protected int getVtableLength() {
-        throw JVMCIError.unimplemented();
+        return access.invokeJVMCIHelper("getVTableLength", getMetaObject()).asInt();
     }
 
     @Override

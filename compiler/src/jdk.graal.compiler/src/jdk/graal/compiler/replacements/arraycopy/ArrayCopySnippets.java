@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,6 +28,7 @@ import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.DEOPT_PROB
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.FAST_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.FREQUENT_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.NOT_FREQUENT_PROBABILITY;
+import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
 import java.util.EnumMap;
@@ -36,6 +37,7 @@ import java.util.function.Supplier;
 import org.graalvm.collections.UnmodifiableEconomicMap;
 import org.graalvm.word.LocationIdentity;
 
+import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.api.replacements.Fold.InjectedParameter;
 import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.api.replacements.Snippet.ConstantParameter;
@@ -43,6 +45,7 @@ import jdk.graal.compiler.api.replacements.Snippet.NonNullParameter;
 import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node;
+import jdk.graal.compiler.guards.optimistic.memory.OptimisticAliasingAnalysisPhase;
 import jdk.graal.compiler.nodes.CallTargetNode;
 import jdk.graal.compiler.nodes.DeoptimizeNode;
 import jdk.graal.compiler.nodes.FrameState;
@@ -68,6 +71,7 @@ import jdk.graal.compiler.nodes.type.StampTool;
 import jdk.graal.compiler.nodes.util.GraphUtil;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.PhaseSuite;
+import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.ReplacementsUtil;
 import jdk.graal.compiler.replacements.SnippetCounter;
@@ -176,6 +180,19 @@ public abstract class ArrayCopySnippets implements Snippets {
      */
     protected boolean useOriginalArraycopy() {
         return true;
+    }
+
+    @SuppressWarnings("static-method")
+    protected Supplier<PhaseSuite<CoreProviders>> midTierPreLoweringPhaseFactory() {
+        /*
+         * Extra phases to run on the snippet in the mid tier. When expanding an arraycopy to a
+         * loop, we need to run optimistic aliasing on that loop to allow loop vectorization.
+         */
+        return () -> {
+            PhaseSuite<CoreProviders> result = new PhaseSuite<>();
+            result.appendPhase(new OptimisticAliasingAnalysisPhase(CanonicalizerPhase.create()));
+            return result;
+        };
     }
 
     /**
@@ -317,6 +334,8 @@ public abstract class ArrayCopySnippets implements Snippets {
                 Object value = GuardedUnsafeLoadNode.guardedLoad(src, sourceOffset + position * scale, elementKind, arrayLocation, anchor);
                 RawStoreNode.storeObject(dest, destOffset + position * scale, value, elementKind, arrayLocation, true);
             }
+        } else if (!GraalDirectives.shortCircuitOr(SLOW_PATH_PROBABILITY, src != dest, srcPos >= destPos)) {
+            ReplacementsUtil.dynamicAssert(false, "unreachable arraycopy alias case");
         } else {
             for (int position = 0; probability(FAST_PATH_PROBABILITY, position < length); position++) {
                 GuardingNode anchor = SnippetAnchorNode.anchor();
@@ -546,18 +565,6 @@ public abstract class ArrayCopySnippets implements Snippets {
     }
 
     /**
-     * Returns a {@link Supplier} that builds a phase suite with extra phases to run on the snippet
-     * in the mid tier. Extension point for subclasses, used to implement
-     * {@link Templates#createMidTierPreLoweringPhases()}.
-     *
-     * @return a valid {@link Supplier} that returns either a valid {@link PhaseSuite} or
-     *         {@code null} if no extra lowering phases are needed
-     */
-    protected Supplier<PhaseSuite<CoreProviders>> midTierPreLoweringPhaseFactory() {
-        return () -> null;
-    }
-
-    /**
      * Identifies snippets used for {@linkplain ArrayCopyWithDelayedLoweringNode delayed lowering}
      * of {@link ArrayCopyNode}.
      *
@@ -657,7 +664,7 @@ public abstract class ArrayCopySnippets implements Snippets {
             SnippetTemplate.SnippetInfo snippetInfo;
             final ArrayCopyTypeCheck arrayTypeCheck;
 
-            final var profilingInfo = arraycopy.graph().getProfilingInfo(arraycopy.stateAfter().getMethod());
+            final var profilingInfo = arraycopy.graph().getProfilingInfo(arraycopy.graph().getCallerContext(), arraycopy.stateAfter().getMethod());
             final boolean exceptionSeen = profilingInfo != null && profilingInfo.getExceptionSeen(arraycopy.bci()).isTrue();
 
             ResolvedJavaType srcType = StampTool.typeOrNull(arraycopy.getSource().stamp(NodeView.DEFAULT));
@@ -765,7 +772,8 @@ public abstract class ArrayCopySnippets implements Snippets {
             args.add("arrayLocation", locationIdentity);
             args.add("counters", counters);
 
-            final var profilingInfo = arraycopy.graph().getProfilingInfo((arraycopy.stateDuring() == null ? arraycopy.stateAfter() : arraycopy.stateDuring()).getMethod());
+            final var profilingInfo = arraycopy.graph().getProfilingInfo(arraycopy.graph().getCallerContext(),
+                            (arraycopy.stateDuring() == null ? arraycopy.stateAfter() : arraycopy.stateDuring()).getMethod());
             final boolean exceptionSeen = profilingInfo != null && profilingInfo.getExceptionSeen(arraycopy.bci()).isTrue();
             args.add("exceptionSeen", exceptionSeen);
 
@@ -773,7 +781,8 @@ public abstract class ArrayCopySnippets implements Snippets {
         }
 
         private static boolean canBeArray(ResolvedJavaType type) {
-            return type == null || type.isJavaLangObject() || type.isArray();
+            // Interface stamps can describe arrays, e.g., after an instanceof Serializable check.
+            return type == null || type.isJavaLangObject() || type.isArray() || type.isInterface();
         }
 
         /**

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,28 +24,27 @@
  */
 package com.oracle.svm.hosted.jdk;
 
-import java.lang.reflect.Field;
 import java.security.CodeSource;
 
-import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.impl.InternalPlatform;
-import org.graalvm.nativeimage.impl.RuntimeClassInitializationSupport;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 
+import com.oracle.graal.pointsto.meta.AnalysisField;
+import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.svm.core.FutureDefaultsOptions;
+import com.oracle.svm.core.OS;
 import com.oracle.svm.core.ParsingReason;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.jdk.ProtectionDomainSupport;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.core.jdk.JNIRegistrationUtil;
+import com.oracle.svm.guest.staging.jdk.ProtectionDomainSupport;
 import com.oracle.svm.hosted.FeatureImpl;
-import com.oracle.svm.hosted.FeatureImpl.AfterRegistrationAccessImpl;
-import com.oracle.svm.hosted.ImageClassLoader;
-import com.oracle.svm.util.ReflectionUtil;
-import com.oracle.svm.util.TypeResult;
+import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeJNIAccess;
 
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
@@ -56,16 +55,25 @@ import jdk.graal.compiler.nodes.util.ConstantFoldUtil;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
 @AutomaticallyRegisteredFeature
-public class JDKInitializationFeature implements InternalFeature {
+public class JDKInitializationFeature extends JNIRegistrationUtil implements InternalFeature {
     private static final String JDK_CLASS_REASON = "Core JDK classes are initialized at build time";
 
     @Override
+    public void duringSetup(DuringSetupAccess access) {
+        initializeAtRunTime(access, "java.util.zip.Inflater", "java.util.zip.Deflater");
+        /* These classes have class initializers that lazily load the zip library. */
+        initializeAtRunTime(access, "java.util.zip.Adler32", "java.util.zip.CRC32");
+        initializeAtRunTime(access, "sun.net.www.protocol.jar.JarFileFactory", "sun.net.www.protocol.jar.JarURLConnection");
+    }
+
+    @Override
     public void afterRegistration(AfterRegistrationAccess access) {
-        RuntimeClassInitializationSupport rci = ImageSingletons.lookup(RuntimeClassInitializationSupport.class);
+        JVMCIRuntimeClassInitializationSupport rci = JVMCIRuntimeClassInitializationSupport.singleton();
         rci.initializeAtBuildTime("com.sun.java.util.jar.pack", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("com.sun.management", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("com.sun.naming.internal", JDK_CLASS_REASON);
@@ -80,11 +88,18 @@ public class JDKInitializationFeature implements InternalFeature {
         rci.initializeAtBuildTime("java.net", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("java.nio", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("java.text", JDK_CLASS_REASON);
+        if (FutureDefaultsOptions.resourceBundlesInitializedAtRunTime()) {
+            rci.initializeAtRunTime("java.text.BreakIterator", FutureDefaultsOptions.RUN_TIME_INITIALIZE_RESOURCE_BUNDLES_REASON);
+            rci.initializeAtRunTime("java.text.BreakIterator$BreakIteratorCache", FutureDefaultsOptions.RUN_TIME_INITIALIZE_RESOURCE_BUNDLES_REASON);
+        }
         rci.initializeAtBuildTime("java.time", JDK_CLASS_REASON);
         // see HijrahChronologyFeature for more details
         rci.initializeAtBuildTime("java.time.chrono.HijrahChronology", "Needs to be fully initialized at build time");
         rci.initializeAtBuildTime("java.util", JDK_CLASS_REASON);
         rci.initializeAtRunTime("java.util.concurrent.SubmissionPublisher", "Executor service must be recomputed");
+
+        rci.initializeAtBuildTime("java.beans.Introspector", JDK_CLASS_REASON);
+        rci.initializeAtBuildTime("java.beans.Introspector$1", JDK_CLASS_REASON);
 
         rci.initializeAtBuildTime("javax.annotation.processing", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("javax.lang.model", JDK_CLASS_REASON);
@@ -92,11 +107,12 @@ public class JDKInitializationFeature implements InternalFeature {
         rci.initializeAtBuildTime("javax.naming", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("javax.net", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("javax.tools", JDK_CLASS_REASON);
-        rci.initializeAtBuildTime("javax.xml", JDK_CLASS_REASON);
 
         rci.initializeAtBuildTime("jdk.management.jfr.internal.FlightRecorderMXBeanProvider$SingleMBeanComponent", "Ends up in the image heap with -H:Preserve=all");
 
         rci.initializeAtBuildTime("jdk.internal", JDK_CLASS_REASON);
+        // FileSystemImpl loads management_agent in its static initializer.
+        rci.initializeAtRunTime("jdk.internal.agent.FileSystemImpl", "Loads the management_agent library at run time");
         rci.initializeAtBuildTime("jdk.jfr", "Needed for Native Image substitutions");
         rci.initializeAtRunTime("jdk.jfr.snippets.Snippets$HelloWorld", "Fails build-time initialization");
         rci.initializeAtRunTime("jdk.jfr.snippets.Snippets$HTTPPostRequest", "Fails build-time initialization");
@@ -105,15 +121,6 @@ public class JDKInitializationFeature implements InternalFeature {
         rci.initializeAtBuildTime("jdk.net", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("jdk.nio", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("jdk.vm.ci", "Native Image classes are always initialized at build time");
-        rci.initializeAtBuildTime("jdk.xml", JDK_CLASS_REASON);
-        /*
-         * The XML classes have cyclic class initializer dependencies, and class initialization can
-         * deadlock/fail when initialization is started at the "wrong part" of the cycle.
-         * Force-initializing the correct class of the cycle here, in addition to the
-         * "whole package" initialization above, breaks the cycle because it triggers immediate
-         * initilalization here before the static analysis is started.
-         */
-        rci.initializeAtBuildTime("jdk.xml.internal.JdkXmlUtils", JDK_CLASS_REASON);
 
         rci.initializeAtBuildTime("sun.invoke", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("sun.launcher", JDK_CLASS_REASON);
@@ -123,9 +130,12 @@ public class JDKInitializationFeature implements InternalFeature {
         rci.initializeAtBuildTime("sun.net", JDK_CLASS_REASON);
 
         rci.initializeAtBuildTime("sun.nio", JDK_CLASS_REASON);
-        if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)) {
+        if (OS.WINDOWS.isCurrent()) {
             rci.initializeAtRunTime("sun.nio.ch.PipeImpl", "Contains SecureRandom reference, therefore can't be included in the image heap");
+        } else {
+            rci.initializeAtRunTime("sun.nio.ch.UnixAsynchronousSocketChannelImpl", "Runtime-loaded asynchronous sockets need runtime native-dispatcher state");
         }
+        rci.initializeAtRunTime("sun.nio.ch.AsynchronousChannelGroupImpl", "Default asynchronous channel group state is runtime process specific");
 
         rci.initializeAtRunTime("sun.net.PortConfig", "Calls PortConfig.getLower0() and PortConfig.getUpper0()");
 
@@ -148,6 +158,21 @@ public class JDKInitializationFeature implements InternalFeature {
         rci.initializeAtBuildTime("sun.security.mscapi", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("sun.text", JDK_CLASS_REASON);
         rci.initializeAtBuildTime("sun.util", JDK_CLASS_REASON);
+        if (FutureDefaultsOptions.resourceBundlesInitializedAtRunTime()) {
+            if (RuntimeClassLoading.isSupported()) {
+                /*
+                 * Without runtime class loading, PropertyResourceBundle is covered by the existing
+                 * java.util build-time initialization policy and by statically registered bundle
+                 * metadata. Runtime class loading can execute the JDK PropertyResourceBundle path
+                 * for classes loaded after image build, so only those images need its cache state in
+                 * the runtime process.
+                 */
+                rci.initializeAtRunTime("java.util.PropertyResourceBundle", FutureDefaultsOptions.RUN_TIME_INITIALIZE_RESOURCE_BUNDLES_REASON);
+            }
+            rci.initializeAtRunTime("sun.util.locale.provider.LocaleProviderAdapter", FutureDefaultsOptions.RUN_TIME_INITIALIZE_RESOURCE_BUNDLES_REASON);
+            rci.initializeAtRunTime("sun.util.locale.provider.LocaleServiceProviderPool", FutureDefaultsOptions.RUN_TIME_INITIALIZE_RESOURCE_BUNDLES_REASON);
+            rci.initializeAtRunTime("sun.util.locale.provider.LocaleServiceProviderPool$AllAvailableLocales", FutureDefaultsOptions.RUN_TIME_INITIALIZE_RESOURCE_BUNDLES_REASON);
+        }
 
         /* Minor fixes to make the list work */
         rci.initializeAtRunTime("com.sun.naming.internal.ResourceManager$AppletParameter", "Initializes AWT");
@@ -192,9 +217,47 @@ public class JDKInitializationFeature implements InternalFeature {
             rci.initializeAtBuildTime("sun.nio.fs.WindowsPath", "Allow WindowsPath objects in the image heap (" + FutureDefaultsOptions.RUN_TIME_INITIALIZE_FILE_SYSTEM_PROVIDERS_REASON + ")");
         }
 
-        rci.initializeAtBuildTime("com.sun.xml", JDK_CLASS_REASON);
-        rci.initializeAtBuildTime("com.sun.org.apache", JDK_CLASS_REASON);
-        rci.initializeAtBuildTime("com.sun.org.slf4j.internal", JDK_CLASS_REASON);
+        /* XML-related */
+        if (FutureDefaultsOptions.xmlInitializedAtRunTime()) {
+            /*
+             * The java.xml and java.xml.crypto classes are initialized at run time by default, with
+             * three exceptions. The JDK built-in catalog is loaded from a jrt: URL that images
+             * cannot open at run time (see JRTSupport), so it is built at image build time together
+             * with the javax.xml.catalog classes of the objects it holds, and it takes its catalog
+             * features from the image build. The XResourceBundle array wrappers below are the
+             * second. The XMLDSigRI security provider is the third: it stays initialized at build
+             * time as long as the security providers are (see
+             * Target_sun_security_ssl_TrustStoreManager).
+             */
+            String catalogReason = "The JDK built-in XML catalog is loaded from a jrt: URL that images cannot open at run time";
+            rci.initializeAtBuildTime("javax.xml.catalog", catalogReason);
+            /* Parsing the catalog consults the builder's JAXP limits. Defer it until needed. */
+            ClassInitializationSupport.singleton().initializeAtBuildTimeWhenReached("jdk.xml.internal.JdkXmlConfig$CatalogHolder", catalogReason);
+            /*
+             * The contents of resource bundles are stored in the image heap, and the XResourceBundle
+             * family holds these stateless array wrappers.
+             */
+            String bundleContentReason = "Stored in the image heap as contents of the java.xml XResourceBundle resource bundles";
+            rci.initializeAtBuildTime("com.sun.org.apache.xml.internal.utils.res.CharArrayWrapper", bundleContentReason);
+            rci.initializeAtBuildTime("com.sun.org.apache.xml.internal.utils.res.IntArrayWrapper", bundleContentReason);
+            rci.initializeAtBuildTime("com.sun.org.apache.xml.internal.utils.res.LongArrayWrapper", bundleContentReason);
+            rci.initializeAtBuildTime("com.sun.org.apache.xml.internal.utils.res.StringArrayWrapper", bundleContentReason);
+        } else {
+            rci.initializeAtBuildTime("javax.xml", JDK_CLASS_REASON);
+            rci.initializeAtBuildTime("jdk.xml", JDK_CLASS_REASON);
+            /*
+             * The XML classes have cyclic class initializer dependencies, and class initialization
+             * can deadlock/fail when initialization is started at the "wrong part" of the cycle.
+             * Force-initializing the correct class of the cycle here, in addition to the
+             * "whole package" initialization above, breaks the cycle because it triggers immediate
+             * initilalization here before the static analysis is started.
+             */
+            rci.initializeAtBuildTime("jdk.xml.internal.JdkXmlUtils", JDK_CLASS_REASON);
+            rci.initializeAtBuildTime("com.sun.xml", JDK_CLASS_REASON);
+            rci.initializeAtBuildTime("com.sun.org.apache", JDK_CLASS_REASON);
+            rci.initializeAtBuildTime("com.sun.org.slf4j.internal", JDK_CLASS_REASON);
+            rci.initializeAtRunTime("com.sun.org.apache.xml.internal.serialize.HTMLdtd", "Fails build-time initialization");
+        }
 
         /* Security services */
         rci.initializeAtBuildTime("com.sun.crypto.provider", JDK_CLASS_REASON);
@@ -242,7 +305,7 @@ public class JDKInitializationFeature implements InternalFeature {
             rci.initializeAtBuildTime("sun.security.smartcardio", JDK_CLASS_REASON);
             rci.initializeAtBuildTime("com.sun.security.sasl", JDK_CLASS_REASON);
         }
-        if (Platform.includedIn(Platform.DARWIN.class)) {
+        if (OS.DARWIN.isCurrent()) {
             rci.initializeAtBuildTime("apple.security", JDK_CLASS_REASON);
         }
 
@@ -278,8 +341,6 @@ public class JDKInitializationFeature implements InternalFeature {
         rci.initializeAtRunTime("jdk.internal.foreign.abi.fallback.FFIABI", "Fails build-time initialization");
         rci.initializeAtRunTime("sun.reflect.misc.Trampoline", "Fails build-time initialization");
 
-        rci.initializeAtRunTime("com.sun.org.apache.xml.internal.serialize.HTMLdtd", "Fails build-time initialization");
-
         rci.initializeAtRunTime("sun.security.ssl.SSLContextImpl$DefaultSSLContextHolder", "Stores secure random");
         rci.initializeAtRunTime("sun.security.ssl.SSLSocketFactoryImpl", "Stores secure random");
         rci.initializeAtRunTime("sun.security.provider.certpath.ssl.SSLServerCertStore", "Stores secure random");
@@ -290,10 +351,12 @@ public class JDKInitializationFeature implements InternalFeature {
 
         rci.initializeAtRunTime("jdk.internal.markdown.MarkdownTransformer", "Contains a static field with a DocTreeScanner which is initialized at run time");
 
+        rci.initializeAtRunTime("jdk.internal.org.jline.terminal.impl.ffm", "Contains multiple classes with static fields referencing native memory segments");
+
         /* Ensure "enhanced exception messages" are initialized (JDK 25+26, JDK-8348986). */
-        var exceptionsClass = ReflectionUtil.lookupClass("jdk.internal.util.Exceptions");
-        var exceptionsSetup = ReflectionUtil.lookupMethod(exceptionsClass, "setup");
-        ReflectionUtil.invokeMethod(exceptionsSetup, null);
+        var exceptionsClass = GuestAccess.get().lookupType("jdk.internal.util.Exceptions");
+        var exceptionsSetup = JVMCIReflectionUtil.getUniqueDeclaredMethod(exceptionsClass, "setup");
+        GuestAccess.get().invokeStatic(exceptionsSetup);
 
         /*
          * The local class Holder in FallbackLinker#getInstance fails the build time initialization
@@ -301,19 +364,18 @@ public class JDKInitializationFeature implements InternalFeature {
          * are thus accessed by name. According to the code in Check.localClassName, the identifier
          * in the name should be continuous.
          */
-        ImageClassLoader imageClassLoader = ((AfterRegistrationAccessImpl) access).getImageClassLoader();
         int i = 1;
-        TypeResult<Class<?>> currentHolderClass = imageClassLoader.findClass("jdk.internal.foreign.abi.fallback.FallbackLinker$%dHolder".formatted(i));
-        while (currentHolderClass.isPresent()) {
-            rci.initializeAtRunTime(currentHolderClass.get(), "Fails build-time initialization");
-            currentHolderClass = imageClassLoader.findClass("jdk.internal.foreign.abi.fallback.FallbackLinker$%dHolder".formatted(i++));
+        GuestAccess guestAccess = GuestAccess.get();
+        ResolvedJavaType currentHolderClass = guestAccess.lookupType("jdk.internal.foreign.abi.fallback.FallbackLinker$%dHolder".formatted(i));
+        while (currentHolderClass != null) {
+            rci.initializeAtRunTime(currentHolderClass.toJavaName(), "Fails build-time initialization");
+            currentHolderClass = guestAccess.lookupType("jdk.internal.foreign.abi.fallback.FallbackLinker$%dHolder".formatted(i++));
         }
     }
 
     @Override
     public void registerInvocationPlugins(Providers providers, GraphBuilderConfiguration.Plugins plugins, ParsingReason reason) {
-        var enableNativeAccessClass = ReflectionUtil.lookupClass("java.lang.Module$EnableNativeAccess");
-        InvocationPlugins.Registration r = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), enableNativeAccessClass);
+        InvocationPlugins.Registration r = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), "java.lang.Module$EnableNativeAccess");
         r.register(new ModuleEnableNativeAccessPlugin());
     }
 
@@ -343,13 +405,23 @@ public class JDKInitializationFeature implements InternalFeature {
         access.allowStableFieldFoldingBeforeAnalysis(ModuleEnableNativeAccessPlugin.ENABLE_NATIVE_ACCESS_FIELD);
 
         // We force all Enum.hash fields to be eagerly computed.
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField(Enum.class, "hash"));
+        GuestAccess guestAccess = GuestAccess.get();
+        access.allowStableFieldFoldingBeforeAnalysis(JVMCIReflectionUtil.getUniqueDeclaredField(guestAccess.lookupType(Enum.class), "hash"));
 
         // The fields below are initialized in their static initializers or as a part of vm startup.
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField(ModuleLayer.class, "EMPTY_LAYER"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField(System.class, "initialIn"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField(System.class, "initialErr"));
-        access.allowStableFieldFoldingBeforeAnalysis(access.findField("java.util.jar.Attributes$Name", "KNOWN_NAMES"));
+        access.allowStableFieldFoldingBeforeAnalysis(JVMCIReflectionUtil.getUniqueDeclaredField(guestAccess.lookupType(ModuleLayer.class), "EMPTY_LAYER"));
+        ResolvedJavaType systemClass = guestAccess.lookupType(System.class);
+        access.allowStableFieldFoldingBeforeAnalysis(JVMCIReflectionUtil.getUniqueDeclaredField(systemClass, "initialIn"));
+        access.allowStableFieldFoldingBeforeAnalysis(JVMCIReflectionUtil.getUniqueDeclaredField(systemClass, "initialErr"));
+        access.allowStableFieldFoldingBeforeAnalysis(JVMCIReflectionUtil.getUniqueDeclaredField(guestAccess.lookupType("java.util.jar.Attributes$Name"), "KNOWN_NAMES"));
+
+        if (Platform.includedIn(InternalPlatform.PLATFORM_JNI.class)) {
+            a.registerReachabilityHandler(JDKInitializationFeature::registerInflaterInitIDs, method(a, "java.util.zip.Inflater", "initIDs"));
+        }
+    }
+
+    private static void registerInflaterInitIDs(DuringAnalysisAccess a) {
+        JVMCIRuntimeJNIAccess.register(fields(a, "java.util.zip.Inflater", "inputConsumed", "outputConsumed"));
     }
 
     /**
@@ -360,7 +432,7 @@ public class JDKInitializationFeature implements InternalFeature {
      */
     private static final class ModuleEnableNativeAccessPlugin extends InvocationPlugin.InlineOnlyInvocationPlugin {
 
-        private static final Field ENABLE_NATIVE_ACCESS_FIELD = ReflectionUtil.lookupField(Module.class, "enableNativeAccess");
+        private static final ResolvedJavaField ENABLE_NATIVE_ACCESS_FIELD = JVMCIReflectionUtil.getUniqueDeclaredField(true, GuestAccess.get().lookupType(Module.class), "enableNativeAccess");
 
         ModuleEnableNativeAccessPlugin() {
             super("isNativeAccessEnabled", Module.class);
@@ -373,8 +445,8 @@ public class JDKInitializationFeature implements InternalFeature {
         public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode targetNode) {
             JavaConstant moduleConstant = targetNode.asJavaConstant();
             if (moduleConstant != null) {
-                var enableNativeAccessField = b.getMetaAccess().lookupJavaField(ENABLE_NATIVE_ACCESS_FIELD);
-                if (enableNativeAccessField != null) {
+                if (ENABLE_NATIVE_ACCESS_FIELD != null) {
+                    AnalysisField enableNativeAccessField = ((AnalysisMetaAccess) b.getMetaAccess()).getUniverse().lookup(ENABLE_NATIVE_ACCESS_FIELD);
                     var constant = ConstantFoldUtil.tryConstantFold(b.getConstantFieldProvider(), b.getConstantReflection(), b.getMetaAccess(),
                                     enableNativeAccessField, moduleConstant, b.getOptions(), targetMethod);
                     /*

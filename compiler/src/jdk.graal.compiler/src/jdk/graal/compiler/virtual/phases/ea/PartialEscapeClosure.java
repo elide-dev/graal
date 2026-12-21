@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,9 +25,11 @@
 package jdk.graal.compiler.virtual.phases.ea;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.IntUnaryOperator;
 
 import org.graalvm.collections.EconomicMap;
@@ -69,6 +71,7 @@ import jdk.graal.compiler.nodes.ValuePhiNode;
 import jdk.graal.compiler.nodes.ValueProxyNode;
 import jdk.graal.compiler.nodes.VirtualState;
 import jdk.graal.compiler.nodes.WithExceptionNode;
+import jdk.graal.compiler.nodes.calc.FloatingNode;
 import jdk.graal.compiler.nodes.cfg.HIRBlock;
 import jdk.graal.compiler.nodes.java.AbstractNewObjectNode;
 import jdk.graal.compiler.nodes.java.MonitorEnterNode;
@@ -82,6 +85,7 @@ import jdk.graal.compiler.nodes.virtual.AllocatedObjectNode;
 import jdk.graal.compiler.nodes.virtual.CommitAllocationNode;
 import jdk.graal.compiler.nodes.virtual.EnsureVirtualizedNode;
 import jdk.graal.compiler.nodes.virtual.EscapeObjectState;
+import jdk.graal.compiler.nodes.virtual.VirtualInstanceNode;
 import jdk.graal.compiler.nodes.virtual.VirtualObjectNode;
 import jdk.graal.compiler.nodes.virtual.VirtualObjectState;
 import jdk.vm.ci.meta.JavaConstant;
@@ -113,6 +117,122 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
      */
     public final ArrayList<VirtualObjectNode> virtualObjects = new ArrayList<>();
 
+    /** Counts inactive virtual-object IDs reused at their allocation sites. */
+    private static final CounterKey COUNTER_IDS_REUSED = DebugContext.counter("VirtualObjectIdsReused");
+    /** Counts analysis traversals retried with fresh IDs. */
+    static final CounterKey COUNTER_ID_REUSE_RESTARTS = DebugContext.counter("VirtualObjectIdReuseRestarts");
+
+    /** Whether the current traversal can reuse inactive IDs. */
+    private boolean reuseVirtualObjectIds;
+    /** Lazily tracks eligible allocation sites by node identity. */
+    private EconomicMap<ValueNode, VirtualizationSite> virtualizationSites;
+    /** Descriptors whose IDs were reused during this traversal. Registering one again requires a retry. */
+    private ArrayList<VirtualObjectNode> retiredVirtualObjects;
+    /** Retained until the enclosing traversal observes a retry, even if a virtualizer handles the exception. */
+    private RetryWithoutVirtualObjectIdReuse requestedRetry;
+    /** Block currently being analyzed while reuse is enabled. */
+    private HIRBlock virtualizationBlock;
+    /** Distinguishes successive analysis visits, including revisits to the same block. */
+    private int virtualizationVisit;
+
+    /** Tracks descriptors issued on the last analysis visit to an allocation site. */
+    private static final class VirtualizationSite {
+        /** Block containing the allocation on the recorded visit. */
+        HIRBlock block;
+        /** Most recent traversal visit to the allocation. */
+        int visit;
+        /** The sole newly registered descriptor on that visit, or null if the visit is ineligible. */
+        VirtualObjectNode last;
+    }
+
+    /** Discards an analysis traversal before its effects can use conflicting descriptor IDs. */
+    static final class RetryWithoutVirtualObjectIdReuse extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        RetryWithoutVirtualObjectIdReuse() {
+            super(null, null, false, false);
+        }
+    }
+
+    @Override
+    protected BlockT processBlock(HIRBlock block, BlockT state) {
+        if (reuseVirtualObjectIds) {
+            virtualizationBlock = block;
+            virtualizationVisit++;
+        }
+        return super.processBlock(block, state);
+    }
+
+    /**
+     * Only the standard closures can discard and replay a traversal. For example, interprocedural
+     * analysis updates its caller context and graph eagerly.
+     */
+    void setReuseVirtualObjectIds(boolean enabled) {
+        reuseVirtualObjectIds = enabled && (this instanceof Final || this instanceof PEReadEliminationClosure);
+    }
+
+    private RetryWithoutVirtualObjectIdReuse requestRetry() {
+        requestedRetry = new RetryWithoutVirtualObjectIdReuse();
+        return requestedRetry;
+    }
+
+    /** Immediate graph changes cannot be discarded if the traversal retries. */
+    private void prepareForStatefulGraphMutation() {
+        if (retiredVirtualObjects != null) {
+            throw requestRetry();
+        }
+        reuseVirtualObjectIds = false;
+    }
+
+    /**
+     * Reuse only a matching site's single allocation from an earlier visit to this nested block,
+     * and only when its slot is absent from the current state. Replacing the registry entry also
+     * removes the retired descriptor from materialization scans. A returning retired descriptor
+     * requires a fresh-ID retry rather than installing a second identity under the same ID.
+     */
+    void registerVirtualObject(ValueNode allocation, VirtualObjectNode virtual, PartialEscapeBlockState<?> state) {
+        int previousId = virtual.getObjectId();
+        // An off-graph descriptor can keep its numeric ID from an earlier closure.
+        boolean registered = previousId >= 0 && previousId < virtualObjects.size() && virtualObjects.get(previousId) == virtual;
+        if (previousId != -1 && !registered && retiredVirtualObjects != null && retiredVirtualObjects.contains(virtual)) {
+            throw requestRetry();
+        }
+        int id = virtualObjects.size();
+        if (reuseVirtualObjectIds && virtualizationBlock.getLoopDepth() >= 2) {
+            if (virtualizationSites == null) {
+                virtualizationSites = EconomicMap.create(Equivalence.IDENTITY);
+            }
+            VirtualizationSite site = virtualizationSites.get(allocation);
+            if (site == null) {
+                site = new VirtualizationSite();
+                virtualizationSites.put(allocation, site);
+            }
+            boolean newVisit = site.block != virtualizationBlock || site.visit != virtualizationVisit;
+            if (!registered && newVisit && site.last != null && site.block == virtualizationBlock &&
+                            site.last.getClass() == virtual.getClass() && site.last.type().equals(virtual.type()) &&
+                            site.last.entryCount() == virtual.entryCount() &&
+                            (!(virtual instanceof VirtualInstanceNode instance) || Arrays.equals(((VirtualInstanceNode) site.last).getFields(), instance.getFields())) &&
+                            !state.hasObjectState(site.last.getObjectId())) {
+                id = site.last.getObjectId();
+                if (retiredVirtualObjects == null) {
+                    retiredVirtualObjects = new ArrayList<>();
+                }
+                retiredVirtualObjects.add(virtualObjects.get(id));
+                virtualObjects.set(id, virtual);
+                COUNTER_IDS_REUSED.increment(debug);
+            }
+            site.last = newVisit && !registered ? virtual : null;
+            site.visit = virtualizationVisit;
+            site.block = virtualizationBlock;
+        }
+        if (!registered) {
+            if (id == virtualObjects.size()) {
+                virtualObjects.add(virtual);
+            }
+            virtual.setObjectId(id);
+        }
+    }
+
     /**
      * Indicates whether lock order must be preserved during PEA transformation.
      */
@@ -140,21 +260,45 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
         return false;
     }
 
-    private final class CollectVirtualObjectsClosure2 implements VirtualState.NodePositionClosure<Node> {
+    private final class CollectVirtualObjectsClosure implements VirtualState.NodePositionClosure<Node> {
         private final EconomicSet<VirtualObjectNode> virtual;
         private final GraphEffectList effects;
         private final PartialEscapeBlockState<?> state;
 
-        private CollectVirtualObjectsClosure2(EconomicSet<VirtualObjectNode> virtual, GraphEffectList effects, PartialEscapeBlockState<?> state) {
+        private CollectVirtualObjectsClosure(EconomicSet<VirtualObjectNode> virtual, GraphEffectList effects, PartialEscapeBlockState<?> state) {
             this.virtual = virtual;
             this.effects = effects;
             this.state = state;
         }
 
+        void collectFrameState(FrameState firstFrame) {
+            for (FrameState frame = firstFrame; frame != null; frame = frame.outerFrameState()) {
+                // Preserve the visitation order of FrameState.applyToNonVirtual.
+                collectValues(frame, frame.values());
+                collectValues(frame, frame.monitorIds());
+                for (int i = 0; i < frame.virtualObjectMappingCount(); i++) {
+                    frame.virtualObjectMappingAt(i).applyToNonVirtual(this);
+                }
+            }
+        }
+
+        private void collectValues(FrameState frame, NodeInputList<? extends ValueNode> values) {
+            if (values != null) {
+                for (int i = 0; i < values.size(); i++) {
+                    ValueNode value = values.get(i);
+                    if (value != null) {
+                        collectValue(frame, value);
+                    }
+                }
+            }
+        }
+
         @Override
         public void apply(Node from, Position p) {
-            ValueNode value = (ValueNode) p.get(from);
-            Node usage = from;
+            collectValue(from, (ValueNode) p.get(from));
+        }
+
+        private void collectValue(Node usage, ValueNode value) {
             if (value instanceof VirtualObjectNode) {
                 VirtualObjectNode object = (VirtualObjectNode) value;
                 if (object.getObjectId() != -1 && state.getObjectStateOptional(object) != null) {
@@ -178,8 +322,8 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
      */
     public static final class Final extends PartialEscapeClosure<PartialEscapeBlockState.Final> {
 
-        public Final(ScheduleResult schedule, CoreProviders providers) {
-            super(schedule, providers);
+        public Final(ScheduleResult schedule, CoreProviders providers, Function<VirtualObjectNode, FixedWithNextNode> anchorSupplier) {
+            super(schedule, providers, anchorSupplier);
         }
 
         @Override
@@ -195,10 +339,15 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
 
     @SuppressWarnings("this-escape")
     public PartialEscapeClosure(ScheduleResult schedule, CoreProviders providers) {
+        this(schedule, providers, null);
+    }
+
+    @SuppressWarnings("this-escape")
+    public PartialEscapeClosure(ScheduleResult schedule, CoreProviders providers, Function<VirtualObjectNode, FixedWithNextNode> anchorSupplier) {
         super(schedule, schedule.getCFG());
         StructuredGraph graph = schedule.getCFG().graph;
         this.hasVirtualInputs = graph.createNodeBitMap();
-        this.tool = new VirtualizerToolImpl(providers, this, graph.getAssumptions(), graph.getOptions(), debug);
+        this.tool = new VirtualizerToolImpl(providers, this, graph.getAssumptions(), graph.getOptions(), debug, anchorSupplier);
         this.requiresStrictLockOrder = providers.getPlatformConfigurationProvider().requiresStrictLockOrder();
     }
 
@@ -330,6 +479,9 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
 
     protected boolean virtualize(ValueNode node, VirtualizerTool vt) {
         ((Virtualizable) node).virtualize(vt);
+        if (requestedRetry != null) {
+            throw requestedRetry;
+        }
         return true; // request further processing
     }
 
@@ -338,12 +490,14 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
      */
     private boolean processNodeWithScalarReplacedInputs(ValueNode node, FixedNode insertBefore, BlockT state, GraphEffectList effects) {
         ValueNode canonicalizedValue = node;
+        boolean haveAliasedInputs = false;
         if (node instanceof Canonicalizable.Unary<?>) {
             @SuppressWarnings("unchecked")
             Canonicalizable.Unary<ValueNode> canonicalizable = (Canonicalizable.Unary<ValueNode>) node;
             ObjectState valueObj = getObjectState(state, canonicalizable.getValue());
             ValueNode valueAlias = valueObj != null ? valueObj.getMaterializedValue() : getScalarAlias(canonicalizable.getValue());
             if (valueAlias != canonicalizable.getValue()) {
+                haveAliasedInputs = true;
                 canonicalizedValue = (ValueNode) canonicalizable.canonical(tool, valueAlias);
             }
         } else if (node instanceof Canonicalizable.Binary<?>) {
@@ -354,10 +508,40 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
             ObjectState yObj = getObjectState(state, canonicalizable.getY());
             ValueNode yAlias = yObj != null ? yObj.getMaterializedValue() : getScalarAlias(canonicalizable.getY());
             if (xAlias != canonicalizable.getX() || yAlias != canonicalizable.getY()) {
+                haveAliasedInputs = true;
                 canonicalizedValue = (ValueNode) canonicalizable.canonical(tool, xAlias, yAlias);
             }
         } else {
             return false;
+        }
+        /*
+         * The canonical() call above may have returned a new node that is not part of the graph.
+         * In this case, prepareCanonicalNode below will set the new node's inputs to their aliases.
+         * After prepareCanonicalNode succeeds, we record the new node as the original node's alias
+         * and queue effects to modify the graph after analysis converges.
+         *
+         * Even if canonicalization returned the original node, aliased inputs may enable further
+         * canonicalization of its usages. In this case, we copy the original floating node so that
+         * prepareCanonicalNode and addScalarAlias below propagate those aliases through the copy.
+         *
+         * For example, consider what happens without this copy in a complex pattern like
+         * (U1 ^ true) == U2. Let U1 and U2 be unboxes of the same virtual box containing a primitive
+         * boolean parameter P. Processing the unboxes records alias(U1) = P and alias(U2) = P.
+         * While processing the XOR node, the canonical() call above is canonical(tool, P, true),
+         * which returns the original XOR node. Later, this method is invoked for the equality node.
+         * The equality's canonical(tool, U1 ^ true, P) cannot fold the comparison.
+         *
+         * With the copy of (U1 ^ true), prepareCanonicalNode sets the first operand to its alias P,
+         * giving (P ^ true). After preparation succeeds, addScalarAlias records this version as the
+         * original XOR node's alias. Later, when this method is invoked for the equality node, the
+         * equality's canonical(tool, P ^ true, P) folds the comparison to false in the first PEA
+         * iteration.
+         *
+         * This copying propagates input aliases to usages. Without it, we might only discover all
+         * aliases on a later PEA iteration, breaking monotonicity.
+         */
+        if (canonicalizedValue == node && haveAliasedInputs && node instanceof FloatingNode) {
+            canonicalizedValue = (ValueNode) node.copyWithInputs(false);
         }
         if (canonicalizedValue != node && canonicalizedValue != null) {
             if (canonicalizedValue.isAlive()) {
@@ -370,7 +554,7 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
                     addScalarAlias(node, alias);
                 }
             } else {
-                if (!prepareCanonicalNode(canonicalizedValue, state, effects)) {
+                if (!prepareCanonicalNode(canonicalizedValue, state, effects, EconomicSet.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE))) {
                     VirtualUtil.trace(node.getOptions(), debug, "replacement via canonicalization too complex: %s -> %s", node, canonicalizedValue);
                     return false;
                 }
@@ -391,8 +575,11 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
     /**
      * Nodes created during canonicalizations need to be scanned for values that were replaced.
      */
-    private boolean prepareCanonicalNode(ValueNode node, BlockT state, GraphEffectList effects) {
+    private boolean prepareCanonicalNode(ValueNode node, BlockT state, GraphEffectList effects, EconomicSet<ValueNode> visited) {
         assert !node.isAlive();
+        if (!visited.add(node)) {
+            return true;
+        }
         for (Position pos : node.inputPositions()) {
             Node input = pos.get(node);
             if (input instanceof ValueNode) {
@@ -410,7 +597,7 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
                         }
                     }
                 } else {
-                    if (!prepareCanonicalNode((ValueNode) input, state, effects)) {
+                    if (!prepareCanonicalNode((ValueNode) input, state, effects, visited)) {
                         return false;
                     }
                 }
@@ -450,19 +637,25 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
     }
 
     protected void processNodeWithState(NodeWithState nodeWithState, PartialEscapeBlockState<?> state, GraphEffectList effects) {
+        Node node = nodeWithState.asNode();
+        if (!node.isAlive()) {
+            prepareForStatefulGraphMutation();
+            cfg.graph.addWithoutUnique(node);
+        }
         for (FrameState fs : nodeWithState.states()) {
             FrameState frameState = getUniqueFramestate(nodeWithState, fs);
             EconomicSet<VirtualObjectNode> virtual = EconomicSet.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
-            frameState.applyToNonVirtual(new CollectVirtualObjectsClosure2(virtual, effects, state));
+            new CollectVirtualObjectsClosure(virtual, effects, state).collectFrameState(frameState);
             collectLockedVirtualObjects(state, virtual);
             collectReferencedVirtualObjects(state, virtual);
             addVirtualMappings(frameState, virtual, state, effects);
         }
     }
 
-    private static FrameState getUniqueFramestate(NodeWithState nodeWithState, FrameState frameState) {
+    private FrameState getUniqueFramestate(NodeWithState nodeWithState, FrameState frameState) {
         if (frameState.hasMoreThanOneUsage()) {
             // Can happen for example from inlined snippets with multiple state split nodes.
+            prepareForStatefulGraphMutation();
             FrameState copy = (FrameState) frameState.copyWithInputs();
             nodeWithState.asNode().replaceFirstInput(frameState, copy);
             return copy;
@@ -1086,7 +1279,7 @@ public abstract class PartialEscapeClosure<BlockT extends PartialEscapeBlockStat
          * entries where needed. If they are incompatible, then all incoming virtual objects will be
          * materialized, and a PhiNode for the materialized values will be created. Object states
          * can be incompatible if they contain {@code long} or {@code double} values occupying two
-         * {@code int} slots in such a way that that their values cannot be merged using PhiNodes.
+         * {@code int} slots in such a way that their values cannot be merged using PhiNodes.
          * The states may also be incompatible if they contain escaped large writes to byte arrays
          * in such a way that they cannot be merged using PhiNodes.
          *

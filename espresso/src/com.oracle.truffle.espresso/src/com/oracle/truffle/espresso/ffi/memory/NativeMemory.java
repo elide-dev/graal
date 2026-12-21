@@ -23,6 +23,7 @@
 package com.oracle.truffle.espresso.ffi.memory;
 
 import java.io.Serial;
+import java.lang.foreign.MemoryLayout;
 import java.nio.ByteBuffer;
 
 /**
@@ -32,20 +33,6 @@ import java.nio.ByteBuffer;
  * When you call {@link #allocateMemory(long)}, it reserves a contiguous block of memory of the
  * specified size. Any location within the block should be accessible by adding an offset (between 0
  * and the size) to the base address.
- * </p>
- * <p>
- * <b>Maximum allocation size in No-Native Mode:</b>
- * <p>
- * In no-native mode, the default implementation ({@link TruffleByteArrayChunkedMemoryImpl}) uses
- * Java byte arrays as the backing memory. As a result, each continuous memory region can only hold
- * up to {@link Integer#MAX_VALUE} bytes. If you try to allocate more than that, an
- * {@link MemoryAllocationException} is thrown.
- * </p>
- *
- * <p>
- * If you need to use memory regions larger than {@link Integer#MAX_VALUE} (up to
- * {@link Long#MAX_VALUE}), you can specify "MemorySegmentChunkedMemory" as the nativeMemory
- * implementation in {@link com.oracle.truffle.espresso.EspressoOptions#NativeMemory}.
  * </p>
  * <p>
  * <b>Exceptions</b>
@@ -388,6 +375,31 @@ public interface NativeMemory {
     void setMemory(long address, long bytes, byte value) throws IllegalMemoryAccessException;
 
     /**
+     * Registers the {@link HostMemoryMap} in the guest memory address space.
+     * Accesses at offsets from zero, inclusive, to {@code size}, exclusive, operate on the
+     * corresponding bytes of the map.
+     * <p>
+     * Crucially, NativeMemory does not own the actual mapped host memory.
+     * It just provides a way to access the mapped memory region that aligns with how the guest usually accesses memory.
+     * To reflect this design, the reference to the MappedMemory is kept in {@link com.oracle.truffle.espresso.libs.LibsState}.
+     * This also implies that the implementation of this method does not need to keep the reference to prevent unmapping.
+     * However, registration must remain valid until {@link #deregisterMemoryMap(long)} is called.
+     *
+     * @param map the mapped memory
+     * @return the base address of the registered region
+     * @throws MemoryAllocationException if the region cannot be registered
+     */
+    long registerMemoryMap(HostMemoryMap map) throws MemoryAllocationException;
+
+    /**
+     * Cleans up a memory map registration created by {@link NativeMemory#registerMemoryMap(HostMemoryMap)}.
+     *
+     * @param address a base address returned by {@link #registerMemoryMap(HostMemoryMap)}
+     * @throws IllegalMemoryAccessException if {@code address} does not identify a registered buffer
+     */
+    void deregisterMemoryMap(long address) throws IllegalMemoryAccessException;
+
+    /**
      * Copies bytes-many bytes from the source address to the destination address. This method works
      * in plain accessMode.
      *
@@ -446,6 +458,44 @@ public interface NativeMemory {
         }
     }
 
+    /**
+     * Report the size in bytes of a native pointer, as stored via {@link #putAddress}. This value
+     * will be either 4 or 8. Note that the sizes of other primitive types (as stored in native
+     * memory blocks) is determined fully by their information content.
+     */
+    default int addressSize() {
+        return 8;
+    }
+
+    /**
+     * Fetches a native pointer from a given memory address. If the address is zero, or does not
+     * point into a block obtained from {@link #allocateMemory}, the results are undefined.
+     *
+     * <p>
+     * If the native pointer is less than 64 bits wide, it is extended as an unsigned number to a
+     * Java long. The pointer may be indexed by any given byte offset, simply by adding that offset
+     * (as a simple integer) to the long representing the pointer. The number of bytes actually read
+     * from the target address maybe determined by consulting
+     * {@link java.lang.foreign.ValueLayout#ADDRESS} and using its {@link MemoryLayout#byteSize()}
+     *
+     * @see #allocateMemory
+     */
+    default long getAddress(long address) throws IllegalMemoryAccessException {
+        return getLong(address, MemoryAccessMode.PLAIN);
+    }
+
+    /**
+     * Stores a native pointer into a given memory address. If the address is zero, or does not
+     * point into a block obtained from {@link #allocateMemory}, the results are undefined. The
+     * number of bytes actually read from the target address maybe determined by consulting
+     * {@link java.lang.foreign.ValueLayout#ADDRESS} and using its {@link MemoryLayout#byteSize()}
+     *
+     * @see #getAddress
+     */
+    default void putAddress(long toAddress, long value) throws IllegalMemoryAccessException {
+        putLong(toAddress, value, MemoryAccessMode.PLAIN);
+    }
+
     interface Provider {
         /**
          * @return the name of the nativeMemory
@@ -463,6 +513,14 @@ public interface NativeMemory {
          *         ({@code env.isNativeAccessAllowed() == false}).
          */
         boolean needsNativeAccess();
+
+        /**
+         * @return whether the NativeMemory is available. Used to handle version-specific NativeMemories such as
+         * {@code MemorySegmentChunkedMemoryImpl}.
+         */
+        default boolean isAvailable() {
+            return true;
+        }
     }
 
     /**
@@ -478,6 +536,12 @@ public interface NativeMemory {
 
         public IllegalMemoryAccessException(String message) {
             super(message);
+        }
+
+        @SuppressWarnings("sync-override")
+        @Override
+        public final Throwable fillInStackTrace() {
+            return this;
         }
     }
 

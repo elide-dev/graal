@@ -32,7 +32,8 @@ import java.lang.annotation.Target;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.core.ExplicitCallingConventionGuestValue;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -47,7 +48,7 @@ public @interface ExplicitCallingConvention {
     class Util {
         @Platforms(Platform.HOSTED_ONLY.class)
         public static SubstrateCallingConventionKind getCallingConventionKind(ResolvedJavaMethod method, boolean isEntryPoint) {
-            ExplicitCallingConvention explicitCallingConvention = AnnotationUtil.getAnnotation(method, ExplicitCallingConvention.class);
+            ExplicitCallingConventionGuestValue explicitCallingConvention = ExplicitCallingConventionGuestValue.get(method);
             if (explicitCallingConvention != null) {
                 return explicitCallingConvention.value();
             } else if (isEntryPoint) {

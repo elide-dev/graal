@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -40,7 +40,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 
-import com.oracle.svm.hosted.DeadlockWatchdog;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.MapCursor;
@@ -51,12 +50,13 @@ import com.oracle.graal.pointsto.meta.BaseLayerType;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldDispatchTableSnippets;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldSnippets;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.DynamicHubSupport;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.hub.DynamicHubSupport;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.hosted.DeadlockWatchdog;
 import com.oracle.svm.hosted.OpenTypeWorldFeature;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.calc.UnsignedMath;
 import jdk.graal.compiler.debug.Assertions;
@@ -67,7 +67,7 @@ import jdk.vm.ci.meta.JavaType;
  * needed to perform type checks.
  *
  * <p>
- * Within this class are two version of metadata generated depending on whether we are operating on
+ * Within this class are two versions of metadata generated depending on whether we are operating on
  * an open- or closed-type world assumption.
  *
  * <h3>Closed-World Type Information</h3>
@@ -125,7 +125,8 @@ import jdk.vm.ci.meta.JavaType;
  * <h4>Without Interface Hashing</h4>
  * <p>
  * {@link DynamicHub#getOpenTypeWorldTypeCheckSlots() openTypeWorldTypeCheckSlots} contain two
- * entries per interface, one for the typeID and one for the itable offset:
+ * entries per interface after the class-display prefix, one for the interface ID and one
+ * for the itable byte offset:
  *
  * <pre>
  * checkSlots = [...typeIDs... ; interfaceID_0 ; itableOffset_0 ; ...]
@@ -133,24 +134,47 @@ import jdk.vm.ci.meta.JavaType;
  *
  * <h4>With Interface Hashing</h4>
  * <p>
- * {@link DynamicHub#getOpenTypeWorldTypeCheckSlots() openTypeWorldTypeCheckSlots} only contain
- * information about the type hierarchy:
+ * Non-array interfaces with IDs at most {@link SubstrateOptions#interfaceHashingMaxId()} are represented in
+ * a hash table. Remaining interfaces retain their pairs in
+ * {@link DynamicHub#getOpenTypeWorldTypeCheckSlots() openTypeWorldTypeCheckSlots}. If all interfaces
+ * are hashed, only the class-display prefix remains:
  *
  * <pre>
  * checkSlots = [ ... ; parent.typeID ; this.typeID]
  * </pre>
  * <p>
- * Type check information for interfaces is encoded in a hash table. Interfaces that have an
- * interfaceIDs > {@link SubstrateOptions#InterfaceHashingMaxId} are encoded in the checkSlots array
- * as before. This hash table is computed based on the implemented interfaces. The hash table
- * entries encode the following:
+ * The hash table is computed from the implemented interfaces. Each entry combines an interface
+ * ID with its itable byte offset:
  *
  * <pre>
- * hashTable[hash(interfaceID)] = (iTableOffset << {@link DynamicHubUtils#HASHING_ITABLE_SHIFT HASHING_ITABLE_OFFSET}) | interfaceID
+ * hashTable[hash(interfaceID)] = ((long) iTableOffset << {@link DynamicHubUtils#HASHING_ITABLE_SHIFT}) | interfaceID
  * </pre>
  *
- * Thus, interfaceIDs encoded in hash tables must be > 0, to properly distinguish them from empty
- * hash table entries.
+ * Interface IDs are positive, so zero denotes an empty bucket. Each long entry stores the
+ * interface ID in its low 32 bits and the full byte offset in its upper 32 bits. Hashing remains
+ * limited to unsigned 16-bit IDs, so bits 16 through 31 are zero. This encoding is shared by
+ * image-built and runtime-loaded hubs.
+ *
+ * <h4>Interface Arrays</h4>
+ * <p>
+ * Interface-array targets are checked structurally using the rank and elemental type stored in each hub.
+ * Equal ranks reduce to an elemental-interface check; a higher source rank can match a target
+ * rooted at Cloneable or Serializable. Interface-array memberships are omitted from both hash
+ * tables and iterative entries.
+ * For example, {@code C[][]} is assignable to {@code I[][]} if {@code C} implements {@code I}.
+ * A remaining source array can implement an elemental marker-interface target, such as
+ * {@code int[][]} being assignable to {@code Cloneable[]}. Concrete-array targets continue to use
+ * the class display.
+ *
+ * <h4>Hash Function</h4>
+ * <p>
+ * The hashing function is chosen once during image building, including for runtime-loaded hubs.
+ * With {@link SubstrateOptions#usePextInterfaceHashing()}, selected bits of the interface ID are
+ * packed contiguously using PEXT, and the table has {@code 1 << Integer.bitCount(mask)} entries.
+ * This is enabled by default on AMD64 targets whose required CPU features include BMI2. Otherwise,
+ * the hash parameter encodes a shift and a mask, and the table has {@code mask + 1} entries. Both
+ * formats reserve every possible index, including empty buckets for absent interfaces. See
+ * {@link DynamicHubUtils#hash(int, int)} and {@link DynamicHubUtils#hashParam(int[])}.
  * <p>
  * The implementation of the open-world typechecks can be found in {@link OpenTypeWorldSnippets},
  * the loading of interface methods can be found in {@link OpenTypeWorldDispatchTableSnippets}. The
@@ -277,7 +301,7 @@ public final class TypeCheckBuilder {
      * For type checking purposes, arrays with an interface element type should also be considered
      * as interfaces.
      */
-    private static boolean isInterface(HostedType type) {
+    private static boolean isInterfaceOrInterfaceArray(HostedType type) {
         return type.isInterface() || (type.isArray() && type.getBaseType().isInterface());
     }
 
@@ -519,7 +543,7 @@ public final class TypeCheckBuilder {
                 assert type.loadedFromPriorLayer && type.typeID < startingTypeID && type.interfaceID < startingInterfaceID : "Type initialized multiple times: " + type;
             } else {
                 type.typeID = nextTypeID++;
-                if (isInterface(type)) {
+                if (type.isInterface()) {
                     if (interfaceIdLookup.containsKey(type)) {
                         type.interfaceID = interfaceIdLookup.get(type);
                     } else {
@@ -554,13 +578,14 @@ public final class TypeCheckBuilder {
 
             HostedType subtypeStampType = null;
             for (HostedType child : subtypeMap.get(type)) {
+                VMError.guarantee(child.strengthenStampType != HostedType.UNINITIALIZED);
                 if (child.strengthenStampType != null) {
                     if (subtypeStampType != null && !subtypeStampType.equals(child.strengthenStampType)) {
                         /* The join of instantiated subtypes is this type. */
                         subtypeStampType = type;
                         break;
                     } else {
-                        subtypeStampType = child.strengthenStampType;
+                        subtypeStampType = (HostedType) child.strengthenStampType;
                     }
                 }
             }
@@ -580,7 +605,14 @@ public final class TypeCheckBuilder {
                      */
                     type.uniqueConcreteImplementation = type.isWordType() ? null : type;
                 } else {
-                    type.strengthenStampType = null;
+                    /*
+                     * A final type has no future subtypes, but application code can still create
+                     * its first instance in a later layer. The type may be known only through a method
+                     * signature and need not yet be reachable. Only core types have a closed set of
+                     * allocations in an open type world.
+                     */
+                    boolean mayBeInstantiatedLater = !isClosedTypeWorld && type.getStorageKind().isObject() && !type.getWrapped().getUniverse().hostVM().isCoreType(type.getWrapped());
+                    type.strengthenStampType = mayBeInstantiatedLater ? type : null;
                     type.uniqueConcreteImplementation = null;
                 }
             } else if (subtypeStampType.equals(type)) {
@@ -596,6 +628,7 @@ public final class TypeCheckBuilder {
                     type.uniqueConcreteImplementation = null;
                 } else {
                     type.strengthenStampType = subtypeStampType;
+                    VMError.guarantee(subtypeStampType.uniqueConcreteImplementation != HostedType.UNINITIALIZED);
                     type.uniqueConcreteImplementation = subtypeStampType.uniqueConcreteImplementation;
                 }
             }
@@ -686,12 +719,12 @@ public final class TypeCheckBuilder {
             Map<HostedType, Integer> numClassDescendantsMap = new HashMap<>();
             for (int i = heightOrderedTypes.size() - 1; i >= 0; i--) {
                 HostedType type = heightOrderedTypes.get(i);
-                if (isInterface(type)) {
+                if (isInterfaceOrInterfaceArray(type)) {
                     continue;
                 }
                 int numDescendants = 0;
                 for (HostedType child : subtypeMap.get(type)) {
-                    if (isInterface(child)) {
+                    if (isInterfaceOrInterfaceArray(child)) {
                         continue;
                     }
                     /* Adding child and its descendants. */
@@ -730,7 +763,7 @@ public final class TypeCheckBuilder {
 
             /* Setting class slot for interfaces to be the same as the object type. */
             for (HostedType type : heightOrderedTypes) {
-                if (isInterface(type)) {
+                if (isInterfaceOrInterfaceArray(type)) {
                     int dim = type.getArrayDimension();
                     assert !classSlotIDMap.containsKey(type);
                     classSlotIDMap.put(type, classSlotIDMap.get(objectType.getArrayClass(dim)));
@@ -743,7 +776,7 @@ public final class TypeCheckBuilder {
          * calculated in {@link InterfaceIDBuilder}.
          */
         void assignID(HostedType type, Map<HostedType, Integer> numClassDescendantsMap, ArrayList<Integer> currentIDs, ArrayList<Integer> numReservedIDs) {
-            assert !isInterface(type);
+            assert !isInterfaceOrInterfaceArray(type);
 
             int numClassDescendants = numClassDescendantsMap.get(type);
             TypeState state = generateTypeState(numClassDescendants, currentIDs, numReservedIDs);
@@ -757,7 +790,7 @@ public final class TypeCheckBuilder {
 
             /* Now assigning IDs to children. */
             for (HostedType subtype : subtypeMap.get(type)) {
-                if (isInterface(subtype)) {
+                if (isInterfaceOrInterfaceArray(subtype)) {
 
                     /*
                      * Only iterate through the class hierarchy.
@@ -1113,7 +1146,7 @@ public final class TypeCheckBuilder {
                 ArrayList<Node> nodes = new ArrayList<>();
                 for (HostedType type : heightOrderedTypes) {
 
-                    boolean isTypeInterface = isInterface(type);
+                    boolean isTypeInterface = isInterfaceOrInterfaceArray(type);
                     EconomicSet<Node> ancestors = interfaceAncestors.computeIfAbsent(type, _ -> isTypeInterface ? EconomicSet.create() : null);
                     if (ancestors == null) {
                         /* This node does not need to be part of the interface graph */
@@ -1748,7 +1781,7 @@ public final class TypeCheckBuilder {
                     } else {
                         /*
                          * COLUMN-PARTITION Algorithm STEP 2.2 checking that either the left or
-                         * right intersect are a subset of the the new grouping.
+                         * right intersect are a subset of the new grouping.
                          */
                         if (leftIntersect == 0 && leftColor == SetColor.FULL) {
                             /*
@@ -1927,7 +1960,7 @@ public final class TypeCheckBuilder {
                     }
                 });
                 if (!mismatchedTypes.isEmpty()) {
-                    mismatchedTypes.forEach(System.err::println);
+                    mismatchedTypes.forEach(System.out::println);
                     throw new AssertionError("Verification of type assignment failed");
                 }
             }
@@ -1946,8 +1979,9 @@ public final class TypeCheckBuilder {
     private static final class OpenTypeWorldTypeInfo {
 
         /**
-         * Within {@link com.oracle.svm.core.hub.DynamicHub} typecheck metadata the ids of the
-         * interfaces will be appended to the end of the {@link #classDisplay}.
+         * Ordinary-interface memberships, whose IDs follow the {@link #classDisplay} in hosted
+         * type-check metadata. Interface-array assignability is derived from array ranks and
+         * elemental types.
          */
         Set<HostedType> implementedInterfaces = new HashSet<>(); // noEconomicSet(streaming)
 
@@ -2002,7 +2036,7 @@ public final class TypeCheckBuilder {
         for (HostedType type : heightOrderedTypes) {
             OpenTypeWorldTypeInfo info = getTypeInfo.apply(type, false);
             if (info.classDisplay == null) {
-                assert isInterface(type);
+                assert isInterfaceOrInterfaceArray(type);
                 /*
                  * Interfaces are all indirectly a subtype of the object type (of the corresponding
                  * dimension).
@@ -2019,13 +2053,13 @@ public final class TypeCheckBuilder {
                 info.copyClassDisplay(getTypeInfo.apply(displayType, false).classDisplay);
             }
 
-            if (isInterface(type)) {
+            if (type.isInterface()) {
                 info.implementedInterfaces.add(type);
             }
 
             subtypeMap.get(type).forEach(subtype -> {
                 getTypeInfo.apply(subtype, true).implementedInterfaces.addAll(info.implementedInterfaces);
-                if (!isInterface(type)) {
+                if (!isInterfaceOrInterfaceArray(type)) {
                     // assign class display information to subtypes
                     getTypeInfo.apply(subtype, true).computeClassDisplay(info.classDisplay, subtype.getTypeID());
                 }
@@ -2043,7 +2077,12 @@ public final class TypeCheckBuilder {
         for (var entry : typeInfoMap.entrySet()) {
             HostedType type = entry.getKey();
             OpenTypeWorldTypeInfo info = entry.getValue();
-            int idDepth = isInterface(type) ? -1 : info.classDisplay.length - 1;
+            int idDepth;
+            if (isInterfaceOrInterfaceArray(type)) {
+                idDepth = type.isArray() ? DynamicHub.INTERFACE_ARRAY_TYPE_ID_DEPTH : DynamicHub.INTERFACE_TYPE_ID_DEPTH;
+            } else {
+                idDepth = info.classDisplay.length - 1;
+            }
             if (idDepth >= 0) {
                 assert info.classDisplay[idDepth] == type.typeID : String.format("Mismatch between class display and type. idDepth: %s typeID: %s info: %s ", idDepth, type.typeID, info);
             }
@@ -2051,7 +2090,10 @@ public final class TypeCheckBuilder {
             int numInterfaceTypes = info.implementedInterfaces.size();
             List<HostedType> orderedInterfaces = info.implementedInterfaces.stream()
                             .sorted(Comparator.comparingInt(HostedType::getInterfaceID)).toList();
-            int[] interfaceIDs = orderedInterfaces.stream().mapToInt(HostedType::getInterfaceID).toArray();
+            int[] interfaceIDs = orderedInterfaces.stream().mapToInt(t -> {
+                VMError.guarantee(t.isInterface(), "Expected an interface membership: %s", t);
+                return t.getInterfaceID();
+            }).toArray();
             int numClassTypes = info.classDisplay.length;
             int[] typeIDSlots = new int[numClassTypes + numInterfaceTypes];
             System.arraycopy(info.classDisplay, 0, typeIDSlots, 0, numClassTypes);
@@ -2074,6 +2116,9 @@ public final class TypeCheckBuilder {
         static boolean compareTypeIDResults(List<HostedType> types) {
             if (!SubstrateOptions.DisableTypeIdResultVerification.getValue()) {
                 List<HostedType> nonBaseLayerTypes = types.stream().filter(t -> !(t.getWrapped().getWrapped() instanceof BaseLayerType)).toList();
+                for (HostedType type : types) {
+                    assert verifyArrayShape(type);
+                }
                 Set<String> mismatchedTypes = ConcurrentHashMap.newKeySet();
                 nonBaseLayerTypes.parallelStream().forEach(superType -> {
                     for (HostedType checkedType : nonBaseLayerTypes) {
@@ -2092,14 +2137,41 @@ public final class TypeCheckBuilder {
                     }
                 });
                 if (!mismatchedTypes.isEmpty()) {
-                    mismatchedTypes.forEach(System.err::println);
+                    mismatchedTypes.forEach(System.out::println);
                     throw new AssertionError("Verification of type assignment failed");
                 }
             }
             return true;
         }
 
+        /** Validates array metadata independently of the pairwise assignability checks below. */
+        private static boolean verifyArrayShape(HostedType type) {
+            HostedType elementalType = type;
+            int dimensions = 0;
+            while (elementalType.isArray()) {
+                elementalType = elementalType.getComponentType();
+                dimensions++;
+            }
+            DynamicHub hub = type.getHub();
+            assert hub.getArrayDimensions() == dimensions : type;
+            assert hub.getArrayElementalHub() == (dimensions == 0 ? null : elementalType.getHub()) : type;
+            return true;
+        }
+
         static boolean runtimeIsAssignableFrom(HostedType superType, HostedType checkedType) {
+            if (superType.getTypeIDDepth() == DynamicHub.INTERFACE_ARRAY_TYPE_ID_DEPTH) {
+                // Mirror structural checks before consulting class or interface metadata.
+                HostedType target = superType;
+                HostedType source = checkedType;
+                do {
+                    if (!source.isArray() || source.getComponentType().isPrimitive()) {
+                        return false;
+                    }
+                    target = target.getComponentType();
+                    source = source.getComponentType();
+                } while (target.isArray());
+                return runtimeIsAssignableFrom(target, source);
+            }
             int typeID = superType.getTypeID();
             int typeIDDepth = superType.getTypeIDDepth();
             int[] typeIDSlots = checkedType.getOpenTypeWorldTypeCheckSlots();
@@ -2111,11 +2183,12 @@ public final class TypeCheckBuilder {
                     return classID == typeID;
                 }
             } else {
-                // this is an interface
+                assert superType.isInterface() : superType;
+                int targetInterfaceID = superType.getInterfaceID();
                 int numInterfaceTypes = checkedType.getNumInterfaceTypes();
                 for (int i = 0; i < numInterfaceTypes; i++) {
                     int interfaceID = typeIDSlots[numClassTypes + i];
-                    if (interfaceID == typeID) {
+                    if (interfaceID == targetInterfaceID) {
                         return true;
                     }
                 }
@@ -2151,7 +2224,7 @@ public final class TypeCheckBuilder {
                     if (!cur.wrapped.isTrackedAcrossLayers()) {
                         continue;
                     }
-                    if (isInterface(cur)) {
+                    if (cur.isInterface()) {
                         int curVal = interfaceTypeIdToImplementors.get(cur, 0);
                         interfaceTypeIdToImplementors.put(cur, curVal + 1);
                     } else {

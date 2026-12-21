@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -41,6 +41,7 @@
 package org.graalvm.polyglot;
 
 import java.lang.annotation.Annotation;
+import java.lang.annotation.Documented;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -51,6 +52,7 @@ import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
+import java.lang.reflect.Member;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -65,6 +67,7 @@ import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.MapCursor;
+import org.graalvm.polyglot.Engine.ToStringSupport;
 
 /**
  * Represents the host access policy of a polyglot context. The host access policy specifies which
@@ -97,6 +100,8 @@ import org.graalvm.collections.MapCursor;
  */
 public final class HostAccess {
 
+    private static final Predicate<Member> UNRESTRICTED_PUBLIC_ACCESS = member -> true;
+
     private final String name;
     private final EconomicSet<Class<? extends Annotation>> accessAnnotations;
     final EconomicSet<Class<? extends Annotation>> implementableAnnotations;
@@ -104,7 +109,7 @@ public final class HostAccess {
     private final EconomicSet<AnnotatedElement> members;
     private final EconomicSet<Class<?>> implementableTypes;
     private final List<Object> targetMappings;
-    final boolean allowPublic;
+    private final Predicate<Member> allowPublicPredicate;
     final boolean allowAllInterfaceImplementations;
     final boolean allowAllClassImplementations;
     final boolean allowArrayAccess;
@@ -122,7 +127,7 @@ public final class HostAccess {
     final Lookup methodLookup;
     volatile Object impl;
 
-    private static final HostAccess EMPTY = new HostAccess(null, null, null, null, null, null, null, false, false, false, false, false, false, false, false, false, false, false,
+    private static final HostAccess EMPTY = new HostAccess(null, null, null, null, null, null, null, null, false, false, false, false, false, false, false, false, false, false,
                     null, false, null, null, null);
 
     /**
@@ -335,9 +340,9 @@ public final class HostAccess {
 
     HostAccess(EconomicSet<Class<? extends Annotation>> annotations, EconomicMap<Class<?>, Boolean> excludeTypes, EconomicSet<AnnotatedElement> members,
                     EconomicSet<Class<? extends Annotation>> implementableAnnotations,
-                    EconomicSet<Class<?>> implementableTypes, List<Object> targetMappings,
+                    EconomicSet<Class<?>> implementableTypes, List<Object> targetMappings, Predicate<Member> allowPublicPredicate,
                     String name,
-                    boolean allowPublic, boolean allowAllImplementations, boolean allowAllClassImplementations, boolean allowArrayAccess, boolean allowListAccess, boolean allowBufferAccess,
+                    boolean allowAllImplementations, boolean allowAllClassImplementations, boolean allowArrayAccess, boolean allowListAccess, boolean allowBufferAccess,
                     boolean allowIterableAccess, boolean allowIteratorAccess, boolean allowMapAccess, boolean allowBigIntegerNumberAccess, boolean allowAccessInheritance,
                     MutableTargetMapping[] allowMutableTargetMappings, boolean methodScopingDefault, EconomicSet<Class<? extends Annotation>> disableMethodScopingAnnotations,
                     EconomicSet<Executable> disableMethodScoping, Lookup methodLookup) {
@@ -348,8 +353,8 @@ public final class HostAccess {
         this.implementableAnnotations = copySet(implementableAnnotations, Equivalence.IDENTITY);
         this.implementableTypes = copySet(implementableTypes, Equivalence.IDENTITY);
         this.targetMappings = targetMappings != null ? new ArrayList<>(targetMappings) : null;
+        this.allowPublicPredicate = allowPublicPredicate;
         this.name = name;
-        this.allowPublic = allowPublic;
         this.allowAllInterfaceImplementations = allowAllImplementations;
         this.allowAllClassImplementations = allowAllClassImplementations;
         this.allowArrayAccess = allowArrayAccess;
@@ -378,8 +383,7 @@ public final class HostAccess {
             return false;
         }
         HostAccess other = (HostAccess) obj;
-        return allowPublic == other.allowPublic//
-                        && allowAllInterfaceImplementations == other.allowAllInterfaceImplementations//
+        return allowAllInterfaceImplementations == other.allowAllInterfaceImplementations//
                         && allowAllClassImplementations == other.allowAllClassImplementations//
                         && allowArrayAccess == other.allowArrayAccess//
                         && allowListAccess == other.allowListAccess//
@@ -392,6 +396,7 @@ public final class HostAccess {
                         && equalsSet(implementableAnnotations, other.implementableAnnotations)//
                         && equalsSet(implementableTypes, other.implementableTypes)//
                         && Objects.equals(targetMappings, other.targetMappings)//
+                        && Objects.equals(allowPublicPredicate, other.allowPublicPredicate)//
                         && equalsSet(accessAnnotations, other.accessAnnotations)//
                         && Arrays.equals(allowMutableTargetMappings, other.allowMutableTargetMappings);
     }
@@ -403,8 +408,7 @@ public final class HostAccess {
      */
     @Override
     public int hashCode() {
-        return Objects.hash(allowPublic,
-                        allowAllInterfaceImplementations,
+        return Objects.hash(allowAllInterfaceImplementations,
                         allowAllClassImplementations,
                         allowArrayAccess,
                         allowListAccess,
@@ -418,6 +422,7 @@ public final class HostAccess {
                         hashSet(implementableTypes),
                         hashSet(members),
                         targetMappings,
+                        allowPublicPredicate,
                         hashSet(accessAnnotations));
     }
 
@@ -544,24 +549,10 @@ public final class HostAccess {
     }
 
     boolean allowsAccess(AnnotatedElement member) {
-        if (excludeTypes != null) {
-            Class<?> owner = getDeclaringClass(member);
-            MapCursor<Class<?>, Boolean> cursor = excludeTypes.getEntries();
-            while (cursor.advance()) {
-                Class<?> ban = cursor.getKey();
-                if (cursor.getValue()) {
-                    // include subclasses
-                    if (ban.isAssignableFrom(owner)) {
-                        return false;
-                    }
-                } else {
-                    if (ban == owner) {
-                        return false;
-                    }
-                }
-            }
+        if (isAccessExcluded(member)) {
+            return false;
         }
-        if (allowPublic) {
+        if (allowsPublicAccessImpl(member)) {
             return true;
         }
         if (members != null && members.contains(member)) {
@@ -575,6 +566,33 @@ public final class HostAccess {
             }
         }
         return false;
+    }
+
+    boolean allowsPublicAccess(AnnotatedElement member) {
+        return !isAccessExcluded(member) && allowsPublicAccessImpl(member);
+    }
+
+    private boolean isAccessExcluded(AnnotatedElement member) {
+        if (excludeTypes != null) {
+            Class<?> owner = getDeclaringClass(member);
+            MapCursor<Class<?>, Boolean> cursor = excludeTypes.getEntries();
+            while (cursor.advance()) {
+                Class<?> ban = cursor.getKey();
+                if (cursor.getValue()) {
+                    // include subclasses
+                    if (ban.isAssignableFrom(owner)) {
+                        return true;
+                    }
+                } else if (ban == owner) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean allowsPublicAccessImpl(AnnotatedElement member) {
+        return allowPublicPredicate != null && allowPublicPredicate.test((Member) member);
     }
 
     boolean isMethodScoped(Executable e) {
@@ -604,6 +622,18 @@ public final class HostAccess {
         return allowMutableTargetMappings;
     }
 
+    boolean hasPublicAccess() {
+        return allowPublicPredicate != null;
+    }
+
+    boolean allowsAllPublicAccess() {
+        return allowPublicPredicate == UNRESTRICTED_PUBLIC_ACCESS;
+    }
+
+    boolean hasPublicAccessPredicate() {
+        return hasPublicAccess() && !allowsAllPublicAccess();
+    }
+
     /**
      * {@inheritDoc}
      *
@@ -611,7 +641,33 @@ public final class HostAccess {
      */
     @Override
     public String toString() {
-        return name == null ? super.toString() : name;
+        if (name != null) {
+            return name;
+        }
+        boolean allowsAllPublicAccess = allowsAllPublicAccess();
+        return "HostAccess[allowPublicAccess=" + allowsAllPublicAccess +
+                        ", allowPublicPredicate=" + (allowsAllPublicAccess ? null : allowPublicPredicate) +
+                        ", allowAllInterfaceImplementations=" + allowAllInterfaceImplementations +
+                        ", allowAllClassImplementations=" + allowAllClassImplementations +
+                        ", allowArrayAccess=" + allowArrayAccess +
+                        ", allowListAccess=" + allowListAccess +
+                        ", allowBufferAccess=" + allowBufferAccess +
+                        ", allowIterableAccess=" + allowIterableAccess +
+                        ", allowIteratorAccess=" + allowIteratorAccess +
+                        ", allowMapAccess=" + allowMapAccess +
+                        ", allowBigIntegerNumberAccess=" + allowBigIntegerNumberAccess +
+                        ", allowAccessInheritance=" + allowAccessInheritance +
+                        ", accessAnnotations=" + accessAnnotations +
+                        ", implementableAnnotations=" + implementableAnnotations +
+                        ", excludedTypes=" + excludeTypes +
+                        ", implementableTypes=" + implementableTypes +
+                        ", members=" + members +
+                        ", targetMappings=" + targetMappings +
+                        ", mutableTargetMappings=" + Arrays.toString(allowMutableTargetMappings) +
+                        ", methodScoping=" + methodScopingDefault +
+                        ", disableMethodScopingAnnotations=" + disableMethodScopingAnnotations +
+                        ", disableMethodScoping=" + disableMethodScoping +
+                        ", methodLookup=" + methodLookup + "]";
     }
 
     private static boolean hasAnnotation(AnnotatedElement member, Class<? extends Annotation> annotationType) {
@@ -697,6 +753,43 @@ public final class HostAccess {
     }
 
     /**
+     * Requests an implementation optimized for invocation speed when converting a guest value to
+     * this interface with {@link Value#as(Class)}. Use this annotation for interfaces whose methods
+     * are called frequently from Java.
+     * <p>
+     * Interfaces may declare multiple methods. In Native Image, annotated interfaces included in
+     * the image are available for conversion without additional proxy configuration.
+     *
+     * <pre>{@code
+     * @HostAccess.Optimized
+     * @FunctionalInterface
+     * public interface Adder {
+     *     int add(int left, int right);
+     * }
+     *
+     * try (Context context = Context.newBuilder("js")
+     *                 .allowHostAccess(HostAccess.EXPLICIT)
+     *                 .build()) {
+     *     Adder adder = context.eval("js", "(x, y) => x + y").as(Adder.class);
+     *     assert adder.add(40, 2) == 42;
+     * }
+     * }</pre>
+     * <p>
+     * This annotation does not authorize host access. Conversion remains subject to the configured
+     * {@link HostAccess} policy. It also does not guarantee allocation-free conversion or
+     * invocation. Only non-sealed interfaces are currently supported. The interface and reference
+     * types in its method signatures must be public and their packages must be exported to unnamed
+     * modules.
+     *
+     * @since 25.7
+     */
+    @Documented
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.TYPE)
+    public @interface Optimized {
+    }
+
+    /**
      * If {@link HostAccess#SCOPED} is used, placing this annotation on an exported host function
      * excludes it from parameter scoping, i.e. parameters will not be released after invocation of
      * a callback.
@@ -779,7 +872,7 @@ public final class HostAccess {
         private EconomicSet<Class<?>> implementableTypes;
         private EconomicSet<AnnotatedElement> members;
         private List<Object> targetMappings;
-        private boolean allowPublic;
+        private Predicate<Member> allowPublicPredicate;
         private boolean allowArrayAccess;
         private boolean allowListAccess;
         private boolean allowBufferAccess;
@@ -807,8 +900,8 @@ public final class HostAccess {
             this.implementationAnnotations = copySet(access.implementableAnnotations, Equivalence.IDENTITY);
             this.implementableTypes = copySet(access.implementableTypes, Equivalence.IDENTITY);
             this.targetMappings = access.targetMappings != null ? new ArrayList<>(access.targetMappings) : null;
+            this.allowPublicPredicate = access.allowPublicPredicate;
             this.excludeTypes = access.excludeTypes;
-            this.allowPublic = access.allowPublic;
             this.allowListAccess = access.allowListAccess;
             this.allowArrayAccess = access.allowArrayAccess;
             this.allowBufferAccess = access.allowBufferAccess;
@@ -844,12 +937,46 @@ public final class HostAccess {
          * Allows unrestricted access to all public constructors, methods or fields of public
          * classes. Note that this policy allows unrestricted access to reflection. It is highly
          * discouraged from using this option in environments where the guest application is not
-         * fully trusted.
+         * fully trusted. This setting replaces selected public access configured using
+         * {@link #allowPublicAccess(Predicate)}.
          *
          * @since 19.0
          */
         public Builder allowPublicAccess(boolean allow) {
-            allowPublic = allow;
+            allowPublicPredicate = allow ? UNRESTRICTED_PUBLIC_ACCESS : null;
+            return this;
+        }
+
+        /**
+         * Allows access to public constructors, methods or fields of public classes for which the
+         * given predicate returns {@code true}. Only public members are passed to the predicate. A
+         * predicate that returns {@code true} for every member exposes the same host members as
+         * {@link #allowPublicAccess(boolean) allowPublicAccess(true)}. This setting replaces previously
+         * configured public access. The predicate does not restrict
+         * access granted by {@link #allowAccess(Executable)},
+         * {@link #allowAccess(Field)}, or {@link #allowAccessAnnotatedBy(Class)}. For example, a
+         * method annotated with an annotation configured using {@link #allowAccessAnnotatedBy(Class)}
+         * remains accessible even if the predicate returns {@code false} for that method. Access denied
+         * with {@link #denyAccess(Class)} or {@link #denyAccess(Class, boolean)} takes precedence.
+         * <p>
+         * Predicate-selected public access is only supported with {@link SandboxPolicy#TRUSTED} and
+         * cannot be used with {@link SandboxPolicy#CONSTRAINED} or stricter sandbox policies. For a
+         * sandboxed context, each required member should instead be granted explicitly using
+         * {@link #allowAccess(Executable)} or {@link #allowAccess(Field)} after reviewing it for
+         * security implications.
+         * <p>
+         * Member visibility is determined when host class metadata is initialized and retained for
+         * the lifetime of this policy. The predicate may be invoked multiple times and concurrently,
+         * and therefore must be stable, thread-safe, and free of side effects. Errors thrown by the
+         * predicate are propagated as host exceptions.
+         *
+         * @param predicate the predicate that selects public host members to expose
+         * @return this builder
+         * @throws NullPointerException if {@code predicate} is {@code null}
+         * @since 25.4
+         */
+        public Builder allowPublicAccess(Predicate<Member> predicate) {
+            allowPublicPredicate = Objects.requireNonNull(predicate);
             return this;
         }
 
@@ -1199,8 +1326,10 @@ public final class HostAccess {
          * <p>
          * Primitive boxed target types will be applied to the primitive and boxed values. It is
          * therefore enough to specify a target mapping to {@link Integer} to also map to the target
-         * type <code>int.class</code>. Primitive target types can not be used as target types. They
-         * throw an {@link IllegalArgumentException} if used.
+         * type <code>int.class</code>. If the converter returns {@code null} when converting to a
+         * primitive type, the conversion throws a {@link NullPointerException}. Primitive target
+         * types can not be used as target types. They throw an {@link IllegalArgumentException} if
+         * used.
          * <p>
          * If the converter function or the accepts predicate calls {@link Value#as(Class)}
          * recursively then custom target mappings are applied. Special care must be taken in order
@@ -1261,8 +1390,9 @@ public final class HostAccess {
          *            <code>true</code> if the mapping is applicable else false. If set to
          *            <code>null</code> then all values of a given source type are applicable.
          * @param converter a function that produces the converted value of the mapping. May return
-         *            <code>null</code>. May throw {@link ClassCastException} if the source value is
-         *            not convertible.
+         *            {@code null} for reference target types. Returning {@code null} for a primitive
+         *            conversion causes a {@link NullPointerException}. May throw
+         *            {@link ClassCastException} if the source value is not convertible.
          * @param precedence the precedence of the defined mapping which influences conversion order
          *            and precedence with default mappings and other target type mappings.
          * @throws IllegalArgumentException for primitive target types.
@@ -1369,12 +1499,118 @@ public final class HostAccess {
         }
 
         /**
+         * {@inheritDoc}
+         *
+         * @since 25.3
+         */
+        @Override
+        public String toString() {
+            StringBuilder b = new StringBuilder("HostAccess.newBuilder()");
+            if (accessAnnotations != null) {
+                for (Class<? extends Annotation> annotation : accessAnnotations) {
+                    ToStringSupport.appendCall(b, "allowAccessAnnotatedBy", ToStringSupport.classLiteral(annotation));
+                }
+            }
+            if (implementationAnnotations != null) {
+                for (Class<? extends Annotation> annotation : implementationAnnotations) {
+                    ToStringSupport.appendCall(b, "allowImplementationsAnnotatedBy", ToStringSupport.classLiteral(annotation));
+                }
+            }
+            if (excludeTypes != null) {
+                MapCursor<Class<?>, Boolean> cursor = excludeTypes.getEntries();
+                while (cursor.advance()) {
+                    ToStringSupport.appendCall(b, "denyAccess", ToStringSupport.classLiteral(cursor.getKey()), cursor.getValue());
+                }
+            }
+            if (implementableTypes != null) {
+                for (Class<?> type : implementableTypes) {
+                    ToStringSupport.appendCall(b, "allowImplementations", ToStringSupport.classLiteral(type));
+                }
+            }
+            if (members != null) {
+                for (AnnotatedElement member : members) {
+                    ToStringSupport.appendCall(b, "allowAccess", member);
+                }
+            }
+            if (targetMappings != null) {
+                for (Object mapping : targetMappings) {
+                    ToStringSupport.appendCall(b, "targetTypeMapping", mapping);
+                }
+            }
+            if (allowPublicPredicate == UNRESTRICTED_PUBLIC_ACCESS) {
+                ToStringSupport.appendCall(b, "allowPublicAccess", true);
+            } else if (allowPublicPredicate != null) {
+                ToStringSupport.appendCall(b, "allowPublicAccess", allowPublicPredicate);
+            }
+            if (allowAllImplementations) {
+                ToStringSupport.appendCall(b, "allowAllImplementations", true);
+            }
+            if (allowAllClassImplementations) {
+                ToStringSupport.appendCall(b, "allowAllClassImplementations", true);
+            }
+            if (allowArrayAccess) {
+                ToStringSupport.appendCall(b, "allowArrayAccess", true);
+            }
+            if (allowListAccess) {
+                ToStringSupport.appendCall(b, "allowListAccess", true);
+            }
+            if (allowBufferAccess) {
+                ToStringSupport.appendCall(b, "allowBufferAccess", true);
+            }
+            if (allowIterableAccess) {
+                ToStringSupport.appendCall(b, "allowIterableAccess", true);
+            }
+            if (allowIteratorAccess) {
+                ToStringSupport.appendCall(b, "allowIteratorAccess", true);
+            }
+            if (allowMapAccess) {
+                ToStringSupport.appendCall(b, "allowMapAccess", true);
+            }
+            if (!allowBigIntegerNumberAccess) {
+                ToStringSupport.appendCall(b, "allowBigIntegerNumberAccess", false);
+            }
+            if (allowAccessInheritance) {
+                ToStringSupport.appendCall(b, "allowAccessInheritance", true);
+            }
+            if (!Arrays.equals(allowMutableTargetMappings, MutableTargetMapping.values())) {
+                StringBuilder mappings = new StringBuilder();
+                String separator = "";
+                if (allowMutableTargetMappings != null) {
+                    for (MutableTargetMapping mapping : allowMutableTargetMappings) {
+                        mappings.append(separator);
+                        mappings.append("MutableTargetMapping.");
+                        mappings.append(mapping);
+                        separator = ", ";
+                    }
+                }
+                ToStringSupport.appendCall(b, "allowMutableTargetMappings", mappings);
+            }
+            if (methodScopingDefault) {
+                ToStringSupport.appendCall(b, "methodScoping", true);
+            }
+            if (disableMethodScopingAnnotations != null) {
+                for (Class<? extends Annotation> annotation : disableMethodScopingAnnotations) {
+                    ToStringSupport.appendCall(b, "disableMethodScopingAnnotatedBy", ToStringSupport.classLiteral(annotation));
+                }
+            }
+            if (disableMethodScoping != null) {
+                for (Executable executable : disableMethodScoping) {
+                    ToStringSupport.appendCall(b, "disableMethodScoping", executable);
+                }
+            }
+            if (methodLookup != null) {
+                ToStringSupport.appendCall(b, "useModuleLookup", methodLookup);
+            }
+            return b.toString();
+        }
+
+        /**
          * Creates an instance of the custom host access configuration.
          *
          * @since 19.0
          */
         public HostAccess build() {
-            return new HostAccess(accessAnnotations, excludeTypes, members, implementationAnnotations, implementableTypes, targetMappings, name, allowPublic,
+            return new HostAccess(accessAnnotations, excludeTypes, members, implementationAnnotations, implementableTypes, targetMappings, allowPublicPredicate, name,
                             allowAllImplementations, allowAllClassImplementations, allowArrayAccess, allowListAccess, allowBufferAccess, allowIterableAccess,
                             allowIteratorAccess, allowMapAccess, allowBigIntegerNumberAccess, allowAccessInheritance, allowMutableTargetMappings, methodScopingDefault, disableMethodScopingAnnotations,
                             disableMethodScoping, methodLookup);

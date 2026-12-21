@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -53,6 +53,7 @@ import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.source.Source;
 import com.oracle.truffle.api.source.SourceSection;
 import com.oracle.truffle.regex.tregex.string.Encoding;
+import com.oracle.truffle.regex.tregex.util.DebugUtil;
 
 @GenerateWrapper
 public abstract class RegexBodyNode extends ExecutableNode implements InstrumentableNode {
@@ -77,9 +78,9 @@ public abstract class RegexBodyNode extends ExecutableNode implements Instrument
     }
 
     public RegexSource getSource() {
-        RegexSource source1 = getRegexRootNode().getSource();
-        CompilerAsserts.partialEvaluationConstant(source1);
-        return source1;
+        RegexSource src = getRegexRootNode().getSource();
+        CompilerAsserts.partialEvaluationConstant(src);
+        return src;
     }
 
     public RegexLanguage getRegexLanguage() {
@@ -103,7 +104,7 @@ public abstract class RegexBodyNode extends ExecutableNode implements Instrument
     public SourceSection getSourceSection() {
         if (sourceSection == null) {
             String patternSrc = getSource().toStringEscaped();
-            String name = patternSrc.length() > 30 ? patternSrc.substring(0, 30) + "..." : patternSrc;
+            String name = DebugUtil.pruneToSize(patternSrc, 30);
             Source src = Source.newBuilder(RegexLanguage.ID, patternSrc, name).internal(true).mimeType("application/js-regex").build();
             sourceSection = src.createSection(0, patternSrc.length());
         }
@@ -128,11 +129,6 @@ public abstract class RegexBodyNode extends ExecutableNode implements Instrument
     @TruffleBoundary
     @Override
     public final String toString() {
-        String src = getSource().toStringEscaped();
-        return "tregex " + getSource().getSource().getName() + " " + getEngineLabel() + ": " + (src.length() > 30 ? src.substring(0, 30) + "..." : src);
-    }
-
-    protected String getEngineLabel() {
-        return "no_engine_label";
+        return getSource().toNodeName();
     }
 }

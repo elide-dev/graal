@@ -25,28 +25,30 @@
 package com.oracle.svm.hosted.code;
 
 import java.lang.reflect.Executable;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
+import com.oracle.svm.core.BuilderUtil;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.svm.core.SubstrateUtil;
 import com.oracle.svm.core.c.BoxedRelocatedPointer;
 import com.oracle.svm.core.code.IsolateLeaveStub;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.meta.MethodPointer;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.BuiltinTraits.PartiallyLayerAware;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 
+import jdk.graal.compiler.annotation.AnnotationValue;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
@@ -55,7 +57,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * {@link CEntryPointCallStubSupport#cFunctionPointerCache} is currently duplicated across layers as
  * we cannot reload the {@link BoxedRelocatedPointer} across layers.
  */
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class, other = PartiallyLayerAware.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public final class CEntryPointCallStubSupport {
     public static CEntryPointCallStubSupport singleton() {
         return ImageSingletons.lookup(CEntryPointCallStubSupport.class);
@@ -80,9 +82,9 @@ public final class CEntryPointCallStubSupport {
         return getStubForMethod(method);
     }
 
-    public AnalysisMethod registerStubForMethod(Executable reflectionMethod, Supplier<CEntryPointData> entryPointDataSupplier) {
-        AnalysisMethod method = bb.getMetaAccess().lookupJavaMethod(reflectionMethod);
-        return registerStubForMethod(method, entryPointDataSupplier);
+    public void registerStubForMethod(ResolvedJavaMethod originalMethod, Supplier<CEntryPointData> entryPointDataSupplier) {
+        AnalysisMethod method = bb.getUniverse().lookup(originalMethod);
+        registerStubForMethod(method, entryPointDataSupplier);
     }
 
     public AnalysisMethod getStubForMethod(AnalysisMethod method) {
@@ -94,12 +96,16 @@ public final class CEntryPointCallStubSupport {
     }
 
     public AnalysisMethod registerStubForMethod(AnalysisMethod method, Supplier<CEntryPointData> entryPointDataSupplier) {
+        return registerStubForMethod(method, entryPointDataSupplier, List.of());
+    }
+
+    public AnalysisMethod registerStubForMethod(AnalysisMethod method, Supplier<CEntryPointData> entryPointDataSupplier, List<AnnotationValue> injectedAnnotations) {
         return methodToStub.compute(method, (_, existingValue) -> {
             AnalysisMethod value = existingValue;
             if (value == null) {
                 assert !bb.getUniverse().sealed();
                 CEntryPointData entryPointData = entryPointDataSupplier.get();
-                CEntryPointCallStubMethod stub = CEntryPointCallStubMethod.create(bb, method, entryPointData);
+                CEntryPointCallStubMethod stub = CEntryPointCallStubMethod.create(bb, method, entryPointData, injectedAnnotations);
                 AnalysisMethod wrapped = bb.getUniverse().lookup(stub);
                 bb.addRootMethod(wrapped, true, "Registered in " + CEntryPointCallStubSupport.class).registerAsNativeEntryPoint(entryPointData);
                 value = wrapped;
@@ -114,8 +120,8 @@ public final class CEntryPointCallStubSupport {
             if (value == null) {
                 assert !bb.getUniverse().sealed();
                 AnalysisMethod nativeStub = registerStubForMethod(method, () -> CEntryPointData.create(method));
-                CFunctionPointer nativeStubAddress = new MethodPointer(nativeStub);
-                String stubName = SubstrateUtil.uniqueStubName(method);
+                CFunctionPointer nativeStubAddress = MethodRefSupport.createMethodPointer(nativeStub);
+                String stubName = BuilderUtil.uniqueStubName(method);
                 ResolvedJavaType holderClass = bb.getMetaAccess().lookupJavaType(IsolateLeaveStub.class).getWrapped();
                 CEntryPointJavaCallStubMethod stub = new CEntryPointJavaCallStubMethod(method.getWrapped(), stubName, holderClass, nativeStubAddress);
                 value = bb.getUniverse().lookup(stub);
@@ -130,7 +136,6 @@ public final class CEntryPointCallStubSupport {
 }
 
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
 class CEntryPointCallStubFeature implements InternalFeature {
     @Override
     public void duringSetup(DuringSetupAccess arg) {

@@ -24,29 +24,29 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.StackValue;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.IsolateArgumentParser;
-import com.oracle.svm.core.SubstrateGCOptions;
-import com.oracle.svm.core.Uninterruptible;
+import com.oracle.svm.guest.staging.IsolateArgumentParser;
+import com.oracle.svm.guest.staging.SubstrateGCOptions;
 import com.oracle.svm.core.heap.PhysicalMemory;
-import com.oracle.svm.core.jdk.UninterruptibleUtils;
-import com.oracle.svm.core.locks.VMMutex;
+import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
+import com.oracle.svm.guest.staging.core.locks.VMMutex;
 import com.oracle.svm.core.os.CommittedMemoryProvider;
-import com.oracle.svm.core.stack.StackOverflowCheck;
+import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMOperation;
-import com.oracle.svm.core.util.BasedOnJDKFile;
-import com.oracle.svm.core.util.UnsignedUtils;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.util.UnsignedUtils;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.BasedOnJDKFile;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.word.Word;
 
 /**
  * Note that a lot of methods in this class are final. Subclasses may only override certain methods
@@ -57,13 +57,12 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
 
     protected static final int MIN_SPACE_SIZE_AS_NUMBER_OF_ALIGNED_CHUNKS = 8;
 
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L572-L575") //
-    protected static final int MAX_TENURING_THRESHOLD = 15;
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L572-L575") //
+    static final int MAX_TENURING_THRESHOLD = 15;
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    static int getMaxSurvivorSpaces(Integer userValue) {
-        assert userValue == null || userValue >= 0 : userValue;
-        return (userValue != null) ? userValue : AbstractCollectionPolicy.MAX_TENURING_THRESHOLD;
+    static boolean shouldCollectYoungGenSeparately(boolean defaultValue) {
+        Boolean optionValue = SerialGCOptions.CollectYoungGenerationSeparately.getValue();
+        return (optionValue != null) ? optionValue : defaultValue;
     }
 
     /*
@@ -73,16 +72,16 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
      * Don't change these values individually without carefully going over their occurrences in
      * HotSpot source code, there are dependencies between them that are not handled in our code.
      */
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L413-L415") //
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L413-L415") //
     protected static final int INITIAL_SURVIVOR_RATIO = 8;
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L409-L411") //
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L409-L411") //
     protected static final int MIN_SURVIVOR_RATIO = 3;
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L340-L342") //
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L340-L342") //
     protected static final int ADAPTIVE_TIME_WEIGHT = 25;
 
     /* Constants to compute defaults for values which can be set through existing options. */
     protected static final UnsignedWord INITIAL_HEAP_SIZE = Word.unsigned(128 * 1024 * 1024);
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L554-L556") //
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+20/src/hotspot/share/gc/shared/gc_globals.hpp#L554-L556") //
     protected static final int NEW_RATIO = 2;
 
     protected final AdaptiveWeightedAverage avgYoungGenAlignedChunkFraction = new AdaptiveWeightedAverage(ADAPTIVE_TIME_WEIGHT);
@@ -93,7 +92,7 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
 
     protected AbstractCollectionPolicy(int initialNewRatio, int initialTenuringThreshold) {
         this.initialNewRatio = initialNewRatio;
-        this.tenuringThreshold = UninterruptibleUtils.Math.clamp(initialTenuringThreshold, 1, HeapParameters.getMaxSurvivorSpaces() + 1);
+        this.tenuringThreshold = UninterruptibleUtils.Math.clamp(initialTenuringThreshold, 0, HeapParameters.getMaxSurvivorSpaces());
     }
 
     @Override
@@ -146,6 +145,7 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
     }
 
     @Override
+    @AlwaysInline("Keep the size initialization check inline in allocation slow paths.")
     public void ensureSizeParametersInitialized() {
         if (!sizes.isInitialized()) {
             updateSizeParameters();
@@ -169,6 +169,7 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
      * threads could overwrite more recent values with outdated values).
      */
     @Override
+    @NeverInline("Keep size calculations and locking out of allocation slow paths.")
     public void updateSizeParameters() {
         StackOverflowCheck.singleton().makeYellowZoneAvailable();
         try {
@@ -194,7 +195,6 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
     }
 
     @Override
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public final UnsignedWord getMaximumEdenSize() {
         return sizes.getMaxEdenSize();
     }
@@ -220,8 +220,13 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
     }
 
     @Override
-    public final UnsignedWord getCurrentHeapCapacity() {
-        return sizes.getHeapSize();
+    public final UnsignedWord getCurrentHeapSizeTarget() {
+        return sizes.getCurrentHeapSizeTarget();
+    }
+
+    @Override
+    public final UnsignedWord getEdenCapacity() {
+        return sizes.getEdenSize();
     }
 
     @Override
@@ -257,7 +262,7 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
         /*
          * Keep chunks ready for allocations in eden as well as for copying the objects currently in
          * survivor spaces in a future collection. We could alternatively return
-         * getCurrentHeapCapacity() to have chunks ready during full GCs as well.
+         * getCurrentHeapSizeTarget() to have chunks ready during full GCs as well.
          */
         UnsignedWord total = sizes.getEdenSize().add(HeapImpl.getAccounting().getSurvivorUsedBytes());
         double alignedFraction = Math.min(1, Math.max(0, avgYoungGenAlignedChunkFraction.getAverage()));
@@ -268,7 +273,8 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public int getTenuringAge() {
         assert VMOperation.isGCInProgress() : "use only during GC";
-        return tenuringThreshold;
+        assert tenuringThreshold >= 0 && tenuringThreshold <= HeapParameters.getMaxSurvivorSpaces();
+        return tenuringThreshold + 1;
     }
 
     @Override
@@ -289,14 +295,11 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
         return sizes.getMinHeapSize();
     }
 
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+21/src/hotspot/share/gc/shared/genArguments.cpp#L195-L310")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+21/src/hotspot/share/gc/parallel/psYoungGen.cpp#L104-L116")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+21/src/hotspot/share/gc/parallel/psYoungGen.cpp#L146-L168")
-    private void computeSizeParameters(RawSizeParameters newParamsOnStack) {
-        UnsignedWord minYoungSpaces = minSpaceSize(); // eden
-        if (HeapParameters.getMaxSurvivorSpaces() > 0) {
-            minYoungSpaces = minYoungSpaces.add(minSpaceSize().multiply(2)); // survivor from and to
-        }
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+21/src/hotspot/share/gc/shared/genArguments.cpp#L195-L310")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+21/src/hotspot/share/gc/parallel/psYoungGen.cpp#L104-L116")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+21/src/hotspot/share/gc/parallel/psYoungGen.cpp#L146-L168")
+    protected void computeSizeParameters(RawSizeParameters newParamsOnStack) {
+        UnsignedWord minYoungSpaces = getMinYoungSpacesSize();
         UnsignedWord minAllSpaces = minYoungSpaces.add(minSpaceSize()); // old
         UnsignedWord heapSizeLimit = UnsignedUtils.max(alignDown(getHeapSizeLimit()), minAllSpaces);
 
@@ -351,7 +354,7 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
              * i.e., together they occupy 2x this size. Our chunked heap doesn't reserve memory, so
              * we never occupy more than 1x this size for survivors except during collections. We
              * reserve 2x regardless (see below). However, this is inconsistent with how we
-             * interpret the maximum size of the old generation, which we can exceed the same way
+             * interpret the maximum size of CopyingOldGeneration, which we can exceed the same way
              * while copying during collections, but reserve only 1x its size.
              */
             initialSurvivor = initialYoung.unsignedDivide(AbstractCollectionPolicy.INITIAL_SURVIVOR_RATIO);
@@ -370,36 +373,52 @@ abstract class AbstractCollectionPolicy implements CollectionPolicy {
         }
 
         UnsignedWord maxOldSize = maxHeap.subtract(maxYoung);
+        UnsignedWord initialOldSize = initialHeap.subtract(initialYoung);
 
         UnsignedWord survivorSize;
         UnsignedWord edenSize;
         UnsignedWord oldSize;
+        /*
+         * promoSize: memory reserved in the old generation for objects promoted from the young
+         * generation. Not used by all subclasses, but managed here for simplicity.
+         */
         UnsignedWord promoSize;
-        if (sizes.isInitialized()) {
+        if (sizes.isInitialized() && sameInitialSizes(initialEden, initialSurvivor, initialYoung, initialOldSize, initialHeap)) {
             /* Copy and limit existing values. */
             survivorSize = UnsignedUtils.min(sizes.getSurvivorSize(), maxSurvivorSize);
             edenSize = UnsignedUtils.min(sizes.getEdenSize(), maxEdenSize);
             oldSize = UnsignedUtils.min(sizes.getOldSize(), maxOldSize);
             promoSize = UnsignedUtils.min(sizes.getPromoSize(), maxOldSize);
         } else {
-            /* Set initial values. */
+            /* Set initial values (either during startup or when relevant option values change). */
             survivorSize = initialSurvivor;
             edenSize = initialEden;
-            oldSize = initialHeap.subtract(initialYoung);
+            oldSize = initialOldSize;
             promoSize = UnsignedUtils.min(edenSize, oldSize);
         }
-
-        UnsignedWord initialOldSize = initialHeap.subtract(initialYoung);
-        UnsignedWord youngSize = edenSize.add(survivorSize);
-        UnsignedWord heapSize = edenSize.add(survivorSize).add(oldSize);
 
         RawSizeParametersOnStackAccess.initialize(newParamsOnStack,
                         initialEden, edenSize, maxEdenSize,
                         initialSurvivor, survivorSize, maxSurvivorSize,
                         initialOldSize, oldSize, maxOldSize,
                         promoSize,
-                        initialYoung, youngSize, maxYoung,
-                        minHeap, initialHeap, heapSize, maxHeap);
+                        initialYoung, maxYoung,
+                        minHeap, initialHeap, maxHeap);
+    }
+
+    protected static UnsignedWord getMinYoungSpacesSize() {
+        UnsignedWord minYoung = minSpaceSize(); // eden
+        if (HeapParameters.getMaxSurvivorSpaces() > 0) {
+            minYoung = minYoung.add(minSpaceSize().multiply(2)); // survivor from and to
+        }
+        return minYoung;
+    }
+
+    /** The initial sizes only change when a relevant GC-specific option value is modified. */
+    private boolean sameInitialSizes(UnsignedWord initialEden, UnsignedWord initialSurvivor, UnsignedWord initialYoung, UnsignedWord initialOld, UnsignedWord initialHeap) {
+        assert sizes.isInitialized();
+        return sizes.getInitialEdenSize() == initialEden && sizes.getInitialSurvivorSize() == initialSurvivor && sizes.getInitialYoungSize() == initialYoung &&
+                        sizes.getInitialOldSize() == initialOld && sizes.getInitialHeapSize() == initialHeap;
     }
 
     protected UnsignedWord getHeapSizeLimit() {

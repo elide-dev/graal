@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,6 +42,7 @@ package com.oracle.truffle.api.bytecode.test;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 import java.lang.reflect.Field;
 
@@ -55,6 +56,7 @@ import com.oracle.truffle.api.bytecode.BytecodeNode;
 import com.oracle.truffle.api.bytecode.BytecodeParser;
 import com.oracle.truffle.api.bytecode.BytecodeRootNode;
 import com.oracle.truffle.api.bytecode.BytecodeRootNodes;
+import com.oracle.truffle.api.bytecode.BytecodeVersion;
 import com.oracle.truffle.api.bytecode.ConstantOperand;
 import com.oracle.truffle.api.bytecode.ForceQuickening;
 import com.oracle.truffle.api.bytecode.GenerateBytecode;
@@ -77,6 +79,60 @@ import com.oracle.truffle.api.nodes.UnexpectedResultException;
 public class BoxingEliminationTest extends AbstractInstructionTest {
 
     protected static final BytecodeDSLTestLanguage LANGUAGE = null;
+
+    @Test
+    public void testTransitiveBoxingOverload() {
+        BoxingEliminationTestRootNode node = parse(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.beginAbs();
+            b.beginTransitiveBoxingLoad();
+            b.emitLoadArgument(0);
+            b.endTransitiveBoxingLoad();
+            b.endAbs();
+            b.endReturn();
+            b.endRoot();
+        });
+
+        BoxingValue receiver = new BoxingValue(42);
+        assertEquals(42, node.getCallTarget().call(receiver));
+        assertEquals(42, node.getCallTarget().call(receiver));
+        assertInstructions(node, "load.argument", "c.TransitiveBoxingLoad$Cached$int", "c.Abs$Int", "return");
+        assertEquals(1, receiver.intCalls);
+        assertEquals(1, receiver.cachedCalls);
+
+        receiver.value = "result";
+        assertEquals("result", node.getCallTarget().call(receiver));
+        assertInstructions(node, "load.argument", "c.TransitiveBoxingLoad$Cached$Generic", "c.Abs", "return");
+        assertEquals(2, receiver.intCalls);
+        assertEquals(1, receiver.cachedCalls);
+        assertEquals(0, receiver.fallbackCalls);
+
+        assertEquals("result", node.getCallTarget().call(receiver));
+        assertEquals(2, receiver.cachedCalls);
+        assertEquals(43, node.getCallTarget().call(new BoxingValue(43)));
+
+        // Overflow replaces both cached entry points, including the primitive boxing overload.
+        BoxingValue overflow = new BoxingValue("overflow");
+        assertEquals("overflow", node.getCallTarget().call(overflow));
+        assertEquals("result", node.getCallTarget().call(receiver));
+        assertInstructions(node, "load.argument", "c.TransitiveBoxingLoad$Fallback0", "c.Abs", "return");
+        assertEquals(1, overflow.fallbackCalls);
+        assertEquals(1, receiver.fallbackCalls);
+        assertEquals(2, receiver.intCalls);
+        assertEquals(2, receiver.cachedCalls);
+    }
+
+    static final class BoxingValue {
+        Object value;
+        int intCalls;
+        int cachedCalls;
+        int fallbackCalls;
+
+        BoxingValue(Object value) {
+            this.value = value;
+        }
+    }
 
     @Test
     public void testArgumentAbs() {
@@ -394,6 +450,90 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
     }
 
     @Test
+    public void testConditionalMergeStabilizes() {
+        BoxingEliminationTestRootNode node = parseConditionalMerge();
+
+        assertEquals(42L, node.getCallTarget().call(true, 42L, false));
+        assertInstructions(node,
+                        "load.argument$Boolean",
+                        "dup",
+                        "branch.false$Boolean",
+                        "load.argument$Long",
+                        "branch",
+                        "load.argument",
+                        "merge.conditional$Long",
+                        "return");
+
+        assertEquals(false, node.getCallTarget().call(false, 42L, false));
+        assertInstructions(node,
+                        "load.argument$Boolean",
+                        "dup",
+                        "branch.false$Boolean",
+                        "load.argument",
+                        "branch",
+                        "load.argument",
+                        "merge.conditional$generic",
+                        "return");
+
+        var quickenings = assertQuickenings(node, 8, 1);
+        assertStable(quickenings, node, true, 42L, false);
+        assertStable(quickenings, node, false, 42L, false);
+    }
+
+    @Test
+    public void testConditionalMergeLeftSideStabilizes() {
+        BoxingEliminationTestRootNode node = parseConditionalMerge();
+
+        assertEquals(42L, node.getCallTarget().call(true, 42L, false));
+        assertInstructions(node,
+                        "load.argument$Boolean",
+                        "dup",
+                        "branch.false$Boolean",
+                        "load.argument$Long",
+                        "branch",
+                        "load.argument",
+                        "merge.conditional$Long",
+                        "return");
+
+        var quickenings = assertQuickenings(node, 5, 1);
+        assertStable(quickenings, node, true, 42L, false);
+    }
+
+    @Test
+    public void testConditionalMergeRightSideStabilizes() {
+        BoxingEliminationTestRootNode node = parseConditionalMerge();
+
+        assertEquals(false, node.getCallTarget().call(false, 42L, false));
+        assertInstructions(node,
+                        "load.argument$Boolean",
+                        "dup",
+                        "branch.false$Boolean",
+                        "load.argument",
+                        "branch",
+                        "load.argument$Boolean",
+                        "merge.conditional$Boolean",
+                        "return");
+        var quickenings = assertQuickenings(node, 5, 1);
+        assertStable(quickenings, node, false, 42L, false);
+    }
+
+    private static BoxingEliminationTestRootNode parseConditionalMerge() {
+        return parse(b -> {
+            b.beginRoot();
+
+            b.beginReturn();
+            b.beginConditional();
+            b.emitLoadArgument(0);
+            b.emitLoadArgument(1);
+            b.emitLoadArgument(2);
+            b.endConditional();
+            b.endReturn();
+
+            b.endRoot();
+        });
+    }
+
+    @Test
     public void testConditionalUnquickenable() {
         // return arg0 ? { return 42L; 123L } : "not a long";
         /**
@@ -609,6 +749,56 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
                         "c.Abs",
                         "return");
 
+    }
+
+    @Test
+    public void testStoreLocalNullAfterPrimitive() {
+        // A long stored through an Object-producing operation quickens store.local to $Long.
+        // A later null is a guest value: the slow path must store it, not re-read a cleared slot.
+        BoxingEliminationTestRootNode node = parse(b -> {
+            b.beginRoot();
+
+            BytecodeLocal local = b.createLocal();
+
+            b.beginStoreLocal(local);
+            b.beginLongOrNull();
+            b.emitLoadArgument(0);
+            b.endLongOrNull();
+            b.endStoreLocal();
+
+            b.beginReturn();
+            b.emitLoadLocal(local);
+            b.endReturn();
+
+            b.endRoot();
+        });
+
+        assertInstructions(node,
+                        "load.argument",
+                        "c.LongOrNull",
+                        "store.local",
+                        "load.local",
+                        "return");
+
+        assertEquals(1L, node.getCallTarget().call(Boolean.TRUE));
+
+        assertInstructions(node,
+                        "load.argument$Boolean",
+                        "c.LongOrNull$Object",
+                        "store.local$Long",
+                        "load.local$Long",
+                        "return");
+
+        assertNull(node.getCallTarget().call(Boolean.FALSE));
+
+        assertInstructions(node,
+                        "load.argument$Boolean",
+                        "c.LongOrNull$Object",
+                        "store.local$generic",
+                        "load.local$generic",
+                        "return");
+
+        assertEquals(1L, node.getCallTarget().call(Boolean.TRUE));
     }
 
     @Test
@@ -1874,8 +2064,8 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
     }
 
     @Test
-    public void testOrTwice() {
-        // return arg0 & arg1 & arg2
+    public void testOrTwoOperands() {
+        // return arg0 & arg1
         BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
             b.beginRoot();
 
@@ -1922,7 +2112,7 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
                         "c.Consumer",
                         "return");
 
-        var quickenings = assertQuickenings(node, 12, 5);
+        var quickenings = assertQuickenings(node, 11, 5);
 
         assertStable(quickenings, node, false, true);
         assertStable(quickenings, node, true, false);
@@ -1933,7 +2123,7 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
 
     @Test
     public void testOrSingle() {
-        // return arg0 & arg1 & arg2
+        // return Or(arg0)
         BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
             b.beginRoot();
 
@@ -1970,7 +2160,7 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
                         "c.Consumer$Boolean",
                         "return");
 
-        var quickenings = assertQuickenings(node, 7, 3);
+        var quickenings = assertQuickenings(node, 9, 4);
 
         assertStable(quickenings, node, false);
         assertStable(quickenings, node, true);
@@ -1980,8 +2170,8 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
     }
 
     @Test
-    public void testAndReturnTwice() {
-        // return arg0 & arg1 & arg2
+    public void testAndReturnTwoOperands() {
+        // return arg0 & arg1
         BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
             b.beginRoot();
 
@@ -2028,7 +2218,7 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
                         "c.Consumer",
                         "return");
 
-        var quickenings = assertQuickenings(node, 6, 4);
+        var quickenings = assertQuickenings(node, 4, 4);
 
         assertStable(quickenings, node, false, true);
         assertStable(quickenings, node, true, false);
@@ -2039,7 +2229,7 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
 
     @Test
     public void testAndReturnSingle() {
-        // return arg0 & arg1 & arg2
+        // return And(arg0)
         BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
             b.beginRoot();
 
@@ -2083,8 +2273,8 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
     }
 
     @Test
-    public void testAndTwice() {
-        // return arg0 & arg1 & arg2
+    public void testAndTwoOperands() {
+        // return arg0 & arg1
         BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
             b.beginRoot();
 
@@ -2131,7 +2321,7 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
                         "c.Consumer",
                         "return");
 
-        var quickenings = assertQuickenings(node, 12, 5);
+        var quickenings = assertQuickenings(node, 11, 5);
 
         assertStable(quickenings, node, false, true);
         assertStable(quickenings, node, true, false);
@@ -2142,7 +2332,7 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
 
     @Test
     public void testAndSingle() {
-        // return arg0 & arg1 & arg2
+        // return And(arg0)
         BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
             b.beginRoot();
 
@@ -2179,7 +2369,7 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
                         "c.Consumer$Boolean",
                         "return");
 
-        var quickenings = assertQuickenings(node, 7, 3);
+        var quickenings = assertQuickenings(node, 9, 4);
 
         assertStable(quickenings, node, false);
         assertStable(quickenings, node, true);
@@ -2220,7 +2410,23 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
         assertStable(quickenings, node, 123, 4.56f);
     }
 
-    @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, //
+    @Test
+    public void testDuplicateObjectQuickeningName() {
+        BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.beginDuplicateObjectQuickeningName();
+            b.emitLoadArgument(0);
+            b.endDuplicateObjectQuickeningName();
+            b.endReturn();
+            b.endRoot();
+        }).getRootNode();
+
+        assertEquals(42, node.getCallTarget().call(42));
+        assertEquals("42", node.getCallTarget().call("42"));
+    }
+
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                     enableYield = true, enableSerialization = true, //
                     enableQuickening = true, //
                     boxingEliminationTypes = {long.class, int.class, boolean.class})
@@ -2233,6 +2439,35 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
         protected BoxingEliminationTestRootNode(BytecodeDSLTestLanguage language,
                         FrameDescriptor.Builder frameDescriptor) {
             super(language, frameDescriptor.build());
+        }
+
+        @Operation
+        @SuppressWarnings("unused")
+        static final class TransitiveBoxingLoad {
+
+            @Specialization(guards = "receiver == cachedReceiver", limit = "2", rewriteOn = UnexpectedResultException.class)
+            public static int doInt(BoxingValue receiver, @Cached("receiver") BoxingValue cachedReceiver) throws UnexpectedResultException {
+                cachedReceiver.intCalls++;
+                Object value = cachedReceiver.value;
+                if (value instanceof Integer i) {
+                    return i;
+                }
+                throw new UnexpectedResultException(value);
+            }
+
+            @ForceQuickening
+            @Specialization(guards = "receiver == cachedReceiver", limit = "2", replaces = "doInt")
+            public static Object doCached(BoxingValue receiver, @Cached("receiver") BoxingValue cachedReceiver) {
+                cachedReceiver.cachedCalls++;
+                return cachedReceiver.value;
+            }
+
+            @ForceQuickening
+            @Specialization(guards = "receiver == cachedReceiver", limit = "3", replaces = "doCached")
+            public static Object doFallback(BoxingValue receiver, @Cached("receiver") BoxingValue cachedReceiver) {
+                cachedReceiver.fallbackCalls++;
+                return cachedReceiver.value;
+            }
         }
 
         @Operation
@@ -2703,6 +2938,37 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
             @Specialization
             public static Object doFloatInt(float x, int y) {
                 return x + y;
+            }
+        }
+
+        /*
+         * Produces a boxed long or null without a primitive return quickening, so store.local
+         * specializes to $Long (Object operand) rather than $Long$Long.
+         */
+        @Operation
+        static final class LongOrNull {
+            @Specialization
+            static Object doObject(boolean produceLong) {
+                return produceLong ? 1L : null;
+            }
+        }
+
+        @Operation
+        static final class DuplicateObjectQuickeningName {
+            /*
+             * Regression test: the manual quickening for doObject and the boxing-elimination
+             * quickening for doInt both normalize the dynamic operand to Object. The processor must
+             * de-duplicate them before creating instructions.
+             */
+            @Specialization(rewriteOn = UnexpectedResultException.class)
+            static int doInt(@SuppressWarnings("unused") Object value) throws UnexpectedResultException {
+                throw new UnexpectedResultException(value);
+            }
+
+            @ForceQuickening
+            @Specialization(replaces = "doInt")
+            static Object doObject(Object value) {
+                return value;
             }
         }
     }

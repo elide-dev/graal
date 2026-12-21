@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -33,9 +33,8 @@ import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.impl.PinnedObjectSupport;
 
 import com.oracle.svm.core.GCRelatedMXBeans;
-import com.oracle.svm.core.SubstrateGCOptions;
+import com.oracle.svm.core.SubstrateDiagnostics;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.genscavenge.graal.BarrierSnippets;
 import com.oracle.svm.core.genscavenge.graal.GenScavengeAllocationSnippets;
@@ -54,21 +53,21 @@ import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
 import com.oracle.svm.core.heap.AllocationFeature;
 import com.oracle.svm.core.heap.BarrierSetProvider;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.image.ImageHeapLayouter;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.jdk.RuntimeSupport;
-import com.oracle.svm.core.jdk.RuntimeSupportFeature;
 import com.oracle.svm.core.jdk.SystemPropertiesSupport;
 import com.oracle.svm.core.jvmstat.PerfDataFeature;
 import com.oracle.svm.core.jvmstat.PerfDataHolder;
 import com.oracle.svm.core.jvmstat.PerfManager;
-import com.oracle.svm.core.layeredimagesingleton.LayeredImageSingletonSupport;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.core.metaspace.AbstractMetaspace;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.os.CommittedMemoryProvider;
-import com.oracle.svm.core.os.OSCommittedMemoryProvider;
+import com.oracle.svm.guest.staging.SubstrateGCOptions;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;
 
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.graph.Node;
@@ -84,7 +83,7 @@ class GenScavengeGCFeature implements InternalFeature {
 
     @Override
     public List<Class<? extends Feature>> getRequiredFeatures() {
-        return Arrays.asList(RuntimeSupportFeature.class, PerfDataFeature.class, AllocationFeature.class);
+        return Arrays.asList(PerfDataFeature.class, AllocationFeature.class);
     }
 
     @Override
@@ -93,14 +92,14 @@ class GenScavengeGCFeature implements InternalFeature {
         ImageSingletons.add(RememberedSet.class, rememberedSet);
         ImageSingletons.add(BarrierSetProvider.class, rememberedSet);
 
-        GenScavengeMemoryPoolMXBeans memoryPoolMXBeans = new GenScavengeMemoryPoolMXBeans();
-        ImageSingletons.add(GenScavengeMemoryPoolMXBeans.class, memoryPoolMXBeans);
-        ImageSingletons.add(GCRelatedMXBeans.class, new GenScavengeRelatedMXBeans(memoryPoolMXBeans));
+        if (ImageLayerBuildingSupport.firstImageBuild()) {
+            GenScavengeMemoryPoolMXBeans memoryPoolMXBeans = new GenScavengeMemoryPoolMXBeans();
+            ImageSingletons.add(GenScavengeMemoryPoolMXBeans.class, memoryPoolMXBeans);
+            ImageSingletons.add(GCRelatedMXBeans.class, new GenScavengeRelatedMXBeans(memoryPoolMXBeans));
+        }
 
-        if (RuntimeClassLoading.isSupported()) {
-            MetaspaceImpl metaspace = new MetaspaceImpl();
-            ImageSingletons.add(Metaspace.class, metaspace);
-            RuntimeSupport.getRuntimeSupport().addShutdownHook(new MetaspaceImpl.ShutdownHook(metaspace));
+        if (RuntimeClassLoading.isSupported() && ImageLayerBuildingSupport.firstImageBuild()) {
+            ImageSingletons.add(Metaspace.class, new MetaspaceImpl());
         }
     }
 
@@ -110,22 +109,35 @@ class GenScavengeGCFeature implements InternalFeature {
         ImageSingletons.add(ImageHeapInfo.class, new ImageHeapInfo());
         ImageSingletons.add(GCAllocationSupport.class, new GenScavengeAllocationSupport());
 
+        if (SubstrateGCOptions.VerifyHeap.getValue()) {
+            ImageSingletons.add(HeapVerifier.class, new HeapVerifier());
+        }
+
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             TlabOptionCache tlabOptionCache = new TlabOptionCache();
             ImageSingletons.add(TlabOptionCache.class, tlabOptionCache);
+            TlabOptionCache.registerOptionValidations();
 
             ImageSingletons.add(PinnedObjectSupport.class, new PinnedObjectSupportImpl());
             if (ImageSingletons.contains(PerfManager.class)) {
                 ImageSingletons.lookup(PerfManager.class).register(createPerfData());
             }
-        }
-        TlabOptionCache.validateHostedOptionValues();
 
-        if (SubstrateGCOptions.VerifyHeap.getValue()) {
-            ImageSingletons.add(HeapVerifier.class, new HeapVerifier());
+            registerDiagnosticThunks();
         }
 
         HeapParameters.initialize();
+    }
+
+    private static void registerDiagnosticThunks() {
+        SubstrateDiagnostics.DiagnosticThunkRegistry.singleton().add(new HeapImpl.DumpHeapSettingsAndStatistics());
+        SubstrateDiagnostics.DiagnosticThunkRegistry.singleton().add(new HeapImpl.DumpHeapUsage());
+        SubstrateDiagnostics.DiagnosticThunkRegistry.singleton().add(new HeapImpl.DumpGCPolicy());
+        SubstrateDiagnostics.DiagnosticThunkRegistry.singleton().add(new HeapImpl.DumpImageHeapInfo());
+        if (RuntimeClassLoading.isSupported()) {
+            SubstrateDiagnostics.DiagnosticThunkRegistry.singleton().add(new AbstractMetaspace.DumpMetaspaceInfo());
+        }
+        SubstrateDiagnostics.DiagnosticThunkRegistry.singleton().add(new HeapImpl.DumpChunkInfo());
     }
 
     @Override
@@ -136,8 +148,7 @@ class GenScavengeGCFeature implements InternalFeature {
             barrierSnippets.registerLowerings(providers.getMetaAccess(), lowerings);
         }
 
-        SubstrateAllocationSnippets allocationSnippets = ImageSingletons.lookup(SubstrateAllocationSnippets.class);
-        SubstrateAllocationSnippets.Templates templates = new SubstrateAllocationSnippets.Templates(options, providers, allocationSnippets);
+        SubstrateAllocationSnippets.Templates templates = new SubstrateAllocationSnippets.Templates(options, providers);
         templates.registerLowering(lowerings);
 
         GenScavengeAllocationSnippets.Templates genScavengeTemplates = new GenScavengeAllocationSnippets.Templates(options, providers, templates);
@@ -146,11 +157,11 @@ class GenScavengeGCFeature implements InternalFeature {
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        if (!ImageSingletons.contains(CommittedMemoryProvider.class)) {
-            ImageSingletons.add(CommittedMemoryProvider.class, createCommittedMemoryProvider());
-        }
-
         if (ImageLayerBuildingSupport.firstImageBuild()) {
+            if (!ImageSingletons.contains(CommittedMemoryProvider.class)) {
+                ImageSingletons.add(CommittedMemoryProvider.class, createCommittedMemoryProvider());
+            }
+
             // If building libgraal, set system property showing gc algorithm
             SystemPropertiesSupport.singleton().setLibGraalRuntimeProperty("gc", Heap.getHeap().getGC().getName());
         }
@@ -158,9 +169,6 @@ class GenScavengeGCFeature implements InternalFeature {
         // Needed for the barrier set.
         access.registerAsUsed(Object[].class);
 
-        if (ImageLayerBuildingSupport.firstImageBuild()) {
-            TlabOptionCache.registerOptionValidations();
-        }
     }
 
     private static ImageHeapInfo getCurrentLayerImageHeapInfo() {
@@ -210,9 +218,6 @@ class GenScavengeGCFeature implements InternalFeature {
     }
 
     private static CommittedMemoryProvider createCommittedMemoryProvider() {
-        if (SubstrateOptions.SpawnIsolates.getValue()) {
-            return new AddressRangeCommittedMemoryProvider();
-        }
-        return new OSCommittedMemoryProvider();
+        return new AddressRangeCommittedMemoryProvider();
     }
 }

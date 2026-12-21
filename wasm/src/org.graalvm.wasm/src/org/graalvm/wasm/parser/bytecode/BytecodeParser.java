@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -44,11 +44,10 @@ package org.graalvm.wasm.parser.bytecode;
 import static org.graalvm.wasm.BinaryStreamParser.rawPeekI32;
 import static org.graalvm.wasm.BinaryStreamParser.rawPeekI64;
 import static org.graalvm.wasm.BinaryStreamParser.rawPeekU16;
+import static org.graalvm.wasm.BinaryStreamParser.rawPeekU32;
 import static org.graalvm.wasm.BinaryStreamParser.rawPeekU8;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.Objects;
 
 import org.graalvm.wasm.BinaryStreamParser;
@@ -64,7 +63,6 @@ import org.graalvm.wasm.constants.SegmentMode;
 import org.graalvm.wasm.globals.WasmGlobal;
 import org.graalvm.wasm.memory.WasmMemory;
 import org.graalvm.wasm.memory.WasmMemoryLibrary;
-import org.graalvm.wasm.parser.ir.CallNode;
 import org.graalvm.wasm.parser.ir.CodeEntry;
 
 import com.oracle.truffle.api.CompilerDirectives;
@@ -94,14 +92,20 @@ public abstract class BytecodeParser {
             if (module.globalExternal(i)) {
                 final WasmGlobal global = instance.externalGlobal(i);
                 try {
-                    InteropLibrary interop = InteropLibrary.getUncached(global);
-                    if (!global.isMutable()) {
-                        if (!Objects.equals(interop.readMember(global, WasmGlobal.VALUE_MEMBER), initValue)) {
-                            throw CompilerDirectives.shouldNotReachHere("Value of immutable global is not equal to init value");
+                    switch (global.getValueType().valueKind()) {
+                        case Number, Vector -> {
+                            InteropLibrary interop = InteropLibrary.getUncached(global);
+                            if (!global.isMutable()) {
+                                if (!Objects.equals(interop.readMember(global, WasmGlobal.VALUE_MEMBER), initValue)) {
+                                    throw CompilerDirectives.shouldNotReachHere("Value of immutable global is not equal to init value");
+                                }
+                                continue;
+                            }
+                            interop.writeMember(global, WasmGlobal.VALUE_MEMBER, initValue);
                         }
-                        continue;
+                        // reset structs and arrays, even if the global is immutable
+                        case Reference -> global.storeReference(initValue);
                     }
-                    interop.writeMember(global, WasmGlobal.VALUE_MEMBER, initValue);
                 } catch (UnsupportedMessageException | UnknownIdentifierException | UnsupportedTypeException e) {
                     throw CompilerDirectives.shouldNotReachHere(e);
                 }
@@ -154,7 +158,7 @@ public abstract class BytecodeParser {
                         effectiveOffset += 2;
                         break;
                     case BytecodeBitEncoding.DATA_SEG_VALUE_U32:
-                        value = rawPeekI32(bytecode, effectiveOffset);
+                        value = rawPeekU32(bytecode, effectiveOffset);
                         effectiveOffset += 4;
                         break;
                     case BytecodeBitEncoding.DATA_SEG_VALUE_I64:
@@ -214,7 +218,7 @@ public abstract class BytecodeParser {
 
                 memoryLib.initialize(memory, null, module.bytecode(), effectiveOffset, offsetAddress, dataLength);
             } else {
-                instance.setDataInstance(i, effectiveOffset);
+                instance.resetDataInstance(i);
             }
         }
     }
@@ -289,54 +293,41 @@ public abstract class BytecodeParser {
                     default:
                         throw CompilerDirectives.shouldNotReachHere();
                 }
-                final byte[] offsetBytecode;
-                switch (flags & BytecodeBitEncoding.ELEM_SEG_OFFSET_BYTECODE_MASK) {
-                    case BytecodeBitEncoding.ELEM_SEG_OFFSET_BYTECODE_UNDEFINED:
-                        offsetBytecode = null;
+                final long value;
+                switch (flags & BytecodeBitEncoding.ELEM_SEG_VALUE_MASK) {
+                    case BytecodeBitEncoding.ELEM_SEG_VALUE_UNDEFINED:
+                        value = -1;
                         break;
-                    case BytecodeBitEncoding.ELEM_SEG_OFFSET_BYTECODE_LENGTH_U8: {
-                        int offsetBytecodeLength = rawPeekU8(bytecode, effectiveOffset);
+                    case BytecodeBitEncoding.ELEM_SEG_VALUE_U8:
+                        value = rawPeekU8(bytecode, effectiveOffset);
                         effectiveOffset++;
-                        offsetBytecode = Arrays.copyOfRange(bytecode, effectiveOffset, effectiveOffset + offsetBytecodeLength);
-                        effectiveOffset += offsetBytecodeLength;
                         break;
-                    }
-                    case BytecodeBitEncoding.ELEM_SEG_OFFSET_BYTECODE_LENGTH_U16: {
-                        int offsetBytecodeLength = rawPeekU16(bytecode, effectiveOffset);
+                    case BytecodeBitEncoding.ELEM_SEG_VALUE_U16:
+                        value = rawPeekU16(bytecode, effectiveOffset);
                         effectiveOffset += 2;
-                        offsetBytecode = Arrays.copyOfRange(bytecode, effectiveOffset, effectiveOffset + offsetBytecodeLength);
-                        effectiveOffset += offsetBytecodeLength;
                         break;
-                    }
-                    case BytecodeBitEncoding.ELEM_SEG_OFFSET_BYTECODE_LENGTH_I32: {
-                        int offsetBytecodeLength = rawPeekI32(bytecode, effectiveOffset);
+                    case BytecodeBitEncoding.ELEM_SEG_VALUE_U32:
+                        value = rawPeekU32(bytecode, effectiveOffset);
                         effectiveOffset += 4;
-                        offsetBytecode = Arrays.copyOfRange(bytecode, effectiveOffset, effectiveOffset + offsetBytecodeLength);
-                        effectiveOffset += offsetBytecodeLength;
                         break;
-                    }
+                    case BytecodeBitEncoding.ELEM_SEG_VALUE_I64:
+                        value = rawPeekI64(bytecode, effectiveOffset);
+                        effectiveOffset += 8;
+                        break;
                     default:
                         throw CompilerDirectives.shouldNotReachHere();
                 }
-                final int offsetAddress;
-                switch (flags & BytecodeBitEncoding.ELEM_SEG_OFFSET_ADDRESS_MASK) {
-                    case BytecodeBitEncoding.ELEM_SEG_OFFSET_ADDRESS_UNDEFINED:
-                        offsetAddress = -1;
-                        break;
-                    case BytecodeBitEncoding.ELEM_SEG_OFFSET_ADDRESS_U8:
-                        offsetAddress = rawPeekU8(bytecode, effectiveOffset);
-                        effectiveOffset++;
-                        break;
-                    case BytecodeBitEncoding.ELEM_SEG_OFFSET_ADDRESS_U16:
-                        offsetAddress = rawPeekU16(bytecode, effectiveOffset);
-                        effectiveOffset += 2;
-                        break;
-                    case BytecodeBitEncoding.ELEM_SEG_OFFSET_ADDRESS_I32:
-                        offsetAddress = rawPeekI32(bytecode, effectiveOffset);
-                        effectiveOffset += 4;
-                        break;
-                    default:
-                        throw CompilerDirectives.shouldNotReachHere();
+                final byte[] offsetBytecode;
+                final long offsetAddress;
+                if ((flags & BytecodeBitEncoding.ELEM_SEG_BYTECODE_OR_OFFSET_MASK) == BytecodeBitEncoding.ELEM_SEG_BYTECODE &&
+                                ((flags & BytecodeBitEncoding.ELEM_SEG_VALUE_MASK) != BytecodeBitEncoding.ELEM_SEG_VALUE_UNDEFINED)) {
+                    int offsetBytecodeLength = (int) value;
+                    offsetBytecode = Arrays.copyOfRange(bytecode, effectiveOffset, effectiveOffset + offsetBytecodeLength);
+                    effectiveOffset += offsetBytecodeLength;
+                    offsetAddress = -1;
+                } else {
+                    offsetBytecode = null;
+                    offsetAddress = value;
                 }
                 linker.immediatelyResolveElemSegment(store, instance, tableIndex, offsetAddress, offsetBytecode, effectiveOffset, elemCount);
             } else if (elemMode == SegmentMode.PASSIVE) {
@@ -398,7 +389,7 @@ public abstract class BytecodeParser {
                 effectiveOffset++;
                 break;
             case BytecodeBitEncoding.CODE_ENTRY_MAX_STACK_SIZE_U16:
-                maxStackSize = BinaryStreamParser.rawPeekU8(bytecode, effectiveOffset);
+                maxStackSize = BinaryStreamParser.rawPeekU16(bytecode, effectiveOffset);
                 effectiveOffset += 2;
                 break;
             case BytecodeBitEncoding.CODE_ENTRY_MAX_STACK_SIZE_I32:
@@ -427,22 +418,23 @@ public abstract class BytecodeParser {
         }
         final int[] locals;
         if ((flags & BytecodeBitEncoding.CODE_ENTRY_LOCALS_FLAG) != 0) {
-            IntArrayList localsList = new IntArrayList();
-            for (; bytecode[effectiveOffset] != 0; effectiveOffset += 4) {
-                localsList.add(BinaryStreamParser.peek4(bytecode, effectiveOffset));
+            final int localCount = BinaryStreamParser.rawPeekI32(bytecode, effectiveOffset);
+            effectiveOffset += 4;
+            locals = new int[localCount];
+            for (int i = 0; i < localCount; i++, effectiveOffset += 4) {
+                locals[i] = BinaryStreamParser.peek4(bytecode, effectiveOffset);
             }
-            effectiveOffset++;
-            locals = localsList.toArray();
         } else {
             locals = WasmType.VOID_TYPE_ARRAY;
         }
         final int[] results;
         if ((flags & BytecodeBitEncoding.CODE_ENTRY_RESULT_FLAG) != 0) {
-            IntArrayList resultsList = new IntArrayList();
-            for (; bytecode[effectiveOffset] != 0; effectiveOffset += 4) {
-                resultsList.add(BinaryStreamParser.peek4(bytecode, effectiveOffset));
+            final int resultCount = BinaryStreamParser.rawPeekI32(bytecode, effectiveOffset);
+            effectiveOffset += 4;
+            results = new int[resultCount];
+            for (int i = 0; i < resultCount; i++, effectiveOffset += 4) {
+                results[i] = BinaryStreamParser.peek4(bytecode, effectiveOffset);
             }
-            results = resultsList.toArray();
         } else {
             results = WasmType.VOID_TYPE_ARRAY;
         }
@@ -454,50 +446,66 @@ public abstract class BytecodeParser {
             endOffset = exceptionTableOffset;
         }
         final int startOffset = endOffset - length;
-        List<CallNode> callNodes = readCallNodes(bytecode, startOffset, endOffset);
+        CodeEntryMetadata metadata = readCodeEntryMetadata(bytecode, startOffset, endOffset);
         boolean usesMemoryZero = module.memoryCount() != 0;
-        return new CodeEntry(functionIndex, maxStackSize, locals, results, callNodes, startOffset, endOffset, usesMemoryZero, exceptionTableOffset);
+        return new CodeEntry(functionIndex, maxStackSize, metadata.maxLegacyCatchDepth, locals, results, metadata.callFunctionIndices, metadata.indirectCallCount,
+                        startOffset, endOffset, usesMemoryZero, exceptionTableOffset);
     }
 
     /**
-     * Rereads the code section entries for all functions based on the bytecode of the module and
-     * adds the resulting call nodes to the entries.
+     * Call metadata and legacy catch depth reconstructed from the module's bytecode.
      */
-    private static List<CallNode> readCallNodes(byte[] bytecode, int startOffset, int endOffset) {
+    private static final class CodeEntryMetadata {
+        private final int[] callFunctionIndices;
+        private final int indirectCallCount;
+        private final int maxLegacyCatchDepth;
+
+        private CodeEntryMetadata(int[] callFunctionIndices, int indirectCallCount, int maxLegacyCatchDepth) {
+            this.callFunctionIndices = callFunctionIndices;
+            this.indirectCallCount = indirectCallCount;
+            this.maxLegacyCatchDepth = maxLegacyCatchDepth;
+        }
+    }
+
+    private static CodeEntryMetadata readCodeEntryMetadata(byte[] bytecode, int startOffset, int endOffset) {
         int offset = startOffset;
-        ArrayList<CallNode> callNodes = new ArrayList<>();
+        IntArrayList callFunctionIndices = new IntArrayList();
+        int indirectCallCount = 0;
+        int maxLegacyCatchDepth = 0;
         while (offset < endOffset) {
             int opcode = BinaryStreamParser.rawPeekU8(bytecode, offset);
-            final int originalOffset = offset;
             offset++;
             switch (opcode) {
                 case Bytecode.CALL_U8: {
                     final int functionIndex = rawPeekU8(bytecode, offset + 1);
-                    callNodes.add(new CallNode(originalOffset, functionIndex));
+                    callFunctionIndices.add(functionIndex);
                     offset += 2;
                     break;
                 }
                 case Bytecode.CALL_I32: {
                     final int functionIndex = rawPeekI32(bytecode, offset + 4);
-                    callNodes.add(new CallNode(originalOffset, functionIndex));
+                    callFunctionIndices.add(functionIndex);
                     offset += 8;
                     break;
                 }
-                case Bytecode.CALL_INDIRECT_U8:
-                case Bytecode.CALL_REF_U8: {
-                    callNodes.add(new CallNode(originalOffset));
+                case Bytecode.CALL_INDIRECT_U8: {
+                    indirectCallCount++;
                     offset += 3;
                     break;
                 }
-                case Bytecode.CALL_INDIRECT_I32:
-                case Bytecode.CALL_REF_I32: {
-                    callNodes.add(new CallNode(originalOffset));
+                case Bytecode.CALL_INDIRECT_I32: {
+                    indirectCallCount++;
                     offset += 12;
                     break;
                 }
-                case Bytecode.SELECT:
-                case Bytecode.SELECT_OBJ: {
+                case Bytecode.CALL_REF_U8: {
+                    indirectCallCount++;
                     offset += 2;
+                    break;
+                }
+                case Bytecode.CALL_REF_I32: {
+                    indirectCallCount++;
+                    offset += 8;
                     break;
                 }
                 case Bytecode.UNREACHABLE:
@@ -638,13 +646,7 @@ public abstract class BytecodeParser {
                 case Bytecode.REF_IS_NULL: {
                     break;
                 }
-                case Bytecode.SKIP_LABEL_U8:
-                case Bytecode.SKIP_LABEL_U16:
-                case Bytecode.SKIP_LABEL_I32:
-                    offset += opcode;
-                    break;
                 case Bytecode.LABEL_U8:
-                case Bytecode.BR_U8:
                 case Bytecode.LOCAL_GET_U8:
                 case Bytecode.LOCAL_GET_OBJ_U8:
                 case Bytecode.LOCAL_SET_U8:
@@ -677,26 +679,28 @@ public abstract class BytecodeParser {
                 case Bytecode.I64_STORE_16_U8:
                 case Bytecode.I64_STORE_32_U8:
                 case Bytecode.I32_CONST_I8:
-                case Bytecode.I64_CONST_I8: {
-                    offset++;
+                case Bytecode.I64_CONST_I8:
+                case Bytecode.BR_U8:
+                case Bytecode.RETURN_CALL_U8:
+                case Bytecode.RETURN_CALL_REF_U8: {
+                    offset += 1;
                     break;
                 }
+                case Bytecode.SKIP_LABEL_U8:
                 case Bytecode.LABEL_U16:
+                case Bytecode.RETURN_CALL_INDIRECT_U8:
+                case Bytecode.SELECT:
+                case Bytecode.SELECT_OBJ: {
                     offset += 2;
                     break;
+                }
+                case Bytecode.SKIP_LABEL_U16:
                 case Bytecode.BR_IF_U8: {
                     offset += 3;
                     break;
                 }
                 case Bytecode.MEMORY_SIZE:
                 case Bytecode.MEMORY_GROW:
-                case Bytecode.BR_I32:
-                case Bytecode.LOCAL_GET_I32:
-                case Bytecode.LOCAL_GET_OBJ_I32:
-                case Bytecode.LOCAL_SET_I32:
-                case Bytecode.LOCAL_SET_OBJ_I32:
-                case Bytecode.LOCAL_TEE_I32:
-                case Bytecode.LOCAL_TEE_OBJ_I32:
                 case Bytecode.GLOBAL_GET_I32:
                 case Bytecode.GLOBAL_SET_I32:
                 case Bytecode.I32_LOAD_I32:
@@ -724,7 +728,10 @@ public abstract class BytecodeParser {
                 case Bytecode.I64_STORE_32_I32:
                 case Bytecode.I32_CONST_I32:
                 case Bytecode.F32_CONST:
-                case Bytecode.REF_FUNC: {
+                case Bytecode.REF_FUNC:
+                case Bytecode.BR_I32:
+                case Bytecode.RETURN_CALL_I32:
+                case Bytecode.RETURN_CALL_REF_I32: {
                     offset += 4;
                     break;
                 }
@@ -736,19 +743,26 @@ public abstract class BytecodeParser {
                 case Bytecode.I64_CONST_I64:
                 case Bytecode.F64_CONST:
                 case Bytecode.NOTIFY:
+                case Bytecode.RETURN_CALL_INDIRECT_I32: {
                     offset += 8;
                     break;
-                case Bytecode.LABEL_I32:
+                }
+                case Bytecode.LABEL_I32: {
                     offset += 9;
                     break;
+                }
+                case Bytecode.SKIP_LABEL_I32: {
+                    offset += 10;
+                    break;
+                }
                 case Bytecode.BR_TABLE_U8: {
                     final int size = rawPeekU8(bytecode, offset);
-                    offset += 3 + size * 6;
+                    offset += BytecodeBitEncoding.BR_TABLE_U8_HEADER_SIZE - 1 + size * BytecodeBitEncoding.BR_TABLE_ITEM_SIZE;
                     break;
                 }
                 case Bytecode.BR_TABLE_I32: {
                     final int size = rawPeekI32(bytecode, offset);
-                    offset += 6 + size * 6;
+                    offset += BytecodeBitEncoding.BR_TABLE_I32_HEADER_SIZE - 1 + size * BytecodeBitEncoding.BR_TABLE_ITEM_SIZE;
                     break;
                 }
                 case Bytecode.I32_LOAD:
@@ -793,10 +807,72 @@ public abstract class BytecodeParser {
                     }
                     break;
                 }
+                case Bytecode.AGGREGATE:
+                    int aggregateOpcode = rawPeekU8(bytecode, offset);
+                    offset++;
+                    switch (aggregateOpcode) {
+                        case Bytecode.ARRAY_LEN:
+                        case Bytecode.REF_I31:
+                        case Bytecode.I31_GET_S:
+                        case Bytecode.I31_GET_U: {
+                            break;
+                        }
+                        case Bytecode.STRUCT_NEW:
+                        case Bytecode.STRUCT_NEW_DEFAULT:
+                        case Bytecode.ARRAY_NEW:
+                        case Bytecode.ARRAY_NEW_DEFAULT:
+                        case Bytecode.ARRAY_GET:
+                        case Bytecode.ARRAY_GET_S:
+                        case Bytecode.ARRAY_GET_U:
+                        case Bytecode.ARRAY_SET:
+                        case Bytecode.ARRAY_FILL:
+                        case Bytecode.REF_TEST:
+                        case Bytecode.REF_CAST:
+                        case Bytecode.ARRAY_COPY:
+                        case Bytecode.ARRAY_INIT_ELEM: {
+                            offset += 4;
+                            break;
+                        }
+                        case Bytecode.BR_ON_CAST_U8:
+                        case Bytecode.BR_ON_CAST_FAIL_U8: {
+                            offset += 7;
+                            break;
+                        }
+                        case Bytecode.STRUCT_GET:
+                        case Bytecode.STRUCT_GET_S:
+                        case Bytecode.STRUCT_GET_U:
+                        case Bytecode.STRUCT_SET:
+                        case Bytecode.ARRAY_NEW_FIXED:
+                        case Bytecode.ARRAY_NEW_DATA:
+                        case Bytecode.ARRAY_NEW_ELEM:
+                        case Bytecode.ARRAY_INIT_DATA: {
+                            offset += 8;
+                            break;
+                        }
+                        case Bytecode.BR_ON_CAST_I32:
+                        case Bytecode.BR_ON_CAST_FAIL_I32: {
+                            offset += 10;
+                            break;
+                        }
+                        default:
+                            throw CompilerDirectives.shouldNotReachHere();
+                    }
+                    break;
                 case Bytecode.MISC:
                     int miscOpcode = rawPeekU8(bytecode, offset);
                     offset++;
                     switch (miscOpcode) {
+                        case Bytecode.LEGACY_CATCH_UNWIND: {
+                            maxLegacyCatchDepth = Math.max(maxLegacyCatchDepth, rawPeekI32(bytecode, offset));
+                            offset += 4;
+                            break;
+                        }
+                        case Bytecode.LEGACY_SKIP_LABEL_U8:
+                        case Bytecode.LEGACY_SKIP_LABEL_U16:
+                        case Bytecode.LEGACY_SKIP_LABEL_I32: {
+                            // Scan the following label and catch-unwind instruction separately.
+                            break;
+                        }
                         case Bytecode.I32_TRUNC_SAT_F32_S:
                         case Bytecode.I32_TRUNC_SAT_F32_U:
                         case Bytecode.I32_TRUNC_SAT_F64_S:
@@ -805,7 +881,15 @@ public abstract class BytecodeParser {
                         case Bytecode.I64_TRUNC_SAT_F32_U:
                         case Bytecode.I64_TRUNC_SAT_F64_S:
                         case Bytecode.I64_TRUNC_SAT_F64_U:
-                        case Bytecode.THROW_REF: {
+                        case Bytecode.I64_ADD128:
+                        case Bytecode.I64_SUB128:
+                        case Bytecode.I64_MUL_WIDE_S:
+                        case Bytecode.I64_MUL_WIDE_U:
+                        case Bytecode.THROW_REF:
+                        case Bytecode.REF_AS_NON_NULL:
+                        case Bytecode.REF_EQ:
+                        case Bytecode.LEGACY_CATCH_DROP:
+                        case Bytecode.BR_RETURN_CALL: {
                             break;
                         }
                         case Bytecode.BR_ON_NULL_U8:
@@ -813,6 +897,14 @@ public abstract class BytecodeParser {
                             offset += 3;
                             break;
                         }
+                        case Bytecode.LOCAL_GET_I32:
+                        case Bytecode.LOCAL_GET_OBJ_I32:
+                        case Bytecode.LOCAL_SET_I32:
+                        case Bytecode.LOCAL_SET_OBJ_I32:
+                        case Bytecode.LOCAL_TEE_I32:
+                        case Bytecode.LOCAL_TEE_OBJ_I32:
+                        case Bytecode.RETHROW:
+                        case Bytecode.THROW:
                         case Bytecode.MEMORY_FILL:
                         case Bytecode.MEMORY64_FILL:
                         case Bytecode.MEMORY64_SIZE:
@@ -822,7 +914,6 @@ public abstract class BytecodeParser {
                         case Bytecode.TABLE_GROW:
                         case Bytecode.TABLE_SIZE:
                         case Bytecode.TABLE_FILL:
-                        case Bytecode.THROW:
                         case Bytecode.TABLE_GET:
                         case Bytecode.TABLE_SET: {
                             offset += 4;
@@ -1232,6 +1323,6 @@ public abstract class BytecodeParser {
                     throw CompilerDirectives.shouldNotReachHere();
             }
         }
-        return callNodes;
+        return new CodeEntryMetadata(callFunctionIndices.toArray(), indirectCallCount, maxLegacyCatchDepth);
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -40,8 +40,11 @@
  */
 package com.oracle.truffle.api.bytecode.test;
 
+import static com.oracle.truffle.api.bytecode.test.BytecodeNodeWithLocalIntrospection.IterateBytecodeFrames;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -54,6 +57,7 @@ import java.util.Map;
 import java.util.function.Function;
 
 import org.graalvm.polyglot.Context;
+import org.junit.Assume;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
@@ -68,14 +72,17 @@ import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.RootCallTarget;
 import com.oracle.truffle.api.Truffle;
 import com.oracle.truffle.api.TruffleStackTrace;
-
+import com.oracle.truffle.api.TruffleStackTraceElement;
 import com.oracle.truffle.api.bytecode.BytecodeConfig;
 import com.oracle.truffle.api.bytecode.BytecodeFrame;
 import com.oracle.truffle.api.bytecode.BytecodeLocal;
+import com.oracle.truffle.api.bytecode.BytecodeLocation;
 import com.oracle.truffle.api.bytecode.BytecodeNode;
 import com.oracle.truffle.api.bytecode.BytecodeParser;
 import com.oracle.truffle.api.bytecode.BytecodeRootNode;
 import com.oracle.truffle.api.bytecode.BytecodeRootNodes;
+import com.oracle.truffle.api.bytecode.BytecodeTier;
+import com.oracle.truffle.api.bytecode.BytecodeVersion;
 import com.oracle.truffle.api.bytecode.ConstantOperand;
 import com.oracle.truffle.api.bytecode.ContinuationResult;
 import com.oracle.truffle.api.bytecode.ContinuationRootNode;
@@ -90,8 +97,9 @@ import com.oracle.truffle.api.bytecode.Variadic;
 import com.oracle.truffle.api.dsl.Bind;
 import com.oracle.truffle.api.dsl.Cached;
 import com.oracle.truffle.api.dsl.Cached.Shared;
-import com.oracle.truffle.api.exception.AbstractTruffleException;
 import com.oracle.truffle.api.dsl.Specialization;
+import com.oracle.truffle.api.exception.AbstractTruffleException;
+import com.oracle.truffle.api.frame.Frame;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.FrameInstance;
 import com.oracle.truffle.api.frame.FrameSlotKind;
@@ -137,7 +145,7 @@ public class LocalHelpersTest {
     private boolean hasBoxingElimination() {
         Class<?> interpreterClass = bytecode.getGeneratedClass();
         return interpreterClass == BytecodeNodeWithLocalIntrospectionWithBEObjectDefault.class || interpreterClass == BytecodeNodeWithLocalIntrospectionWithBENullDefault.class ||
-                        interpreterClass == BytecodeNodeWithLocalIntrospectionWithBEIllegal.class;
+                        interpreterClass == BytecodeNodeWithLocalIntrospectionWithBEIllegal.class || interpreterClass == BytecodeNodeWithLocalIntrospectionWithBEIllegalRootScoped.class;
     }
 
     private boolean capturesFrameForTrace() {
@@ -1005,6 +1013,305 @@ public class LocalHelpersTest {
         assertEquals(new Pair(444, 42), cont.continueWith(null));
     }
 
+    @Test
+    public void testIterateBytecodeFramesTopFrame() {
+        BytecodeNodeWithLocalIntrospection root = parseIterateBytecodeFramesCallee(IterateBytecodeFrames.USE_CURRENT_BCI, IterateBytecodeFrames.USE_CURRENT_LOCATION, 0);
+        BytecodeFrame[] frames = (BytecodeFrame[]) root.getCallTarget().call();
+        assertEquals(1, frames.length);
+        checkCalleeBytecodeFrame(root, frames[0], "c.IterateBytecodeFrames");
+    }
+
+    @Test
+    public void testIterateBytecodeFramesTopFrameComputedBci() {
+        BytecodeNodeWithLocalIntrospection root = parseIterateBytecodeFramesCallee(-1, IterateBytecodeFrames.USE_CURRENT_LOCATION, 0);
+        BytecodeFrame[] frames = (BytecodeFrame[]) root.getCallTarget().call();
+        assertEquals(1, frames.length);
+        checkCalleeBytecodeFrame(root, frames[0], "c.IterateBytecodeFrames");
+    }
+
+    @Test
+    public void testGetTopTopFrame() {
+        BytecodeNodeWithLocalIntrospection root = parseGetTopCallee();
+        BytecodeFrame frame = (BytecodeFrame) root.getCallTarget().call();
+        checkCalleeBytecodeFrame(root, frame, "c.GetTop");
+    }
+
+    @Test
+    public void testIterateBytecodeFramesBadTopLocation() {
+        assertThrows(IllegalArgumentException.class, () -> {
+            BytecodeNodeWithLocalIntrospection root = parseIterateBytecodeFramesCallee(IterateBytecodeFrames.USE_CURRENT_BCI, IterateBytecodeFrames.USE_INVALID_LOCATION, 0);
+            root.getCallTarget().call();
+        });
+    }
+
+    @Test
+    public void testIterateBytecodeFramesBadTopBci() {
+        assertThrows(IllegalArgumentException.class, () -> {
+            BytecodeNodeWithLocalIntrospection root = parseIterateBytecodeFramesCallee(-2, IterateBytecodeFrames.USE_CURRENT_LOCATION, 0);
+            root.getCallTarget().call();
+        });
+    }
+
+    @Test
+    public void testIterateBytecodeFramesBadSkipFrames() {
+        assertThrows(IllegalArgumentException.class, () -> {
+            BytecodeNodeWithLocalIntrospection root = parseIterateBytecodeFramesCallee(IterateBytecodeFrames.USE_CURRENT_BCI, IterateBytecodeFrames.USE_CURRENT_LOCATION, -1);
+            root.getCallTarget().call();
+        });
+    }
+
+    @Test
+    public void testIterateBytecodeFramesMismatchedTopLocation() {
+        BytecodeNodeWithLocalIntrospection callee = parseNode(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.beginIterateBytecodeFrames();
+            b.emitLoadConstant(-1);
+            b.emitLoadArgument(0); // caller's location
+            b.emitLoadConstant(0);
+            b.endIterateBytecodeFrames();
+            b.endReturn();
+            b.endRoot();
+        });
+
+        BytecodeNodeWithLocalIntrospection caller = parseNode(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.beginInvoke();
+            b.emitLoadConstant(callee);
+            b.emitGetCurrentLocation();
+            b.endInvoke();
+            b.endReturn();
+            b.endRoot();
+        });
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> caller.getCallTarget().call());
+        assertTrue(error.getMessage(), error.getMessage().contains("different root node"));
+    }
+
+    @Test
+    public void testIterateBytecodeFramesTopFrameContinuation() {
+        BytecodeNodeWithLocalIntrospection root = parseNode(b -> {
+            b.beginRoot();
+            b.beginBlock();
+            BytecodeLocal foo = makeLocal(b, "foo");
+            BytecodeLocal bar = makeLocal(b, "bar");
+
+            b.beginStoreLocal(foo);
+            b.emitLoadConstant(42);
+            b.endStoreLocal();
+
+            b.beginStoreLocal(bar);
+            b.emitLoadConstant(123);
+            b.endStoreLocal();
+
+            b.beginYield();
+            b.emitLoadConstant(0);
+            b.endYield();
+
+            b.beginReturn();
+            b.beginIterateBytecodeFrames();
+            b.emitLoadConstant(IterateBytecodeFrames.USE_CURRENT_BCI);
+            b.emitLoadConstant(IterateBytecodeFrames.USE_CURRENT_LOCATION);
+            b.emitLoadConstant(0);
+            b.endIterateBytecodeFrames();
+            b.endReturn();
+
+            b.endBlock();
+            b.endRoot();
+        });
+
+        ContinuationResult cont = (ContinuationResult) root.getCallTarget().call(444);
+        BytecodeFrame[] frames = (BytecodeFrame[]) cont.continueWith(null);
+        assertEquals(1, frames.length);
+        checkCalleeBytecodeFrame(root, frames[0], "c.IterateBytecodeFrames");
+    }
+
+    @Test
+    public void testIterateBytecodeFramesShortCircuits() {
+        BytecodeNodeWithLocalIntrospection callee = parseNode(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.emitIterateBytecodeFramesShortCircuit();
+            b.endReturn();
+            b.endRoot();
+        });
+        BytecodeNodeWithLocalIntrospection caller = parseIterateBytecodeFramesCaller(callee);
+        assertEquals(1, caller.getCallTarget().call());
+    }
+
+    @Test
+    public void testIterateBytecodeFramesAllFrames() {
+        BytecodeNodeWithLocalIntrospection callee = parseIterateBytecodeFramesCallee(IterateBytecodeFrames.USE_CURRENT_BCI, IterateBytecodeFrames.USE_CURRENT_LOCATION, 0);
+        BytecodeNodeWithLocalIntrospection caller = parseIterateBytecodeFramesCaller(callee);
+        BytecodeFrame[] frames = (BytecodeFrame[]) caller.getCallTarget().call();
+        assertEquals(2, frames.length);
+        checkCalleeBytecodeFrame(callee, frames[0], "c.IterateBytecodeFrames");
+        checkCallerBytecodeFrame(caller, frames[1]);
+    }
+
+    @Test
+    public void testIterateBytecodeFramesNoFrames() {
+        BytecodeNodeWithLocalIntrospection callee = parseIterateBytecodeFramesCallee(IterateBytecodeFrames.USE_CURRENT_BCI, IterateBytecodeFrames.USE_CURRENT_LOCATION, 2);
+        BytecodeNodeWithLocalIntrospection caller = parseIterateBytecodeFramesCaller(callee);
+        BytecodeFrame[] frames = (BytecodeFrame[]) caller.getCallTarget().call();
+        assertEquals(0, frames.length);
+    }
+
+    @Test
+    public void testIterateBytecodeFramesSkipTopFrame() {
+        BytecodeNodeWithLocalIntrospection callee = parseIterateBytecodeFramesCallee(IterateBytecodeFrames.USE_CURRENT_BCI, IterateBytecodeFrames.USE_CURRENT_LOCATION, 1);
+        BytecodeNodeWithLocalIntrospection caller = parseIterateBytecodeFramesCaller(callee);
+        BytecodeNodeWithLocalIntrospection grandCaller = parseIterateBytecodeFramesGrandCaller(caller);
+        BytecodeFrame[] frames = (BytecodeFrame[]) grandCaller.getCallTarget().call();
+        assertEquals(2, frames.length);
+        checkCallerBytecodeFrame(caller, frames[0]);
+        checkGrandCallerBytecodeFrame(grandCaller, frames[1]);
+    }
+
+    @Test
+    public void testIterateBytecodeFramesSkipTopFrameIgnoresTopMetadata() {
+        BytecodeNodeWithLocalIntrospection callee = parseIterateBytecodeFramesCallee(-2, IterateBytecodeFrames.USE_INVALID_LOCATION, 1);
+        BytecodeNodeWithLocalIntrospection caller = parseIterateBytecodeFramesCaller(callee);
+        BytecodeNodeWithLocalIntrospection grandCaller = parseIterateBytecodeFramesGrandCaller(caller);
+        BytecodeFrame[] frames = (BytecodeFrame[]) grandCaller.getCallTarget().call();
+        assertEquals(2, frames.length);
+        checkCallerBytecodeFrame(caller, frames[0]);
+        checkGrandCallerBytecodeFrame(grandCaller, frames[1]);
+    }
+
+    @Test
+    public void testIterateBytecodeFramesSkipTwoFrames() {
+        BytecodeNodeWithLocalIntrospection callee = parseIterateBytecodeFramesCallee(IterateBytecodeFrames.USE_CURRENT_BCI, IterateBytecodeFrames.USE_CURRENT_LOCATION, 2);
+        BytecodeNodeWithLocalIntrospection caller = parseIterateBytecodeFramesCaller(callee);
+        BytecodeNodeWithLocalIntrospection grandCaller = parseIterateBytecodeFramesGrandCaller(caller);
+        BytecodeFrame[] frames = (BytecodeFrame[]) grandCaller.getCallTarget().call();
+        assertEquals(1, frames.length);
+        checkGrandCallerBytecodeFrame(grandCaller, frames[0]);
+    }
+
+    private BytecodeNodeWithLocalIntrospection parseIterateBytecodeFramesCallee(int topBytecodeIndex, Object topLocation, int skipFrames) {
+        return parseNode(b -> {
+            b.beginRoot();
+            b.beginBlock();
+            BytecodeLocal foo = makeLocal(b, "foo");
+            BytecodeLocal bar = makeLocal(b, "bar");
+
+            b.beginStoreLocal(foo);
+            b.emitLoadConstant(42);
+            b.endStoreLocal();
+
+            b.beginStoreLocal(bar);
+            b.emitLoadConstant(123);
+            b.endStoreLocal();
+
+            b.beginReturn();
+            b.beginIterateBytecodeFrames();
+            b.emitLoadConstant(topBytecodeIndex);
+            b.emitLoadConstant(topLocation);
+            b.emitLoadConstant(skipFrames);
+            b.endIterateBytecodeFrames();
+            b.endReturn();
+
+            b.endBlock();
+            b.endRoot();
+        });
+    }
+
+    private BytecodeNodeWithLocalIntrospection parseGetTopCallee() {
+        return parseNode(b -> {
+            b.beginRoot();
+            b.beginBlock();
+            BytecodeLocal foo = makeLocal(b, "foo");
+            BytecodeLocal bar = makeLocal(b, "bar");
+
+            b.beginStoreLocal(foo);
+            b.emitLoadConstant(42);
+            b.endStoreLocal();
+
+            b.beginStoreLocal(bar);
+            b.emitLoadConstant(123);
+            b.endStoreLocal();
+
+            b.beginReturn();
+            b.emitGetTop();
+            b.endReturn();
+
+            b.endBlock();
+            b.endRoot();
+        });
+    }
+
+    private BytecodeNodeWithLocalIntrospection parseIterateBytecodeFramesCaller(BytecodeNodeWithLocalIntrospection callee) {
+        return parseNode(b -> {
+            b.beginRoot();
+            b.beginBlock();
+            BytecodeLocal baz = makeLocal(b, "baz");
+
+            b.beginStoreLocal(baz);
+            b.emitLoadConstant(7);
+            b.endStoreLocal();
+
+            b.beginReturn();
+            b.beginInvoke();
+            b.emitLoadConstant(callee);
+            b.endInvoke();
+            b.endReturn();
+
+            b.endBlock();
+            b.endRoot();
+        });
+    }
+
+    private BytecodeNodeWithLocalIntrospection parseIterateBytecodeFramesGrandCaller(BytecodeNodeWithLocalIntrospection caller) {
+        return parseNode(b -> {
+            b.beginRoot();
+            b.beginBlock();
+            BytecodeLocal qux = makeLocal(b, "qux");
+
+            b.beginStoreLocal(qux);
+            b.emitLoadConstant(9);
+            b.endStoreLocal();
+
+            b.beginReturn();
+            b.beginInvoke();
+            b.emitLoadConstant(caller);
+            b.endInvoke();
+            b.endReturn();
+
+            b.endBlock();
+            b.endRoot();
+        });
+    }
+
+    private static void checkCalleeBytecodeFrame(BytecodeNodeWithLocalIntrospection root, BytecodeFrame frame, String expectedInstruction) {
+        assertEquals(2, frame.getLocalCount());
+        assertArrayEquals(new Object[]{"foo", "bar"}, frame.getLocalNames());
+        assertEquals(42, frame.getLocalValue(0));
+        assertEquals(123, frame.getLocalValue(1));
+        BytecodeLocation frameLocation = frame.getLocation();
+        assertSame(root.getBytecodeNode(), frameLocation.getBytecodeNode());
+        assertEquals(expectedInstruction, frameLocation.getInstruction().getName());
+    }
+
+    private static void checkCallerBytecodeFrame(BytecodeNodeWithLocalIntrospection root, BytecodeFrame frame) {
+        assertEquals(1, frame.getLocalCount());
+        assertArrayEquals(new Object[]{"baz"}, frame.getLocalNames());
+        assertEquals(7, frame.getLocalValue(0));
+        BytecodeLocation frameLocation = frame.getLocation();
+        assertSame(root.getBytecodeNode(), frameLocation.getBytecodeNode());
+        assertEquals("c.Invoke", frameLocation.getInstruction().getName());
+    }
+
+    private static void checkGrandCallerBytecodeFrame(BytecodeNodeWithLocalIntrospection root, BytecodeFrame frame) {
+        assertEquals(1, frame.getLocalCount());
+        assertArrayEquals(new Object[]{"qux"}, frame.getLocalNames());
+        assertEquals(9, frame.getLocalValue(0));
+        BytecodeLocation frameLocation = frame.getLocation();
+        assertSame(root.getBytecodeNode(), frameLocation.getBytecodeNode());
+        assertEquals("c.Invoke", frameLocation.getInstruction().getName());
+    }
+
     private void doTestBytecodeFrameGet(boolean yield, Function<Integer, Boolean> frameCaptured, boolean frameWritable, RootNode collectBytecodeFrames) {
         /* @formatter:off
         *
@@ -1248,6 +1555,156 @@ public class LocalHelpersTest {
         }
     }
 
+    @Test
+    public void testBytecodeFrameGetTruffleStackTraceElementInvalidBytecodeIndex() {
+        Assume.assumeTrue(capturesFrameForTrace());
+
+        BytecodeNodeWithLocalIntrospection root = parseNode(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.emitCaptureFrameState();
+            b.endReturn();
+            b.endRoot();
+        });
+
+        CapturedFrameState state = (CapturedFrameState) root.getCallTarget().call();
+        TruffleStackTraceElement invalid = TruffleStackTraceElement.create(state.bytecode(), state.target(), state.frame(), -2);
+        // Invalid bci should be rejected.
+        assertThrows(IllegalArgumentException.class, () -> BytecodeFrame.get(invalid));
+    }
+
+    @Test
+    public void testFrameInstanceHelpersExplicitBytecodeIndex() {
+        BytecodeNodeWithLocalIntrospection root = parseNode(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.emitCaptureFrameState();
+            b.endReturn();
+            b.endRoot();
+        });
+        CapturedFrameState state = (CapturedFrameState) root.getCallTarget().call();
+        int explicitBytecodeIndex = state.bytecode().getInstructions().iterator().next().getBytecodeIndex();
+        FrameInstance matching = createFrameInstance(state, state.bytecode(), explicitBytecodeIndex);
+
+        BytecodeLocation location = state.bytecode().getBytecodeLocation(matching);
+        assertNotNull(location);
+        assertEquals(explicitBytecodeIndex, location.getBytecodeIndex());
+        assertEquals(explicitBytecodeIndex, BytecodeLocation.get(matching).getBytecodeIndex());
+        assertEquals(explicitBytecodeIndex, BytecodeFrame.get(matching, FrameInstance.FrameAccess.READ_WRITE).getBytecodeIndex());
+        assertEquals(explicitBytecodeIndex, BytecodeFrame.getNonVirtual(matching).getBytecodeIndex());
+        assertArrayEquals(new Object[0], BytecodeNode.getLocalValues(matching));
+        assertArrayEquals(new Object[0], BytecodeNode.getLocalNames(matching));
+        assertTrue(BytecodeNode.setLocalValues(matching, new Object[0]));
+
+        BytecodeNodeWithLocalIntrospection otherRoot = parseNode(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.emitLoadNull();
+            b.endReturn();
+            b.endRoot();
+        });
+        assertNull(otherRoot.getBytecodeNode().getBytecodeLocation(matching));
+
+        FrameInstance missingLocation = createFrameInstance(state, null, explicitBytecodeIndex);
+        assertNull(state.bytecode().getBytecodeLocation(missingLocation));
+        assertNull(BytecodeLocation.get(missingLocation));
+        assertNull(BytecodeFrame.get(missingLocation, FrameInstance.FrameAccess.READ_WRITE));
+        assertNull(BytecodeFrame.getNonVirtual(missingLocation));
+        assertNull(BytecodeNode.getLocalValues(missingLocation));
+        assertNull(BytecodeNode.getLocalNames(missingLocation));
+        assertFalse(BytecodeNode.setLocalValues(missingLocation, new Object[0]));
+
+        FrameInstance invalidBytecodeIndex = createFrameInstance(state, state.bytecode(), -2);
+        assertNull(state.bytecode().getBytecodeLocation(invalidBytecodeIndex));
+        assertNull(BytecodeLocation.get(invalidBytecodeIndex));
+        assertThrows(AssertionError.class, () -> BytecodeFrame.get(invalidBytecodeIndex, FrameInstance.FrameAccess.READ_WRITE));
+        assertThrows(AssertionError.class, () -> BytecodeFrame.getNonVirtual(invalidBytecodeIndex));
+        assertThrows(AssertionError.class, () -> BytecodeNode.getLocalValues(invalidBytecodeIndex));
+        assertThrows(AssertionError.class, () -> BytecodeNode.getLocalNames(invalidBytecodeIndex));
+        assertThrows(AssertionError.class, () -> BytecodeNode.setLocalValues(invalidBytecodeIndex, new Object[0]));
+
+        FrameInstance outOfRangeBytecodeIndex = createFrameInstance(state, state.bytecode(), Integer.MAX_VALUE);
+        assertThrows(IllegalArgumentException.class, () -> state.bytecode().getBytecodeLocation(outOfRangeBytecodeIndex));
+        assertThrows(IllegalArgumentException.class, () -> BytecodeLocation.get(outOfRangeBytecodeIndex));
+    }
+
+    private static FrameInstance createFrameInstance(CapturedFrameState state, Node location, int bytecodeIndex) {
+        return new FrameInstance() {
+            @Override
+            public Frame getFrame(FrameAccess access) {
+                return state.frame();
+            }
+
+            @Override
+            public boolean isVirtualFrame() {
+                return false;
+            }
+
+            @Override
+            public Node getCallNode() {
+                return location;
+            }
+
+            @Override
+            public CallTarget getCallTarget() {
+                return state.target();
+            }
+
+            @Override
+            public int getBytecodeIndex() {
+                return bytecodeIndex;
+            }
+        };
+    }
+
+    @Test
+    public void testFrameInstanceHelpersInvalidBytecodeIndex() {
+        BytecodeNodeWithLocalIntrospection root = parseNode(b -> {
+            b.beginRoot();
+            b.beginBlock();
+            BytecodeLocal foo = makeLocal(b, "foo");
+            b.beginStoreLocal(foo);
+            b.emitLoadConstant(42);
+            b.endStoreLocal();
+            b.beginReturn();
+            b.emitCaptureFrameState();
+            b.endReturn();
+            b.endBlock();
+            b.endRoot();
+        });
+
+        root.getBytecodeNode().setUncachedThreshold(0);
+
+        CapturedFrameState state = (CapturedFrameState) root.getCallTarget().call();
+        FrameInstance invalid = new FrameInstance() {
+            @Override
+            public Frame getFrame(FrameAccess access) {
+                return state.frame();
+            }
+
+            @Override
+            public boolean isVirtualFrame() {
+                return false;
+            }
+
+            @Override
+            public Node getCallNode() {
+                return state.bytecode();
+            }
+
+            @Override
+            public CallTarget getCallTarget() {
+                return state.target();
+            }
+        };
+
+        assertThrows(AssertionError.class, () -> BytecodeNode.getLocalValues(invalid));
+        assertThrows(AssertionError.class, () -> BytecodeNode.getLocalNames(invalid));
+        assertThrows(AssertionError.class, () -> BytecodeNode.setLocalValues(invalid, new Object[]{43}));
+        assertThrows(AssertionError.class, () -> BytecodeFrame.get(invalid, FrameInstance.FrameAccess.READ_WRITE));
+        assertThrows(AssertionError.class, () -> BytecodeFrame.getNonVirtual(invalid));
+    }
+
     @SuppressWarnings("unused")
     private static boolean alwaysCaptured(int unused) {
         return true;
@@ -1292,6 +1749,54 @@ public class LocalHelpersTest {
 
         assertArrayEquals(new Object[]{"foo", "bar", null}, root.getBytecodeNode().getLocalNames(0));
         assertArrayEquals(new Object[]{fooInfo, null, bazInfo}, root.getBytecodeNode().getLocalInfos(0));
+    }
+
+    @Test
+    public void testNullLocalValueRoundTrip() {
+        for (boolean cached : new boolean[]{false, true}) {
+            BytecodeNodeWithLocalIntrospection root = parseNode(b -> {
+                b.beginRoot();
+                BytecodeLocal local = b.createLocal();
+                b.beginStoreLocal(local);
+                b.emitLoadArgument(0);
+                b.endStoreLocal();
+                b.beginYield();
+                b.emitLoadConstant(0);
+                b.endYield();
+                b.beginReturn();
+                b.emitLoadLocal(local);
+                b.endReturn();
+                b.endRoot();
+            });
+            root.getBytecodeNode().setUncachedThreshold(cached ? 0 : Integer.MAX_VALUE);
+            ContinuationResult source = (ContinuationResult) root.getCallTarget().call((Object) null);
+            ContinuationResult target = (ContinuationResult) root.getCallTarget().call(42L);
+            BytecodeNode node = root.getBytecodeNode();
+            int bci = source.getContinuationRootNode().getLocation().getBytecodeIndex();
+            MaterializedFrame sourceFrame = source.getFrame();
+            MaterializedFrame targetFrame = target.getFrame();
+
+            assertNull(node.getLocalValue(bci, sourceFrame, 0));
+            assertArrayEquals(new Object[]{null}, node.getLocalValues(bci, sourceFrame));
+            node.copyLocalValues(bci, sourceFrame, targetFrame);
+            assertNull(node.getLocalValue(bci, targetFrame, 0));
+
+            node.setLocalValue(bci, sourceFrame, 0, BytecodeNode.INVALID);
+            assertSame(BytecodeNode.INVALID, node.getLocalValue(bci, sourceFrame, 0));
+            node.copyLocalValues(bci, sourceFrame, targetFrame, 0, 1);
+            assertSame(BytecodeNode.INVALID, node.getLocalValue(bci, targetFrame, 0));
+            assertArrayEquals(new Object[]{BytecodeNode.INVALID}, node.getLocalValues(bci, sourceFrame));
+            node.setLocalValues(bci, targetFrame, new Object[]{BytecodeNode.INVALID});
+            assertSame(BytecodeNode.INVALID, node.getLocalValue(bci, targetFrame, 0));
+
+            node.setLocalValues(bci, sourceFrame, new Object[]{null});
+            assertNull(node.getLocalValue(bci, sourceFrame, 0));
+            node.copyLocalValues(bci, sourceFrame, targetFrame, 0, 1);
+            assertNull(node.getLocalValue(bci, targetFrame, 0));
+            // Ordinary bytecode loads must see Java null, never the API marker.
+            assertNull(source.continueWith(null));
+            assertNull(target.continueWith(null));
+        }
     }
 
     @Test
@@ -1353,12 +1858,12 @@ public class LocalHelpersTest {
             assertSame(defaultLocal, root.getCallTarget().call(true));
             assertSame(defaultLocal, root.getCallTarget().call(false));
         } else {
-            // Illegal returns null for getLocal
-            assertNull(root.getCallTarget().call(true));
-            assertNull(root.getCallTarget().call(false));
+            // Illegal returns INVALID for getLocal
+            assertSame(BytecodeNode.INVALID, root.getCallTarget().call(true));
+            assertSame(BytecodeNode.INVALID, root.getCallTarget().call(false));
             root.getBytecodeNode().setUncachedThreshold(0);
-            assertNull(root.getCallTarget().call(true));
-            assertNull(root.getCallTarget().call(false));
+            assertSame(BytecodeNode.INVALID, root.getCallTarget().call(true));
+            assertSame(BytecodeNode.INVALID, root.getCallTarget().call(false));
         }
     }
 
@@ -1822,30 +2327,199 @@ public class LocalHelpersTest {
         assertArrayEquals(new Object[]{null, null}, (Object[]) inner.call(false));
     }
 
+    @Test
+    public void testCopyUnsetLocalValues() {
+        testCopyUnsetLocalValues(false);
+    }
+
+    @Test
+    public void testCopyUnsetLocalValuesRange() {
+        testCopyUnsetLocalValues(true);
+    }
+
+    private static void copyLocalValues(BytecodeNode node, int bci, Frame source, Frame destination, boolean range) {
+        if (range) {
+            node.copyLocalValues(bci, source, destination, 0, 1);
+        } else {
+            node.copyLocalValues(bci, source, destination);
+        }
+    }
+
+    private void testCopyUnsetLocalValues(boolean range) {
+        BytecodeNodeWithLocalIntrospection root = parseNode(b -> {
+            b.beginRoot();
+            BytecodeLocal local = b.createLocal();
+            b.beginYield();
+            b.emitLoadNull();
+            b.endYield();
+            b.beginReturn();
+            b.emitLoadLocal(local);
+            b.endReturn();
+            b.endRoot();
+        });
+        root.getBytecodeNode().setUncachedThreshold(0);
+        ContinuationResult result = (ContinuationResult) root.getCallTarget().call();
+        BytecodeNode node = root.getBytecodeNode();
+        int bci = result.getBytecodeLocation().getBytecodeIndex();
+        Frame source = result.getFrame();
+        Frame destination = Truffle.getRuntime().createMaterializedFrame(new Object[0], root.getFrameDescriptor());
+        copyLocalValues(node, bci, source, destination, range);
+        copyLocalValues(node, bci, source, source, range);
+        if (hasBoxingElimination()) {
+            assertEquals(FrameSlotKind.Illegal, node.getLocals().get(0).getTypeProfile());
+        }
+        node.setLocalValue(bci, destination, 0, 42L);
+        copyLocalValues(node, bci, source, destination, range);
+        if (hasBoxingElimination()) {
+            // Check that copying the default preserves the primitive profile.
+            assertEquals(FrameSlotKind.Long, node.getLocals().get(0).getTypeProfile());
+        }
+        assertSame(hasLocalDefaultValue() ? getLocalDefaultValue() : BytecodeNode.INVALID, node.getLocalValue(bci, destination, 0));
+        node.setLocalValue(bci, source, 0, 43L);
+        copyLocalValues(node, bci, source, destination, range);
+        assertEquals(43L, node.getLocalValue(bci, destination, 0));
+    }
+
+    @Test
+    public void testSetLocalDefaultValue() {
+        Assume.assumeTrue(hasLocalDefaultValue());
+        for (boolean cached : new boolean[]{false, true}) {
+            BytecodeNodeWithLocalIntrospection root = parseNode(b -> {
+                b.beginRoot();
+                BytecodeLocal local = b.createLocal();
+                b.beginYield();
+                b.emitLoadNull();
+                b.endYield();
+                b.beginReturn();
+                b.emitIsClearedLocalAccessor(local);
+                b.endReturn();
+                b.endRoot();
+            });
+            root.getBytecodeNode().setUncachedThreshold(cached ? 0 : Integer.MAX_VALUE);
+            ContinuationResult result = (ContinuationResult) root.getCallTarget().call();
+            BytecodeNode node = root.getBytecodeNode();
+            int bci = result.getBytecodeLocation().getBytecodeIndex();
+            Frame frame = result.getFrame();
+            Object defaultValue = getLocalDefaultValue();
+            node.setLocalValue(bci, frame, 0, defaultValue);
+            if (cached && hasBoxingElimination()) {
+                assertEquals(FrameSlotKind.Illegal, node.getLocals().get(0).getTypeProfile());
+            }
+            node.setLocalValue(bci, frame, 0, 42L);
+            node.setLocalValue(bci, frame, 0, defaultValue);
+            assertSame(defaultValue, node.getLocalValue(bci, frame, 0));
+            node.setLocalValue(bci, frame, 0, node.getLocalValue(bci, frame, 0));
+            assertSame(defaultValue, node.getLocalValue(bci, frame, 0));
+            assertEquals(false, result.continueWith(null));
+            if (cached && hasBoxingElimination()) {
+                assertEquals(FrameSlotKind.Long, node.getLocals().get(0).getTypeProfile());
+            }
+        }
+    }
+
+    /**
+     * An uncached-to-cached transition must not profile the default value of a live, unset local.
+     * Otherwise its cached tag becomes OBJECT before its first store and all subsequent long
+     * stores and loads remain generic, even though the default value is never read.
+     */
+    @Test
+    public void testUnsetDefaultLocalOnUncachedToCachedTransition() {
+        Assume.assumeTrue(hasBoxingElimination() && hasLocalDefaultValue());
+        BytecodeNodeWithLocalIntrospection root = createDefaultLocalValueRoot(false);
+        root.getBytecodeNode().setUncachedThreshold(1);
+        assertEquals(BytecodeTier.UNCACHED, root.getBytecodeNode().getTier());
+        assertEquals(42L, root.getCallTarget().call());
+        assertEquals(BytecodeTier.CACHED, root.getBytecodeNode().getTier());
+        assertDefaultLocalSpecializesToLong(root);
+    }
+
+    /**
+     * Reconciliation on cached continuation entry must not profile an unset local's default value.
+     * The local is overwritten before any load, so its default must not prevent long specialization.
+     */
+    @Test
+    public void testUnsetDefaultLocalOnContinuationResume() {
+        Assume.assumeTrue(hasBoxingElimination() && hasLocalDefaultValue());
+        BytecodeNodeWithLocalIntrospection root = createDefaultLocalValueRoot(true);
+        root.getBytecodeNode().setUncachedThreshold(0);
+        ContinuationResult result = (ContinuationResult) root.getCallTarget().call();
+        assertEquals(BytecodeTier.CACHED, root.getBytecodeNode().getTier());
+        assertEquals(FrameSlotKind.Illegal, root.getBytecodeNode().getLocals().get(0).getTypeProfile());
+        assertEquals(42L, result.continueWith(null));
+        assertDefaultLocalSpecializesToLong(root);
+    }
+
+    private BytecodeNodeWithLocalIntrospection createDefaultLocalValueRoot(boolean yield) {
+        return parseNode(b -> {
+            b.beginRoot();
+            BytecodeLocal local = b.createLocal();
+            if (yield) {
+                b.beginYield();
+                b.emitLoadNull();
+                b.endYield();
+            } else {
+                BytecodeLocal loop = b.createLocal();
+                b.beginStoreLocal(loop);
+                b.emitLoadConstant(true);
+                b.endStoreLocal();
+                // Take one backedge while the tested local is still unset.
+                b.beginWhile();
+                b.emitLoadLocal(loop);
+                b.beginStoreLocal(loop);
+                b.emitLoadConstant(false);
+                b.endStoreLocal();
+                b.endWhile();
+            }
+            b.beginStoreLocal(local);
+            b.emitLoadConstant(42L);
+            b.endStoreLocal();
+            b.beginReturn();
+            b.beginUnboxLong();
+            b.emitLoadLocal(local);
+            b.endUnboxLong();
+            b.endReturn();
+            b.endRoot();
+        });
+    }
+
+    private static void assertDefaultLocalSpecializesToLong(BytecodeNodeWithLocalIntrospection root) {
+        // Frame transfers with default values shouldn't pollute the tag/prevent a long profile.
+        for (int i = 0; i < 2; i++) {
+            Object result = root.getCallTarget().call();
+            if (result instanceof ContinuationResult continuation) {
+                result = continuation.continueWith(null);
+            }
+            assertEquals(42L, result);
+        }
+        assertEquals(FrameSlotKind.Long, root.getBytecodeNode().getLocals().get(0).getTypeProfile());
+        assertEquals("load.local$Long$unboxed", root.getBytecodeNode().getInstructionsAsList().stream().filter(instruction -> instruction.getName().startsWith(
+                        "load.local")).reduce((first, last) -> last).orElseThrow().getName());
+    }
+
 }
 
 @GenerateBytecodeTestVariants({
-                @Variant(suffix = "Base", configuration = @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, //
+                @Variant(suffix = "Base", configuration = @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                                 enableYield = true, //
                                 enableMaterializedLocalAccesses = true, //
                                 captureFramesForTrace = true)),
-                @Variant(suffix = "BaseDefault", configuration = @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, //
+                @Variant(suffix = "BaseDefault", configuration = @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                                 defaultLocalValue = "DEFAULT", //
                                 enableYield = true, //
                                 enableMaterializedLocalAccesses = true, //
                                 captureFramesForTrace = true)),
-                @Variant(suffix = "BaseNoCapturedFrames", configuration = @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, //
+                @Variant(suffix = "BaseNoCapturedFrames", configuration = @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                                 enableYield = true, //
                                 enableMaterializedLocalAccesses = true, //
                                 captureFramesForTrace = false)),
-                @Variant(suffix = "WithBEIllegal", configuration = @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, //
+                @Variant(suffix = "WithBEIllegal", configuration = @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                                 enableQuickening = true, //
                                 enableUncachedInterpreter = true, //
                                 boxingEliminationTypes = {boolean.class, long.class}, //
                                 enableYield = true, //
                                 enableMaterializedLocalAccesses = true, //
                                 captureFramesForTrace = true)),
-                @Variant(suffix = "WithBEIllegalRootScoped", configuration = @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, //
+                @Variant(suffix = "WithBEIllegalRootScoped", configuration = @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                                 enableQuickening = true, //
                                 enableUncachedInterpreter = true, //
                                 boxingEliminationTypes = {boolean.class, long.class}, //
@@ -1853,7 +2527,7 @@ public class LocalHelpersTest {
                                 enableYield = true, //
                                 enableMaterializedLocalAccesses = true, //
                                 captureFramesForTrace = true)),
-                @Variant(suffix = "WithBEObjectDefault", configuration = @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, //
+                @Variant(suffix = "WithBEObjectDefault", configuration = @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                                 enableQuickening = true, //
                                 boxingEliminationTypes = {boolean.class, long.class}, //
                                 enableUncachedInterpreter = true, //
@@ -1861,7 +2535,7 @@ public class LocalHelpersTest {
                                 enableYield = true, //
                                 enableMaterializedLocalAccesses = true, //
                                 captureFramesForTrace = true)),
-                @Variant(suffix = "WithBENullDefault", configuration = @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, //
+                @Variant(suffix = "WithBENullDefault", configuration = @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                                 enableQuickening = true, //
                                 boxingEliminationTypes = {boolean.class, long.class}, //
                                 enableUncachedInterpreter = true, //
@@ -2267,6 +2941,70 @@ abstract class BytecodeNodeWithLocalIntrospection extends DebugBytecodeRootNode 
     }
 
     @Operation
+    public static final class GetCurrentLocation {
+        @Specialization
+        public static Node perform(@Bind Node currentLocation) {
+            return currentLocation;
+        }
+    }
+
+    @Operation
+    public static final class IterateBytecodeFrames {
+        public static final int USE_CURRENT_BCI = Integer.MIN_VALUE;
+        public static final Object USE_CURRENT_LOCATION = new Object();
+        public static final Object USE_INVALID_LOCATION = new Object();
+
+        @Specialization
+        public static BytecodeFrame[] perform(int topBytecodeIndex, Object topLocation, int skipBytecodeFrames, @Bind Node currentTopLocation, @Bind("$bytecodeIndex") int currentBytecodeIndex) {
+            int bci = topBytecodeIndex == USE_CURRENT_BCI ? currentBytecodeIndex : topBytecodeIndex;
+            Node location;
+            if (topLocation == USE_CURRENT_LOCATION) {
+                location = currentTopLocation;
+            } else if (topLocation == USE_INVALID_LOCATION) {
+                location = new Node() {
+                };
+            } else {
+                location = (Node) topLocation;
+            }
+            List<BytecodeFrame> frames = new ArrayList<>();
+            BytecodeFrame.iterateBytecodeFrames(frame -> {
+                frames.add(frame);
+                return null;
+            }, FrameInstance.FrameAccess.READ_WRITE, location, bci, skipBytecodeFrames);
+            return frames.toArray(BytecodeFrame[]::new);
+        }
+    }
+
+    // Validates short circuiting behaviour.
+    @Operation
+    public static final class IterateBytecodeFramesShortCircuit {
+        @Specialization
+        public static int perform(@Bind Node currentTopLocation, @Bind("$bytecodeIndex") int currentBytecodeIndex) {
+            CountingVisitor visitor = new CountingVisitor();
+            BytecodeFrame.iterateBytecodeFrames(visitor, FrameInstance.FrameAccess.READ_WRITE, currentTopLocation, currentBytecodeIndex, 0);
+            return visitor.invocations;
+        }
+
+        private static final class CountingVisitor implements Function<BytecodeFrame, String> {
+            int invocations = 0;
+
+            @Override
+            public String apply(BytecodeFrame frame) {
+                invocations++;
+                return "Done"; // terminates the stack walk.
+            }
+        }
+    }
+
+    @Operation
+    public static final class GetTop {
+        @Specialization
+        public static BytecodeFrame perform(@Bind Node currentTopLocation, @Bind("$bytecodeIndex") int currentBytecodeIndex) {
+            return BytecodeFrame.getTop(FrameInstance.FrameAccess.READ_WRITE, currentTopLocation, currentBytecodeIndex);
+        }
+    }
+
+    @Operation
     public static final class Same {
         @Specialization
         public static boolean doDefault(int a, int b) {
@@ -2328,9 +3066,32 @@ abstract class BytecodeNodeWithLocalIntrospection extends DebugBytecodeRootNode 
             return new Pair(left, right);
         }
     }
+
+    @Operation
+    public static final class CaptureFrameState {
+        @Specialization
+        public static CapturedFrameState doCapture(VirtualFrame frame, @Bind BytecodeNode bytecode) {
+            return new CapturedFrameState(bytecode, frame.materialize());
+        }
+    }
+
+    @Operation
+    static final class UnboxLong {
+        @Specialization
+        static long perform(long value) {
+            return value;
+        }
+    }
+
 }
 
 record Pair(Object left, Object right) {
+}
+
+record CapturedFrameState(BytecodeNode bytecode, MaterializedFrame frame) {
+    RootCallTarget target() {
+        return bytecode.getRootNode().getCallTarget();
+    }
 }
 
 @SuppressWarnings("serial")

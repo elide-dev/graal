@@ -24,14 +24,14 @@
  */
 package com.oracle.svm.hosted.meta;
 
-import static com.oracle.svm.core.layeredimagesingleton.MultiLayeredImageSingleton.LAYER_NUM_UNINSTALLED;
+import static com.oracle.svm.shared.singletons.MultiLayeredImageSingleton.LAYER_NUM_UNINSTALLED;
 
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaField;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.layeredimagesingleton.MultiLayeredImageSingleton;
-import com.oracle.svm.core.meta.SharedField;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
+import com.oracle.svm.jvmci.shared.meta.SharedField;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.ameta.FieldValueInterceptionSupport;
 import com.oracle.svm.util.OriginalFieldProvider;
 
@@ -113,17 +113,6 @@ public class HostedField extends HostedElement implements OriginalFieldProvider,
         return location >= 0;
     }
 
-    /**
-     * The offset or index of the field. The value depends on the kind of field:
-     * <ul>
-     * <li>instance fields: the offset (in bytes) from the origin of the instance.
-     * <li>static fields of primitive type: the offset (in bytes) into the static primitive data
-     * area.
-     * <li>static reference fields: the offset (in bytes) into the static object data area.
-     * <li>static fields that are never written (including but not limited to static final fields):
-     * unused, this method must not be called.
-     * </ul>
-     */
     @Override
     public int getLocation() {
         return location;

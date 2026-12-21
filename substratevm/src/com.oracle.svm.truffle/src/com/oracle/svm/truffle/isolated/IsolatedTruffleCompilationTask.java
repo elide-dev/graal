@@ -27,12 +27,13 @@ package com.oracle.svm.truffle.isolated;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.nativeimage.c.type.CCharPointer;
 import org.graalvm.nativeimage.c.type.CTypeConversion;
 
-import com.oracle.svm.core.c.function.CEntryPointOptions;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
 import com.oracle.svm.core.graal.isolated.ClientHandle;
 import com.oracle.svm.core.graal.isolated.ClientIsolateThread;
 import com.oracle.svm.core.graal.isolated.CompilerHandle;
@@ -204,7 +205,7 @@ final class IsolatedTruffleCompilationTask extends IsolatedObjectProxy<TruffleCo
     private static void writeDebugMapValue(BinaryOutput out, Object object) {
         Object useValue = object;
         if (!BinaryOutput.isTypedValue(useValue)) {
-            useValue = object.toString();
+            useValue = Objects.toIdentityString(object);
         }
         out.writeTypedValue(useValue);
     }

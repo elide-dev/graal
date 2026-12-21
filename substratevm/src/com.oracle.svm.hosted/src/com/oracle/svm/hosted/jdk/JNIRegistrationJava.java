@@ -33,15 +33,11 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.RuntimeJNIAccess;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.jdk.JNIRegistrationUtil;
-import com.oracle.svm.core.jdk.PlatformNativeLibrarySupport;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeJNIAccess;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -50,13 +46,12 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * Registration of classes, methods, and fields accessed via JNI by C code of the JDK.
  */
 @Platforms(InternalPlatform.PLATFORM_JNI.class)
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
 @AutomaticallyRegisteredFeature
 class JNIRegistrationJava extends JNIRegistrationUtil implements InternalFeature {
 
     private static final Consumer<DuringAnalysisAccess> CORESERVICES_LINKER = (duringAnalysisAccess -> {
         FeatureImpl.DuringAnalysisAccessImpl accessImpl = (FeatureImpl.DuringAnalysisAccessImpl) duringAnalysisAccess;
-        accessImpl.getNativeLibraries().addDynamicNonJniLibrary("-framework CoreServices");
+        accessImpl.getNativeLibraries().addDynamicLibrary("-framework CoreServices");
     });
 
     @Override
@@ -113,6 +108,12 @@ class JNIRegistrationJava extends JNIRegistrationUtil implements InternalFeature
         RuntimeJNIAccess.register(System.class);
         JVMCIRuntimeJNIAccess.register(method(a, "java.lang.System", "getProperty", String.class));
         RuntimeJNIAccess.register(java.nio.charset.Charset.class);
+        if (ClassRegistries.respectClassLoader()) {
+            // initIDs in NativeLibraries.c needs the following symbols to be available via JNI
+            Class<?> nativeLibraryImpl = a.findClassByName("jdk.internal.loader.NativeLibraries$NativeLibraryImpl");
+            RuntimeJNIAccess.register(nativeLibraryImpl);
+            JVMCIRuntimeJNIAccess.register(fields(a, "jdk.internal.loader.NativeLibraries$NativeLibraryImpl", "handle", "jniVersion"));
+        }
         JVMCIRuntimeJNIAccess.register(constructor(a, "java.lang.String", byte[].class));
         JVMCIRuntimeJNIAccess.register(method(a, "java.lang.String", "getBytes"));
         JVMCIRuntimeJNIAccess.register(method(a, "java.nio.charset.Charset", "forName", String.class));
@@ -122,10 +123,6 @@ class JNIRegistrationJava extends JNIRegistrationUtil implements InternalFeature
         JVMCIRuntimeJNIAccess.register(fields(a, "java.lang.String", "coder", "value"));
 
         a.registerReachabilityHandler(JNIRegistrationJava::registerRandomAccessFileInitIDs, method(a, "java.io.RandomAccessFile", "initIDs"));
-        if (isWindows()) {
-            /* Resolve calls to sun_security_provider_NativeSeedGenerator* as built-in. */
-            PlatformNativeLibrarySupport.singleton().addBuiltinPkgNativePrefix("sun_security_provider_NativeSeedGenerator");
-        }
         if (isDarwin()) {
             List<ResolvedJavaMethod> darwinMethods = Arrays.asList(
                             method(a, "apple.security.KeychainStore", "_scanKeychain", String.class), // JDK-8320362
@@ -144,6 +141,7 @@ class JNIRegistrationJava extends JNIRegistrationUtil implements InternalFeature
                             method(a, "sun.net.spi.DefaultProxySelector", "init")));
 
             a.registerReachabilityHandler(CORESERVICES_LINKER, methods.toArray(new Object[]{}));
+
         }
 
         a.registerReachabilityHandler(JNIRegistrationJava::registerProcessHandleImplInfoInitIDs, method(a, "java.lang.ProcessHandleImpl$Info", "initIDs"));

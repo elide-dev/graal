@@ -29,8 +29,9 @@ import org.graalvm.word.WordBase;
 
 import com.oracle.graal.pointsto.heap.TypedConstant;
 import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.svm.core.meta.MethodOffset;
-import com.oracle.svm.core.meta.MethodPointer;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.core.meta.MethodRefSupport;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -41,6 +42,10 @@ import jdk.vm.ci.meta.JavaKind;
  * Such words can be offsets such as {@link MethodOffset} that are patched later when the image is
  * written, or {@linkplain RelocatedPointer relocated pointers} for which linker relocations are
  * created.
+ *
+ * This provider-specific constant does not represent an ordinary materializable object. Legacy
+ * object callbacks receive its underlying {@link WordBase} through the hosted-values provider,
+ * while JVMCI replacers that understand a symbolic word handle this constant explicitly.
  */
 public class PatchedWordConstant implements JavaConstant, TypedConstant {
 
@@ -122,9 +127,9 @@ public class PatchedWordConstant implements JavaConstant, TypedConstant {
     @Override
     public String toValueString() {
         if (word instanceof MethodPointer mp) {
-            return "relocatable method pointer: " + mp.getMethod().format("%H.%n(%p)") + ", permitsRewriteToPLT: " + mp.permitsRewriteToPLT();
+            return "relocatable method pointer: " + MethodRefSupport.getMethod(mp).format("%H.%n(%p)") + ", permitsRewriteToPLT: " + mp.permitsRewriteToPLT();
         } else if (word instanceof MethodOffset mo) {
-            return "method offset: " + mo.getMethod().format("%H.%n(%p)");
+            return "method offset: " + MethodRefSupport.getMethod(mo).format("%H.%n(%p)");
         }
         return "patched word constant";
     }

@@ -24,24 +24,24 @@
  */
 package com.oracle.svm.core.genscavenge;
 
+import static com.oracle.svm.shared.Uninterruptible.CORE_GC_CODE;
+
 import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.AlwaysInline;
-import com.oracle.svm.core.Uninterruptible;
+import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.core.genscavenge.GCImpl.ChunkReleaser;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
-import com.oracle.svm.core.heap.ObjectVisitor;
-import com.oracle.svm.core.log.Log;
+import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
+import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.core.thread.VMThreads;
+import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.word.Word;
 
 public final class YoungGeneration extends Generation {
     private final Space eden;
@@ -50,7 +50,8 @@ public final class YoungGeneration extends Generation {
     private final GreyObjectsWalker[] survivorGreyObjectsWalkers;
     private final ChunksAccounting survivorsToSpacesAccounting;
     private final int maxSurvivorSpaces;
-    private final HeapAllocation heapAllocation = new HeapAllocation();
+    private final EdenAllocation edenAllocation = new EdenAllocation();
+    private final PinnedAllocation pinnedAllocation = new PinnedAllocation();
 
     @Platforms(Platform.HOSTED_ONLY.class)
     YoungGeneration(String name) {
@@ -70,8 +71,13 @@ public final class YoungGeneration extends Generation {
     }
 
     @Fold
-    public static HeapAllocation getHeapAllocation() {
-        return HeapImpl.getHeapImpl().getYoungGeneration().heapAllocation;
+    static EdenAllocation getEdenAllocation() {
+        return HeapImpl.getHeapImpl().getYoungGeneration().edenAllocation;
+    }
+
+    @Fold
+    static PinnedAllocation getPinnedAllocation() {
+        return HeapImpl.getHeapImpl().getYoungGeneration().pinnedAllocation;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -79,10 +85,11 @@ public final class YoungGeneration extends Generation {
         return maxSurvivorSpaces;
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = "Tear-down in progress.")
     void tearDown() {
-        heapAllocation.tearDown();
+        edenAllocation.tearDown();
         TlabSupport.tearDown();
+        pinnedAllocation.tearDown();
         eden.tearDown();
         for (int i = 0; i < maxSurvivorSpaces; i++) {
             survivorFromSpaces[i].tearDown();
@@ -110,7 +117,8 @@ public final class YoungGeneration extends Generation {
 
     public void logChunks(Log log, boolean allowUnsafe) {
         if (allowUnsafe) {
-            heapAllocation.logChunks(log, eden.getShortName());
+            edenAllocation.logChunks(log, eden.getShortName());
+            pinnedAllocation.logChunks(log, eden.getShortName());
 
             for (IsolateThread thread = VMThreads.firstThreadUnsafe(); thread.isNonNull(); thread = VMThreads.nextThread(thread)) {
                 TlabSupport.logTlabChunks(log, thread, eden.getShortName());
@@ -150,6 +158,14 @@ public final class YoungGeneration extends Generation {
         getEden().releaseChunks(chunkReleaser);
         for (int i = 0; i < maxSurvivorSpaces; i++) {
             getSurvivorFromSpaceAt(i).releaseChunks(chunkReleaser);
+        }
+    }
+
+    void clean(boolean cleanUnusedMemory, boolean cleanFillerObjectMemory) {
+        getEden().clean(cleanUnusedMemory, cleanFillerObjectMemory);
+        for (int i = 0; i < maxSurvivorSpaces; i++) {
+            getSurvivorFromSpaceAt(i).clean(cleanUnusedMemory, cleanFillerObjectMemory);
+            getSurvivorToSpaceAt(i).clean(cleanUnusedMemory, cleanFillerObjectMemory);
         }
     }
 
@@ -247,22 +263,7 @@ public final class YoungGeneration extends Generation {
     }
 
     @AlwaysInline("GC performance")
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    @SuppressWarnings("static-method")
-    public boolean contains(Object object) {
-        if (!HeapImpl.usesImageHeapCardMarking()) {
-            return HeapChunk.getSpace(HeapChunk.getEnclosingHeapChunk(object)).isYoungSpace();
-        }
-        // Only objects in the young generation have no remembered set
-        ObjectHeader oh = Heap.getHeap().getObjectHeader();
-        UnsignedWord header = oh.readHeaderFromObject(object);
-        boolean young = !ObjectHeaderImpl.hasRememberedSet(header);
-        assert young == HeapChunk.getSpace(HeapChunk.getEnclosingHeapChunk(object)).isYoungSpace();
-        return young;
-    }
-
-    @AlwaysInline("GC performance")
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     @Override
     protected Object promoteAlignedObject(Object original, AlignedHeapChunk.AlignedHeader originalChunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
@@ -278,7 +279,7 @@ public final class YoungGeneration extends Generation {
     }
 
     @AlwaysInline("GC performance")
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = CORE_GC_CODE, mayBeInlined = true)
     @Override
     protected Object promoteUnalignedObject(Object original, UnalignedHeapChunk.UnalignedHeader originalChunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
@@ -294,49 +295,46 @@ public final class YoungGeneration extends Generation {
     }
 
     @Override
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    protected boolean promotePinnedObject(Object obj, HeapChunk.Header<?> originalChunk, boolean isAligned, Space originalSpace) {
+    @Uninterruptible(reason = CORE_GC_CODE)
+    protected boolean promoteAlignedChunkWithPinnedObjectsBeforeSweeping(AlignedHeapChunk.AlignedHeader chunk, Space originalSpace) {
         assert originalSpace.isFromSpace();
         assert originalSpace.getAge() < maxSurvivorSpaces;
-        if (!fitsInSurvivors(originalChunk, isAligned)) {
+        if (!alignedChunkFitsInSurvivors(AlignedHeapChunk.getCommittedSize(chunk))) {
             return false;
         }
 
         int age = originalSpace.getNextAgeForPromotion();
         Space toSpace = getSurvivorToSpaceAt(age - 1);
-        if (isAligned) {
-            ObjectPromoter.promoteAlignedHeapChunk((AlignedHeapChunk.AlignedHeader) originalChunk, originalSpace, toSpace);
-        } else {
-            ObjectPromoter.promoteUnalignedHeapChunk((UnalignedHeapChunk.UnalignedHeader) originalChunk, originalSpace, toSpace);
-        }
+        ObjectPromoter.promoteAlignedChunkWithPinnedObjectsBeforeSweeping(chunk, originalSpace, toSpace);
         return true;
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private boolean fitsInSurvivors(HeapChunk.Header<?> chunk, boolean isAligned) {
-        if (isAligned) {
-            return alignedChunkFitsInSurvivors();
+    @Override
+    @Uninterruptible(reason = CORE_GC_CODE)
+    protected void promoteAndSweepAlignedChunksWithPinnedObjectsInFromSpaces(SweepAndPromotePinnedChunkVisitor visitor) {
+        eden.walkAlignedHeapChunks(visitor);
+        for (Space space : survivorFromSpaces) {
+            space.walkAlignedHeapChunks(visitor);
         }
-        return unalignedChunkFitsInSurvivors((UnalignedHeapChunk.UnalignedHeader) chunk);
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private boolean alignedChunkFitsInSurvivors() {
-        UnsignedWord sum = survivorsToSpacesAccounting.getChunkBytes().add(HeapParameters.getAlignedHeapChunkSize());
-        return sum.belowOrEqual(GCImpl.getPolicy().getSurvivorSpacesCapacity());
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private boolean unalignedChunkFitsInSurvivors(UnalignedHeapChunk.UnalignedHeader chunk) {
-        UnsignedWord size = UnalignedHeapChunk.getCommittedObjectMemory(chunk);
+    @Uninterruptible(reason = CORE_GC_CODE)
+    private boolean alignedChunkFitsInSurvivors(UnsignedWord size) {
         UnsignedWord sum = survivorsToSpacesAccounting.getChunkBytes().add(size);
         return sum.belowOrEqual(GCImpl.getPolicy().getSurvivorSpacesCapacity());
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = CORE_GC_CODE)
+    private boolean unalignedChunkFitsInSurvivors(UnalignedHeapChunk.UnalignedHeader chunk) {
+        UnsignedWord size = HeapChunk.getSize(chunk);
+        UnsignedWord sum = survivorsToSpacesAccounting.getChunkBytes().add(size);
+        return sum.belowOrEqual(GCImpl.getPolicy().getSurvivorSpacesCapacity());
+    }
+
+    @Uninterruptible(reason = CORE_GC_CODE)
     AlignedHeapChunk.AlignedHeader requestAlignedSurvivorChunk() {
         assert VMOperation.isGCInProgress() : "Should only be called from the collector.";
-        if (!alignedChunkFitsInSurvivors()) {
+        if (!alignedChunkFitsInSurvivors(HeapParameters.getAlignedHeapChunkSize())) {
             return Word.nullPointer();
         }
         return HeapImpl.getChunkProvider().produceAlignedChunk();
@@ -379,7 +377,8 @@ public final class YoungGeneration extends Generation {
 
     void makeParseable() {
         TlabSupport.disableAndFlushForAllThreads();
-        heapAllocation.retireChunksToEden();
+        edenAllocation.retireChunksToEden();
+        pinnedAllocation.retireChunksToEden();
     }
 
 }

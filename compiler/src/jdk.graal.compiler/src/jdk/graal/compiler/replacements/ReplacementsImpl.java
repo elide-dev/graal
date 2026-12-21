@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,8 +28,7 @@ import static jdk.graal.compiler.core.common.GraalOptions.UseSnippetGraphCache;
 import static jdk.graal.compiler.core.common.NativeImageSupport.inRuntimeCode;
 import static jdk.graal.compiler.debug.DebugOptions.DebugStubsAndSnippets;
 import static jdk.graal.compiler.debug.DebugOptions.DumpOnError;
-import static jdk.graal.compiler.nodes.graphbuilderconf.InlineInvokePlugin.InlineInfo.createIntrinsicInlineInfo;
-import static jdk.graal.compiler.nodes.graphbuilderconf.IntrinsicContext.CompilationContext.INLINE_AFTER_PARSING;
+import static jdk.graal.compiler.nodes.graphbuilderconf.InlineInvokePlugin.InlineInfo.createStandardInlineInfo;
 import static jdk.graal.compiler.phases.common.DeadCodeEliminationPhase.Optionality.Required;
 
 import java.util.BitSet;
@@ -39,8 +38,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.graalvm.collections.EconomicMap;
-import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.Pair;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
@@ -80,7 +77,6 @@ import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InlineInvokePlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.IntrinsicContext;
-import jdk.graal.compiler.nodes.graphbuilderconf.IntrinsicContext.CompilationContext;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.nodes.spi.Replacements;
 import jdk.graal.compiler.nodes.spi.SnippetParameterInfo;
@@ -90,7 +86,6 @@ import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 import jdk.graal.compiler.phases.common.DeadCodeEliminationPhase;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.arraycopy.ArrayCopyForeignCalls;
-import jdk.graal.compiler.word.Word;
 import jdk.graal.compiler.word.WordOperationPlugin;
 import jdk.graal.compiler.word.WordTypes;
 import jdk.vm.ci.code.TargetDescription;
@@ -98,6 +93,7 @@ import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
+import org.graalvm.word.impl.Word;
 
 public abstract class ReplacementsImpl implements Replacements, InlineInvokePlugin {
 
@@ -106,6 +102,11 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
         return providers;
     }
 
+    /**
+     * Updates the providers used by this replacements instance. Callers must preserve compatibility
+     * with prepared snippet graphs and cached templates. A different snippet policy requires its own
+     * replacements instance.
+     */
     public void setProviders(Providers providers) {
         this.providers = providers.copyWith(this);
     }
@@ -210,7 +211,7 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
             assert b.getDepth() < MAX_GRAPH_INLINING_DEPTH : "inlining limit exceeded";
 
             // Force inlining when parsing replacements
-            return createIntrinsicInlineInfo(method, defaultBytecodeProvider);
+            return createStandardInlineInfo(method);
         } else {
             assert inRuntimeCode() || AnnotationValueSupport.getAnnotationValue(method, NodeIntrinsic.class) == null : String.format("@%s method %s must only be called from within a replacement%n%s",
                             NodeIntrinsic.class.getSimpleName(),
@@ -239,19 +240,38 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
         }
     }
 
-    // This map is key'ed by a class name instead of a Class object so that
-    // it is stable across VM executions (in support of replay compilation).
-    private final EconomicMap<String, SnippetTemplateCache> snippetTemplateCache;
+    /** The registration owner, or a live read-only view shared by another replacements instance. */
+    private final SnippetTemplateRegistry snippetTemplateRegistry;
 
-    @SuppressWarnings("this-escape")
     public ReplacementsImpl(DebugDumpHandlersFactory debugHandlersFactory, Providers providers, BytecodeProvider bytecodeProvider, TargetDescription target) {
+        this(debugHandlersFactory, providers, bytecodeProvider, target, SnippetTemplateRegistry.create());
+    }
+
+    /**
+     * Uses the supplied registry, which may be an owner or a shared read-only view. Registration
+     * must finish before concurrent lookup; hosted AOT enforces this by sealing its shared registry.
+     * Snippet graphs and caches of specialized templates remain local to this replacements instance.
+     */
+    @SuppressWarnings("this-escape")
+    protected ReplacementsImpl(DebugDumpHandlersFactory debugHandlersFactory, Providers providers, BytecodeProvider bytecodeProvider, TargetDescription target,
+                    SnippetTemplateRegistry templateRegistry) {
         this.providers = providers.copyWith(this);
         this.target = target;
         this.snippetGraphs = new ConcurrentHashMap<>();
-        this.snippetTemplateCache = EconomicMap.create(Equivalence.DEFAULT);
+        this.snippetTemplateRegistry = templateRegistry;
         this.defaultBytecodeProvider = bytecodeProvider;
         this.debugHandlersFactory = debugHandlersFactory;
         this.templatesCache = Collections.synchronizedMap(new SnippetTemplate.LRUCache<>());
+    }
+
+    /** Returns a live read-only registry for sharing during construction. */
+    public final SnippetTemplateRegistry getSnippetTemplateRegistry() {
+        return snippetTemplateRegistry.readOnlyView();
+    }
+
+    /** Seals the shared registry before concurrent lookup; hosted AOT uses this after registration. */
+    public final void sealSnippetTemplateRegistry() {
+        snippetTemplateRegistry.seal();
     }
 
     private static final TimerKey SnippetPreparationTime = DebugContext.timer("SnippetPreparationTime");
@@ -293,7 +313,7 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
         if (graph == null || (trackNodeSourcePosition && !graph.trackNodeSourcePosition())) {
             try (DebugContext debug = openSnippetDebugContext("Snippet_", method, options);
                             DebugCloseable a = SnippetPreparationTime.start(debug)) {
-                StructuredGraph newGraph = makeGraph(debug, defaultBytecodeProvider, method, args, nonNullParameters, recursiveEntry, trackNodeSourcePosition, replaceePosition, INLINE_AFTER_PARSING);
+                StructuredGraph newGraph = makeGraph(debug, defaultBytecodeProvider, method, args, nonNullParameters, recursiveEntry, trackNodeSourcePosition, replaceePosition);
                 DebugContext.counter("SnippetNodeCount[%#s]", method).add(newGraph.getDebug(), newGraph.getNodeCount());
                 if (!UseSnippetGraphCache.getValue(options) || args != null) {
                     return newGraph;
@@ -343,35 +363,18 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
     }
 
     /**
-     * Creates a preprocessed graph for a snippet or method substitution.
+     * Creates a preprocessed snippet graph.
      *
      * @param bytecodeProvider how to access the bytecode of {@code method}
-     * @param method the snippet or method substitution for which a graph will be created
+     * @param method the snippet for which a graph will be created
      * @param args
      * @param nonNullParameters
-     * @param original XXX always null?
-     * @param trackNodeSourcePosition record source information
-     * @param context {@link CompilationContext compilation context} for the graph
-     */
-    public StructuredGraph makeGraph(DebugContext debug, BytecodeProvider bytecodeProvider, ResolvedJavaMethod method, Object[] args, BitSet nonNullParameters, ResolvedJavaMethod original,
-                    boolean trackNodeSourcePosition, NodeSourcePosition replaceePosition, CompilationContext context) {
-        return createGraphMaker(method, original).makeGraph(debug, bytecodeProvider, args, nonNullParameters, trackNodeSourcePosition, replaceePosition, context);
-    }
-
-    /**
-     * Creates a preprocessed graph for a snippet or method substitution with a context of .
-     * {@link CompilationContext#INLINE_AFTER_PARSING} .
-     *
-     * @param bytecodeProvider how to access the bytecode of {@code method}
-     * @param method the snippet or method substitution for which a graph will be created
-     * @param args
-     * @param nonNullParameters
-     * @param original XXX always null?
+     * @param original the method used for partial intrinsic exits, or null
      * @param trackNodeSourcePosition record source information
      */
     public final StructuredGraph makeGraph(DebugContext debug, BytecodeProvider bytecodeProvider, ResolvedJavaMethod method, Object[] args, BitSet nonNullParameters, ResolvedJavaMethod original,
                     boolean trackNodeSourcePosition, NodeSourcePosition replaceePosition) {
-        return makeGraph(debug, bytecodeProvider, method, args, nonNullParameters, original, trackNodeSourcePosition, replaceePosition, INLINE_AFTER_PARSING);
+        return createGraphMaker(method, original).makeGraph(debug, bytecodeProvider, args, nonNullParameters, trackNodeSourcePosition, replaceePosition);
     }
 
     /**
@@ -409,10 +412,10 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
 
         @SuppressWarnings("try")
         public StructuredGraph makeGraph(DebugContext debug, BytecodeProvider bytecodeProvider, Object[] args, BitSet nonNullParameters, boolean trackNodeSourcePosition,
-                        NodeSourcePosition replaceePosition, CompilationContext context) {
+                        NodeSourcePosition replaceePosition) {
             try (DebugContext.Scope s = debug.scope("BuildSnippetGraph", method)) {
                 assert method.hasBytecodes() : method;
-                StructuredGraph graph = buildInitialGraph(debug, bytecodeProvider, method, args, nonNullParameters, trackNodeSourcePosition, replaceePosition, context);
+                StructuredGraph graph = buildInitialGraph(debug, bytecodeProvider, method, args, nonNullParameters, trackNodeSourcePosition, replaceePosition);
 
                 finalizeGraph(graph);
 
@@ -474,9 +477,9 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
         }
 
         static class EncodedIntrinsicContext extends IntrinsicContext {
-            EncodedIntrinsicContext(ResolvedJavaMethod method, ResolvedJavaMethod intrinsic, BytecodeProvider bytecodeProvider, CompilationContext compilationContext,
+            EncodedIntrinsicContext(ResolvedJavaMethod method, ResolvedJavaMethod intrinsic, BytecodeProvider bytecodeProvider,
                             boolean allowPartialIntrinsicArgumentMismatch) {
-                super(method, intrinsic, bytecodeProvider, compilationContext, allowPartialIntrinsicArgumentMismatch);
+                super(method, intrinsic, bytecodeProvider, allowPartialIntrinsicArgumentMismatch);
             }
 
             @Override
@@ -510,7 +513,7 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
          */
         @SuppressWarnings("try")
         protected StructuredGraph buildInitialGraph(DebugContext debug, BytecodeProvider bytecodeProvider, final ResolvedJavaMethod methodToParse, Object[] args, BitSet nonNullParameters,
-                        boolean trackNodeSourcePosition, NodeSourcePosition replaceePosition, CompilationContext context) {
+                        boolean trackNodeSourcePosition, NodeSourcePosition replaceePosition) {
             // @formatter:off
             // Replacements cannot have optimistic assumptions since they have
             // to be valid for the entire run of the VM.
@@ -542,11 +545,11 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
                 AnnotationValue snippetAnnotation = AnnotationValueSupport.getAnnotationValue(method, Snippet.class);
                 if (snippetAnnotation == null) {
                     // Post-parse inlined intrinsic
-                    initialIntrinsicContext = new EncodedIntrinsicContext(substitutedMethod, method, bytecodeProvider, context, false);
+                    initialIntrinsicContext = new EncodedIntrinsicContext(substitutedMethod, method, bytecodeProvider, false);
                 } else {
                     // Snippet
                     ResolvedJavaMethod original = substitutedMethod != null ? substitutedMethod : method;
-                    initialIntrinsicContext = new EncodedIntrinsicContext(original, method, bytecodeProvider, context,
+                    initialIntrinsicContext = new EncodedIntrinsicContext(original, method, bytecodeProvider,
                                     snippetAnnotation.getBoolean("allowPartialIntrinsicArgumentMismatch"));
                 }
 
@@ -565,14 +568,12 @@ public abstract class ReplacementsImpl implements Replacements, InlineInvokePlug
 
     @Override
     public void registerSnippetTemplateCache(SnippetTemplateCache templates) {
-        assert snippetTemplateCache.get(templates.getClass().getName()) == null;
-        snippetTemplateCache.put(templates.getClass().getName(), templates);
+        snippetTemplateRegistry.register(templates);
     }
 
     @Override
     public <T extends SnippetTemplateCache> T getSnippetTemplateCache(Class<T> templatesClass) {
-        SnippetTemplateCache ret = snippetTemplateCache.get(templatesClass.getName());
-        return templatesClass.cast(ret);
+        return snippetTemplateRegistry.get(templatesClass);
     }
 
     @Override

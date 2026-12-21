@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.core.posix;
 
-import jdk.graal.compiler.word.Word;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -33,23 +32,29 @@ import org.graalvm.nativeimage.c.type.CTypeConversion.CCharPointerHolder;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
+import com.oracle.svm.guest.staging.core.posix.PosixUtils;
 import com.oracle.svm.core.Isolates;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.TargetClass;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.graal.stackvalue.UnsafeStackValue;
-import com.oracle.svm.core.headers.LibC;
+import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.core.jdk.JNIPlatformNativeLibrarySupport;
 import com.oracle.svm.core.jdk.Jvm;
 import com.oracle.svm.core.jdk.NativeLibrarySupport;
 import com.oracle.svm.core.jdk.PlatformNativeLibrarySupport;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.posix.headers.Dlfcn;
-import com.oracle.svm.core.posix.headers.Resource;
-import com.oracle.svm.core.posix.headers.Time;
-import com.oracle.svm.core.posix.headers.darwin.DarwinSyslimits;
+import com.oracle.svm.guest.staging.core.posix.headers.Dlfcn;
+import com.oracle.svm.guest.staging.core.posix.headers.Resource;
+import com.oracle.svm.guest.staging.core.posix.headers.Time;
+import com.oracle.svm.guest.staging.core.posix.headers.darwin.DarwinSyslimits;
+import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 @AutomaticallyRegisteredFeature
 class PosixNativeLibraryFeature implements InternalFeature {
@@ -57,13 +62,9 @@ class PosixNativeLibraryFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         PosixNativeLibrarySupport.initialize();
     }
-
-    @Override
-    public void duringSetup(DuringSetupAccess access) {
-        NativeLibrarySupport.singleton().preregisterUninitializedBuiltinLibrary("extnet");
-    }
 }
 
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
 final class PosixNativeLibrarySupport extends JNIPlatformNativeLibrarySupport {
     public static final String PLM_PROPERTY_NAME = "jdk.lang.Process.launchMechanism";
 
@@ -76,7 +77,7 @@ final class PosixNativeLibrarySupport extends JNIPlatformNativeLibrarySupport {
     }
 
     @Override
-    public boolean initializeBuiltinLibraries() {
+    public boolean initializeLibrariesDuringIsolateInit() {
         if (Isolates.isCurrentFirst()) { // raise process fd limit to hard max if possible
             Resource.rlimit rlp = UnsafeStackValue.get(Resource.rlimit.class);
             if (Resource.getrlimit(Resource.RLIMIT_NOFILE(), rlp) == 0) {
@@ -97,7 +98,7 @@ final class PosixNativeLibrarySupport extends JNIPlatformNativeLibrarySupport {
 
         if (Platform.includedIn(InternalPlatform.PLATFORM_JNI.class)) {
             try {
-                loadJavaLibrary();
+                loadLibjava();
                 loadNetLibrary();
 
                 String launchMechanism = System.getProperty(PLM_PROPERTY_NAME);
@@ -134,8 +135,8 @@ final class PosixNativeLibrarySupport extends JNIPlatformNativeLibrarySupport {
     }
 
     @Override
-    protected void loadJavaLibrary() {
-        super.loadJavaLibrary();
+    protected void loadLibjava() {
+        super.loadLibjava();
         Target_java_io_UnixFileSystem_JNI.initIDs();
     }
 
@@ -149,7 +150,7 @@ final class PosixNativeLibrarySupport extends JNIPlatformNativeLibrarySupport {
              */
             System.loadLibrary("net");
         } else {
-            NativeLibrarySupport.singleton().registerInitializedBuiltinLibrary("net");
+            NativeLibrarySupport.singleton().registerInitializedLibrary("net");
         }
     }
 
@@ -210,7 +211,7 @@ final class PosixNativeLibrarySupport extends JNIPlatformNativeLibrarySupport {
         }
 
         private boolean doLoad() {
-            // Make sure the jvm.lib is available for linking
+            // Make sure the Native Image replacement JVM library is available for linking.
             // Need a better place to put this.
             if (Platform.includedIn(Platform.LINUX.class) ||
                             Platform.includedIn(Platform.DARWIN.class)) {

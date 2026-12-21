@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,7 +25,6 @@
 package jdk.graal.compiler.options.test;
 
 import static jdk.graal.compiler.options.OptionValues.asMap;
-import static jdk.graal.compiler.options.OptionValues.newOptionMap;
 import static jdk.graal.compiler.options.OptionsParser.parseOptionValue;
 import static jdk.graal.compiler.options.test.TestOptionKey.Options.MyBooleanOption;
 import static jdk.graal.compiler.options.test.TestOptionKey.Options.MyDebugOption;
@@ -59,7 +58,6 @@ import org.junit.Test;
 
 import jdk.graal.compiler.options.EnumMultiOptionKey;
 import jdk.graal.compiler.options.EnumOptionKey;
-import jdk.graal.compiler.options.ModifiableOptionValues;
 import jdk.graal.compiler.options.OptionDescriptor;
 import jdk.graal.compiler.options.OptionDescriptors;
 import jdk.graal.compiler.options.OptionDescriptorsMap;
@@ -123,14 +121,6 @@ public class TestOptionKey {
         // @formatter:on
 
         OPTION_DESCRIPTORS = new OptionDescriptorsMap(map);
-    }
-
-    @Test
-    public void testGetValueOrDefault() {
-        EconomicMap<OptionKey<?>, Object> map = newOptionMap();
-        Assert.assertEquals("original", MyOption.getValueOrDefault(map));
-        MyOption.putIfAbsent(map, "new value 1");
-        Assert.assertEquals("new value 1", MyOption.getValueOrDefault(map));
     }
 
     @Test
@@ -254,6 +244,43 @@ public class TestOptionKey {
     }
 
     @Test
+    public void testIntegerOptionRange() {
+        OptionDescriptor integer = OPTION_DESCRIPTORS.get("MyIntegerOption");
+        OptionDescriptor longOption = OPTION_DESCRIPTORS.get("MyLongOption");
+        Assert.assertEquals(1024, parseOptionValue(integer, "1k"));
+        Assert.assertEquals(Integer.MIN_VALUE, parseOptionValue(integer, "-2g"));
+        Assert.assertEquals(Integer.MIN_VALUE, parseOptionValue(integer, "-2147483648"));
+        Assert.assertEquals(Integer.MAX_VALUE, parseOptionValue(integer, "2147483647"));
+        Assert.assertEquals(2147482624, parseOptionValue(integer, "2097151k"));
+        for (String value : new String[]{"4g", "2g", "-2097153k", "2147483648", "-2147483649", "18014398509481984k", "9223372036854775808k"}) {
+            IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class, () -> parseOptionValue(integer, value));
+            Assert.assertTrue(error.getMessage(), error.getMessage().contains("MyIntegerOption"));
+            Assert.assertTrue(error.getMessage(), error.getMessage().contains("out of range for type Integer"));
+            Assert.assertTrue(error.getMessage(), error.getMessage().contains(value));
+        }
+        Assert.assertEquals(Long.MIN_VALUE, parseOptionValue(longOption, "-9223372036854775808"));
+        Assert.assertEquals(Long.MAX_VALUE, parseOptionValue(longOption, "9223372036854775807"));
+        Assert.assertEquals(Long.MIN_VALUE, parseOptionValue(longOption, "-8388608t"));
+        Assert.assertEquals(9223370937343148032L, parseOptionValue(longOption, "8388607t"));
+        for (String value : new String[]{"8388608t", "-8388609t", "9223372036854775808", "-9223372036854775809"}) {
+            IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class, () -> parseOptionValue(longOption, value));
+            Assert.assertTrue(error.getMessage(), error.getMessage().contains("MyLongOption"));
+            Assert.assertTrue(error.getMessage(), error.getMessage().contains("out of range for type Long"));
+            Assert.assertTrue(error.getMessage(), error.getMessage().contains(value));
+        }
+        // Long.parseLong accepts non-ASCII decimal digits, so their overflow is a range error too.
+        Assert.assertEquals(Long.MAX_VALUE, parseOptionValue(longOption, "922337203685477580\uFF17"));
+        for (String value : new String[]{"922337203685477580\uFF18", "\uFF19223372036854775808"}) {
+            IllegalArgumentException error = Assert.assertThrows(IllegalArgumentException.class, () -> parseOptionValue(longOption, value));
+            Assert.assertTrue(error.getMessage(), error.getMessage().contains("out of range for type Long"));
+        }
+        IllegalArgumentException wideInteger = Assert.assertThrows(IllegalArgumentException.class, () -> parseOptionValue(integer, "922337203685477580\uFF18k"));
+        Assert.assertTrue(wideInteger.getMessage(), wideInteger.getMessage().contains("out of range for type Integer"));
+        IllegalArgumentException malformed = Assert.assertThrows(IllegalArgumentException.class, () -> parseOptionValue(integer, "4x"));
+        Assert.assertTrue(malformed.getMessage(), malformed.getMessage().contains("invalid number format"));
+    }
+
+    @Test
     public void testStability() {
         for (OptionStability s : OptionStability.values()) {
             Assert.assertTrue(s.name().equals("STABLE") || s.name().equals("EXPERIMENTAL"));
@@ -278,7 +305,7 @@ public class TestOptionKey {
      */
     @Test
     public void testDerived() {
-        OptionValues initialOptions = new ModifiableOptionValues(asMap(MyOption, "new value 1"));
+        OptionValues initialOptions = new OptionValues(asMap(MyOption, "new value 1"));
         OptionValues derivedOptions = new OptionValues(initialOptions, MyOtherOption, "ignore");
         Assert.assertEquals("new value 1", MyOption.getValue(derivedOptions));
 
@@ -368,29 +395,6 @@ public class TestOptionKey {
                 // Expected
             }
         }
-    }
-
-    @Test
-    public void testModifiableOptionValues() {
-        EconomicMap<OptionKey<?>, Object> map = asMap(MyOption, "value 1", MySecondOption, "other 1");
-        ModifiableOptionValues values = new ModifiableOptionValues(map);
-        Assert.assertTrue(MyOption.hasBeenSet(values));
-        Assert.assertTrue(MySecondOption.hasBeenSet(values));
-        Assert.assertEquals(MyOption.getValue(values), "value 1");
-        Assert.assertEquals(MySecondOption.getValue(values), "other 1");
-        values.update(MyOption, "value 2");
-        Assert.assertEquals(MyOption.getValue(values), "value 2");
-        Assert.assertTrue(MyOption.hasBeenSet(values));
-        Assert.assertEquals(MySecondOption.getValue(values), "other 1");
-        values.update(MyOption, ModifiableOptionValues.UNSET_KEY);
-        Assert.assertFalse(MyOption.hasBeenSet(values));
-
-        values.update(newOptionMap());
-        values.update(asMap(MyOption, "value 3"));
-        Assert.assertTrue(MyOption.hasBeenSet(values));
-        Assert.assertEquals(MyOption.getValue(values), "value 3");
-        values.update(asMap(MyOption, ModifiableOptionValues.UNSET_KEY));
-        Assert.assertFalse(MyOption.hasBeenSet(values));
     }
 
     @Test

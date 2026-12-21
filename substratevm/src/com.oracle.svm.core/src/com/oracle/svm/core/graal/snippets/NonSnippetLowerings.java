@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2019, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -32,14 +32,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.word.LocationIdentity;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.FrameAccess;
-import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.code.ImageCodeInfoProvider;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.nodes.CGlobalDataLoadAddressNode;
@@ -47,23 +48,25 @@ import com.oracle.svm.core.graal.nodes.FloatingWordCastNode;
 import com.oracle.svm.core.graal.nodes.LoadMethodByIndexNode;
 import com.oracle.svm.core.graal.nodes.LoadOpenTypeWorldDispatchTableStartingOffset;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
-import com.oracle.svm.core.graal.nodes.ReadReservedRegisterFixedNode;
+import com.oracle.svm.core.graal.nodes.MethodOffsetToPointerNode;
 import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
+import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.core.meta.SubstrateMethodRefStamp;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.nodes.SubstrateIndirectCallTargetNode;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.core.snippets.ImplicitExceptions;
 import com.oracle.svm.core.snippets.SnippetRuntime;
-import com.oracle.svm.core.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.memory.MemoryOrderMode;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.core.common.type.Stamp;
-import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.StampPair;
 import jdk.graal.compiler.core.common.type.TypeReference;
 import jdk.graal.compiler.debug.GraalError;
@@ -338,7 +341,8 @@ public abstract class NonSnippetLowerings {
                 }
                 SharedMethod method = (SharedMethod) callTarget.targetMethod();
                 JavaType[] signature = method.getSignature().toParameterTypes(callTarget.isStatic() ? null : method.getDeclaringClass());
-                CallingConvention.Type callType = method.getCallingConventionKind().toType(true);
+                SubstrateCallingConventionKind callKind = method.getCallingConventionKind();
+                CallingConvention.Type callType = callKind.isCustom() ? method.getCustomCallingConventionType() : callKind.toType(true);
                 InvokeKind invokeKind = callTarget.invokeKind();
                 SharedMethod[] implementations = method.getImplementations();
 
@@ -397,6 +401,7 @@ public abstract class NonSnippetLowerings {
                         assert targetMethod != null : "Expecting a unique callee for target method " + method;
                     }
 
+                    JavaKind wordKind = SubstrateTarget.getWordKind();
                     if (SubstrateUtil.HOSTED && targetMethod.forceIndirectCall()) {
                         /*
                          * Lower cross layer boundary direct calls to indirect calls. First load the
@@ -411,42 +416,92 @@ public abstract class NonSnippetLowerings {
                             var methodLocation = dynamicImageLayerInfo.getPriorLayerMethodLocation(targetMethod);
                             AddressNode methodPointerAddress = graph.addOrUniqueWithInputs(
                                             new OffsetAddressNode(new CGlobalDataLoadAddressNode(methodLocation.base()),
-                                                            ConstantNode.forIntegerKind(ConfigurationValues.getWordKind(), methodLocation.offset())));
+                                                            ConstantNode.forIntegerKind(wordKind, methodLocation.offset())));
                             loweredCallTarget = createIndirectCall(graph, callTarget, parameters, method, signature, callType, invokeKind, methodPointerAddress);
                         }
                     } else if (!SubstrateBackend.shouldEmitOnlyIndirectCalls()) {
                         loweredCallTarget = createDirectCall(graph, callTarget, parameters, signature, callType, invokeKind, targetMethod, node);
                     } else if (!targetMethod.hasImageCodeOffset()) {
-                        /*
-                         * The target method is not included in the image. This means that it was
-                         * also not needed for the deoptimization entry point. Thus, we are certain
-                         * that this branch will fold away. If not, we will fail later on.
-                         *
-                         * Also lower the MethodCallTarget below to avoid recursive lowering error
-                         * messages. The invoke and call target are actually dead and will be
-                         * removed by a subsequent dead code elimination pass.
-                         */
-                        loweredCallTarget = createUnreachableCallTarget(tool, node, parameters, callTarget.returnStamp(), signature, method, callType, invokeKind);
-                    } else {
-                        /*
-                         * In runtime-compiled code, we emit indirect calls via the respective heap
-                         * objects to avoid patching and creating trampolines.
-                         */
-                        JavaConstant codeInfo = SubstrateObjectConstant.forObject(targetMethod.getImageCodeInfo());
-                        ValueNode codeInfoConstant = ConstantNode.forConstant(codeInfo, tool.getMetaAccess(), graph);
-                        ValueNode codeStartFieldOffset = ConstantNode.forIntegerKind(ConfigurationValues.getWordKind(), knownOffsets.getImageCodeInfoCodeStartOffset(), graph);
-                        AddressNode codeStartField = graph.unique(new OffsetAddressNode(codeInfoConstant, codeStartFieldOffset));
-                        /*
-                         * Uses ANY_LOCATION because runtime-compiled code can be persisted and
-                         * loaded in a process where image code is located elsewhere.
-                         */
-                        ReadNode codeStart = graph.add(new ReadNode(codeStartField, LocationIdentity.ANY_LOCATION, FrameAccess.getWordStamp(), BarrierType.NONE, MemoryOrderMode.PLAIN));
-                        ValueNode offset = ConstantNode.forIntegerKind(ConfigurationValues.getWordKind(), targetMethod.getImageCodeOffset(), graph);
-                        AddressNode address = graph.unique(new OffsetAddressNode(codeStart, offset));
+                        ResolvedJavaMethod targetInterpreterMethod = targetMethod.getInterpreterMethod();
+                        if (targetInterpreterMethod == null) {
+                            /*
+                             * The target method is not included in the image. This means that it
+                             * was also not needed for the deoptimization entry point. Thus, we are
+                             * certain that this branch will fold away. If not, we will fail later
+                             * on.
+                             *
+                             * Also lower the MethodCallTarget below to avoid recursive lowering
+                             * error messages. The invoke and call target are actually dead and will
+                             * be removed by a subsequent dead code elimination pass.
+                             */
+                            loweredCallTarget = createUnreachableCallTarget(tool, node, parameters, callTarget.returnStamp(), signature, method, callType, invokeKind);
+                        } else if (!SubstrateUtil.HOSTED && SubstrateOptions.useRistretto()) {
+                            /*
+                             * The target method is not included in the image. However, a
+                             * runtime-loaded variant of it is.
+                             *
+                             * We call the "EnterDirectInterpreterStub" like a regular compiled
+                             * entry point. The stub understands the calling convention. Thus, it is
+                             * able to collect the arguments of the invocation and then either calls
+                             * into the interpreter or, if already available, the JIT compiled
+                             * variant of it.
+                             *
+                             * In order to dispatch to the correct target method, a hidden argument
+                             * is injected at the call-site.
+                             */
 
-                        loweredCallTarget = graph.add(new SubstrateIndirectCallTargetNode(
-                                        address, parameters.toArray(new ValueNode[parameters.size()]), callTarget.returnStamp(), signature, targetMethod, callType, invokeKind));
-                        graph.addBeforeFixed(node, codeStart);
+                            JavaConstant targetInterpreterMethodConstant = SubstrateObjectConstant.forObject(targetInterpreterMethod);
+                            ValueNode targetInterpreterMethodNode = ConstantNode.forConstant(targetInterpreterMethodConstant, tool.getMetaAccess(), graph);
+
+                            /*
+                             * The "EnterDirectInterpreterStub" is included as AOT method, therefore
+                             * its address cannot change.
+                             */
+                            ConstantNode stubEntryPointNode = ConstantNode.forLong(CremaSupport.singleton().getEnterDirectInterpreterStubEntryPoint().rawValue(), graph);
+                            ValueNode base = graph.addWithoutUnique(new FloatingWordCastNode(tool.getStampProvider().createMethodStamp(), stubEntryPointNode));
+
+                            loweredCallTarget = graph.add(new SubstrateIndirectCallTargetNode(
+                                            base, parameters.toArray(new ValueNode[parameters.size()]), callTarget.returnStamp(), signature,
+                                            targetMethod, callType, invokeKind, null, targetInterpreterMethodNode));
+                        } else {
+                            throw VMError.shouldNotReachHereAtRuntime();
+                        }
+                    } else {
+                        CFunctionPointer rawAdrConstant = targetMethod.getAOTEntrypoint();
+                        assert !SubstrateUtil.HOSTED;
+                        if (rawAdrConstant == Word.nullPointer()) {
+                            /*
+                             * In runtime-compiled code, we emit indirect calls via the respective
+                             * heap objects to avoid patching and creating trampolines.
+                             */
+                            JavaConstant codeInfo = SubstrateObjectConstant.forObject(ImageCodeInfoProvider.getImageCodeInfo(targetMethod));
+                            ValueNode codeInfoConstant = ConstantNode.forConstant(codeInfo, tool.getMetaAccess(), graph);
+                            ValueNode codeStartFieldOffset = ConstantNode.forIntegerKind(wordKind, knownOffsets.getImageCodeInfoCodeStartOffset(), graph);
+                            AddressNode codeStartField = graph.unique(new OffsetAddressNode(codeInfoConstant, codeStartFieldOffset));
+                            /*
+                             * Uses ANY_LOCATION because runtime-compiled code can be persisted and
+                             * loaded in a process where image code is located elsewhere.
+                             */
+                            ReadNode codeStart = graph.add(new ReadNode(codeStartField, LocationIdentity.ANY_LOCATION, SubstrateTarget.getWordStamp(), BarrierType.NONE, MemoryOrderMode.PLAIN));
+                            ValueNode offset = ConstantNode.forIntegerKind(wordKind, targetMethod.getImageCodeOffset(), graph);
+                            AddressNode address = graph.unique(new OffsetAddressNode(codeStart, offset));
+
+                            loweredCallTarget = graph.add(new SubstrateIndirectCallTargetNode(
+                                            address, parameters.toArray(new ValueNode[parameters.size()]), callTarget.returnStamp(), signature, targetMethod, callType, invokeKind));
+                            graph.addBeforeFixed(node, codeStart);
+                        } else {
+                            /*
+                             * Directly lower to a call based on the raw address, no offset address
+                             * required.
+                             */
+                            assert SubstrateOptions.useRistretto();
+                            final long untrackedMethodAdr = rawAdrConstant.rawValue();
+                            GraalError.guarantee(untrackedMethodAdr != 0L, "runtime-loaded method has no valid entry point: %s", targetMethod);
+                            final ValueNode base = graph.addWithoutUnique(new FloatingWordCastNode(tool.getStampProvider().createMethodStamp(), ConstantNode.forLong(untrackedMethodAdr, graph)));
+                            loweredCallTarget = graph.add(new SubstrateIndirectCallTargetNode(
+                                            base, parameters.toArray(new ValueNode[parameters.size()]), callTarget.returnStamp(), signature,
+                                            targetMethod, callType, invokeKind));
+                        }
                     }
                 } else if (implementations.length == 0 && isClosedTypeWorld) {
                     /*
@@ -459,7 +514,6 @@ public abstract class NonSnippetLowerings {
                      * a subsequent dead code elimination pass.
                      */
                     loweredCallTarget = createUnreachableCallTarget(tool, node, parameters, callTarget.returnStamp(), signature, method, callType, invokeKind);
-
                 } else {
                     StampProvider stampProvider = runtimeConfig.getProviders().getStampProvider();
                     LoadHubNode hub = graph.unique(new LoadHubNode(stampProvider, graph.addOrUnique(PiNode.create(receiver, nullCheck))));
@@ -473,7 +527,7 @@ public abstract class NonSnippetLowerings {
                     }
 
                     ConstantNode vtableIndex = ConstantNode.forInt(method.getVTableIndex(), graph);
-                    ValueNode callAddress = loadMethodTool.createVirtualMethodAddressLoad(node, hub, openWorldDispatchTableOffset, vtableIndex, stampProvider.createMethodStamp());
+                    ValueNode callAddress = loadMethodTool.createVirtualMethodAddressLoad(node, hub, openWorldDispatchTableOffset, vtableIndex);
 
                     loweredCallTarget = createIndirectCall(graph, callTarget, parameters, method, signature, callType, invokeKind, callAddress);
 
@@ -567,7 +621,7 @@ public abstract class NonSnippetLowerings {
                 graph.addBeforeFixed(loadMethodNode, openWorldDispatchTableOffset);
             }
 
-            ValueNode virtualMethod = loadTool.createVirtualMethodAddressLoad(loadMethodNode, hub, openWorldDispatchTableOffset, vtableIndex, loadMethodNode.stamp(NodeView.DEFAULT));
+            ValueNode virtualMethod = loadTool.createVirtualMethodAddressLoad(loadMethodNode, hub, openWorldDispatchTableOffset, vtableIndex);
             graph.replaceFixed(loadMethodNode, virtualMethod);
 
             if (openWorldDispatchTableOffset != null) {
@@ -587,9 +641,7 @@ public abstract class NonSnippetLowerings {
             this.relativeCodePointers = SubstrateOptions.useRelativeCodePointers();
         }
 
-        ValueNode createVirtualMethodAddressLoad(
-                        FixedNode prependTo, ValueNode hub, LoadOpenTypeWorldDispatchTableStartingOffset openWorldDispatchTableOffset, ValueNode vtableIndex, Stamp resultStamp) {
-
+        ValueNode createVirtualMethodAddressLoad(FixedNode prependTo, ValueNode hub, LoadOpenTypeWorldDispatchTableStartingOffset openWorldDispatchTableOffset, ValueNode vtableIndex) {
             StructuredGraph graph = prependTo.graph();
             JavaKind wordKind = runtimeConfig.getProviders().getWordTypes().getWordKind();
 
@@ -609,24 +661,18 @@ public abstract class NonSnippetLowerings {
 
             ValueNode hubEntryOffset = graph.unique(new AddNode(baseOffset, vtableEntryOffset));
             AddressNode entryAddress = graph.unique(new OffsetAddressNode(hub, hubEntryOffset));
-            ReadNode vtableEntry = graph.add(new ReadNode(entryAddress, SubstrateBackend.getVTableIdentity(), StampFactory.forKind(wordKind), BarrierType.NONE, MemoryOrderMode.PLAIN));
+            Stamp vtableEntryStamp = relativeCodePointers ? SubstrateMethodRefStamp.offsetNonNull() : SubstrateMethodRefStamp.pointerNonNull();
+            ReadNode vtableEntry = graph.add(new ReadNode(entryAddress, SubstrateBackend.getVTableIdentity(), vtableEntryStamp, BarrierType.NONE, MemoryOrderMode.PLAIN));
             graph.addBeforeFixed(prependTo, vtableEntry);
 
-            ValueNode virtualMethodAddress;
+            ValueNode address;
             if (relativeCodePointers) {
-                /*
-                 * GR-64589: this can be a floating read outside of deoptimization target methods,
-                 * but this code has no knowledge of deoptimization (class ReadReservedRegister).
-                 */
-                FixedWithNextNode codeBase = graph.add(new ReadReservedRegisterFixedNode(ReservedRegisters.singleton().getCodeBaseRegister()));
-                graph.addBeforeFixed(prependTo, codeBase);
-
-                virtualMethodAddress = graph.unique(new AddNode(vtableEntry, codeBase));
+                address = graph.unique(new MethodOffsetToPointerNode(vtableEntry));
             } else {
-                virtualMethodAddress = vtableEntry;
+                address = vtableEntry;
             }
 
-            return graph.unique(new FloatingWordCastNode(resultStamp, virtualMethodAddress));
+            return address;
         }
     }
 

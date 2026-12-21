@@ -33,14 +33,14 @@ import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.graal.pointsto.ObjectScanner;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.svm.core.BuildPhaseProvider;
+import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.StaticFieldsSupport;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
-import com.oracle.svm.core.option.HostedOptionKey;
+import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.core.snippets.SnippetRuntime;
-import com.oracle.svm.core.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.webimage.wasm.debug.WasmDebug;
 import com.oracle.svm.hosted.webimage.wasm.nodes.WasmTrapNode;
@@ -66,7 +66,7 @@ public class WasmGCUnsafeSupport {
      * base objects.
      * <p>
      * Unsafe accesses for static fields work the same as for instance fields. These base objects
-     * will have a custom {@link com.oracle.svm.core.hub.DynamicHub} with a custom dispatch access
+     * will have a custom {@link com.oracle.svm.guest.staging.core.hub.DynamicHub} with a custom dispatch access
      * array, pointing to access functions for static fields at certain offsets. It's as if the
      * static fields are instance fields of these base objects. If these objects were array types,
      * unsafe accesses on them would use the unsafe access mechanism of arrays, which does not use

@@ -24,34 +24,39 @@
  */
 package com.oracle.svm.hosted.imagelayer;
 
-import static com.oracle.graal.pointsto.ObjectScanner.OtherReason;
-import static com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import static com.oracle.svm.hosted.methodhandles.InjectedInvokerRenamingSubstitutionProcessor.isInjectedInvokerType;
 import static com.oracle.svm.hosted.methodhandles.MethodHandleInvokerRenamingSubstitutionProcessor.isMethodHandleType;
 import static com.oracle.svm.hosted.reflect.proxy.ProxyRenamingSubstitutionProcessor.isProxyType;
 import static jdk.graal.compiler.java.LambdaUtils.isLambdaType;
 
 import java.io.IOException;
+import java.lang.constant.ClassDesc;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.ToIntFunction;
 import java.util.stream.Collectors;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
+import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapInstance;
 import com.oracle.graal.pointsto.heap.ImageHeapObjectArray;
 import com.oracle.graal.pointsto.heap.ImageHeapPrimitiveArray;
-import com.oracle.svm.util.OriginalMethodProvider;
+import com.oracle.graal.pointsto.heap.ImageHeapRelocatableConstant;
+import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
+import com.oracle.graal.pointsto.infrastructure.SubstitutionProcessor;
 import com.oracle.graal.pointsto.meta.AnalysisField;
-import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
@@ -59,16 +64,21 @@ import com.oracle.graal.pointsto.meta.PointsToAnalysisField;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisMethod;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisType;
 import com.oracle.graal.pointsto.util.AnalysisError;
-import com.oracle.svm.core.c.CGlobalDataImpl;
+import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.c.struct.CInterfaceLocationIdentity;
 import com.oracle.svm.core.graal.code.CGlobalDataInfo;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.DynamicHubCompanion;
-import com.oracle.svm.core.option.HostedOptionValues;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.reflect.serialize.SerializationSupport;
-import com.oracle.svm.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.c.CGlobalDataImpl;
+import com.oracle.svm.guest.staging.core.thread.OSThreadLocals;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
+import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.VMFeature;
 import com.oracle.svm.hosted.c.AppLayerCGlobalTracking;
@@ -82,20 +92,32 @@ import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedSnippetReflectionProvider;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
+import com.oracle.svm.hosted.substitute.SubstitutionMethod;
 import com.oracle.svm.hosted.thread.VMThreadLocalCollector;
-import com.oracle.svm.util.ModuleSupport;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.util.ModuleSupport;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.OriginalClassProvider;
+import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
-import jdk.graal.compiler.debug.CounterKey;
 import jdk.graal.compiler.nodes.EncodedGraph;
 import jdk.graal.compiler.nodes.FieldLocationIdentity;
 import jdk.graal.compiler.nodes.NodeClassMap;
+import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.util.ObjectCopier;
 import jdk.graal.compiler.util.ObjectCopierInputStream;
 import jdk.graal.compiler.util.ObjectCopierOutputStream;
+import jdk.graal.compiler.vmaccess.ResolvedJavaModule;
 import jdk.vm.ci.hotspot.HotSpotResolvedJavaMethod;
-import jdk.vm.ci.meta.ConstantReflectionProvider;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
+import jdk.vm.ci.meta.UnresolvedJavaMethod;
 
 public class SVMImageLayerSnapshotUtil {
 
@@ -113,21 +135,27 @@ public class SVMImageLayerSnapshotUtil {
 
     public static final String GENERATED_SERIALIZATION = "jdk.internal.reflect.GeneratedSerializationConstructorAccessor";
 
-    static final Field companion = ReflectionUtil.lookupField(DynamicHub.class, "companion");
-    static final Field name = ReflectionUtil.lookupField(DynamicHub.class, "name");
-    static final Field componentType = ReflectionUtil.lookupField(DynamicHub.class, "componentType");
+    static final ResolvedJavaType DYNAMIC_HUB = GuestAccess.get().lookupType(DynamicHub.class);
+    static final ResolvedJavaField COMPANION = JVMCIReflectionUtil.getUniqueDeclaredField(DYNAMIC_HUB, "companion");
+    static final ResolvedJavaField NAME = JVMCIReflectionUtil.getUniqueDeclaredField(DYNAMIC_HUB, "name");
+    static final ResolvedJavaField COMPONENT_TYPE = JVMCIReflectionUtil.getUniqueDeclaredField(DYNAMIC_HUB, "componentType");
 
-    static final Field classInitializationInfo = ReflectionUtil.lookupField(DynamicHubCompanion.class, "classInitializationInfo");
-    static final Field superHub = ReflectionUtil.lookupField(DynamicHubCompanion.class, "superHub");
-    static final Field interfacesEncoding = ReflectionUtil.lookupField(DynamicHubCompanion.class, "interfacesEncoding");
-    static final Field enumConstantsReference = ReflectionUtil.lookupField(DynamicHubCompanion.class, "enumConstantsReference");
-    static final Field arrayHub = ReflectionUtil.lookupField(DynamicHubCompanion.class, "arrayHub");
+    static final ResolvedJavaType DYNAMIC_HUB_COMPANION = GuestAccess.get().lookupType(DynamicHubCompanion.class);
+    static final ResolvedJavaField CLASS_INITIALIZATION_INFO = JVMCIReflectionUtil.getUniqueDeclaredField(DYNAMIC_HUB_COMPANION, "classInitializationInfo");
+    static final ResolvedJavaField SUPER_HUB = JVMCIReflectionUtil.getUniqueDeclaredField(DYNAMIC_HUB_COMPANION, "superHub");
+    static final ResolvedJavaField INTERFACES_ENCODING = JVMCIReflectionUtil.getUniqueDeclaredField(DYNAMIC_HUB_COMPANION, "interfacesEncoding");
+    static final ResolvedJavaField ENUM_CONSTANTS_REFERENCE = JVMCIReflectionUtil.getUniqueDeclaredField(DYNAMIC_HUB_COMPANION, "enumConstantsReference");
+    static final ResolvedJavaField ARRAY_HUB = JVMCIReflectionUtil.getUniqueDeclaredField(DYNAMIC_HUB_COMPANION, "arrayHub");
 
-    protected static final Set<Field> dynamicHubRelinkedFields = Set.of(companion, name, componentType);
-    protected static final Set<Field> dynamicHubCompanionRelinkedFields = Set.of(classInitializationInfo, superHub, arrayHub);
+    static final ResolvedJavaType STRING = GuestAccess.get().elements.java_lang_String;
+    static final ResolvedJavaType ENUM = GuestAccess.get().lookupType(Enum.class);
+    static final ResolvedJavaType METHOD_TYPE = GuestAccess.get().lookupType(MethodType.class);
 
-    private static final Class<?> sourceRoots = ReflectionUtil.lookupClass("com.oracle.svm.hosted.image.sources.SourceCache$SourceRoots");
-    private static final Class<?> completableFuture = ReflectionUtil.lookupClass("com.oracle.svm.core.jdk.CompletableFutureFieldHolder");
+    protected static final Set<ResolvedJavaField> DYNAMIC_HUB_RELINKED_FIELDS = Set.of(COMPANION, NAME, COMPONENT_TYPE);
+    protected static final Set<ResolvedJavaField> DYNAMIC_HUB_COMPANION_RELINKED_FIELDS = Set.of(CLASS_INITIALIZATION_INFO, SUPER_HUB, ARRAY_HUB);
+
+    private static final Class<?> SOURCE_ROOTS = ReflectionUtil.lookupClass("com.oracle.svm.hosted.image.sources.SourceCache$SourceRoots");
+    private static final Class<?> COMPLETABLE_FUTURE = ReflectionUtil.lookupClass("com.oracle.svm.core.jdk.CompletableFutureFieldHolder");
 
     /**
      * This map stores the field indexes that should be relinked using the hosted value of a
@@ -155,8 +183,10 @@ public class SVMImageLayerSnapshotUtil {
      * the SVM core classes.
      */
     private void addSVMExternalValueFields() {
+        // Shared graphs refer to these slots by field, but guest staging is outside the builder scan.
+        externalValueFields.addAll(getStaticFinalObjectFields(OSThreadLocals.class));
         for (URI svmURI : getBuilderLocations()) {
-            for (String className : imageClassLoader.classLoaderSupport.classes(svmURI)) {
+            for (String className : imageClassLoader.guestTypes.getDiscoveredClassNames(svmURI)) {
                 try {
                     Class<?> clazz = imageClassLoader.forName(className);
                     externalValueFields.addAll(getStaticFinalObjectFields(clazz));
@@ -168,7 +198,12 @@ public class SVMImageLayerSnapshotUtil {
     }
 
     public List<Field> getStaticFinalObjectFields(Class<?> clazz) {
-        String packageName = clazz.getPackageName();
+        /*
+         * GR-73295: Make the parameter {@link ResolvedJavaType} once the {@link ObjectCopier} is
+         * migrated to JVMCI reflection.
+         */
+        ResolvedJavaType type = GuestAccess.get().lookupType(clazz);
+        String packageName = JVMCIReflectionUtil.getPackageName(type);
         if (!shouldScanPackage(packageName)) {
             return List.of();
         }
@@ -178,7 +213,7 @@ public class SVMImageLayerSnapshotUtil {
         }
 
         /* The ObjectCopier needs to access the static fields by reflection */
-        Module module = clazz.getModule();
+        ResolvedJavaModule module = JVMCIReflectionUtil.getModule(type);
         if (module.getName() != null) {
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.OPEN, ObjectCopier.class, false, module.getName(), packageName);
         }
@@ -188,13 +223,21 @@ public class SVMImageLayerSnapshotUtil {
 
     protected Set<URI> getBuilderLocations() {
         try {
+            Set<URI> uris = new HashSet<>();
+
             Class<?> vmFeatureClass = ImageSingletons.lookup(VMFeature.class).getClass();
-            URI svmURI = VMFeature.class.getProtectionDomain().getCodeSource().getLocation().toURI();
-            if (vmFeatureClass == VMFeature.class) {
-                return Set.of(svmURI);
-            } else {
-                return Set.of(svmURI, vmFeatureClass.getProtectionDomain().getCodeSource().getLocation().toURI());
+            GuestAccess access = GuestAccess.get();
+            uris.add(access.getCodeSourceLocation(access.lookupType(VMFeature.class)).toURI());
+            if (vmFeatureClass != VMFeature.class) {
+                uris.add(access.getCodeSourceLocation(access.lookupType(vmFeatureClass)).toURI());
             }
+
+            if (ForeignHostedSupport.isAvailable()) {
+                Class<?> foreignFunctionsFeature = ImageSingletons.lookup(ForeignHostedSupport.class).getClass();
+                uris.add(access.getCodeSourceLocation(access.lookupType(foreignFunctionsFeature)).toURI());
+            }
+
+            return uris;
         } catch (URISyntaxException e) {
             throw VMError.shouldNotReachHere("Error when trying to get SVM URI", e);
         }
@@ -207,20 +250,19 @@ public class SVMImageLayerSnapshotUtil {
 
     private static boolean shouldScanClass(Class<?> clazz) {
         /* This class should not be scanned because it needs to be initialized after the analysis */
-        return !clazz.equals(sourceRoots) && !clazz.equals(completableFuture);
+        return !clazz.equals(SOURCE_ROOTS) && !clazz.equals(COMPLETABLE_FUTURE);
     }
 
     /**
      * Get all the field indexes that should be relinked using the hosted value of a constant from
      * the given type.
      */
-    public Set<Integer> getRelinkedFields(AnalysisType type, AnalysisMetaAccess metaAccess) {
+    public Set<Integer> getRelinkedFields(AnalysisType type, AnalysisUniverse universe) {
         Set<Integer> result = fieldsToRelink.computeIfAbsent(type, _ -> {
-            Class<?> clazz = type.getJavaClass();
-            if (clazz == Class.class) {
-                return getRelinkedFields(type, dynamicHubRelinkedFields, metaAccess);
-            } else if (clazz == DynamicHubCompanion.class) {
-                return getRelinkedFields(type, dynamicHubCompanionRelinkedFields, metaAccess);
+            if (type.equals(universe.lookup(DYNAMIC_HUB))) {
+                return getRelinkedFields(type, DYNAMIC_HUB_RELINKED_FIELDS, universe);
+            } else if (type.equals(universe.lookup(DYNAMIC_HUB_COMPANION))) {
+                return getRelinkedFields(type, DYNAMIC_HUB_COMPANION_RELINKED_FIELDS, universe);
             }
             return null;
         });
@@ -230,24 +272,21 @@ public class SVMImageLayerSnapshotUtil {
         return result;
     }
 
-    private static Set<Integer> getRelinkedFields(AnalysisType type, Set<Field> typeRelinkedFieldsSet, AnalysisMetaAccess metaAccess) {
+    private static Set<Integer> getRelinkedFields(AnalysisType type, Set<ResolvedJavaField> typeRelinkedFieldsSet, AnalysisUniverse universe) {
         type.getInstanceFields(true);
-        return typeRelinkedFieldsSet.stream().map(metaAccess::lookupJavaField).map(AnalysisField::getPosition).collect(Collectors.toSet());
+        return typeRelinkedFieldsSet.stream().map(universe::lookup).map(AnalysisField::getPosition).collect(Collectors.toSet());
     }
 
     public SVMGraphEncoder getGraphEncoder(NodeClassMap nodeClassMap) {
         return new SVMGraphEncoder(externalValues, nodeClassMap);
     }
 
-    public AbstractSVMGraphDecoder getGraphHostedToAnalysisElementsDecoder(SVMImageLayerLoader imageLayerLoader, AnalysisMethod analysisMethod, SnippetReflectionProvider snippetReflectionProvider,
-                    NodeClassMap nodeClassMap) {
-
-        return new SVMGraphHostedToAnalysisElementsDecoder(EncodedGraph.class.getClassLoader(), imageLayerLoader, analysisMethod, snippetReflectionProvider, nodeClassMap);
+    public AbstractSVMGraphDecoder getGraphHostedToAnalysisElementsDecoder(AnalysisMethod analysisMethod, SnippetReflectionProvider snippetReflectionProvider, NodeClassMap nodeClassMap) {
+        return new SVMGraphHostedToAnalysisElementsDecoder(EncodedGraph.class, analysisMethod, snippetReflectionProvider, nodeClassMap);
     }
 
-    public AbstractSVMGraphDecoder getGraphDecoder(SVMImageLayerLoader imageLayerLoader, AnalysisMethod analysisMethod,
-                    SnippetReflectionProvider snippetReflectionProvider, NodeClassMap nodeClassMap) {
-        return new SVMGraphDecoder(EncodedGraph.class.getClassLoader(), imageLayerLoader, analysisMethod, snippetReflectionProvider, nodeClassMap);
+    public AbstractSVMGraphDecoder getGraphDecoder(AnalysisMethod analysisMethod, SnippetReflectionProvider snippetReflectionProvider, NodeClassMap nodeClassMap) {
+        return new SVMGraphDecoder(EncodedGraph.class, analysisMethod, snippetReflectionProvider, nodeClassMap);
     }
 
     /**
@@ -263,41 +302,110 @@ public class SVMImageLayerSnapshotUtil {
     }
 
     public String getTypeDescriptor(AnalysisType type) {
+        return getTypeDescriptor(type, type.getUniverse().getSubstitutions());
+    }
+
+    public String getTypeDescriptor(ResolvedJavaType rawType, SubstitutionProcessor substitutions) {
+        if (rawType.isArray()) {
+            /* Array names can contain an unstable generated name instead of its substitution. */
+            return getTypeDescriptor(rawType.getComponentType(), substitutions) + "[]";
+        }
+        ResolvedJavaType type = substitutedType(rawType, substitutions);
         String javaName = type.toJavaName(true);
         if (javaName.contains(GENERATED_SERIALIZATION)) {
             return getGeneratedSerializationName(type);
         }
         if (isProxyType(type)) {
-            return javaName;
+            return proxyTypeDescriptor(OriginalClassProvider.getOriginalType(type));
         }
-        return addModuleName(javaName, type.getJavaClass().getModule().getName());
+        return addModuleName(javaName, JVMCIReflectionUtil.getModule(type).getName());
+    }
+
+    /// The defining loader and ordered interface list identify the proxy independently of the
+    /// generated class name. Interface descriptors are self-delimiting, even for empty lists.
+    public static String proxyTypeDescriptor(ResolvedJavaType proxyType) {
+        GuestAccess access = GuestAccess.get();
+        StringBuilder descriptor = new StringBuilder("proxy:");
+        for (ResolvedJavaType iface : proxyType.getInterfaces()) {
+            descriptor.append(ClassDesc.of(iface.toClassName()).descriptorString());
+        }
+        JavaConstant loader = JVMCIReflectionUtil.getClassLoader(proxyType);
+        if (loader.isNull()) {
+            descriptor.append(":bootstrap");
+        } else {
+            String name = access.asHostString(access.invoke(access.elements.java_lang_ClassLoader_getName, loader));
+            if (name == null) {
+                descriptor.append(":unnamed:").append(access.getProviders().getMetaAccess().lookupJavaType(loader).toClassName());
+            } else {
+                descriptor.append(":named:").append(name);
+            }
+        }
+        return descriptor.append(';').toString();
     }
 
     public String getMethodDescriptor(AnalysisMethod method) {
-        AnalysisType declaringClass = method.getDeclaringClass();
-        String moduleName = declaringClass.getJavaClass().getModule().getName();
+        return getMethodDescriptor(method, method.getUniverse(), type -> ((AnalysisType) type).getId());
+    }
+
+    String getMethodDescriptor(ResolvedJavaMethod method, AnalysisUniverse universe, ToIntFunction<ResolvedJavaType> typeId) {
+        SubstitutionProcessor substitutions = universe.getSubstitutions();
+        ResolvedJavaMethod wrapped = method instanceof AnalysisMethod analysisMethod ? analysisMethod.wrapped : method;
+        ResolvedJavaType declaringClass = substitutedType(method.getDeclaringClass(), substitutions);
+        String moduleName = JVMCIReflectionUtil.getModule(declaringClass).getName();
         if (declaringClass.toJavaName(true).contains(GENERATED_SERIALIZATION)) {
             return getGeneratedSerializationName(declaringClass) + ":" + method.getName();
         }
-        if (method.wrapped instanceof FactoryMethod factoryMethod) {
-            AnalysisMethod targetConstructor = method.getUniverse().lookup(factoryMethod.getTargetConstructor());
-            return addModuleName(targetConstructor.getDeclaringClass().toJavaName(true) + getQualifiedName(method), moduleName);
+        if (wrapped instanceof FactoryMethod factoryMethod) {
+            if (isProxyType(factoryMethod.getInstantiatedType())) {
+                // The generated stub name contains a digest of the hosted proxy package.
+                AnalysisMethod targetConstructor = universe.optionalLookup(factoryMethod.getTargetConstructor());
+                AnalysisType instantiatedType = universe.optionalLookup(factoryMethod.getInstantiatedType());
+                var variant = method instanceof AnalysisMethod analysisMethod ? analysisMethod.getMethodVariantKey() : MethodVariant.ORIGINAL_METHOD;
+                return "proxy-factory:" + targetConstructor.getId() + ":" + instantiatedType.getId() + ":" + factoryMethod.throwAllocatedObject() + ":" + variant;
+            }
+            ResolvedJavaMethod targetConstructor = substitutions.lookup(factoryMethod.getTargetConstructor());
+            return addModuleName(substitutedType(targetConstructor.getDeclaringClass(), substitutions).toJavaName(true) + formatMethod(method, declaringClass, universe, "%R %H.%n(%P)"), moduleName);
         }
-        if (method.wrapped instanceof IncompatibleClassChangeFallbackMethod) {
-            Executable originalMethod = method.getJavaMethod();
+        if (wrapped instanceof IncompatibleClassChangeFallbackMethod fallbackMethod) {
+            ResolvedJavaMethod originalMethod = fallbackMethod.getOriginal();
             if (originalMethod != null) {
-                return addModuleName(method.getQualifiedName() + " " + method.getJavaMethod().toString(), moduleName);
+                return addModuleName(formatMethod(method, declaringClass, universe, "%H.%n(%P)") + " " + getResolvedJavaMethodQualifiedName(originalMethod), moduleName);
             }
         }
-        if (!(method.wrapped instanceof HotSpotResolvedJavaMethod)) {
-            return addModuleName(getQualifiedName(method), moduleName);
+        if (wrapped instanceof SubstitutionMethod substitutionMethod) {
+            /*
+             * A layered image can track both the original method and its substitution wrapper when
+             * a substitution calls an aliased original method. The descriptor therefore needs to
+             * encode both identities to remain unique and stable across layers.
+             */
+            ResolvedJavaMethod annotated = substitutionMethod.getAnnotated();
+            ResolvedJavaMethod original = substitutionMethod.getOriginal();
+            String annotatedModule = JVMCIReflectionUtil.getModule(annotated.getDeclaringClass()).getName();
+            String originalModule = JVMCIReflectionUtil.getModule(original.getDeclaringClass()).getName();
+            return addModuleName(getResolvedJavaMethodQualifiedName(original), originalModule) + "->" + addModuleName(getResolvedJavaMethodQualifiedName(annotated), annotatedModule);
+        }
+        if (isProxyType(declaringClass)) {
+            // Use the resolved signature and owner IDs. A parameter package can itself contain
+            // the generated module name and must retain its identity.
+            ResolvedJavaType owner = method.getDeclaringClass();
+            var signature = method.getSignature();
+            StringBuilder descriptor = new StringBuilder("proxy-method:").append(typeId.applyAsInt(owner)).append(':').append(method.getName()).append('(');
+            for (int i = 0; i < signature.getParameterCount(false); i++) {
+                var parameter = universe.resolveSignatureType(signature.getParameterType(i, owner), owner);
+                descriptor.append(typeId.applyAsInt(parameter)).append(',');
+            }
+            var returnType = universe.resolveSignatureType(signature.getReturnType(owner), owner);
+            return descriptor.append(')').append(typeId.applyAsInt(returnType)).toString();
+        }
+        if (!(wrapped instanceof HotSpotResolvedJavaMethod)) {
+            return addModuleName(formatMethod(method, declaringClass, universe, "%R %H.%n(%P)"), moduleName);
         }
         /*
          * Those methods cannot use the name of the wrapped method as it would not use the name of
          * the SubstitutionType
          */
-        if (isLambdaType(declaringClass) || isInjectedInvokerType(declaringClass) || isMethodHandleType(declaringClass) || isProxyType(declaringClass)) {
-            return getQualifiedName(method);
+        if (isLambdaType(declaringClass) || isInjectedInvokerType(declaringClass) || isMethodHandleType(declaringClass)) {
+            return formatMethod(method, declaringClass, universe, "%R %H.%n(%P)");
         }
         Executable originalMethod = OriginalMethodProvider.getJavaMethod(method);
         if (originalMethod != null) {
@@ -309,7 +417,7 @@ public class SVMImageLayerSnapshotUtil {
          * duplication. The wrapped method signature preserves the original type information,
          * preventing this issue.
          */
-        return addModuleName(getWrappedQualifiedName(method), moduleName);
+        return addModuleName(getResolvedJavaMethodQualifiedName(wrapped), moduleName);
     }
 
     /*
@@ -317,54 +425,66 @@ public class SVMImageLayerSnapshotUtil {
      * stable in a multi threading context. To ensure the correct one is matched in the extension
      * image, the constructor accessors table from SerializationSupport is accessed.
      */
-    private static String getGeneratedSerializationName(AnalysisType type) {
-        Class<?> constructorAccessor = type.getJavaClass();
+    private static String getGeneratedSerializationName(ResolvedJavaType type) {
+        Class<?> constructorAccessor = OriginalClassProvider.getJavaClass(type);
         SerializationSupport serializationRegistry = SerializationSupport.currentLayer();
         SerializationSupport.SerializationLookupKey serializationLookupKey = serializationRegistry.getKeyFromConstructorAccessorClass(constructorAccessor);
         return generatedSerializationClassName(serializationLookupKey);
     }
 
     private static String generatedSerializationClassName(SerializationSupport.SerializationLookupKey serializationLookupKey) {
-        return GENERATED_SERIALIZATION + ":" + serializationLookupKey.getDeclaringClass() + "," + serializationLookupKey.getTargetConstructorClass();
+        return GENERATED_SERIALIZATION + ":" + serializationLookupKey.declaringClassId() + "," + serializationLookupKey.targetConstructorClassId();
     }
 
     private static String addModuleName(String elementName, String moduleName) {
         return moduleName + ":" + elementName;
     }
 
-    private static String getQualifiedName(AnalysisMethod method) {
-        return method.getSignature().getReturnType().toJavaName(true) + " " + method.getQualifiedName();
+    private static ResolvedJavaType substitutedType(ResolvedJavaType type, SubstitutionProcessor substitutions) {
+        return type instanceof AnalysisType ? type : substitutions.lookup(type);
     }
 
-    private static String getWrappedQualifiedName(AnalysisMethod method) {
-        return method.wrapped.format("%R %H.%n(%P)");
-    }
-
-    public static void forcePersistConstant(ImageHeapConstant imageHeapConstant) {
-        AnalysisUniverse universe = imageHeapConstant.getType().getUniverse();
-        universe.getHeapScanner().markReachable(imageHeapConstant, PERSISTED_CONSTANT);
-
-        imageHeapConstant.getType().registerAsTrackedAcrossLayers(imageHeapConstant);
-        /* If this is a Class constant persist the corresponding type. */
-        ConstantReflectionProvider constantReflection = universe.getBigbang().getConstantReflectionProvider();
-        AnalysisType typeFromClassConstant = (AnalysisType) constantReflection.asJavaType(imageHeapConstant);
-        if (typeFromClassConstant != null) {
-            typeFromClassConstant.registerAsTrackedAcrossLayers(imageHeapConstant);
+    private static String formatMethod(ResolvedJavaMethod method, ResolvedJavaType declaringClass, AnalysisUniverse universe, String format) {
+        if (method instanceof AnalysisMethod) {
+            return method.format(format);
         }
+        var signature = method.getSignature();
+        if (method instanceof FactoryMethod) {
+            /* FactoryMethodSupport already builds the signature from analysis types. */
+            return new UnresolvedJavaMethod(method.getName(), signature, declaringClass).format(format);
+        }
+        /* Match AnalysisMethod's substituted signature without creating analysis elements. */
+        ResolvedJavaType accessingClass = method.getDeclaringClass();
+        SubstitutionProcessor substitutions = universe.getSubstitutions();
+        ResolvedJavaType[] parameters = new ResolvedJavaType[signature.getParameterCount(false)];
+        for (int i = 0; i < parameters.length; i++) {
+            var parameterType = universe.resolveSignatureType(signature.getParameterType(i, accessingClass), accessingClass);
+            parameters[i] = substitutedType(parameterType, substitutions);
+        }
+        var returnType = universe.resolveSignatureType(signature.getReturnType(accessingClass), accessingClass);
+        var substitutedSignature = ResolvedSignature.fromArray(parameters, substitutedType(returnType, substitutions));
+        return new UnresolvedJavaMethod(method.getName(), substitutedSignature, declaringClass).format(format);
+    }
+
+    private static String getResolvedJavaMethodQualifiedName(ResolvedJavaMethod method) {
+        return method.format("%R %H.%n(%P)");
     }
 
     public static class SVMGraphEncoder extends ObjectCopier.Encoder {
         @SuppressWarnings("this-escape")
         public SVMGraphEncoder(Map<Object, Field> externalValues, NodeClassMap nodeClassMap) {
             super(externalValues);
-            addBuiltin(new ImageHeapConstantBuiltIn(null));
+            addBuiltin(new ImageHeapConstantBuiltIn(HostedImageLayerBuildingSupport.singleton().getWriter(), null));
             addBuiltin(new AnalysisTypeBuiltIn(null));
             addBuiltin(new AnalysisMethodBuiltIn(null, null));
+            addBuiltin(new MethodRefBuiltIn(null, null, false));
             addBuiltin(new AnalysisFieldBuiltIn(null));
             addBuiltin(new FieldLocationIdentityBuiltIn(null));
             addBuiltin(new HostedTypeBuiltIn(null));
             addBuiltin(new HostedMethodBuiltIn(null));
-            addBuiltin(new HostedOptionValuesBuiltIn());
+            HostedOptionValuesBuiltIn hostedOptionValuesBuiltIn = new HostedOptionValuesBuiltIn();
+            addBuiltin(hostedOptionValuesBuiltIn);
+            addBuiltin(new HostedOptionValuesPayloadBuiltIn());
             addBuiltin(new HostedSnippetReflectionProviderBuiltIn(null));
             addBuiltin(new CInterfaceLocationIdentityBuiltIn());
             addBuiltin(new FastThreadLocalLocationIdentityBuiltIn());
@@ -376,33 +496,24 @@ public class SVMImageLayerSnapshotUtil {
                 addBuiltin(new NodeClassMapBuiltin(nodeClassMap));
             }
         }
-
-        @Override
-        protected void prepareObject(Object obj) {
-            if (obj instanceof CounterKey counterKey) {
-                /*
-                 * The name needs to be cached before we persist the graph to avoid modifying the
-                 * field during the encoding.
-                 */
-                counterKey.getName();
-            }
-        }
     }
 
     public abstract static class AbstractSVMGraphDecoder extends ObjectCopier.Decoder {
-        private final HostedImageLayerBuildingSupport imageLayerBuildingSupport;
+        protected final HostedImageLayerBuildingSupport imageLayerBuildingSupport;
 
         @SuppressWarnings("this-escape")
-        public AbstractSVMGraphDecoder(ClassLoader classLoader, SVMImageLayerLoader imageLayerLoader, AnalysisMethod analysisMethod, SnippetReflectionProvider snippetReflectionProvider,
-                        NodeClassMap nodeClassMap) {
-            super(classLoader);
-            this.imageLayerBuildingSupport = imageLayerLoader.getImageLayerBuildingSupport();
-            addBuiltin(new ImageHeapConstantBuiltIn(imageLayerLoader));
+        public AbstractSVMGraphDecoder(Class<?> clazz, AnalysisMethod analysisMethod, SnippetReflectionProvider snippetReflectionProvider, NodeClassMap nodeClassMap) {
+            super(clazz);
+            this.imageLayerBuildingSupport = HostedImageLayerBuildingSupport.singleton();
+            SVMImageLayerLoader imageLayerLoader = imageLayerBuildingSupport.getLoader();
+            addBuiltin(new ImageHeapConstantBuiltIn(null, imageLayerLoader));
             addBuiltin(new AnalysisTypeBuiltIn(imageLayerLoader));
             addBuiltin(new AnalysisMethodBuiltIn(imageLayerLoader, analysisMethod));
             addBuiltin(new AnalysisFieldBuiltIn(imageLayerLoader));
             addBuiltin(new FieldLocationIdentityBuiltIn(imageLayerLoader));
-            addBuiltin(new HostedOptionValuesBuiltIn());
+            HostedOptionValuesBuiltIn hostedOptionValuesBuiltIn = new HostedOptionValuesBuiltIn();
+            addBuiltin(hostedOptionValuesBuiltIn);
+            addBuiltin(new HostedOptionValuesPayloadBuiltIn());
             addBuiltin(new HostedSnippetReflectionProviderBuiltIn(snippetReflectionProvider));
             addBuiltin(new CInterfaceLocationIdentityBuiltIn());
             addBuiltin(new FastThreadLocalLocationIdentityBuiltIn());
@@ -423,21 +534,23 @@ public class SVMImageLayerSnapshotUtil {
 
     public static class SVMGraphHostedToAnalysisElementsDecoder extends AbstractSVMGraphDecoder {
         @SuppressWarnings("this-escape")
-        public SVMGraphHostedToAnalysisElementsDecoder(ClassLoader classLoader, SVMImageLayerLoader svmImageLayerLoader, AnalysisMethod analysisMethod,
-                        SnippetReflectionProvider snippetReflectionProvider, NodeClassMap nodeClassMap) {
-            super(classLoader, svmImageLayerLoader, analysisMethod, snippetReflectionProvider, nodeClassMap);
-            addBuiltin(new HostedToAnalysisTypeDecoderBuiltIn(svmImageLayerLoader));
-            addBuiltin(new HostedToAnalysisMethodDecoderBuiltIn(svmImageLayerLoader));
+        public SVMGraphHostedToAnalysisElementsDecoder(Class<?> clazz, AnalysisMethod analysisMethod, SnippetReflectionProvider snippetReflectionProvider, NodeClassMap nodeClassMap) {
+            super(clazz, analysisMethod, snippetReflectionProvider, nodeClassMap);
+            SVMImageLayerLoader imageLayerLoader = imageLayerBuildingSupport.getLoader();
+            addBuiltin(new HostedToAnalysisTypeDecoderBuiltIn(imageLayerLoader));
+            addBuiltin(new HostedToAnalysisMethodDecoderBuiltIn(imageLayerLoader));
+            addBuiltin(new MethodRefBuiltIn(imageLayerLoader, analysisMethod, true));
         }
     }
 
     public static class SVMGraphDecoder extends AbstractSVMGraphDecoder {
         @SuppressWarnings("this-escape")
-        public SVMGraphDecoder(ClassLoader classLoader, SVMImageLayerLoader svmImageLayerLoader, AnalysisMethod analysisMethod,
-                        SnippetReflectionProvider snippetReflectionProvider, NodeClassMap nodeClassMap) {
-            super(classLoader, svmImageLayerLoader, analysisMethod, snippetReflectionProvider, nodeClassMap);
-            addBuiltin(new HostedTypeBuiltIn(svmImageLayerLoader));
-            addBuiltin(new HostedMethodBuiltIn(svmImageLayerLoader));
+        public SVMGraphDecoder(Class<?> clazz, AnalysisMethod analysisMethod, SnippetReflectionProvider snippetReflectionProvider, NodeClassMap nodeClassMap) {
+            super(clazz, analysisMethod, snippetReflectionProvider, nodeClassMap);
+            SVMImageLayerLoader imageLayerLoader = imageLayerBuildingSupport.getLoader();
+            addBuiltin(new HostedTypeBuiltIn(imageLayerLoader));
+            addBuiltin(new HostedMethodBuiltIn(imageLayerLoader));
+            addBuiltin(new MethodRefBuiltIn(imageLayerLoader, analysisMethod, false));
         }
     }
 
@@ -468,17 +581,19 @@ public class SVMImageLayerSnapshotUtil {
     }
 
     public static class ImageHeapConstantBuiltIn extends ObjectCopier.Builtin {
+        private final SVMImageLayerWriter imageLayerWriter;
         private final SVMImageLayerLoader imageLayerLoader;
 
-        protected ImageHeapConstantBuiltIn(SVMImageLayerLoader imageLayerLoader) {
-            super(ImageHeapConstant.class, ImageHeapInstance.class, ImageHeapObjectArray.class, ImageHeapPrimitiveArray.class);
+        protected ImageHeapConstantBuiltIn(SVMImageLayerWriter imageLayerWriter, SVMImageLayerLoader imageLayerLoader) {
+            super(ImageHeapConstant.class, ImageHeapInstance.class, ImageHeapObjectArray.class, ImageHeapPrimitiveArray.class, ImageHeapRelocatableConstant.class);
+            this.imageLayerWriter = imageLayerWriter;
             this.imageLayerLoader = imageLayerLoader;
         }
 
         @Override
         public void encode(ObjectCopier.Encoder encoder, ObjectCopierOutputStream stream, Object obj) throws IOException {
             ImageHeapConstant imageHeapConstant = (ImageHeapConstant) obj;
-            forcePersistConstant(imageHeapConstant);
+            imageLayerWriter.forcePersistConstant(imageHeapConstant);
             stream.writePackedUnsignedInt(ImageHeapConstant.getConstantID(imageHeapConstant));
         }
 
@@ -646,6 +761,9 @@ public class SVMImageLayerSnapshotUtil {
         protected void encode(ObjectCopier.Encoder encoder, ObjectCopierOutputStream stream, Object obj) throws IOException {
             stream.writePackedUnsignedInt(((HostedMethod) obj).getWrapped().getId());
         }
+
+        @Override
+        protected abstract Object decode(ObjectCopier.Decoder decoder, Class<?> concreteType, ObjectCopierInputStream stream) throws IOException;
     }
 
     public static class HostedToAnalysisMethodDecoderBuiltIn extends AbstractHostedMethodBuiltIn {
@@ -676,6 +794,53 @@ public class SVMImageLayerSnapshotUtil {
         return imageLayerLoader.getAnalysisMethodForBaseLayerId(id);
     }
 
+    private static final class MethodRefBuiltIn extends ObjectCopier.Builtin {
+        private static final byte ANALYSIS_METHOD = 0;
+        private static final byte HOSTED_METHOD = 1;
+
+        private final AnalysisMethodBuiltIn analysisMethodBuiltin;
+        private final AbstractHostedMethodBuiltIn hostedMethodBuiltin;
+
+        MethodRefBuiltIn(SVMImageLayerLoader imageLayerLoader, AnalysisMethod analysisMethod, boolean hostedToAnalysis) {
+            super(MethodRef.class, MethodPointer.class, MethodOffset.class);
+            this.analysisMethodBuiltin = new AnalysisMethodBuiltIn(imageLayerLoader, analysisMethod);
+            this.hostedMethodBuiltin = hostedToAnalysis ? new HostedToAnalysisMethodDecoderBuiltIn(imageLayerLoader) : new HostedMethodBuiltIn(imageLayerLoader);
+        }
+
+        @Override
+        protected void encode(ObjectCopier.Encoder encoder, ObjectCopierOutputStream stream, Object obj) throws IOException {
+            MethodRef methodRef = (MethodRef) obj;
+            ResolvedJavaMethod method = MethodRefSupport.getMethod(methodRef);
+            if (method instanceof HostedMethod) {
+                stream.writeByteValue(HOSTED_METHOD);
+                hostedMethodBuiltin.encode(encoder, stream, method);
+            } else if (method instanceof AnalysisMethod) {
+                stream.writeByteValue(ANALYSIS_METHOD);
+                analysisMethodBuiltin.encode(encoder, stream, method);
+            } else {
+                throw VMError.shouldNotReachHere("Unsupported method reference target: " + method.getClass().getName());
+            }
+            stream.writeByteValue((byte) (methodRef.permitsRewriteToPLT() ? 1 : 0));
+        }
+
+        @Override
+        protected Object decode(ObjectCopier.Decoder decoder, Class<?> concreteType, ObjectCopierInputStream stream) throws IOException {
+            ResolvedJavaMethod method = switch (stream.readByteValue()) {
+                case ANALYSIS_METHOD -> (ResolvedJavaMethod) analysisMethodBuiltin.decode(decoder, AnalysisMethod.class, stream);
+                case HOSTED_METHOD -> (ResolvedJavaMethod) hostedMethodBuiltin.decode(decoder, HostedMethod.class, stream);
+                default -> throw VMError.shouldNotReachHere("Unknown method reference target kind");
+            };
+            byte permitsRewriteToPLT = stream.readByteValue();
+            VMError.guarantee(permitsRewriteToPLT == 0 || permitsRewriteToPLT == 1, "Invalid permitsRewriteToPLT value: %d", permitsRewriteToPLT);
+            if (concreteType == MethodPointer.class) {
+                return MethodRefSupport.createMethodPointer(method, permitsRewriteToPLT == 1);
+            } else if (concreteType == MethodOffset.class) {
+                return MethodRefSupport.createMethodOffset(method, permitsRewriteToPLT == 1);
+            }
+            throw VMError.shouldNotReachHere("Unsupported method reference type: " + concreteType.getName());
+        }
+    }
+
     public static class HostedOptionValuesBuiltIn extends ObjectCopier.Builtin {
         protected HostedOptionValuesBuiltIn() {
             super(HostedOptionValues.class);
@@ -688,6 +853,24 @@ public class SVMImageLayerSnapshotUtil {
         @Override
         protected Object decode(ObjectCopier.Decoder decoder, Class<?> concreteType, ObjectCopierInputStream stream) throws IOException {
             return HostedOptionValues.singleton();
+        }
+    }
+
+    public static class HostedOptionValuesPayloadBuiltIn extends ObjectCopier.Builtin {
+        protected HostedOptionValuesPayloadBuiltIn() {
+            super(OptionValues.class);
+        }
+
+        @Override
+        protected void encode(ObjectCopier.Encoder encoder, ObjectCopierOutputStream stream, Object obj) throws IOException {
+            VMError.guarantee(obj == HostedOptionValues.singleton().get(),
+                            "Only the HostedOptionValues singleton payload is supported: %s", obj);
+        }
+
+        @Override
+        protected Object decode(ObjectCopier.Decoder decoder, Class<?> concreteType, ObjectCopierInputStream stream) throws IOException {
+            VMError.guarantee(concreteType == OptionValues.class, "Unexpected concrete type: %s", concreteType);
+            return HostedOptionValues.singleton().get();
         }
     }
 
@@ -856,14 +1039,14 @@ public class SVMImageLayerSnapshotUtil {
     }
 
     private static void makeStaticFieldIds(ObjectCopier.Encoder encoder, ObjectCopier.ObjectPath objectPath, Object object) {
-        Field staticField = encoder.getExternalValues().get(object);
-        encoder.makeStringId(staticField.getDeclaringClass().getName(), objectPath);
+        ResolvedJavaField staticField = GuestAccess.get().lookupField(encoder.getExternalValues().get(object));
+        encoder.makeStringId(staticField.getDeclaringClass().toJavaName(), objectPath);
         encoder.makeStringId(staticField.getName(), objectPath);
     }
 
     private static void writeStaticField(ObjectCopier.Encoder encoder, ObjectCopierOutputStream stream, Object object) throws IOException {
-        Field staticField = encoder.getExternalValues().get(object);
-        encoder.writeString(stream, staticField.getDeclaringClass().getName());
+        ResolvedJavaField staticField = GuestAccess.get().lookupField(encoder.getExternalValues().get(object));
+        encoder.writeString(stream, staticField.getDeclaringClass().toJavaName());
         encoder.writeString(stream, staticField.getName());
     }
 

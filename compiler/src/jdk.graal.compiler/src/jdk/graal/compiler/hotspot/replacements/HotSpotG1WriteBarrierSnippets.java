@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -33,6 +33,7 @@ import static jdk.graal.compiler.hotspot.meta.HotSpotForeignCallsProviderImpl.NO
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
 import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
@@ -58,7 +59,6 @@ import jdk.graal.compiler.replacements.SnippetCounter.Group.Factory;
 import jdk.graal.compiler.replacements.SnippetTemplate.AbstractTemplates;
 import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.graal.compiler.replacements.gc.G1WriteBarrierSnippets;
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.meta.JavaKind;
 
@@ -76,6 +76,11 @@ public final class HotSpotG1WriteBarrierSnippets extends G1WriteBarrierSnippets 
 
     public HotSpotG1WriteBarrierSnippets(HotSpotRegistersProvider registers) {
         this.threadRegister = registers.getThreadRegister();
+    }
+
+    @Override
+    protected Word getThreadLocalData() {
+        return getThread();
     }
 
     @Override
@@ -142,7 +147,7 @@ public final class HotSpotG1WriteBarrierSnippets extends G1WriteBarrierSnippets 
     protected Word cardTableBase() {
         // Low-latency barriers rely on thread-local card tables
         if (supportsLowLatencyBarriers()) {
-            return getThread().readWord(HotSpotReplacementsUtil.g1CardTableBaseOffset(INJECTED_VMCONFIG), CARD_TABLE_BASE_LOCATION);
+            return getThreadLocalData().readWord(HotSpotReplacementsUtil.g1CardTableBaseOffset(INJECTED_VMCONFIG), CARD_TABLE_BASE_LOCATION);
         }
         return Word.unsigned(HotSpotReplacementsUtil.cardTableStart(INJECTED_VMCONFIG));
     }

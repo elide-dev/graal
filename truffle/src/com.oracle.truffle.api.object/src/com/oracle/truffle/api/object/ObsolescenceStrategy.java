@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -54,6 +54,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
+import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
 
 import com.oracle.truffle.api.CompilerAsserts;
@@ -218,10 +220,6 @@ abstract class ObsolescenceStrategy {
         }
     }
 
-    static Shape defineProperty(Shape shape, Object key, Object value, int flags) {
-        return defineProperty(shape, key, value, flags, Flags.DEFAULT);
-    }
-
     static Shape defineProperty(Shape shape, Object key, Object value, int flags, int putFlags) {
         Shape oldShape = shape;
         if (!oldShape.isValid()) {
@@ -252,7 +250,7 @@ abstract class ObsolescenceStrategy {
         AddPropertyTransition addTransition;
         if (Flags.isConstant(putFlags)) {
             Location location = createLocationForValue(oldShape, value, putFlags);
-            property = Property.create(key, location, propertyFlags);
+            property = new Property(key, location, propertyFlags);
             addTransition = new AddPropertyTransition(property, location);
         } else {
             property = null;
@@ -268,7 +266,7 @@ abstract class ObsolescenceStrategy {
 
         if (property == null) {
             Location location = createLocationForValue(oldShape, value, putFlags);
-            property = Property.create(key, location, propertyFlags);
+            property = new Property(key, location, propertyFlags);
             addTransition = newAddPropertyTransition(property);
         }
 
@@ -302,7 +300,7 @@ abstract class ObsolescenceStrategy {
     private static Shape definePropertyChangeFlags(Shape oldShape, Property existing, Object value, int propertyFlags, int putFlags) {
         assert existing.getFlags() != propertyFlags;
         if (existing.getLocation().canStore(value)) {
-            Property newProperty = Property.create(existing.getKey(), existing.getLocation(), propertyFlags);
+            Property newProperty = new Property(existing.getKey(), existing.getLocation(), propertyFlags);
             return replaceProperty(oldShape, existing, newProperty);
         } else {
             return generalizePropertyWithFlags(oldShape, existing, value, propertyFlags, putFlags);
@@ -394,7 +392,12 @@ abstract class ObsolescenceStrategy {
     }
 
     private static Shape addPropertyInner(Shape shape, Property property) {
-        AddPropertyTransition addTransition = newAddPropertyTransition(property);
+        return addPropertyInner(shape, newAddPropertyTransition(property));
+    }
+
+    private static Shape addPropertyInner(Shape shape, AddPropertyTransition addTransition) {
+        Property property = addTransition.getProperty();
+        assert Objects.equals(addTransition.getLocationOrType(), toLocationOrType(property.getLocation()));
         shape.onPropertyTransition(addTransition);
         Shape cachedShape = shape.queryTransition(addTransition);
         Shape newShape;
@@ -444,14 +447,14 @@ abstract class ObsolescenceStrategy {
     }
 
     private static Shape applyTransition(Shape shape, Transition transition, boolean append) {
-        if (transition instanceof AddPropertyTransition) {
-            Property property = ((AddPropertyTransition) transition).getProperty();
+        if (transition instanceof AddPropertyTransition addTransition) {
             Shape newShape;
             if (append) {
+                Property property = addTransition.getProperty();
                 Property newProperty = property.relocate(shape.allocator().moveLocation(property.getLocation()));
                 newShape = addProperty(shape, newProperty, true);
             } else {
-                newShape = addProperty(shape, property, false);
+                newShape = addPropertyInner(shape, addTransition);
             }
             return newShape;
         } else if (transition instanceof ObjectTypeTransition) {
@@ -540,12 +543,12 @@ abstract class ObsolescenceStrategy {
         if (oldShape.isShared() || oldProperty.getLocation().isValue()) {
             assert !oldProperty.getLocation().canStore(value);
             Location newLocation = oldShape.allocator().locationForValueUpcast(value, oldProperty.getLocation(), putFlags);
-            Property newProperty = Property.create(oldProperty.getKey(), newLocation, propertyFlags);
+            Property newProperty = new Property(oldProperty.getKey(), newLocation, propertyFlags);
             return replaceProperty(oldShape, oldProperty, newProperty);
         } else {
             Shape generalizedShape = generalizeHelper(oldProperty, value, oldShape, putFlags);
             Property generalizedProperty = generalizedShape.getProperty(oldProperty.getKey());
-            Property propertyWithFlags = Property.create(oldProperty.getKey(), generalizedProperty.getLocation(), propertyFlags);
+            Property propertyWithFlags = new Property(oldProperty.getKey(), generalizedProperty.getLocation(), propertyFlags);
             return replaceProperty(generalizedShape, generalizedProperty, propertyWithFlags);
         }
     }
@@ -556,6 +559,203 @@ abstract class ObsolescenceStrategy {
         } else {
             return indirectReplaceProperty(shape, oldProperty, newProperty);
         }
+    }
+
+    /**
+     * Prepares replacements of distinct existing properties. Representation changes are replayed
+     * before flag changes: obsolete shapes must retain their original flags in their successors.
+     * Returns null for the sequential fallback. Does not read or write receiver storage.
+     */
+    static Shape tryReplaceProperties(Shape shape, Object[] keys, Object[] values, int[] flags, int putFlags, Property[] properties) {
+        if (properties == null || !shape.isValid() || shape.isShared() || Flags.isPutIfAbsent(putFlags)) {
+            return null;
+        }
+        boolean generalize = false;
+        for (int i = 0; i < properties.length; i++) {
+            Property property = properties[i];
+            if (property == null) {
+                return null;
+            }
+            if (!property.getLocation().canStoreValue(values[i])) {
+                generalize = true;
+            }
+        }
+        Shape newShape = shape;
+        if (generalize) {
+            if (keys.length < 2) {
+                return null;
+            }
+            EconomicMap<Object, Integer> replacements = EconomicMap.create();
+            for (int i = 0; i < keys.length; i++) {
+                // Earlier fitting values can also be stored after the upcast. Do not replace a pending generalization.
+                if (replacements.containsKey(keys[i]) || properties[i].getLocation().isValue()) {
+                    return null;
+                }
+                if (!properties[i].getLocation().canStoreValue(values[i])) {
+                    replacements.put(keys[i], i);
+                }
+            }
+            newShape = tryGeneralizeProperties(shape, replacements, values, putFlags);
+            if (newShape == null) {
+                return null;
+            }
+        }
+        return Flags.isUpdateFlags(putFlags) ? trySetPropertyFlags(newShape, keys, flags, 0, 0) : newShape;
+    }
+
+    private static Shape tryGeneralizeProperties(Shape shape, EconomicMap<Object, Integer> replacements, Object[] values, int putFlags) {
+        EconomicSet<Object> remaining = EconomicSet.create();
+        remaining.addAll(replacements.getKeys());
+        List<Transition> transitions = collectPropertyTransitions(shape, remaining, false);
+        if (transitions == null) {
+            return null;
+        }
+        synchronized (shape.getMutex()) {
+            if (!shape.isValid()) {
+                return null;
+            }
+            Shape newShape = shape;
+            for (int i = 0; i < transitions.size(); i++) {
+                newShape = newShape.getParent();
+                if (!newShape.isValid()) {
+                    // A concurrently added descendant may have escaped ancestor invalidation.
+                    // Mark the source obsolete as well, so the caller cannot skip migration.
+                    rebuildObsoleteShape(shape, newShape);
+                    return null;
+                }
+            }
+            for (int i = transitions.size() - 1; i >= 0; i--) {
+                Transition transition = transitions.get(i);
+                newShape = applyTransition(newShape, transition, true);
+                if (transition instanceof AddPropertyTransition add) {
+                    Integer index = replacements.get(add.getPropertyKey());
+                    if (index != null) {
+                        Property property = newShape.getProperty(add.getPropertyKey());
+                        Object newValue = values[index];
+                        if (!property.getLocation().canStore(newValue)) {
+                            // Generalize at the owning shape, before replaying any descendants.
+                            // Replaying a full suffix here for every key would be quadratic again.
+                            assert newShape.getLastProperty().equals(property);
+                            newShape = generalizeOwningShape(newShape, property, newValue, putFlags);
+                        }
+                    }
+                }
+            }
+            return newShape;
+        }
+    }
+
+    /**
+     * Collects the suffix back to the last introduction/replacement of each requested key.
+     * Generalization currently excludes direct replacements; flag-only replay supports them.
+     */
+    private static List<Transition> collectPropertyTransitions(Shape shape, EconomicSet<Object> remaining, boolean allowDirectReplace) {
+        List<Transition> transitions = new ArrayList<>();
+        Shape prefix = shape;
+        while (!remaining.isEmpty() && prefix != shape.getRoot()) {
+            Transition transition = prefix.getTransitionFromParent();
+            if (transition instanceof AddPropertyTransition add) {
+                remaining.remove(add.getPropertyKey());
+            } else if (allowDirectReplace && transition instanceof DirectReplacePropertyTransition replace) {
+                remaining.remove(replace.getPropertyKey());
+            } else if (!(transition instanceof ObjectTypeTransition || transition instanceof ObjectFlagsTransition)) {
+                return null;
+            }
+            transitions.add(transition);
+            prefix = prefix.getParent();
+        }
+        return remaining.isEmpty() ? transitions : null;
+    }
+
+    /**
+     * Prepares a batch of flag changes without writing object storage. A null result requests the
+     * sequential fallback. In particular, duplicate keys must preserve sequential semantics.
+     */
+    static Shape trySetPropertyFlags(Shape shape, Object[] keys, int[] flags, int andFlags, int orFlags) {
+        CompilerAsserts.neverPartOfCompilation();
+        if (!shape.isValid() || shape.isShared()) {
+            return null;
+        }
+        if (keys.length == 0) {
+            return shape;
+        }
+        if (keys.length == 1) {
+            Property property = shape.getProperty(keys[0]);
+            if (property == null) {
+                return shape;
+            }
+            int newFlags = flags == null ? (property.getFlags() & andFlags) | orFlags : flags[0];
+            return shape.setPropertyFlags(property, newFlags);
+        }
+        EconomicMap<Object, Property> replacements = EconomicMap.create();
+        List<Property> changed = new ArrayList<>();
+        for (int i = 0; i < keys.length; i++) {
+            Object key = keys[i];
+            // Missing keys and earlier no-ops are harmless; duplicates after a change need the sequential fallback.
+            if (replacements.containsKey(key)) {
+                return null;
+            }
+            Property property = shape.getProperty(key);
+            if (property != null) {
+                int newFlags = flags == null ? (property.getFlags() & andFlags) | orFlags : flags[i];
+                if (newFlags != property.getFlags()) {
+                    if (property.getLocation().isValue()) {
+                        return null;
+                    }
+                    Property replacement = property.copyWithFlags(newFlags);
+                    replacements.put(key, replacement);
+                    changed.add(replacement);
+                }
+            }
+        }
+        if (changed.isEmpty()) {
+            return shape;
+        }
+        Property[] properties = changed.toArray(Property[]::new);
+        var batchTransition = new Transition.ReplacePropertiesTransition(properties);
+        shape.onPropertyTransitions(properties);
+        Shape cachedShape = shape.queryTransition(batchTransition);
+        if (cachedShape != null) {
+            return cachedShape;
+        }
+
+        EconomicSet<Object> remaining = EconomicSet.create();
+        remaining.addAll(replacements.getKeys());
+        List<Transition> transitions = collectPropertyTransitions(shape, remaining, true);
+        if (transitions == null) {
+            return null;
+        }
+        Shape prefix = shape;
+        for (int i = 0; i < transitions.size(); i++) {
+            Transition transition = transitions.get(i);
+            if (transition instanceof AddPropertyTransition add) {
+                Property replacement = replacements.removeKey(add.getPropertyKey());
+                if (replacement != null) {
+                    transitions.set(i, newAddPropertyTransition(replacement));
+                }
+            } else if (transition instanceof DirectReplacePropertyTransition replace) {
+                Property replacement = replacements.removeKey(replace.getPropertyKey());
+                if (replacement != null) {
+                    transitions.set(i, new DirectReplacePropertyTransition(replace.getPropertyBefore(), replacement));
+                }
+            }
+            prefix = prefix.getParent();
+        }
+
+        Shape newShape = prefix;
+        boolean obsolete = false;
+        for (int i = transitions.size() - 1; i >= 0; i--) {
+            obsolete |= !newShape.isValid();
+            newShape = applyTransition(newShape, transitions.get(i), false);
+            if (obsolete && newShape.isValid()) {
+                newShape.invalidateValidAssumption();
+            }
+        }
+        newShape = shape.addIndirectTransition(batchTransition, newShape);
+        for (Property property : properties) {
+            ensureSameTypeOrMoreGeneral(newShape.getProperty(property.getKey()), property);
+        }
+        return newShape;
     }
 
     private static Shape indirectReplaceProperty(Shape shape, Property oldProperty, Property newProperty) {
@@ -841,10 +1041,8 @@ abstract class ObsolescenceStrategy {
             final Shape owningShape = getOwningShape(oldShape, oldProperty);
             synchronized (oldShape.getMutex()) {
                 if (owningShape.isValid()) {
-                    Shape oldParentShape = owningShape.getParent();
-                    Location newLocation = oldParentShape.allocator().locationForValueUpcast(value, oldProperty.getLocation(), putFlags);
-                    Property newProperty = Property.create(oldProperty.getKey(), newLocation, oldProperty.getFlags());
-                    return obsoleteAndMakeShapeWithProperty(oldProperty, oldShape, owningShape, newProperty);
+                    generalizeOwningShape(owningShape, oldProperty, value, putFlags);
+                    return rebuildObsoleteShape(oldShape, owningShape);
                 } else {
                     Shape newShape = rebuildObsoleteShape(oldShape, owningShape);
                     Property newPropertyAfterReshape = newShape.getProperty(oldProperty.getKey());
@@ -882,12 +1080,14 @@ abstract class ObsolescenceStrategy {
         }
     }
 
-    private static Shape obsoleteAndMakeShapeWithProperty(Property oldProperty, Shape oldShape, Shape owningShape, Property newProperty) {
+    private static Shape generalizeOwningShape(Shape owningShape, Property oldProperty, Object value, int putFlags) {
+        Location newLocation = owningShape.getParent().allocator().locationForValueUpcast(value, oldProperty.getLocation(), putFlags);
+        Property newProperty = new Property(oldProperty.getKey(), newLocation, oldProperty.getFlags());
         Shape newOwningShape = makeNewOwningShape(owningShape, newProperty);
         assert owningShape != newOwningShape;
         // both owning shapes should be valid, but we cannot assert this due to a possible race
         Obsolescence.markObsolete(owningShape, newOwningShape, oldProperty, newProperty);
-        return rebuildObsoleteShape(oldShape, owningShape);
+        return newOwningShape;
     }
 
     private static Shape makeNewOwningShape(Shape owningShape, Property newProperty) {
@@ -902,9 +1102,8 @@ abstract class ObsolescenceStrategy {
     }
 
     private static Shape generalizeHelperWithShape(Property oldProperty, Object value, Shape oldShapeBefore, Shape oldShapeAfter, int putFlags) {
-        assert !(oldProperty.getLocation().isDeclared());
         Location newLocation = oldShapeBefore.allocator().locationForValueUpcast(value, oldProperty.getLocation(), putFlags);
-        Property newProperty = Property.create(oldProperty.getKey(), newLocation, oldProperty.getFlags());
+        Property newProperty = new Property(oldProperty.getKey(), newLocation, oldProperty.getFlags());
         synchronized (oldShapeBefore.getMutex()) {
             final Shape newShapeAfter = oldShapeBefore.addProperty(newProperty);
             assert oldShapeAfter != newShapeAfter;

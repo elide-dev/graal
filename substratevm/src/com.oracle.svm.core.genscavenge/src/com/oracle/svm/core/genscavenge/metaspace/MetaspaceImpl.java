@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,36 +24,35 @@
  */
 package com.oracle.svm.core.genscavenge.metaspace;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.shared.Uninterruptible.CORE_GC_CODE;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.genscavenge.AddressRangeCommittedMemoryProvider;
 import com.oracle.svm.core.genscavenge.HeapVerifier;
 import com.oracle.svm.core.genscavenge.OldGeneration;
-import com.oracle.svm.core.genscavenge.SerialAndEpsilonGCOptions;
 import com.oracle.svm.core.genscavenge.Space;
 import com.oracle.svm.core.genscavenge.remset.FirstObjectTable;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
-import com.oracle.svm.core.heap.ObjectVisitor;
+import com.oracle.svm.guest.staging.core.heap.ObjectVisitor;
 import com.oracle.svm.core.heap.UninterruptibleObjectReferenceVisitor;
 import com.oracle.svm.core.heap.UninterruptibleObjectVisitor;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.jdk.RuntimeSupport;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.core.metaspace.AbstractMetaspace;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.thread.VMOperation;
-import com.oracle.svm.core.traits.BuiltinTraits.AllAccess;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Disallowed;
-import com.oracle.svm.core.traits.SingletonTraits;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.word.Word;
 
 /**
  * {@link Metaspace} implementation for serial and epsilon GC. The metaspace uses the same address
@@ -66,8 +65,8 @@ import jdk.graal.compiler.word.Word;
  * This singleton is not fully layer aware because the {@link MetaspaceImpl#space} should be either
  * always relinked or properly duplicated for each layer.
  */
-@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Disallowed.class)
-public class MetaspaceImpl implements Metaspace {
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+public class MetaspaceImpl extends AbstractMetaspace {
     private final Space space = new Space("Metaspace", "M", true, getAge());
     private final ChunkedMetaspaceMemory memory = new ChunkedMetaspaceMemory(space);
     private final MetaspaceObjectAllocator allocator = new MetaspaceObjectAllocator(memory);
@@ -88,59 +87,51 @@ public class MetaspaceImpl implements Metaspace {
 
     @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public boolean isInAllocatedMemory(Object obj) {
-        return isInAllocatedMemory(Word.objectToTrackedPointer(obj));
-    }
-
-    @Override
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public boolean isInAllocatedMemory(Pointer ptr) {
-        return space.contains(ptr);
+        /* This is not necessarily thread-safe enough, see GR-79696. */
+        return isInAddressSpace(ptr) && space.contains(ptr);
     }
 
     @Override
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public boolean isInAddressSpace(Object obj) {
-        return isInAddressSpace(Word.objectToTrackedPointer(obj));
-    }
-
-    @Override
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public boolean isInAddressSpace(Pointer ptr) {
-        AddressRangeCommittedMemoryProvider m = AddressRangeCommittedMemoryProvider.singleton();
-        return m.isInMetaspace(ptr);
-    }
-
-    @Override
-    public DynamicHub allocateDynamicHub(int numVTableEntries) {
+    protected DynamicHub allocateDynamicHub0(int numVTableEntries) {
         return allocator.allocateDynamicHub(numVTableEntries);
     }
 
     @Override
-    public byte[] allocateByteArray(int length) {
+    protected byte[] allocateByteArray0(int length) {
         return allocator.allocateByteArray(length);
     }
 
     @Override
-    public int[] allocateIntArray(int length) {
+    protected int[] allocateIntArray0(int length) {
         return allocator.allocateIntArray(length);
     }
 
     @Override
+    protected long[] allocateLongArray0(int length) {
+        return allocator.allocateLongArray(length);
+    }
+
+    @Override
+    protected Object allocateObject0(DynamicHub hub) {
+        return allocator.allocateObject(hub);
+    }
+
+    @Override
     public void walkObjects(ObjectVisitor visitor) {
-        assert VMOperation.isInProgress() : "prevent other threads from manipulating the metaspace";
+        assert VMOperation.isInProgressAtSafepoint() : "prevent other threads from manipulating the metaspace";
         space.walkObjects(visitor);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public void walkObjects(UninterruptibleObjectVisitor objectVisitor) {
-        assert VMOperation.isInProgress() : "prevent other threads from manipulating the metaspace";
+        assert VMOperation.isInProgressAtSafepoint() : "prevent other threads from manipulating the metaspace";
         space.walkObjects(objectVisitor);
     }
 
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    @Uninterruptible(reason = CORE_GC_CODE)
     public void walkDirtyObjects(UninterruptibleObjectVisitor objectVisitor, UninterruptibleObjectReferenceVisitor refVisitor, boolean clean) {
-        assert VMOperation.isInProgress() : "prevent other threads from manipulating the metaspace";
+        assert VMOperation.isInProgressAtSafepoint() : "prevent other threads from manipulating the metaspace";
         RememberedSet.get().walkDirtyObjects(space.getFirstAlignedHeapChunk(), space.getFirstUnalignedHeapChunk(), Word.nullPointer(), objectVisitor, refVisitor, clean);
     }
 
@@ -157,37 +148,23 @@ public class MetaspaceImpl implements Metaspace {
     }
 
     public boolean verify() {
+        assert VMOperation.isInProgressAtSafepoint() : "prevent other threads from manipulating the metaspace";
         return HeapVerifier.verifySpace(space);
     }
 
     public boolean verifyRememberedSets() {
+        assert VMOperation.isInProgressAtSafepoint() : "prevent other threads from manipulating the metaspace";
         return HeapVerifier.verifyRememberedSet(space);
     }
 
-    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public void tearDown() {
-        space.tearDown();
-    }
-
-    public static final class ShutdownHook implements RuntimeSupport.Hook {
-        private final MetaspaceImpl metaspace;
-
-        public ShutdownHook(MetaspaceImpl metaspace) {
-            this.metaspace = metaspace;
-        }
-
-        @Override
-        public void execute(boolean isFirstIsolate) {
-            if (SerialAndEpsilonGCOptions.PrintMetaspace.getValue()) {
-                metaspace.printStats();
-            }
-        }
-    }
-
-    private void printStats() {
-        Log log = Log.log();
+    @Override
+    protected void printMetaspaceInfo(Log log) {
         logUsage(log);
-        log.string("Metaspace allocation stats:").newline();
-        allocator.printStats(log);
+        printAllocationStatistics(log);
+    }
+
+    @Override
+    protected void printAllocationStatistics(Log log) {
+        allocator.logStats(log);
     }
 }

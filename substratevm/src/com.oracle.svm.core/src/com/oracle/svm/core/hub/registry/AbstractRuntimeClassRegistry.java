@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -35,28 +35,34 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.graalvm.nativeimage.impl.ClassLoading;
 
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
-import com.oracle.svm.core.hub.RuntimeClassLoading.ClassDefinitionInfo;
+import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
 import com.oracle.svm.core.hub.crema.CremaSupport;
 import com.oracle.svm.core.hub.registry.SVMSymbols.SVMTypes;
+import com.oracle.svm.core.jdk.ModuleNative;
 import com.oracle.svm.core.jdk.Target_java_lang_ClassLoader;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.espresso.classfile.ClassfileParser;
 import com.oracle.svm.espresso.classfile.ClassfileStream;
 import com.oracle.svm.espresso.classfile.ParserException;
 import com.oracle.svm.espresso.classfile.ParserKlass;
 import com.oracle.svm.espresso.classfile.attributes.Attribute;
+import com.oracle.svm.espresso.classfile.descriptors.ByteSequence;
 import com.oracle.svm.espresso.classfile.descriptors.ParserSymbols.ParserNames;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.classfile.descriptors.Type;
+import com.oracle.svm.espresso.classfile.descriptors.TypeSymbols;
 import com.oracle.svm.espresso.classfile.descriptors.ValidationException;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.internal.loader.ClassLoaders;
 import jdk.internal.misc.Unsafe;
 import jdk.vm.ci.meta.MetaUtil;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * This class registry is used for ClassLoader instances if runtime class loading is supported.
@@ -81,10 +87,10 @@ import jdk.vm.ci.meta.MetaUtil;
  * {@linkplain UserDefinedClassRegistry all other class loaders}.
  */
 public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassRegistry permits BootClassRegistry, UserDefinedClassRegistry {
-    public static final Object UNINITIALIZED_DECLARING_CLASS_SENTINEL = new Object();
     private static final Unsafe UNSAFE = Unsafe.getUnsafe();
     private static final Class<?>[] EMPTY_CLASS_ARRAY = new Class<?>[0];
     private static final ClassLoader bootLoader;
+
     static {
         Method method = ReflectionUtil.lookupMethod(ClassLoaders.class, "bootLoader");
         bootLoader = ReflectionUtil.invokeMethod(method, null);
@@ -131,13 +137,13 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         if (existing instanceof Placeholder placeholder && placeholder.isSuperProbingThread()) {
             throw new ClassCircularityError(name.toString());
         }
+        RuntimeClassLoading.guaranteeClassLoadingAllowed(name);
         Class<?> result = doLoadClass(name);
         if (result == null) {
             // The boot class loader can return null
             return null;
         }
-        var prev = runtimeClasses.put(name, result);
-        assert prev == null || prev == result : prev;
+        registerClass(result, name);
         return result;
     }
 
@@ -169,6 +175,7 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
     }
 
     private Class<?> defineClassInner(Symbol<Type> typeOrNull, byte[] b, int off, int len, ClassDefinitionInfo info) {
+        RuntimeClassLoading.guaranteeClassLoadingAllowed(typeOrNull);
         byte[] data = b;
         if (off != 0 || b.length != len) {
             if (len < 0) {
@@ -181,7 +188,8 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         }
         ParserKlass parsed = parseClass(typeOrNull, info, data);
         Symbol<Type> type = typeOrNull == null ? parsed.getType() : typeOrNull;
-        assert typeOrNull == null || type == parsed.getType() : typeOrNull + " vs. " + parsed.getType();
+        assert typeOrNull == null || type == parsed.getType() || info.isHidden() : typeOrNull + " vs. " + parsed.getType();
+        checkProhibitedPackage(parsed);
         if (info.addedToRegistry() && findLoadedClass(type) != null) {
             String kind;
             if (Modifier.isInterface(parsed.getFlags())) {
@@ -195,7 +203,7 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
             throw new LinkageError("Loader " + ClassRegistries.loaderNameAndId(getClassLoader()) + " attempted duplicate " + kind + " definition for " + externalName + ".");
         }
         int typeID = TypeIDs.singleton().nextTypeId();
-        if (info.isHidden) {
+        if (info.isHidden()) {
             parsed = ParserKlass.forHiddenClass(parsed, typeOrNull, typeID, ClassRegistries.getParsingContext());
         }
         Class<?> clazz;
@@ -209,7 +217,14 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         } else if (info.isStrongHidden()) {
             registerStrongHiddenClass(clazz);
         }
+        traceDefine(info, getClassLoader(), clazz);
         return clazz;
+    }
+
+    private void checkProhibitedPackage(ParserKlass parsed) {
+        if (!loaderIsBootOrPlatform() && parsed.getName().toString().startsWith("java/")) {
+            throw new SecurityException("Define class in prohibited package name: " + parsed.getName());
+        }
     }
 
     private ParserKlass parseClass(Symbol<Type> typeOrNull, ClassDefinitionInfo info, byte[] data) {
@@ -248,22 +263,28 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         if (Modifier.isFinal(superClass.getModifiers())) {
             throw new IncompatibleClassChangeError("Class " + parsed.getType() + " is a subclass of final class " + superKlassType);
         }
-        // GR-62339: Perform super class and interfaces access checks
-
         checkNotHybrid(parsed);
 
-        // GR-62339
-        Module module;
         ClassLoader classLoader = getClassLoader();
-        if (classLoader == null) {
-            module = bootLoader.getUnnamedModule();
-        } else {
-            module = classLoader.getUnnamedModule();
-        }
-
+        ByteSequence pkgString = TypeSymbols.getRuntimePackage(type);
+        Module module = findModule(pkgString);
         String externalName = getExternalName(parsed, info);
+        CremaSupport.singleton().verifySuperAccesses(externalName, parsed.getName(), parsed.getFlags(), getClassLoader(), pkgString, module, superClass, superInterfaces);
         DynamicHub hub = CremaSupport.singleton().createHub(parsed, info, typeID, externalName, module, classLoader, superClass, superInterfaces);
         return DynamicHub.toClass(hub);
+    }
+
+    private Module findModule(ByteSequence pkgString) {
+        ClassLoader classLoader = getClassLoader();
+        Module module = ModuleNative.findModule(classLoader, pkgString.toString().replace('/', '.'));
+        if (module == null) {
+            if (classLoader == null) {
+                return bootLoader.getUnnamedModule();
+            } else {
+                return classLoader.getUnnamedModule();
+            }
+        }
+        return module;
     }
 
     private static void checkNotHybrid(ParserKlass parsed) {
@@ -276,7 +297,7 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         for (int j = 0; j < count; j++) {
             int typeIndex = ClassfileParser.parseAnnotation(stream);
             Symbol<?> annotType = parsed.getConstantPool().utf8At(typeIndex, "annotation type");
-            if (SVMTypes.com_oracle_svm_core_hub_Hybrid.equals(annotType)) {
+            if (SVMTypes.com_oracle_svm_guest_staging_hub_Hybrid.equals(annotType)) {
                 throw new ClassFormatError("Cannot load @Hybrid classes at runtime");
             }
         }
@@ -316,13 +337,46 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
     }
 
     private void registerClass(Class<?> clazz, Symbol<Type> type) {
-        // GR-62320: record constraints
+        CremaSupport.singleton().recordLoadingConstraint(type, DynamicHub.fromClass(clazz), getClassLoader());
         var previous = runtimeClasses.put(type, clazz);
-        assert previous == null;
+        assert previous == null || previous == clazz;
     }
 
     private void registerStrongHiddenClass(Class<?> clazz) {
         strongHiddenClasses.add(clazz);
+    }
+
+    private static void traceDefine(ClassDefinitionInfo info, ClassLoader loader, Class<?> clazz) {
+        if (RuntimeClassLoading.Options.TraceClassLoading.getValue()) {
+            DynamicHub hub = DynamicHub.fromClass(clazz);
+            ResolvedJavaType interpreterType = DynamicHubUtils.getInterpreterType(hub);
+            String className = interpreterType.toJavaName();
+            String source = info.source;
+            source = source == null ? "<unknown>" : source;
+            Log.log().string(traceMessage(className, loader, source, "load")).newline();
+        }
+        if (RuntimeClassLoading.Options.LogClassLoadingCauseFor.getValue() != null) {
+            String className = DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(clazz)).toJavaName();
+            String pattern = RuntimeClassLoading.Options.LogClassLoadingCauseFor.getValue();
+            if (pattern.equals("*") || className.contains(pattern)) {
+                Log.log().string("[class,load,cause] Java stack when loading ").string(className).newline();
+                StackTraceElement[] stackTrace = getCurrentStackTrace();
+                for (StackTraceElement stackTraceElement : stackTrace) {
+                    Log.log().string("[class,load,cause]   at ").string(stackTraceElement.toString()).newline();
+                }
+            }
+        }
+    }
+
+    private static StackTraceElement[] getCurrentStackTrace() {
+        return new Throwable().getStackTrace();
+    }
+
+    public static String traceMessage(String className, ClassLoader loader, String source, String... prefixes) {
+        boolean includeSource = source != null && !source.isEmpty();
+        // Note: This already wraps the name in single quotation mark (').
+        String loaderDesc = ClassRegistries.loaderNameAndId(loader);
+        return "[class," + String.join(",", prefixes) + "] " + className + " loader=" + loaderDesc + (includeSource ? " source='" + source + "'" : "");
     }
 
     /**

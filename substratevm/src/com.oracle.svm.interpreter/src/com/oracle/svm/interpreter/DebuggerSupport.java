@@ -24,8 +24,8 @@
  */
 package com.oracle.svm.interpreter;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.interpreter.InterpreterUtil.traceInterpreter;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.io.IOException;
 import java.lang.reflect.Executable;
@@ -45,14 +45,10 @@ import org.graalvm.nativeimage.ProcessProperties;
 import org.graalvm.word.Pointer;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
-import com.oracle.svm.core.BuildPhaseProvider;
-import com.oracle.svm.core.FunctionPointerHolder;
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.c.CGlobalData;
-import com.oracle.svm.core.c.CGlobalDataFactory;
-import com.oracle.svm.core.heap.UnknownObjectField;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
+import com.oracle.svm.core.MethodRefHolder;
+import com.oracle.svm.guest.staging.c.CGlobalData;
+import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
+import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterUniverse;
 import com.oracle.svm.interpreter.metadata.InterpreterUniverseImpl;
@@ -60,12 +56,20 @@ import com.oracle.svm.interpreter.metadata.Lazy;
 import com.oracle.svm.interpreter.metadata.MetadataUtil;
 import com.oracle.svm.interpreter.metadata.serialization.SerializationContext;
 import com.oracle.svm.interpreter.metadata.serialization.Serializers;
+import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public class DebuggerSupport {
     public static final String IMAGE_INTERP_HASH_SYMBOL_NAME = "__svm_interp_hash";
 
@@ -76,14 +80,14 @@ public class DebuggerSupport {
     private ArrayList<Object> referencesInImage = new ArrayList<>();
 
     @UnknownObjectField(availability = BuildPhaseProvider.AfterCompilation.class) //
-    private final ArrayList<FunctionPointerHolder> methodPointersInImage = new ArrayList<>();
+    private final ArrayList<MethodRefHolder> methodRefsInImage = new ArrayList<>();
 
     private final Lazy<InterpreterUniverse> universe;
 
     @SuppressWarnings("this-escape")
     public DebuggerSupport() {
         this.universe = Lazy.of(() -> {
-            logForcedReferencesHistogram(this.referencesInImage, this.methodPointersInImage);
+            logForcedReferencesHistogram(this.referencesInImage, this.methodRefsInImage);
             try {
                 return InterpreterUniverseImpl.loadFrom(getUniverseSerializerBuilder(), false, getMetadataHashString(), getMetadataFilePath());
             } catch (IOException e) {
@@ -121,17 +125,17 @@ public class DebuggerSupport {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    private static void logForcedReferencesHistogram(ArrayList<Object> references, ArrayList<FunctionPointerHolder> methodPointers) {
-        traceInterpreter("Forced constants: ").signed(references.size()).newline();
-        traceInterpreter("Forced method pointers: ").signed(methodPointers.size()).newline();
-        traceInterpreter("Forced constants histogram:");
+    private static void logForcedReferencesHistogram(ArrayList<Object> references, ArrayList<MethodRefHolder> methodRefs) {
+        traceInterpreter().string("Forced constants: ").signed(references.size()).newline();
+        traceInterpreter().string("Forced method refs: ").signed(methodRefs.size()).newline();
+        traceInterpreter().string("Forced constants histogram:");
         EconomicMap<Class<?>, Integer> histogram = EconomicMap.create();
         for (Object object : references) {
             histogram.put(object.getClass(), histogram.get(object.getClass(), 0) + 1);
         }
         MapCursor<Class<?>, Integer> cursor = histogram.getEntries();
         while (cursor.advance()) {
-            traceInterpreter("  ").string(cursor.getKey().toString()).string(" ").string(cursor.getValue().toString()).newline();
+            traceInterpreter().string("  ").string(cursor.getKey().toString()).string(" ").string(cursor.getValue().toString()).newline();
         }
     }
 
@@ -172,14 +176,14 @@ public class DebuggerSupport {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    void trimForcedReferencesInImageHeap() {
+    public void trimForcedReferencesInImageHeap() {
         Set<Object> unique = Collections.newSetFromMap(new IdentityHashMap<>());
         unique.addAll(this.referencesInImage);
         this.referencesInImage = new ArrayList<>(unique);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    void ensureConstantIsInImageHeap(SnippetReflectionProvider snippetReflectionProvider, ImageHeapConstant imageHeapConstant) {
+    public void ensureConstantIsInImageHeap(SnippetReflectionProvider snippetReflectionProvider, ImageHeapConstant imageHeapConstant) {
         if (imageHeapConstant.isBackedByHostedObject()) {
             Object value = snippetReflectionProvider.asObject(Object.class, imageHeapConstant.getHostedObject());
             VMError.guarantee(value != null);
@@ -190,21 +194,10 @@ public class DebuggerSupport {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public void ensureMethodPointerIsInImage(FunctionPointerHolder value) {
+    public void ensureMethodRefIsInImage(MethodRefHolder value) {
         if (value != null) {
-            methodPointersInImage.add(value);
+            methodRefsInImage.add(value);
         }
     }
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public void buildMethodIdMapping(ResolvedJavaMethod[] encodedMethods) {
-        assert encodedMethods[0] == null;
-        for (int i = 1; i < encodedMethods.length; i++) {
-            ResolvedJavaMethod method = encodedMethods[i];
-            if (method != null) {
-                InterpreterResolvedJavaMethod interpreterMethod = BuildTimeInterpreterUniverse.singleton().getMethod(method);
-                interpreterMethod.setMethodId(i);
-            }
-        }
-    }
 }

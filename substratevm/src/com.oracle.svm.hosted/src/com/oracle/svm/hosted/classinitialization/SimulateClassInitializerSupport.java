@@ -46,7 +46,6 @@ import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.graal.pointsto.phases.InlineBeforeAnalysis;
 import com.oracle.graal.pointsto.phases.InlineBeforeAnalysisGraphDecoder;
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.hosted.AbstractAnalysisMetadataTrackingNode;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
@@ -57,7 +56,12 @@ import com.oracle.svm.hosted.imagelayer.SVMImageLayerLoader;
 import com.oracle.svm.hosted.meta.HostedConstantReflectionProvider;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.phases.InlineBeforeAnalysisGraphDecoderImpl;
-import com.oracle.svm.util.ClassUtil;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.PartiallyLayerAware;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.spi.ConstantFieldProvider;
 import jdk.graal.compiler.debug.DebugContext;
@@ -170,6 +174,7 @@ import jdk.vm.ci.meta.JavaConstant;
  * the simulation results are used by {@link InlineBeforeAnalysis} (see the implementation of
  * {@link InlineBeforeAnalysisGraphDecoderImpl}).
  */
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = PartiallyLayerAware.class)
 public class SimulateClassInitializerSupport {
 
     protected final ClassInitializationSupport classInitializationSupport = ClassInitializationSupport.singleton();
@@ -431,8 +436,7 @@ public class SimulateClassInitializerSupport {
     }
 
     private void checkStrictlyInitializeAtRunTime(SimulateClassInitializerClusterMember clusterMember) {
-        var clazz = clusterMember.type.getJavaClass();
-        if (classInitializationSupport.specifiedInitKindFor(clazz) == InitKind.RUN_TIME && classInitializationSupport.isStrictlyDefined(clazz)) {
+        if (classInitializationSupport.specifiedInitKindFor(clusterMember.type) == InitKind.RUN_TIME && classInitializationSupport.isStrictlyDefined(clusterMember.type)) {
             /*
              * The class itself (not just the whole package) is registered as
              * "initialize at run time", so we honor that registration. There was hopefully a good
@@ -567,9 +571,14 @@ public class SimulateClassInitializerSupport {
                     if (constantValue instanceof ImageHeapConstant imageHeapConstant && field.isFinal()) {
                         imageHeapConstant.setOrigin(field);
                     }
-                    // We use the java kind here and not the storage kind since that's what the
-                    // users of (Analysis)ConstantReflectionProvider expect.
-                    clusterMember.staticFieldValues.put(field, adaptForImageHeap(constantValue, field.getJavaKind()));
+                    /*
+                     * Regular object fields must keep their Java kind because that is what users of
+                     * (Analysis)ConstantReflectionProvider expect. Word-backed pointer fields are
+                     * represented as primitive word constants, so they must use the storage kind
+                     * instead.
+                     */
+                    var kind = field.getType().isWordType() ? field.getStorageKind() : field.getJavaKind();
+                    clusterMember.staticFieldValues.put(field, adaptForImageHeap(constantValue, kind));
                     return;
                 }
             }

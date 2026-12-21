@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -44,12 +44,14 @@ import java.lang.reflect.Field;
 import java.util.Arrays;
 
 import com.oracle.truffle.api.CompilerDirectives;
+import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.frame.Frame;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.frame.FrameSlotKind;
 import com.oracle.truffle.api.frame.FrameSlotTypeException;
 import com.oracle.truffle.api.frame.MaterializedFrame;
 import com.oracle.truffle.api.frame.VirtualFrame;
+import com.oracle.truffle.api.nodes.ExplodeLoop;
 import com.oracle.truffle.api.nodes.UnexpectedResultException;
 
 import sun.misc.Unsafe;
@@ -82,6 +84,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
 
     private static final Object OBJECT_LOCATION = new Object();
     private static final Object PRIMITIVE_LOCATION = new Object();
+    private static final Object TAG_LOCATION = new Object();
 
     private static final long INT_MASK = 0xFFFFFFFFL;
 
@@ -175,9 +178,14 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         } else {
             indexedLocalsArray = new Object[indexedSize];
             indexedPrimitiveLocalsArray = new long[indexedSize];
-            // Do not initialize tags, even for static slots. In practice, this means that it is
-            // possible to statically access uninitialized slots.
+            // Unless the descriptor requests illegal defaults, leave tags zero-initialized,
+            // including static slots. Static access checks recognize zero as unwritten
+            // and consult the descriptor to determine whether the slot is static.
             indexedTagsArray = new byte[indexedSize];
+            // These arrays are private to construction. The constructor's final-field barrier
+            // orders initialization before accesses through the frame's custom identities,
+            // so ordinary array fills are safe here. In guest-compiled code, normal frame
+            // allocation is intrinsified separately and bypasses this constructor.
             if (defaultValue == ILLEGAL_DEFAULT) {
                 Arrays.fill(indexedTagsArray, ILLEGAL_TAG);
             } else if (defaultValue != null) {
@@ -197,7 +205,11 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         this.auxiliarySlots = auxiliarySlotsArray;
     }
 
-    /* Currently only used by the debugger to drop a frame. */
+    /*
+     * Currently only used by the debugger to drop a frame. Keep the fills behind a boundary so
+     * guest callers see a memory kill covering both custom and ordinary array identities.
+     */
+    @TruffleBoundary
     void reset() {
         Object defaultValue = descriptor.getDefaultValue();
         byte defaultTag;
@@ -239,31 +251,107 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return unsafeCast(this.descriptor, FrameDescriptor.class, true, true, false);
     }
 
-    private static FrameSlotTypeException frameSlotTypeException(int slot, byte expectedTag, byte actualTag) throws FrameSlotTypeException {
-        throw FrameSlotTypeException.create(slot, FrameSlotKind.fromTag(expectedTag), FrameSlotKind.fromTag(actualTag));
+    private static FrameSlotTypeException frameSlotTypeException(long slot, byte expectedTag, byte actualTag) throws FrameSlotTypeException {
+        throw FrameSlotTypeException.create((int) slot, FrameSlotKind.fromTag(expectedTag), FrameSlotKind.fromTag(actualTag));
     }
 
-    private static long getObjectOffset(int slotIndex) {
-        return Unsafe.ARRAY_OBJECT_BASE_OFFSET + slotIndex * (long) Unsafe.ARRAY_OBJECT_INDEX_SCALE;
+    private static long getObjectOffset(long slotIndex) {
+        return Unsafe.ARRAY_OBJECT_BASE_OFFSET + slotIndex * Unsafe.ARRAY_OBJECT_INDEX_SCALE;
     }
 
-    private static long getPrimitiveOffset(int slotIndex) {
-        return Unsafe.ARRAY_LONG_BASE_OFFSET + slotIndex * (long) Unsafe.ARRAY_LONG_INDEX_SCALE;
+    private static long getPrimitiveOffset(long slotIndex) {
+        return Unsafe.ARRAY_LONG_BASE_OFFSET + slotIndex * Unsafe.ARRAY_LONG_INDEX_SCALE;
+    }
+
+    private static long getTagOffset(long slotIndex) {
+        return Unsafe.ARRAY_BYTE_BASE_OFFSET + slotIndex * Unsafe.ARRAY_BYTE_INDEX_SCALE;
+    }
+
+    /*
+     * The indexed arrays never escape the frame implementation. Guest-compiled scalar accesses use
+     * a dedicated identity for each array kind, including static-slot and assertion-only accesses;
+     * bulk operations must include those identities in their memory effects. Keep ordinary array
+     * accesses in the interpreter to preserve bounds exceptions and its fast path.
+     */
+    private static byte readTag(byte[] tags, int slot) {
+        if (CompilerDirectives.inCompiledCode()) {
+            boolean inBounds = Integer.compareUnsigned(slot, tags.length) < 0;
+            if (inBounds) {
+                return unsafeGetByte(tags, getTagOffset(slot), inBounds, TAG_LOCATION);
+            }
+            CompilerDirectives.transferToInterpreterAndInvalidate();
+        }
+        return tags[slot];
+    }
+
+    private static void writeTag(byte[] tags, int slot, byte tag) {
+        if (CompilerDirectives.inCompiledCode()) {
+            if (Integer.compareUnsigned(slot, tags.length) < 0) {
+                unsafePutByte(tags, getTagOffset(slot), tag, TAG_LOCATION);
+                return;
+            }
+            CompilerDirectives.transferToInterpreterAndInvalidate();
+        }
+        tags[slot] = tag;
+    }
+
+    private static Object readObject(Object[] locals, int slot) {
+        if (CompilerDirectives.inCompiledCode()) {
+            boolean inBounds = Integer.compareUnsigned(slot, locals.length) < 0;
+            if (inBounds) {
+                return unsafeGetObject(locals, getObjectOffset(slot), inBounds, OBJECT_LOCATION);
+            }
+            CompilerDirectives.transferToInterpreterAndInvalidate();
+        }
+        return locals[slot];
+    }
+
+    private static void writeObject(Object[] locals, int slot, Object value) {
+        if (CompilerDirectives.inCompiledCode()) {
+            if (Integer.compareUnsigned(slot, locals.length) < 0) {
+                unsafePutObject(locals, getObjectOffset(slot), value, OBJECT_LOCATION);
+                return;
+            }
+            CompilerDirectives.transferToInterpreterAndInvalidate();
+        }
+        locals[slot] = value;
+    }
+
+    private static long readPrimitive(long[] locals, int slot) {
+        if (CompilerDirectives.inCompiledCode()) {
+            boolean inBounds = Integer.compareUnsigned(slot, locals.length) < 0;
+            if (inBounds) {
+                return unsafeGetLong(locals, getPrimitiveOffset(slot), inBounds, PRIMITIVE_LOCATION);
+            }
+            CompilerDirectives.transferToInterpreterAndInvalidate();
+        }
+        return locals[slot];
+    }
+
+    private static void writePrimitive(long[] locals, int slot, long value) {
+        if (CompilerDirectives.inCompiledCode()) {
+            if (Integer.compareUnsigned(slot, locals.length) < 0) {
+                unsafePutLong(locals, getPrimitiveOffset(slot), value, PRIMITIVE_LOCATION);
+                return;
+            }
+            CompilerDirectives.transferToInterpreterAndInvalidate();
+        }
+        locals[slot] = value;
     }
 
     @Override
     public byte getTag(int slotIndex) {
         // this may raise an AIOOBE
-        final byte tag = getIndexedTags()[slotIndex];
+        final byte tag = readTag(getIndexedTags(), slotIndex);
         return tag < STATIC_TAG ? tag : STATIC_TAG;
     }
 
     private boolean isNonStaticType(int slotIndex, byte tag) {
         assert !isStatic(slotIndex) : "Using isType on static slots is to be avoided.";
-        return getIndexedTags()[slotIndex] == tag;
+        return readTag(getIndexedTags(), slotIndex) == tag;
     }
 
-    byte unsafeGetTag(int slotIndex) {
+    byte unsafeGetTag(long slotIndex) {
         return unsafeGetIndexedTag(slotIndex);
     }
 
@@ -281,6 +369,16 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
     @SuppressWarnings({"unchecked", "unused"})
     private static <T> T unsafeCast(Object value, Class<T> type, boolean condition, boolean nonNull, boolean exact) {
         return (T) value;
+    }
+
+    @SuppressWarnings("unused")
+    private static byte unsafeGetByte(Object receiver, long offset, boolean condition, Object locationIdentity) {
+        return UNSAFE.getByte(receiver, offset);
+    }
+
+    @SuppressWarnings("unused")
+    private static void unsafePutByte(Object receiver, long offset, byte value, Object locationIdentity) {
+        UNSAFE.putByte(receiver, offset, value);
     }
 
     @SuppressWarnings("unused")
@@ -402,17 +500,17 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return unsafeGetObject(getIndexedLocals(), getObjectOffset(slot), condition, OBJECT_LOCATION);
     }
 
-    Object unsafeGetObject(int slot) throws FrameSlotTypeException {
+    Object unsafeGetObject(long slot) throws FrameSlotTypeException {
         boolean condition = unsafeVerifyIndexedGet(slot, OBJECT_TAG);
         return unsafeGetObject(getIndexedLocals(), getObjectOffset(slot), condition, OBJECT_LOCATION);
     }
 
-    Object unsafeUncheckedGetObject(int slot) {
-        assert getIndexedTagChecked(slot) == OBJECT_TAG;
+    Object unsafeUncheckedGetObject(long slot) {
+        assert getIndexedTagChecked((int) slot) == OBJECT_TAG;
         return unsafeGetObject(getIndexedLocals(), getObjectOffset(slot), true, OBJECT_LOCATION);
     }
 
-    Object unsafeExpectObject(int slot) throws UnexpectedResultException {
+    Object unsafeExpectObject(long slot) throws UnexpectedResultException {
         boolean condition = unsafeVerifyIndexedGetUnexpected(slot, OBJECT_TAG);
         return unsafeGetObject(getIndexedLocals(), getObjectOffset(slot), condition, OBJECT_LOCATION);
     }
@@ -423,7 +521,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafePutObject(getIndexedLocals(), getObjectOffset(slot), value, OBJECT_LOCATION);
     }
 
-    void unsafeSetObject(int slot, Object value) throws FrameSlotTypeException {
+    void unsafeSetObject(long slot, Object value) throws FrameSlotTypeException {
         unsafeVerifyIndexedSet(slot, OBJECT_TAG);
         unsafePutObject(getIndexedLocals(), getObjectOffset(slot), value, OBJECT_LOCATION);
     }
@@ -440,12 +538,12 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return unsafeGetLongAndNarrowByte(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
 
-    byte unsafeGetByte(int slot) throws FrameSlotTypeException {
+    byte unsafeGetByte(long slot) throws FrameSlotTypeException {
         boolean condition = unsafeVerifyIndexedGet(slot, BYTE_TAG);
         return unsafeGetLongAndNarrowByte(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
 
-    byte unsafeExpectByte(int slot) throws UnexpectedResultException {
+    byte unsafeExpectByte(long slot) throws UnexpectedResultException {
         boolean condition = unsafeVerifyIndexedGetUnexpected(slot, BYTE_TAG);
         return unsafeGetLongAndNarrowByte(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
@@ -456,7 +554,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafePutLongAndExtendByte(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), value, PRIMITIVE_LOCATION);
     }
 
-    void unsafeSetByte(int slot, byte value) {
+    void unsafeSetByte(long slot, byte value) {
         unsafeVerifyIndexedSet(slot, BYTE_TAG);
         unsafePutLongAndExtendByte(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), value, PRIMITIVE_LOCATION);
     }
@@ -472,12 +570,12 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION) != 0;
     }
 
-    boolean unsafeExpectBoolean(int slot) throws UnexpectedResultException {
+    boolean unsafeExpectBoolean(long slot) throws UnexpectedResultException {
         boolean condition = unsafeVerifyIndexedGetUnexpected(slot, BOOLEAN_TAG);
         return unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION) != 0;
     }
 
-    boolean unsafeGetBoolean(int slot) throws FrameSlotTypeException {
+    boolean unsafeGetBoolean(long slot) throws FrameSlotTypeException {
         boolean condition = unsafeVerifyIndexedGet(slot, BOOLEAN_TAG);
         return unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION) != 0;
     }
@@ -488,7 +586,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafePutLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), extend(value ? 1 : 0), PRIMITIVE_LOCATION);
     }
 
-    void unsafeSetBoolean(int slot, boolean value) {
+    void unsafeSetBoolean(long slot, boolean value) {
         unsafeVerifyIndexedSet(slot, BOOLEAN_TAG);
         unsafePutLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), value ? 1L : 0L, PRIMITIVE_LOCATION);
     }
@@ -505,12 +603,12 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return Float.intBitsToFloat(unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION));
     }
 
-    float unsafeExpectFloat(int slot) throws UnexpectedResultException {
+    float unsafeExpectFloat(long slot) throws UnexpectedResultException {
         boolean condition = unsafeVerifyIndexedGetUnexpected(slot, FLOAT_TAG);
         return Float.intBitsToFloat(unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION));
     }
 
-    float unsafeGetFloat(int slot) throws FrameSlotTypeException {
+    float unsafeGetFloat(long slot) throws FrameSlotTypeException {
         boolean condition = unsafeVerifyIndexedGet(slot, FLOAT_TAG);
         return Float.intBitsToFloat(unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION));
     }
@@ -521,7 +619,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafePutLongAndExtendInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), Float.floatToRawIntBits(value), PRIMITIVE_LOCATION);
     }
 
-    void unsafeSetFloat(int slot, float value) {
+    void unsafeSetFloat(long slot, float value) {
         unsafeVerifyIndexedSet(slot, FLOAT_TAG);
         unsafePutLongAndExtendInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), Float.floatToRawIntBits(value), PRIMITIVE_LOCATION);
     }
@@ -538,12 +636,12 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return unsafeGetLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
 
-    long unsafeGetLong(int slot) throws FrameSlotTypeException {
+    long unsafeGetLong(long slot) throws FrameSlotTypeException {
         boolean condition = unsafeVerifyIndexedGet(slot, LONG_TAG);
         return unsafeGetLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
 
-    long unsafeExpectLong(int slot) throws UnexpectedResultException {
+    long unsafeExpectLong(long slot) throws UnexpectedResultException {
         boolean condition = unsafeVerifyIndexedGetUnexpected(slot, LONG_TAG);
         return unsafeGetLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
@@ -554,7 +652,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafePutLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), value, PRIMITIVE_LOCATION);
     }
 
-    void unsafeSetLong(int slot, long value) {
+    void unsafeSetLong(long slot, long value) {
         unsafeVerifyIndexedSet(slot, LONG_TAG);
         unsafePutLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), value, PRIMITIVE_LOCATION);
     }
@@ -571,12 +669,12 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
 
-    int unsafeGetInt(int slot) throws FrameSlotTypeException {
+    int unsafeGetInt(long slot) throws FrameSlotTypeException {
         boolean condition = unsafeVerifyIndexedGet(slot, INT_TAG);
         return unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
 
-    int unsafeExpectInt(int slot) throws UnexpectedResultException {
+    int unsafeExpectInt(long slot) throws UnexpectedResultException {
         boolean condition = unsafeVerifyIndexedGetUnexpected(slot, INT_TAG);
         return unsafeGetLongAndNarrowInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION);
     }
@@ -587,7 +685,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafePutLongAndExtendInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), value, PRIMITIVE_LOCATION);
     }
 
-    void unsafeSetInt(int slot, int value) {
+    void unsafeSetInt(long slot, int value) {
         unsafeVerifyIndexedSet(slot, INT_TAG);
         unsafePutLongAndExtendInt(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), value, PRIMITIVE_LOCATION);
     }
@@ -604,12 +702,12 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return Double.longBitsToDouble(unsafeGetLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION));
     }
 
-    double unsafeGetDouble(int slot) throws FrameSlotTypeException {
+    double unsafeGetDouble(long slot) throws FrameSlotTypeException {
         boolean condition = unsafeVerifyIndexedGet(slot, DOUBLE_TAG);
         return Double.longBitsToDouble(unsafeGetLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION));
     }
 
-    double unsafeExpectDouble(int slot) throws UnexpectedResultException {
+    double unsafeExpectDouble(long slot) throws UnexpectedResultException {
         boolean condition = unsafeVerifyIndexedGetUnexpected(slot, DOUBLE_TAG);
         return Double.longBitsToDouble(unsafeGetLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), condition, PRIMITIVE_LOCATION));
     }
@@ -620,7 +718,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafePutLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), Double.doubleToRawLongBits(value), PRIMITIVE_LOCATION);
     }
 
-    void unsafeSetDouble(int slot, double value) {
+    void unsafeSetDouble(long slot, double value) {
         unsafeVerifyIndexedSet(slot, DOUBLE_TAG);
         unsafePutLong(getIndexedPrimitiveLocals(), getPrimitiveOffset(slot), Double.doubleToRawLongBits(value), PRIMITIVE_LOCATION);
     }
@@ -637,7 +735,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafePutLong(primitiveLocals, getPrimitiveOffset(destSlot), primitiveValue, PRIMITIVE_LOCATION);
     }
 
-    void unsafeCopy(int srcSlot, int destSlot) {
+    void unsafeCopy(long srcSlot, long destSlot) {
         byte tag = unsafeGetIndexedTag(srcSlot);
         final Object[] referenceLocals = getIndexedLocals();
         final long[] primitiveLocals = getIndexedPrimitiveLocals();
@@ -670,14 +768,19 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
     }
 
     private void verifyIndexedSet(int slot, byte tag) {
-        assert (getIndexedTags()[slot] & STATIC_TAG) == 0 : UNEXPECTED_NON_STATIC_WRITE;
+        assert (readTag(getIndexedTags(), slot) & STATIC_TAG) == 0 : UNEXPECTED_NON_STATIC_WRITE;
         // this may raise an AIOOBE
-        getIndexedTags()[slot] = tag;
+        if (CompilerDirectives.inCompiledCode()) {
+            writeTag(getIndexedTags(), slot, tag);
+        } else {
+            // A direct store avoids retaining the tag array in an inlined writeTag frame state.
+            getIndexedTags()[slot] = tag;
+        }
     }
 
-    private void unsafeVerifyIndexedSet(int slot, byte tag) {
-        assert getIndexedTags()[slot] != STATIC_TAG : UNEXPECTED_NON_STATIC_WRITE;
-        UNSAFE.putByte(getIndexedTags(), Unsafe.ARRAY_BYTE_BASE_OFFSET + slot * Unsafe.ARRAY_BYTE_INDEX_SCALE, tag);
+    private void unsafeVerifyIndexedSet(long slot, byte tag) {
+        assert readTag(getIndexedTags(), (int) slot) != STATIC_TAG : UNEXPECTED_NON_STATIC_WRITE;
+        unsafePutByte(getIndexedTags(), getTagOffset(slot), tag, TAG_LOCATION);
     }
 
     private boolean verifyIndexedGetUnexpected(int slot, byte expectedTag) throws UnexpectedResultException {
@@ -694,6 +797,10 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         throw new UnexpectedResultException(getValue(slot));
     }
 
+    private UnexpectedResultException unexpectedValue(long slot) throws UnexpectedResultException {
+        throw new UnexpectedResultException(getValue((int) slot));
+    }
+
     private boolean verifyIndexedGet(int slot, byte expectedTag) throws FrameSlotTypeException {
         byte actualTag = getIndexedTagChecked(slot);
         boolean condition = actualTag == expectedTag;
@@ -704,7 +811,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return condition;
     }
 
-    private boolean unsafeVerifyIndexedGet(int slot, byte expectedTag) throws FrameSlotTypeException {
+    private boolean unsafeVerifyIndexedGet(long slot, byte expectedTag) throws FrameSlotTypeException {
         byte actualTag = unsafeGetIndexedTag(slot);
         boolean condition = actualTag == expectedTag;
         if (!condition) {
@@ -714,7 +821,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         return condition;
     }
 
-    private boolean unsafeVerifyIndexedGetUnexpected(int slot, byte expectedTag) throws UnexpectedResultException {
+    private boolean unsafeVerifyIndexedGetUnexpected(long slot, byte expectedTag) throws UnexpectedResultException {
         byte actualTag = unsafeGetIndexedTag(slot);
         boolean condition = actualTag == expectedTag;
         if (!condition) {
@@ -726,14 +833,14 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
 
     private byte getIndexedTagChecked(int slot) {
         // this may raise an AIOOBE
-        byte tag = getIndexedTags()[slot];
+        byte tag = readTag(getIndexedTags(), slot);
         assert (tag & STATIC_TAG) == 0 : UNEXPECTED_NON_STATIC_READ;
         return tag;
     }
 
-    private byte unsafeGetIndexedTag(int slot) {
-        assert getIndexedTags()[slot] >= 0;
-        byte tag = UNSAFE.getByte(getIndexedTags(), Unsafe.ARRAY_BYTE_BASE_OFFSET + slot * Unsafe.ARRAY_BYTE_INDEX_SCALE);
+    private byte unsafeGetIndexedTag(long slot) {
+        assert readTag(getIndexedTags(), (int) slot) >= 0;
+        byte tag = unsafeGetByte(getIndexedTags(), getTagOffset(slot), true, TAG_LOCATION);
         assert (tag & STATIC_TAG) == 0 : UNEXPECTED_NON_STATIC_READ;
         return tag;
     }
@@ -788,7 +895,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         }
     }
 
-    void unsafeClear(int slot) {
+    void unsafeClear(long slot) {
         unsafeVerifyIndexedSet(slot, ILLEGAL_TAG);
         unsafePutObject(getIndexedLocals(), getObjectOffset(slot), null, OBJECT_LOCATION);
         if (CompilerDirectives.inCompiledCode()) {
@@ -814,7 +921,11 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
     public Object getObjectStatic(int slot) {
         assert checkStaticGet(slot, STATIC_OBJECT_TAG) : "Unexpected read of static object value";
 
-        return getIndexedLocals()[slot];
+        if (CompilerDirectives.inCompiledCode()) {
+            return readObject(getIndexedLocals(), slot);
+        } else {
+            return getIndexedLocals()[slot];
+        }
     }
 
     @Override
@@ -822,17 +933,25 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(slot) : UNEXPECTED_STATIC_WRITE;
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_OBJECT_TAG;
+            writeTag(indexedTags, slot, STATIC_OBJECT_TAG);
         }
 
-        getIndexedLocals()[slot] = value;
+        if (CompilerDirectives.inCompiledCode()) {
+            writeObject(getIndexedLocals(), slot, value);
+        } else {
+            getIndexedLocals()[slot] = value;
+        }
     }
 
     @Override
     public byte getByteStatic(int slot) {
         assert checkStaticGet(slot, STATIC_BYTE_TAG) : "Unexpected read of static byte value";
 
-        return (byte) narrow(getIndexedPrimitiveLocals()[slot]);
+        if (CompilerDirectives.inCompiledCode()) {
+            return (byte) narrow(readPrimitive(getIndexedPrimitiveLocals(), slot));
+        } else {
+            return (byte) narrow(getIndexedPrimitiveLocals()[slot]);
+        }
     }
 
     @Override
@@ -840,17 +959,25 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(slot) : UNEXPECTED_STATIC_WRITE;
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_BYTE_TAG;
+            writeTag(indexedTags, slot, STATIC_BYTE_TAG);
         }
 
-        getIndexedPrimitiveLocals()[slot] = extend(value);
+        if (CompilerDirectives.inCompiledCode()) {
+            writePrimitive(getIndexedPrimitiveLocals(), slot, extend(value));
+        } else {
+            getIndexedPrimitiveLocals()[slot] = extend(value);
+        }
     }
 
     @Override
     public boolean getBooleanStatic(int slot) {
         assert checkStaticGet(slot, STATIC_BOOLEAN_TAG) : "Unexpected read of static boolean value";
 
-        return narrow(getIndexedPrimitiveLocals()[slot]) != 0;
+        if (CompilerDirectives.inCompiledCode()) {
+            return narrow(readPrimitive(getIndexedPrimitiveLocals(), slot)) != 0;
+        } else {
+            return narrow(getIndexedPrimitiveLocals()[slot]) != 0;
+        }
     }
 
     @Override
@@ -858,17 +985,25 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(slot) : UNEXPECTED_STATIC_WRITE;
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_BOOLEAN_TAG;
+            writeTag(indexedTags, slot, STATIC_BOOLEAN_TAG);
         }
 
-        getIndexedPrimitiveLocals()[slot] = extend(value ? 1 : 0);
+        if (CompilerDirectives.inCompiledCode()) {
+            writePrimitive(getIndexedPrimitiveLocals(), slot, extend(value ? 1 : 0));
+        } else {
+            getIndexedPrimitiveLocals()[slot] = extend(value ? 1 : 0);
+        }
     }
 
     @Override
     public int getIntStatic(int slot) {
         assert checkStaticGet(slot, STATIC_INT_TAG) : "Unexpected read of static int value";
 
-        return narrow(getIndexedPrimitiveLocals()[slot]);
+        if (CompilerDirectives.inCompiledCode()) {
+            return narrow(readPrimitive(getIndexedPrimitiveLocals(), slot));
+        } else {
+            return narrow(getIndexedPrimitiveLocals()[slot]);
+        }
     }
 
     @Override
@@ -876,17 +1011,25 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(slot) : UNEXPECTED_STATIC_WRITE;
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_INT_TAG;
+            writeTag(indexedTags, slot, STATIC_INT_TAG);
         }
 
-        getIndexedPrimitiveLocals()[slot] = extend(value);
+        if (CompilerDirectives.inCompiledCode()) {
+            writePrimitive(getIndexedPrimitiveLocals(), slot, extend(value));
+        } else {
+            getIndexedPrimitiveLocals()[slot] = extend(value);
+        }
     }
 
     @Override
     public long getLongStatic(int slot) {
         assert checkStaticGet(slot, STATIC_LONG_TAG) : "Unexpected read of static long value";
 
-        return getIndexedPrimitiveLocals()[slot];
+        if (CompilerDirectives.inCompiledCode()) {
+            return readPrimitive(getIndexedPrimitiveLocals(), slot);
+        } else {
+            return getIndexedPrimitiveLocals()[slot];
+        }
     }
 
     @Override
@@ -894,17 +1037,25 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(slot) : UNEXPECTED_STATIC_WRITE;
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_LONG_TAG;
+            writeTag(indexedTags, slot, STATIC_LONG_TAG);
         }
 
-        getIndexedPrimitiveLocals()[slot] = value;
+        if (CompilerDirectives.inCompiledCode()) {
+            writePrimitive(getIndexedPrimitiveLocals(), slot, value);
+        } else {
+            getIndexedPrimitiveLocals()[slot] = value;
+        }
     }
 
     @Override
     public float getFloatStatic(int slot) {
         assert checkStaticGet(slot, STATIC_FLOAT_TAG) : "Unexpected read of static float value";
 
-        return Float.intBitsToFloat(narrow(getIndexedPrimitiveLocals()[slot]));
+        if (CompilerDirectives.inCompiledCode()) {
+            return Float.intBitsToFloat(narrow(readPrimitive(getIndexedPrimitiveLocals(), slot)));
+        } else {
+            return Float.intBitsToFloat(narrow(getIndexedPrimitiveLocals()[slot]));
+        }
     }
 
     @Override
@@ -912,17 +1063,25 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(slot) : UNEXPECTED_STATIC_WRITE;
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_FLOAT_TAG;
+            writeTag(indexedTags, slot, STATIC_FLOAT_TAG);
         }
 
-        getIndexedPrimitiveLocals()[slot] = extend(Float.floatToRawIntBits(value));
+        if (CompilerDirectives.inCompiledCode()) {
+            writePrimitive(getIndexedPrimitiveLocals(), slot, extend(Float.floatToRawIntBits(value)));
+        } else {
+            getIndexedPrimitiveLocals()[slot] = extend(Float.floatToRawIntBits(value));
+        }
     }
 
     @Override
     public double getDoubleStatic(int slot) {
         assert checkStaticGet(slot, STATIC_DOUBLE_TAG) : "Unexpected read of static double value";
 
-        return Double.longBitsToDouble(getIndexedPrimitiveLocals()[slot]);
+        if (CompilerDirectives.inCompiledCode()) {
+            return Double.longBitsToDouble(readPrimitive(getIndexedPrimitiveLocals(), slot));
+        } else {
+            return Double.longBitsToDouble(getIndexedPrimitiveLocals()[slot]);
+        }
     }
 
     @Override
@@ -930,10 +1089,14 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(slot) : UNEXPECTED_STATIC_WRITE;
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_DOUBLE_TAG;
+            writeTag(indexedTags, slot, STATIC_DOUBLE_TAG);
         }
 
-        getIndexedPrimitiveLocals()[slot] = Double.doubleToRawLongBits(value);
+        if (CompilerDirectives.inCompiledCode()) {
+            writePrimitive(getIndexedPrimitiveLocals(), slot, Double.doubleToRawLongBits(value));
+        } else {
+            getIndexedPrimitiveLocals()[slot] = Double.doubleToRawLongBits(value);
+        }
     }
 
     @Override
@@ -941,11 +1104,15 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStaticPrimitive(srcSlot) && checkStatic(destSlot) : "Unexpected copy of static primitive value ";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[destSlot] = indexedTags[srcSlot];
+            writeTag(indexedTags, destSlot, readTag(indexedTags, srcSlot));
         }
 
         long[] primitiveLocals = getIndexedPrimitiveLocals();
-        primitiveLocals[destSlot] = primitiveLocals[srcSlot];
+        if (CompilerDirectives.inCompiledCode()) {
+            writePrimitive(primitiveLocals, destSlot, readPrimitive(primitiveLocals, srcSlot));
+        } else {
+            primitiveLocals[destSlot] = primitiveLocals[srcSlot];
+        }
     }
 
     @Override
@@ -953,11 +1120,15 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStaticObject(srcSlot) && checkStatic(destSlot) : "Unexpected copy of static object value";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[destSlot] = indexedTags[srcSlot];
+            writeTag(indexedTags, destSlot, readTag(indexedTags, srcSlot));
         }
 
         Object[] referenceLocals = getIndexedLocals();
-        referenceLocals[destSlot] = referenceLocals[srcSlot];
+        if (CompilerDirectives.inCompiledCode()) {
+            writeObject(referenceLocals, destSlot, readObject(referenceLocals, srcSlot));
+        } else {
+            referenceLocals[destSlot] = referenceLocals[srcSlot];
+        }
     }
 
     @Override
@@ -965,13 +1136,18 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(srcSlot) && checkStatic(destSlot) : "Unexpected copy of static value";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[destSlot] = indexedTags[srcSlot];
+            writeTag(indexedTags, destSlot, readTag(indexedTags, srcSlot));
         }
 
         final Object[] referenceLocals = getIndexedLocals();
         final long[] primitiveLocals = getIndexedPrimitiveLocals();
-        referenceLocals[destSlot] = referenceLocals[srcSlot];
-        primitiveLocals[destSlot] = primitiveLocals[srcSlot];
+        if (CompilerDirectives.inCompiledCode()) {
+            writeObject(referenceLocals, destSlot, readObject(referenceLocals, srcSlot));
+            writePrimitive(primitiveLocals, destSlot, readPrimitive(primitiveLocals, srcSlot));
+        } else {
+            referenceLocals[destSlot] = referenceLocals[srcSlot];
+            primitiveLocals[destSlot] = primitiveLocals[srcSlot];
+        }
     }
 
     @Override
@@ -979,17 +1155,25 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStaticPrimitive(first) && checkStaticPrimitive(second) : "Unexpected swap of static primitive value";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            final byte swapTag = indexedTags[first];
-            indexedTags[first] = indexedTags[second];
-            indexedTags[second] = swapTag;
+            final byte swapTag = readTag(indexedTags, first);
+            writeTag(indexedTags, first, readTag(indexedTags, second));
+            writeTag(indexedTags, second, swapTag);
         }
 
         final long[] primitiveLocals = getIndexedPrimitiveLocals();
-        final long firstValue = primitiveLocals[first];
-        final long secondValue = primitiveLocals[second];
+        if (CompilerDirectives.inCompiledCode()) {
+            final long firstValue = readPrimitive(primitiveLocals, first);
+            final long secondValue = readPrimitive(primitiveLocals, second);
 
-        primitiveLocals[first] = secondValue;
-        primitiveLocals[second] = firstValue;
+            writePrimitive(primitiveLocals, first, secondValue);
+            writePrimitive(primitiveLocals, second, firstValue);
+        } else {
+            final long firstValue = primitiveLocals[first];
+            final long secondValue = primitiveLocals[second];
+
+            primitiveLocals[first] = secondValue;
+            primitiveLocals[second] = firstValue;
+        }
     }
 
     @Override
@@ -998,17 +1182,25 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
                         checkStaticObject(second) : "Unexpected swap of static object value";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            final byte swapTag = indexedTags[first];
-            indexedTags[first] = indexedTags[second];
-            indexedTags[second] = swapTag;
+            final byte swapTag = readTag(indexedTags, first);
+            writeTag(indexedTags, first, readTag(indexedTags, second));
+            writeTag(indexedTags, second, swapTag);
         }
 
         final Object[] referenceLocals = getIndexedLocals();
-        final Object firstValue = referenceLocals[first];
-        final Object secondValue = referenceLocals[second];
+        if (CompilerDirectives.inCompiledCode()) {
+            final Object firstValue = readObject(referenceLocals, first);
+            final Object secondValue = readObject(referenceLocals, second);
 
-        referenceLocals[first] = secondValue;
-        referenceLocals[second] = firstValue;
+            writeObject(referenceLocals, first, secondValue);
+            writeObject(referenceLocals, second, firstValue);
+        } else {
+            final Object firstValue = referenceLocals[first];
+            final Object secondValue = referenceLocals[second];
+
+            referenceLocals[first] = secondValue;
+            referenceLocals[second] = firstValue;
+        }
     }
 
     @Override
@@ -1016,22 +1208,34 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(first) && checkStatic(second) : "Unexpected swap of static value";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            final byte swapTag = indexedTags[first];
-            indexedTags[first] = indexedTags[second];
-            indexedTags[second] = swapTag;
+            final byte swapTag = readTag(indexedTags, first);
+            writeTag(indexedTags, first, readTag(indexedTags, second));
+            writeTag(indexedTags, second, swapTag);
         }
 
         final Object[] referenceLocals = getIndexedLocals();
         final long[] primitiveLocals = getIndexedPrimitiveLocals();
-        final Object firstValue = referenceLocals[first];
-        final Object secondValue = referenceLocals[second];
-        final long firstPrimitiveValue = primitiveLocals[first];
-        final long secondPrimitiveValue = primitiveLocals[second];
+        if (CompilerDirectives.inCompiledCode()) {
+            final Object firstValue = readObject(referenceLocals, first);
+            final Object secondValue = readObject(referenceLocals, second);
+            final long firstPrimitiveValue = readPrimitive(primitiveLocals, first);
+            final long secondPrimitiveValue = readPrimitive(primitiveLocals, second);
 
-        referenceLocals[first] = secondValue;
-        referenceLocals[second] = firstValue;
-        primitiveLocals[first] = secondPrimitiveValue;
-        primitiveLocals[second] = firstPrimitiveValue;
+            writeObject(referenceLocals, first, secondValue);
+            writeObject(referenceLocals, second, firstValue);
+            writePrimitive(primitiveLocals, first, secondPrimitiveValue);
+            writePrimitive(primitiveLocals, second, firstPrimitiveValue);
+        } else {
+            final Object firstValue = referenceLocals[first];
+            final Object secondValue = referenceLocals[second];
+            final long firstPrimitiveValue = primitiveLocals[first];
+            final long secondPrimitiveValue = primitiveLocals[second];
+
+            referenceLocals[first] = secondValue;
+            referenceLocals[second] = firstValue;
+            primitiveLocals[first] = secondPrimitiveValue;
+            primitiveLocals[second] = firstPrimitiveValue;
+        }
     }
 
     @Override
@@ -1039,12 +1243,12 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStaticPrimitive(slot) : "Unexpected clear of static primitive value";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_ILLEGAL_TAG;
+            writeTag(indexedTags, slot, STATIC_ILLEGAL_TAG);
         }
 
         if (CompilerDirectives.inCompiledCode()) {
             // Avoids keeping track of cleared frame slots in FrameStates
-            getIndexedPrimitiveLocals()[slot] = 0L;
+            writePrimitive(getIndexedPrimitiveLocals(), slot, 0L);
         }
     }
 
@@ -1053,10 +1257,14 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStaticObject(slot) : "Unexpected clear of static object value";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_ILLEGAL_TAG;
+            writeTag(indexedTags, slot, STATIC_ILLEGAL_TAG);
         }
 
-        getIndexedLocals()[slot] = null;
+        if (CompilerDirectives.inCompiledCode()) {
+            writeObject(getIndexedLocals(), slot, null);
+        } else {
+            getIndexedLocals()[slot] = null;
+        }
     }
 
     @Override
@@ -1084,16 +1292,49 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         unsafeCopyTo(sourceOffset, o, destinationOffset, length);
     }
 
-    void unsafeCopyTo(int srcOffset, FrameWithoutBoxing o, int dstOffset, int length) {
+    void unsafeCopyTo(long srcOffset, FrameWithoutBoxing o, long dstOffset, long length) {
         if (length == 0) {
             return;
         }
 
-        // eventually we might want to optimize this further using Unsafe.
-        // for now System.arrayCopy is fast enough.
-        System.arraycopy(getIndexedTags(), srcOffset, o.getIndexedTags(), dstOffset, length);
-        System.arraycopy(getIndexedLocals(), srcOffset, o.getIndexedLocals(), dstOffset, length);
-        System.arraycopy(getIndexedPrimitiveLocals(), srcOffset, o.getIndexedPrimitiveLocals(), dstOffset, length);
+        if (CompilerDirectives.inCompiledCode() && CompilerDirectives.isPartialEvaluationConstant(srcOffset) && CompilerDirectives.isPartialEvaluationConstant(dstOffset) &&
+                        CompilerDirectives.isPartialEvaluationConstant(length)) {
+            unsafeCopyToExploded((int) srcOffset, o, (int) dstOffset, (int) length);
+            return;
+        }
+
+        bulkCopy(getIndexedTags(), getIndexedLocals(), getIndexedPrimitiveLocals(), (int) srcOffset,
+                        o.getIndexedTags(), o.getIndexedLocals(), o.getIndexedPrimitiveLocals(), (int) dstOffset, (int) length);
+    }
+
+    /* Keep ordinary arraycopy accesses opaque to guest code using custom frame identities. */
+    @TruffleBoundary
+    private static void bulkCopy(byte[] srcTags, Object[] srcLocals, long[] srcPrimitives, int srcOffset,
+                    byte[] dstTags, Object[] dstLocals, long[] dstPrimitives, int dstOffset, int length) {
+        System.arraycopy(srcTags, srcOffset, dstTags, dstOffset, length);
+        System.arraycopy(srcLocals, srcOffset, dstLocals, dstOffset, length);
+        System.arraycopy(srcPrimitives, srcOffset, dstPrimitives, dstOffset, length);
+    }
+
+    @ExplodeLoop
+    private void unsafeCopyToExploded(int srcOffset, FrameWithoutBoxing o, int dstOffset, int length) {
+        byte[] srcTags = getIndexedTags();
+        byte[] dstTags = o.getIndexedTags();
+        Object[] srcIndexedLocals = getIndexedLocals();
+        Object[] dstIndexedLocals = o.getIndexedLocals();
+        long[] srcIndexedPrimitiveLocals = getIndexedPrimitiveLocals();
+        long[] dstIndexedPrimitiveLocals = o.getIndexedPrimitiveLocals();
+        for (int i = 0; i < length; i++) {
+            // Copy backward when the ranges could overlap in that direction. The offsets are PE
+            // constants, so this also avoids a runtime alias check for distinct frames.
+            int offset = srcOffset < dstOffset ? length - 1 - i : i;
+            int srcI = srcOffset + offset;
+            int dstI = dstOffset + offset;
+            writeTag(dstTags, dstI, readTag(srcTags, srcI));
+            // Scalar accesses preserve the payload identities and let either side remain virtual.
+            writeObject(dstIndexedLocals, dstI, readObject(srcIndexedLocals, srcI));
+            writePrimitive(dstIndexedPrimitiveLocals, dstI, readPrimitive(srcIndexedPrimitiveLocals, srcI));
+        }
     }
 
     @Override
@@ -1101,14 +1342,16 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
         assert checkStatic(slot) : "Unexpected clear of static value";
         // We use this check instead of the assert keyword to update the tags in PE'd code.
         if (ASSERTIONS_ENABLED) {
-            indexedTags[slot] = STATIC_ILLEGAL_TAG;
+            writeTag(indexedTags, slot, STATIC_ILLEGAL_TAG);
         }
 
         if (CompilerDirectives.inCompiledCode()) {
             // Avoid keeping track of cleared frame slots in FrameStates
-            getIndexedPrimitiveLocals()[slot] = 0L;
+            writePrimitive(getIndexedPrimitiveLocals(), slot, 0L);
+            writeObject(getIndexedLocals(), slot, null);
+        } else {
+            getIndexedLocals()[slot] = null;
         }
-        getIndexedLocals()[slot] = null;
     }
 
     /*
@@ -1126,7 +1369,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
      */
 
     private boolean checkStaticGet(int slot, byte tag) {
-        byte frameTag = indexedTags[slot];
+        byte frameTag = readTag(indexedTags, slot);
         if (frameTag == 0) {
             // Uninitialized tag, allow static reading iff frame descriptor declares it static.
             return isStatic(slot);
@@ -1135,7 +1378,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
     }
 
     private boolean checkStatic(int slot) {
-        byte frameTag = indexedTags[slot];
+        byte frameTag = readTag(indexedTags, slot);
         if (frameTag == 0) {
             // Uninitialized tag, allow static writing iff frame descriptor declares it static.
             return isStatic(slot);
@@ -1144,7 +1387,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
     }
 
     private boolean checkStaticPrimitive(int slot) {
-        byte frameTag = indexedTags[slot];
+        byte frameTag = readTag(indexedTags, slot);
         if (frameTag == 0) {
             // Uninitialized tag, allow static reading iff frame descriptor declares it static.
             return isStatic(slot);
@@ -1153,7 +1396,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
     }
 
     private boolean checkStaticObject(int slot) {
-        byte frameTag = indexedTags[slot];
+        byte frameTag = readTag(indexedTags, slot);
         if (frameTag == 0) {
             // Uninitialized tag, allow static reading iff frame descriptor declares it static.
             return isStatic(slot);
@@ -1178,12 +1421,12 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
      */
     void transferOSRStaticSlot(FrameWithoutBoxing target, int slot) {
         if (ASSERTIONS_ENABLED) {
-            final byte tag = indexedTags[slot];
-            indexedTags[slot] = STATIC_OBJECT_TAG;
+            final byte tag = readTag(indexedTags, slot);
+            writeTag(indexedTags, slot, STATIC_OBJECT_TAG);
             target.setObjectStatic(slot, getObjectStatic(slot));
-            indexedTags[slot] = STATIC_LONG_TAG;
+            writeTag(indexedTags, slot, STATIC_LONG_TAG);
             target.setLongStatic(slot, getLongStatic(slot));
-            indexedTags[slot] = tag;
+            writeTag(indexedTags, slot, tag);
             target.setStaticSlotTag(slot, tag);
         } else {
             target.setObjectStatic(slot, getObjectStatic(slot));
@@ -1192,7 +1435,7 @@ public final class FrameWithoutBoxing implements VirtualFrame, MaterializedFrame
     }
 
     private void setStaticSlotTag(int slot, byte tag) {
-        indexedTags[slot] = tag;
+        writeTag(indexedTags, slot, tag);
     }
 
 }

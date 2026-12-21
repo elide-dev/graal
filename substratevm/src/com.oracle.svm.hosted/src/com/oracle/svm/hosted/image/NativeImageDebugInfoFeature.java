@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.image;
 
-import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,6 +37,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.word.PointerBase;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.util.Timer;
@@ -49,37 +49,40 @@ import com.oracle.objectfile.debugentry.PrimitiveTypeEntry;
 import com.oracle.objectfile.debugentry.TypeEntry;
 import com.oracle.objectfile.debuginfo.DebugInfoProvider;
 import com.oracle.objectfile.io.AssemblyBuffer;
-import com.oracle.svm.core.BuildPhaseProvider;
+import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.UniqueShortNameProvider;
 import com.oracle.svm.core.UniqueShortNameProviderDefaultImpl;
-import com.oracle.svm.core.c.CGlobalData;
-import com.oracle.svm.core.c.CGlobalDataFactory;
 import com.oracle.svm.core.code.CodeInfoDecoder;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.debug.BFDNameProvider;
 import com.oracle.svm.core.debug.SubstrateDebugInfoInstaller;
 import com.oracle.svm.core.debug.SubstrateDebugTypeEntrySupport;
 import com.oracle.svm.core.debug.gdb.GdbJitInterface;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.option.HostedOptionValues;
+import com.oracle.svm.core.fieldvaluetransformer.JVMCIFieldValueTransformerWithAvailability;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.c.CGlobalData;
+import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.ProgressReporter;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.util.DiagnosticUtils;
-import com.oracle.svm.util.GraalAccess;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.code.Architecture;
+import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
 
 @AutomaticallyRegisteredFeature
 @SuppressWarnings("unused")
@@ -93,14 +96,16 @@ class NativeImageDebugInfoFeature implements InternalFeature {
      */
     public static final Set<Class<?>> foreignTypeEntryClasses = Set.of(PrimitiveTypeEntry.class, PointerToTypeEntry.class, ForeignStructTypeEntry.class);
 
-    /*
-     * A set of fields accessed during run-time debug info generation that are not seen as written
-     * during analysis, but still reachable through the SubstrateDebugTypeEntrySupport singleton.
-     */
-    public static final Set<Field> foreignTypeEntryFields = Set.of(
-                    ReflectionUtil.lookupField(TypeEntry.class, "typeName"),
-                    ReflectionUtil.lookupField(TypeEntry.class, "typeSignature"),
-                    ReflectionUtil.lookupField(ForeignStructTypeEntry.class, "typedefName"));
+    private static Set<ResolvedJavaField> foreignTypeEntryFields() {
+        /*
+         * A set of fields accessed during run-time debug info generation that are not seen as written
+         * during analysis, but still reachable through the SubstrateDebugTypeEntrySupport singleton.
+         */
+        return Set.of(
+                        JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(TypeEntry.class), "typeName"),
+                        JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(TypeEntry.class), "typeSignature"),
+                        JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(ForeignStructTypeEntry.class), "typedefName"));
+    }
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
@@ -165,10 +170,11 @@ class NativeImageDebugInfoFeature implements InternalFeature {
         for (Class<?> foreignTypeEntryClass : foreignTypeEntryClasses) {
             accessImpl.registerAsInHeap(foreignTypeEntryClass);
         }
-        for (Field foreignTypeEntryField : foreignTypeEntryFields) {
-            access.registerFieldValueTransformer(foreignTypeEntryField, new FieldValueTransformerWithAvailability() {
+        for (ResolvedJavaField foreignTypeEntryField : foreignTypeEntryFields()) {
+            accessImpl.registerFieldValueTransformer(foreignTypeEntryField, new JVMCIFieldValueTransformerWithAvailability() {
+
                 @Override
-                public Object transform(Object receiver, Object originalValue) {
+                public JavaConstant transform(JavaConstant receiver, JavaConstant originalValue) {
                     return originalValue;
                 }
 
@@ -184,13 +190,11 @@ class NativeImageDebugInfoFeature implements InternalFeature {
          */
         CompressEncoding compressEncoding = ImageSingletons.lookup(CompressEncoding.class);
         CGlobalData<PointerBase> compressionShift = CGlobalDataFactory.createWord(Word.signed(compressEncoding.getShift()), "__svm_compression_shift");
-        CGlobalData<PointerBase> useHeapBase = CGlobalDataFactory.createWord(Word.unsigned(compressEncoding.hasBase() ? 1 : 0), "__svm_use_heap_base");
         CGlobalData<PointerBase> reservedHubBitsMask = CGlobalDataFactory.createWord(Word.unsigned(Heap.getHeap().getObjectHeader().getReservedHubBitsMask()), "__svm_reserved_bits_mask");
-        CGlobalData<PointerBase> objectAlignment = CGlobalDataFactory.createWord(Word.unsigned(ConfigurationValues.getObjectLayout().getAlignment()), "__svm_object_alignment");
+        CGlobalData<PointerBase> objectAlignment = CGlobalDataFactory.createWord(Word.unsigned(ObjectLayout.singleton().getAlignment()), "__svm_object_alignment");
         CGlobalData<PointerBase> frameSizeStatusMask = CGlobalDataFactory.createWord(Word.unsigned(CodeInfoDecoder.FRAME_SIZE_STATUS_MASK), "__svm_frame_size_status_mask");
         CGlobalData<PointerBase> heapBaseRegnum = CGlobalDataFactory.createWord(Word.unsigned(ReservedRegisters.singleton().getHeapBaseRegister().number), "__svm_heap_base_regnum");
         CGlobalDataFeature.singleton().registerWithGlobalHiddenSymbol(compressionShift);
-        CGlobalDataFeature.singleton().registerWithGlobalHiddenSymbol(useHeapBase);
         CGlobalDataFeature.singleton().registerWithGlobalHiddenSymbol(reservedHubBitsMask);
         CGlobalDataFeature.singleton().registerWithGlobalHiddenSymbol(objectAlignment);
         CGlobalDataFeature.singleton().registerWithGlobalHiddenSymbol(frameSizeStatusMask);
@@ -201,7 +205,7 @@ class NativeImageDebugInfoFeature implements InternalFeature {
          * GDB JIT compilation interface.
          */
         if (SubstrateDebugInfoInstaller.Options.hasRuntimeDebugInfoFormatSupport(SubstrateDebugInfoInstaller.DEBUG_INFO_OBJFILE_NAME)) {
-            Architecture arch = ConfigurationValues.getTarget().arch;
+            Architecture arch = SubstrateTarget.getArchitecture();
             ByteBuffer buffer = ByteBuffer.allocate(SizeOf.get(GdbJitInterface.JITDescriptor.class)).order(arch.getByteOrder());
 
             /*
@@ -258,7 +262,7 @@ class NativeImageDebugInfoFeature implements InternalFeature {
         try (Timer.StopTimer _ = timer.start()) {
             var accessImpl = (FeatureImpl.BeforeImageWriteAccessImpl) access;
             var image = accessImpl.getImage();
-            var debugContext = new DebugContext.Builder(HostedOptionValues.singleton(), new GraalDebugHandlersFactory(GraalAccess.getOriginalSnippetReflection())).build();
+            var debugContext = new DebugContext.Builder(HostedOptionValues.singleton().get(), new GraalDebugHandlersFactory(GuestAccess.get().getSnippetReflection())).build();
             DebugInfoProvider provider = new NativeImageDebugInfoProvider(debugContext, image.getCodeCache(), image.getHeap(), image.getNativeLibs(), accessImpl.getMetaAccess(),
                             accessImpl.getRuntimeConfiguration());
             var objectFile = image.getObjectFile();

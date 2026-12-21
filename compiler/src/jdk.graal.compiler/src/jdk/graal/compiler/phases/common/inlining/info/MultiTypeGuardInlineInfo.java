@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,7 +25,10 @@
 package jdk.graal.compiler.phases.common.inlining.info;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
@@ -33,6 +36,7 @@ import org.graalvm.collections.Equivalence;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.debug.Assertions;
+import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodeinfo.InputType;
 import jdk.graal.compiler.nodes.AbstractBeginNode;
@@ -72,6 +76,7 @@ import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaTypeProfile.ProfiledType;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
+import jdk.vm.ci.meta.SpeculationLog;
 import jdk.vm.ci.meta.SpeculationLog.Speculation;
 
 /**
@@ -148,6 +153,44 @@ public class MultiTypeGuardInlineInfo extends AbstractInlineInfo {
     }
 
     @Override
+    public ResolvedJavaType receiverTypeAt(int index) {
+        assert index >= 0 && index < concretes.size() : Assertions.errorMessageContext("index", index, "concretes", concretes);
+        ResolvedJavaType receiverType = null;
+        for (int i = 0; i < typesToConcretes.size(); i++) {
+            if (typesToConcretes.get(i) == index) {
+                if (receiverType != null) {
+                    return null;
+                }
+                receiverType = ptypes.get(i).getType();
+            }
+        }
+        return receiverType;
+    }
+
+    /**
+     * Returns the number of profiled receiver types represented by this polymorphic inline info.
+     */
+    public int numberOfReceiverTypes() {
+        return ptypes.size();
+    }
+
+    /**
+     * Returns the receiver type for the profiled dispatch entry at {@code index}.
+     */
+    public ResolvedJavaType receiverTypeAtProfileIndex(int index) {
+        assert index >= 0 && index < ptypes.size() : Assertions.errorMessageContext("index", index, "ptypes", ptypes);
+        return ptypes.get(index).getType();
+    }
+
+    /**
+     * Returns the concrete method reached by the profiled dispatch entry at {@code index}.
+     */
+    public ResolvedJavaMethod methodAtProfileIndex(int index) {
+        assert index >= 0 && index < ptypes.size() : Assertions.errorMessageContext("index", index, "ptypes", ptypes);
+        return concretes.get(typesToConcretes.get(index));
+    }
+
+    @Override
     public Inlineable inlineableElementAt(int index) {
         assert index >= 0 && index < concretes.size() : Assertions.errorMessageContext("index", index, "concretes", concretes);
         return inlineableElements[index];
@@ -167,6 +210,64 @@ public class MultiTypeGuardInlineInfo extends AbstractInlineInfo {
     public void setInlinableElement(int index, Inlineable inlineableElement) {
         assert index >= 0 && index < concretes.size() : Assertions.errorMessageContext("index", index, "concretes", concretes);
         inlineableElements[index] = inlineableElement;
+    }
+
+    /**
+     * Returns inline information for the subset of concrete dispatch targets selected by
+     * {@code includeMethod}. Profiled receiver types that map to excluded methods are folded into
+     * the fallback probability, preserving the original virtual/interface invoke for those receiver
+     * types.
+     */
+    public MultiTypeGuardInlineInfo filterMethods(Predicate<ResolvedJavaMethod> includeMethod) {
+        return filterTargets((method, receiverType) -> includeMethod.test(method));
+    }
+
+    /**
+     * Returns inline information for the subset of profiled receiver dispatches selected by
+     * {@code includeTarget}. Profiled receiver types that are excluded are folded into the fallback
+     * probability, preserving the original virtual/interface invoke for those receiver types.
+     */
+    public MultiTypeGuardInlineInfo filterTargets(BiPredicate<ResolvedJavaMethod, ResolvedJavaType> includeTarget) {
+        int[] oldToNewConcrete = new int[concretes.size()];
+        Arrays.fill(oldToNewConcrete, -1);
+        ArrayList<ResolvedJavaMethod> filteredConcretes = new ArrayList<>();
+        ArrayList<ProfiledType> filteredTypes = new ArrayList<>();
+        ArrayList<Integer> filteredTypesToConcretes = new ArrayList<>();
+        double filteredNotRecordedTypeProbability = notRecordedTypeProbability;
+        boolean matchedAll = true;
+        for (int i = 0; i < ptypes.size(); i++) {
+            int oldConcrete = typesToConcretes.get(i);
+            ProfiledType ptype = ptypes.get(i);
+            ResolvedJavaMethod concrete = concretes.get(oldConcrete);
+            if (includeTarget.test(concrete, ptype.getType())) {
+                int filteredConcrete = oldToNewConcrete[oldConcrete];
+                if (filteredConcrete < 0) {
+                    filteredConcrete = filteredConcretes.size();
+                    oldToNewConcrete[oldConcrete] = filteredConcrete;
+                    filteredConcretes.add(concrete);
+                }
+                filteredTypes.add(ptypes.get(i));
+                filteredTypesToConcretes.add(filteredConcrete);
+            } else {
+                filteredNotRecordedTypeProbability += ptypes.get(i).getProbability();
+                matchedAll = false;
+            }
+        }
+
+        if (filteredTypes.isEmpty()) {
+            return null;
+        } else if (matchedAll) {
+            return this;
+        }
+
+        MultiTypeGuardInlineInfo filtered = new MultiTypeGuardInlineInfo(invoke, filteredConcretes, filteredTypes, filteredTypesToConcretes, filteredNotRecordedTypeProbability,
+                        speculationFailed, speculation);
+        for (int i = 0; i < oldToNewConcrete.length; i++) {
+            if (oldToNewConcrete[i] >= 0) {
+                filtered.setInlinableElement(oldToNewConcrete[i], inlineableElements[i]);
+            }
+        }
+        return filtered;
     }
 
     @Override
@@ -233,13 +334,13 @@ public class MultiTypeGuardInlineInfo extends AbstractInlineInfo {
         }
 
         // create the successor for an unknown type
-        FixedNode unknownTypeSux;
+        AbstractBeginNode unknownTypeSux;
         if (shouldFallbackToInvoke()) {
             unknownTypeSux = createInvocationBlock(graph, invoke, returnMerge, returnValuePhi, exceptionMerge, exceptionObjectPhi, false);
         } else {
-            unknownTypeSux = graph.add(new DeoptimizeNode(DeoptimizationAction.InvalidateReprofile, DeoptimizationReason.TypeCheckedInliningViolated, speculation));
+            unknownTypeSux = createUnknownTypeSuccessor(graph);
         }
-        successors[successors.length - 1] = BeginNode.begin(unknownTypeSux);
+        successors[successors.length - 1] = unknownTypeSux;
 
         // replace the invoke exception edge
         if (invoke instanceof InvokeWithExceptionNode) {
@@ -398,10 +499,10 @@ public class MultiTypeGuardInlineInfo extends AbstractInlineInfo {
         return false;
     }
 
-    private static AbstractBeginNode createInvocationBlock(StructuredGraph graph, Invoke invoke, AbstractMergeNode returnMerge, PhiNode returnValuePhi, AbstractMergeNode exceptionMerge,
+    private static BeginNode createInvocationBlock(StructuredGraph graph, Invoke invoke, AbstractMergeNode returnMerge, PhiNode returnValuePhi, AbstractMergeNode exceptionMerge,
                     PhiNode exceptionObjectPhi, boolean useForInlining) {
         Invoke duplicatedInvoke = duplicateInvokeForInlining(graph, invoke, exceptionMerge, exceptionObjectPhi, useForInlining);
-        AbstractBeginNode calleeEntryNode = graph.add(new BeginNode());
+        BeginNode calleeEntryNode = graph.add(new BeginNode());
         calleeEntryNode.setNext(duplicatedInvoke.asFixedNode());
 
         EndNode endNode = graph.add(new EndNode());
@@ -457,7 +558,7 @@ public class MultiTypeGuardInlineInfo extends AbstractInlineInfo {
     @Override
     public void tryToDevirtualizeInvoke(Providers providers) {
         if (hasSingleMethod()) {
-            devirtualizeWithTypeSwitch(graph(), InvokeKind.Special, concretes.get(0), providers.getStampProvider(), providers.getConstantReflection());
+            devirtualizeWithTarget(graph(), InvokeKind.Special, concretes.get(0), providers.getStampProvider(), providers.getConstantReflection());
         } else {
             tryToDevirtualizeMultipleMethods(graph(), providers.getStampProvider(), providers.getConstantReflection());
         }
@@ -465,7 +566,9 @@ public class MultiTypeGuardInlineInfo extends AbstractInlineInfo {
 
     private void tryToDevirtualizeMultipleMethods(StructuredGraph graph, StampProvider stampProvider, ConstantReflectionProvider constantReflection) {
         MethodCallTargetNode methodCallTarget = (MethodCallTargetNode) invoke.callTarget();
-        if (methodCallTarget.invokeKind() == InvokeKind.Interface && !speculationFailed) {
+        // Devirtualization replaces the fallback invoke with a deopt. Incomplete profiles can lack
+        // a speculation token, and failed speculations must retain the fallback invoke.
+        if (methodCallTarget.invokeKind() == InvokeKind.Interface && !shouldFallbackToInvoke()) {
             ResolvedJavaMethod targetMethod = methodCallTarget.targetMethod();
             ResolvedJavaType leastCommonType = getLeastCommonType();
             ResolvedJavaType contextType = invoke.getContextType();
@@ -475,18 +578,19 @@ public class MultiTypeGuardInlineInfo extends AbstractInlineInfo {
             if (!leastCommonType.isInterface() && targetMethod.getDeclaringClass().isAssignableFrom(leastCommonType)) {
                 ResolvedJavaMethod baseClassTargetMethod = leastCommonType.resolveConcreteMethod(targetMethod, contextType);
                 if (baseClassTargetMethod != null) {
-                    devirtualizeWithTypeSwitch(graph, InvokeKind.Virtual, leastCommonType.resolveConcreteMethod(targetMethod, contextType), stampProvider, constantReflection);
+                    devirtualizeWithTarget(graph, InvokeKind.Virtual, leastCommonType.resolveConcreteMethod(targetMethod, contextType), stampProvider, constantReflection);
                 }
             }
         }
     }
 
-    private void devirtualizeWithTypeSwitch(StructuredGraph graph, InvokeKind kind, ResolvedJavaMethod target, StampProvider stampProvider, ConstantReflectionProvider constantReflection) {
+    private void devirtualizeWithTarget(StructuredGraph graph, InvokeKind kind, ResolvedJavaMethod target, StampProvider stampProvider, ConstantReflectionProvider constantReflection) {
         dispatchToTarget(graph, stampProvider, constantReflection, target, true);
         InliningUtil.replaceInvokeCallTarget(invoke, graph, kind, target);
     }
 
     private AbstractBeginNode createUnknownTypeSuccessor(StructuredGraph graph) {
+        GraalError.guarantee(!speculation.equals(SpeculationLog.NO_SPECULATION) || graph.getSpeculationLog() == null, "must have valid speculation");
         return BeginNode.begin(graph.add(new DeoptimizeNode(DeoptimizationAction.InvalidateReprofile, DeoptimizationReason.TypeCheckedInliningViolated, speculation)));
     }
 

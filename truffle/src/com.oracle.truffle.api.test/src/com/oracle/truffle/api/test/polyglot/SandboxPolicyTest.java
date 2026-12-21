@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -40,18 +40,22 @@
  */
 package com.oracle.truffle.api.test.polyglot;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Collection;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TimeZone;
 
 import org.graalvm.options.OptionCategory;
 import org.graalvm.options.OptionDescriptors;
@@ -75,17 +79,22 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import com.oracle.truffle.api.CallTarget;
+import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.Option;
 import com.oracle.truffle.api.Truffle;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.TruffleOptions;
+import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.impl.DefaultTruffleRuntime;
 import com.oracle.truffle.api.instrumentation.TruffleInstrument;
+import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.tck.tests.TruffleTestAssumptions;
 
 @RunWith(Parameterized.class)
 public class SandboxPolicyTest {
 
+    private static final String ISOLATE_UNSUPPORTED_MESSAGE = "Polyglot isolate execution was requested by";
     private static final String MISSING_ISOLATE_LIBRARY_MESSAGE = "No native isolate library is available for the requested language(s)";
     private static final String UNSUPPORTED_ISOLATE_POLICY_MESSAGE = "but the current Truffle runtime only supports the TRUSTED or CONSTRAINED sandbox policies.";
 
@@ -159,9 +168,8 @@ public class SandboxPolicyTest {
 
     private static boolean supportsSandboxInstrument() {
         try (Engine engine = Engine.create()) {
-            // Polyglot sandbox limits can only be used with runtimes that support enterprise
-            // extensions.
-            return engine.getInstruments().containsKey("sandbox") && TruffleTestAssumptions.isEnterpriseRuntime();
+            // Polyglot sandbox limits can only be used with optimized runtime.
+            return engine.getInstruments().containsKey("sandbox") && TruffleTestAssumptions.isOptimizingRuntime();
         }
     }
 
@@ -171,7 +179,8 @@ public class SandboxPolicyTest {
             engine.close();
             return true;
         } catch (IllegalArgumentException iae) {
-            if (iae.getMessage().startsWith(MISSING_ISOLATE_LIBRARY_MESSAGE)) {
+            String message = iae.getMessage();
+            if (message.startsWith(ISOLATE_UNSUPPORTED_MESSAGE) || message.startsWith(MISSING_ISOLATE_LIBRARY_MESSAGE)) {
                 return false;
             } else {
                 throw iae;
@@ -229,6 +238,43 @@ public class SandboxPolicyTest {
                 throw iae;
             }
         }
+    }
+
+    @Test
+    public void testIsolateSpecificOptionsRequireIsolation() {
+        // Run only for TRUSTED policy, no need to repeat this with other policies
+        Assume.assumeTrue(configuration.sandboxPolicy == SandboxPolicy.TRUSTED);
+        // Ensure isolation is not implicitly enabled
+        TruffleTestAssumptions.assumeNoIsolateEncapsulation();
+
+        assertIsolateSpecificOptionRejectedWithoutSpawnIsolate("engine.HostCallStackHeadRoom", "256KB");
+        assertIsolateSpecificOptionRejectedWithoutSpawnIsolate("engine.IsolateOption.MaxHeapSize", "128MB");
+        assertIsolateSpecificOptionRejectedWithoutSpawnIsolate("engine.IsolateMemoryProtection", "true");
+        assertIsolateSpecificOptionRejectedWithoutSpawnIsolate("engine.UntrustedCodeMitigation", "software");
+        assertIsolateSpecificOptionRejectedWithoutSpawnIsolate("engine.MaxIsolateMemory", "128MB");
+    }
+
+    @Test
+    public void testUntrustedSandboxRejectsDisabledStaticObjectSafetyChecks() {
+        // Run only for UNTRUSTED policy, no need to repeat this with other policies
+        Assume.assumeTrue(configuration.sandboxPolicy == SandboxPolicy.UNTRUSTED);
+
+        AbstractPolyglotTest.assertFails(() -> {
+            Engine engine = newEngineBuilder(UntrustedLanguage.ID).sandbox(configuration.sandboxPolicy).option("engine.ForceStaticObjectSafetyChecks", "false").build();
+            engine.close();
+        }, IllegalArgumentException.class, e -> {
+            assertSandboxPolicyException(e, "The engine.ForceStaticObjectSafetyChecks option is set to false, but must be set to true.");
+        });
+    }
+
+    private static void assertIsolateSpecificOptionRejectedWithoutSpawnIsolate(String optionName, String optionValue) {
+        AbstractPolyglotTest.assertFails(() -> {
+            Engine engine = Engine.newBuilder(TrustedLanguage.ID).allowExperimentalOptions(true).option(optionName, optionValue).build();
+            engine.close();
+        },
+                        IllegalArgumentException.class, (iae) -> {
+                            assertTrue(iae.getMessage().contains("The isolated heap is not enabled, but isolate specific option " + optionName + " is set."));
+                        });
     }
 
     private Engine.Builder newEngineWithIsolateOptions(String... permittedLanguages) {
@@ -761,7 +807,7 @@ public class SandboxPolicyTest {
             assertAtMost(SandboxPolicy.TRUSTED, configuration.sandboxPolicy);
         } catch (IllegalArgumentException iae) {
             if (filterUnsupportedIsolate(configuration, iae)) {
-                assertSandboxPolicyException(iae, "Builder.allowEnvironmentAccess(EnvironmentAccess) is set to INHERIT, but must be set to EnvironmentAccess.NONE.");
+                assertSandboxPolicyException(iae, "Builder.allowEnvironmentAccess(EnvironmentAccess) is set to EnvironmentAccess.INHERIT, but must be set to EnvironmentAccess.NONE.");
                 assertAtLeast(SandboxPolicy.CONSTRAINED, configuration.sandboxPolicy);
             }
         }
@@ -792,6 +838,16 @@ public class SandboxPolicyTest {
             if (filterUnsupportedIsolate(configuration, iae)) {
                 assertSandboxPolicyException(iae,
                                 "Builder.allowHostAccess(HostAccess) is set to a HostAccess which was created with HostAccess.Builder.allowPublicAccess(boolean) set to true");
+                assertAtLeast(SandboxPolicy.CONSTRAINED, configuration.sandboxPolicy);
+            }
+        }
+        hostAccess = HostAccess.newBuilder().allowPublicAccess(member -> false).build();
+        try (Context context = newContextBuilder(null, ConstrainedLanguage.ID).sandbox(configuration.sandboxPolicy).allowHostAccess(hostAccess).build()) {
+            assertAtMost(SandboxPolicy.TRUSTED, configuration.sandboxPolicy);
+        } catch (IllegalArgumentException iae) {
+            if (filterUnsupportedIsolate(configuration, iae)) {
+                assertSandboxPolicyException(iae,
+                                "Builder.allowHostAccess(HostAccess) is set to a HostAccess which was created with HostAccess.Builder.allowPublicAccess(Predicate) configured");
                 assertAtLeast(SandboxPolicy.CONSTRAINED, configuration.sandboxPolicy);
             }
         }
@@ -1015,6 +1071,32 @@ public class SandboxPolicyTest {
         }
     }
 
+    @Test
+    public void testTimeZone() {
+        TimeZone previous = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Pacific/Chatham"));
+            String expectedDefault = configuration.sandboxPolicy == SandboxPolicy.TRUSTED ? "Pacific/Chatham" : ZoneOffset.UTC.getId();
+            assertTimeZone(null, expectedDefault);
+            assertTimeZone(ZoneId.of("Europe/Vienna"), "Europe/Vienna");
+        } finally {
+            TimeZone.setDefault(previous);
+        }
+    }
+
+    private void assertTimeZone(ZoneId timeZone, String expected) {
+        for (boolean sharedEngine : new boolean[]{false, true}) {
+            try (Engine engine = sharedEngine ? newEngineBuilder(UntrustedLanguage.ID).sandbox(configuration.sandboxPolicy).build() : null;
+                            Context context = newContextBuilder(engine, UntrustedLanguage.ID).sandbox(configuration.sandboxPolicy).timeZone(timeZone).build()) {
+                assertEquals(expected, context.eval(UntrustedLanguage.ID, "timeZone").asString());
+            } catch (IllegalArgumentException iae) {
+                if (filterUnsupportedIsolate(configuration, iae)) {
+                    throw iae;
+                }
+            }
+        }
+    }
+
     private Engine.Builder newEngineBuilder(String... permittedLanguages) {
         Engine.Builder builder = Engine.newBuilder(permittedLanguages).out(OutputStream.nullOutputStream()).err(OutputStream.nullOutputStream());
         if (configuration.sandboxPolicy.isStricterOrEqual(SandboxPolicy.ISOLATED) && configuration.supportsIsolatedPolicy) {
@@ -1060,10 +1142,11 @@ public class SandboxPolicyTest {
     }
 
     private static boolean filterUnsupportedIsolate(Configuration configuration, IllegalArgumentException exception) {
+        String message = exception.getMessage();
         if (configuration.sandboxPolicy.isStricterOrEqual(SandboxPolicy.ISOLATED)) {
-            if (!configuration.supportsIsolatedPolicy && exception.getMessage().contains(String.format(UNSUPPORTED_ISOLATE_POLICY_MESSAGE, configuration.sandboxPolicy))) {
+            if (!configuration.supportsIsolatedPolicy && message.contains(String.format(UNSUPPORTED_ISOLATE_POLICY_MESSAGE, configuration.sandboxPolicy))) {
                 return false;
-            } else if (!configuration.hasIsolateLibrary && exception.getMessage().startsWith(MISSING_ISOLATE_LIBRARY_MESSAGE)) {
+            } else if (!configuration.hasIsolateLibrary && (message.startsWith(ISOLATE_UNSUPPORTED_MESSAGE) || message.startsWith(MISSING_ISOLATE_LIBRARY_MESSAGE))) {
                 return false;
             }
         }
@@ -1138,9 +1221,32 @@ public class SandboxPolicyTest {
             return env;
         }
 
+        private static final ContextReference<Env> CONTEXT_REFERENCE = ContextReference.create(UntrustedLanguage.class);
+
         @Override
         protected OptionDescriptors getOptionDescriptors() {
             return new UntrustedLanguageOptionDescriptors();
+        }
+
+        @Override
+        protected CallTarget parse(ParsingRequest request) {
+            String content = request.getSource().getCharacters().toString();
+            if ("timeZone".equals(content)) {
+                return new RootNode(this) {
+                    @Override
+                    public Object execute(VirtualFrame frame) {
+                        Env env = CONTEXT_REFERENCE.get(this);
+                        return getZoneId(env);
+                    }
+
+                    @CompilerDirectives.TruffleBoundary
+                    private static String getZoneId(Env env) {
+                        return env.getTimeZone().getId();
+                    }
+                }.getCallTarget();
+            } else {
+                throw new AssertionError("Unexpected source: " + content);
+            }
         }
     }
 

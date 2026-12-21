@@ -29,10 +29,9 @@ import static jdk.vm.ci.common.InitTimer.timer;
 
 import jdk.graal.compiler.bytecode.BytecodeProvider;
 import jdk.graal.compiler.core.ArchitectureSpecific;
-import jdk.graal.compiler.core.common.LibGraalSupport;
 import jdk.graal.compiler.core.common.spi.ConstantFieldProvider;
 import jdk.graal.compiler.debug.Assertions;
-import jdk.graal.compiler.hotspot.meta.HotSpotGraalConstantFieldProvider;
+import jdk.graal.compiler.hotspot.meta.HotSpotConstantFieldProvider;
 import jdk.graal.compiler.hotspot.meta.HotSpotHostForeignCallsProvider;
 import jdk.graal.compiler.hotspot.meta.HotSpotLoweringProvider;
 import jdk.graal.compiler.hotspot.meta.HotSpotMetaAccessExtensionProvider;
@@ -57,6 +56,7 @@ import jdk.graal.compiler.nodes.loop.LoopsDataProviderImpl;
 import jdk.graal.compiler.nodes.spi.LoopsDataProvider;
 import jdk.graal.compiler.nodes.spi.Replacements;
 import jdk.graal.compiler.nodes.type.NarrowOopStamp;
+import jdk.graal.compiler.options.LibGraalSupport;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.tiers.CompilerConfiguration;
 import jdk.graal.compiler.replacements.classfile.ClassfileBytecodeProvider;
@@ -106,8 +106,8 @@ public abstract class HotSpotBackendFactory implements ArchitectureSpecific {
         return (HotSpotCodeCacheProvider) jvmci.getCodeCache();
     }
 
-    protected HotSpotGraalConstantFieldProvider createConstantFieldProvider(GraalHotSpotVMConfig config, MetaAccessProvider metaAccess) {
-        return new HotSpotGraalConstantFieldProvider(config, metaAccess);
+    protected ConstantFieldProvider createConstantFieldProvider(GraalHotSpotVMConfig config, MetaAccessProvider metaAccess) {
+        return new HotSpotConstantFieldProvider(config, metaAccess);
     }
 
     protected HotSpotWordTypes createWordTypes(MetaAccessProvider metaAccess, TargetDescription target) {
@@ -122,8 +122,8 @@ public abstract class HotSpotBackendFactory implements ArchitectureSpecific {
         return new HotSpotPlatformConfigurationProvider(config, barrierSet);
     }
 
-    protected HotSpotMetaAccessExtensionProvider createMetaAccessExtensionProvider(ConstantReflectionProvider constantReflection) {
-        return new HotSpotMetaAccessExtensionProvider(constantReflection);
+    protected HotSpotMetaAccessExtensionProvider createMetaAccessExtensionProvider(ConstantReflectionProvider constantReflection, GraalHotSpotVMConfig config) {
+        return new HotSpotMetaAccessExtensionProvider(constantReflection, config);
     }
 
     protected HotSpotReplacementsImpl createReplacements(TargetDescription target, HotSpotProviders p, BytecodeProvider bytecodeProvider) {
@@ -156,6 +156,14 @@ public abstract class HotSpotBackendFactory implements ArchitectureSpecific {
     protected void afterJVMCIProvidersCreated() {
     }
 
+    /**
+     * Filters target CPU features based on HotSpot flags. JVMCI does not apply every instruction
+     * selection flag to its target description.
+     */
+    @SuppressWarnings("unused")
+    protected void filterTargetFeatures(GraalHotSpotVMConfig config, TargetDescription target) {
+    }
+
     @SuppressWarnings("try")
     public final HotSpotBackend createBackend(HotSpotGraalRuntimeProvider graalRuntime, CompilerConfiguration compilerConfiguration, HotSpotJVMCIRuntime jvmciRuntime, HotSpotBackend host) {
         assert host == null;
@@ -168,8 +176,9 @@ public abstract class HotSpotBackendFactory implements ArchitectureSpecific {
         HotSpotConstantReflectionProvider constantReflection = createConstantReflectionProvider(jvmci);
         afterJVMCIProvidersCreated();
         TargetDescription target = codeCache.getTarget();
+        filterTargetFeatures(config, target);
         SnippetSignature.initPrimitiveKindCache(metaAccess);
-        ConstantFieldProvider constantFieldProvider = new HotSpotGraalConstantFieldProvider(config, metaAccess);
+        ConstantFieldProvider constantFieldProvider = createConstantFieldProvider(config, metaAccess);
         HotSpotProviders providers;
         HotSpotReplacementsImpl replacements;
         try (InitTimer t = timer("create providers")) {
@@ -196,7 +205,7 @@ public abstract class HotSpotBackendFactory implements ArchitectureSpecific {
             }
             HotSpotMetaAccessExtensionProvider metaAccessExtensionProvider;
             try (InitTimer rt = timer("create MetaAccessExtensionProvider")) {
-                metaAccessExtensionProvider = createMetaAccessExtensionProvider(constantReflection);
+                metaAccessExtensionProvider = createMetaAccessExtensionProvider(constantReflection, config);
             }
             HotSpotStampProvider stampProvider;
             try (InitTimer rt = timer("create stamp provider")) {

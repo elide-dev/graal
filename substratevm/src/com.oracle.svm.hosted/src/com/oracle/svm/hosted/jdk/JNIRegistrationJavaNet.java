@@ -30,15 +30,11 @@ import java.net.SocketAddress;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.jdk.JNIRegistrationUtil;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeJNIAccess;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
@@ -46,7 +42,6 @@ import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
  * Registration of classes, methods, and fields accessed via JNI by C code of the JDK.
  */
 @Platforms({InternalPlatform.PLATFORM_JNI.class})
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
 @AutomaticallyRegisteredFeature
 class JNIRegistrationJavaNet extends JNIRegistrationUtil implements InternalFeature {
     private boolean hasPlatformSocketOptions;
@@ -100,8 +95,14 @@ class JNIRegistrationJavaNet extends JNIRegistrationUtil implements InternalFeat
                         method(a, "java.net.Inet4AddressImpl", "lookupAllHostAddr", String.class),
                         method(a, "java.net.Inet6AddressImpl", "lookupAllHostAddr", String.class, int.class));
 
+        /*
+         * NetworkInterface.init uses JNI FindClass to look up java/net/NetworkInterface while
+         * initializing that same runtime-initialized class. Register the JNI metadata when the
+         * class is reachable so this lookup does not depend on reachability of the native
+         * initializer itself.
+         */
         a.registerReachabilityHandler(JNIRegistrationJavaNet::registerNetworkInterfaceInit,
-                        method(a, "java.net.NetworkInterface", "init"));
+                        type(a, "java.net.NetworkInterface"));
 
         if (this.hasPlatformSocketOptions) {
             /* Support for the libextnet. */
@@ -109,7 +110,8 @@ class JNIRegistrationJavaNet extends JNIRegistrationUtil implements InternalFeat
                             method(a, "jdk.net.ExtendedSocketOptions$PlatformSocketOptions", "create"));
         }
 
-        a.registerReachabilityHandler(JNIRegistrationJavaNet::registerDefaultProxySelectorInit, method(a, "sun.net.spi.DefaultProxySelector", "init"));
+        a.registerReachabilityHandler(JNIRegistrationJavaNet::registerDefaultProxySelectorInit,
+                        method(a, "sun.net.spi.DefaultProxySelector", "init"));
 
         if (isWindows()) {
             a.registerReachabilityHandler(JNIRegistrationJavaNet::registerResolverConfigurationImplInit0,
@@ -172,7 +174,7 @@ class JNIRegistrationJavaNet extends JNIRegistrationUtil implements InternalFeat
     private static void registerDefaultProxySelectorInit(DuringAnalysisAccess a) {
         if (isWindows()) {
             DuringAnalysisAccessImpl access = (DuringAnalysisAccessImpl) a;
-            access.getNativeLibraries().addDynamicNonJniLibrary("winhttp");
+            access.getNativeLibraries().addDynamicLibrary("winhttp");
         }
 
         JVMCIRuntimeJNIAccess.register(constructor(a, "java.net.Proxy", Proxy.Type.class, SocketAddress.class));

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -489,9 +489,9 @@ public final class Management extends NativeEnv {
                 StaticObject lockObj = StaticObject.NULL;
                 StaticObject lockOwner = StaticObject.NULL;
                 if (ThreadState.isBlocked(threadStatus)) {
-                    lockObj = (StaticObject) meta.HIDDEN_THREAD_PENDING_MONITOR.getHiddenObject(thread);
+                    lockObj = (StaticObject) meta.java_lang_Thread_0pendingMonitor.getHiddenObject(thread);
                 } else if (ThreadState.hasBlockingObject(threadStatus)) {
-                    lockObj = (StaticObject) meta.HIDDEN_THREAD_WAITING_MONITOR.getHiddenObject(thread);
+                    lockObj = (StaticObject) meta.java_lang_Thread_0waitingMonitor.getHiddenObject(thread);
                 }
                 if (lockObj == null) {
                     lockObj = StaticObject.NULL;
@@ -507,8 +507,8 @@ public final class Management extends NativeEnv {
                     }
                 }
 
-                long blockedCount = Target_java_lang_Thread.getThreadCounter(thread, meta.HIDDEN_THREAD_BLOCKED_COUNT);
-                long waitedCount = Target_java_lang_Thread.getThreadCounter(thread, meta.HIDDEN_THREAD_WAITED_COUNT);
+                long blockedCount = Target_java_lang_Thread.getThreadCounter(thread, meta.java_lang_Thread_0blockedCount);
+                long waitedCount = Target_java_lang_Thread.getThreadCounter(thread, meta.java_lang_Thread_0waitedCount);
 
                 StaticObject stackTrace = traces[i] == null ? StaticObject.NULL : traces[i].toGuest(getContext());
 
@@ -734,6 +734,23 @@ public final class Management extends NativeEnv {
             return StaticObject.NULL;
         }
         return asGuestUsage(hostBean.getCollectionUsage(), meta);
+    }
+
+    @ManagementImpl
+    public static void SetPoolSensor(@SuppressWarnings("unused") @JavaType(Object.class) StaticObject pool,
+                    @SuppressWarnings("unused") int type,
+                    @SuppressWarnings("unused") @JavaType(Object.class) StaticObject sensor) {
+        // Threshold notifications are not implemented, but some management clients register
+        // sensors unconditionally before updating thresholds. Accepting the call keeps them alive.
+    }
+
+    @ManagementImpl
+    public static long SetPoolThreshold(@SuppressWarnings("unused") @JavaType(Object.class) StaticObject pool,
+                    @SuppressWarnings("unused") int type,
+                    long threshold) {
+        // The JDK keeps the configured threshold in the Java-side MemoryPoolImpl instance.
+        // Returning successfully is enough to avoid crashing threshold-aware clients.
+        return threshold;
     }
 
     @ManagementImpl
@@ -1003,6 +1020,7 @@ public final class Management extends NativeEnv {
     }
 
     @ManagementImpl
+    @TruffleBoundary
     public long GetThreadCpuTimeWithKind(long threadId, boolean withSysTime,
                     @Inject Meta meta) {
         if (threadId < 0) {
@@ -1026,6 +1044,7 @@ public final class Management extends NativeEnv {
     }
 
     @ManagementImpl
+    @TruffleBoundary
     public void GetThreadCpuTimesWithKind(@JavaType(long[].class) StaticObject threadIds, @JavaType(long[].class) StaticObject times, boolean withSysTime,
                     @Inject EspressoLanguage language, @Inject Meta meta) {
         if (StaticObject.isNull(threadIds) || StaticObject.isNull(times)) {

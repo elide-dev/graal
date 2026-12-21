@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.core.graal.amd64;
 
-import static com.oracle.svm.core.util.VMError.unsupportedFeature;
+import static com.oracle.svm.shared.util.VMError.unsupportedFeature;
 import static jdk.vm.ci.amd64.AMD64.k0;
 import static jdk.vm.ci.amd64.AMD64.k1;
 import static jdk.vm.ci.amd64.AMD64.k2;
@@ -76,15 +76,15 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
 import com.oracle.svm.core.ReservedRegisters;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.config.ObjectLayout;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.graal.RuntimeCompilation;
-import com.oracle.svm.core.graal.code.AssignedLocation;
+import com.oracle.svm.jvmci.shared.code.AssignedLocation;
 import com.oracle.svm.core.graal.code.SubstrateCallingConvention;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionKind;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionType;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.LIRKind;
 import jdk.vm.ci.amd64.AMD64;
@@ -107,6 +107,7 @@ import jdk.vm.ci.meta.ValueKind;
 
 public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
 
+    private final ConfigKind configKind;
     private final TargetDescription target;
     private final int nativeParamsStackOffset;
     private final List<Register> javaGeneralParameterRegs;
@@ -122,6 +123,7 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
 
     @SuppressWarnings("this-escape")
     public SubstrateAMD64RegisterConfig(ConfigKind config, MetaAccessProvider metaAccess, TargetDescription target, boolean useBasePointer) {
+        this.configKind = config;
         this.target = target;
         this.metaAccess = metaAccess;
         this.useBasePointer = useBasePointer;
@@ -210,6 +212,11 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
 
         }
         attributesMap = RegisterAttributes.createMap(this, AMD64.allRegisters);
+    }
+
+    @Override
+    public ConfigKind getConfigKind() {
+        return configKind;
     }
 
     @Override
@@ -309,7 +316,7 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
              * argument. In the meantime, we put it in a scratch register. r10 contains the target,
              * rax the number of vector args, so r11 is the only scratch register left.
              */
-            JavaKind kind = ObjectLayout.getCallSignatureKind(isEntryPoint, parameterTypes[0], metaAccess, target);
+            JavaKind kind = ObjectLayoutCompilerSupport.getCallSignatureKind(isEntryPoint, parameterTypes[0], metaAccess, target);
             kinds[0] = kind;
             ValueKind<?> paramValueKind = valueKindFactory.getValueKind(isEntryPoint ? kind : kind.getStackKind());
             locations[0] = r11.asValue(paramValueKind);
@@ -320,7 +327,7 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
             int currentXMM = 0;
 
             for (int i = firstActualArgument; i < parameterTypes.length; i++) {
-                JavaKind kind = ObjectLayout.getCallSignatureKind(isEntryPoint, parameterTypes[i], metaAccess, target);
+                JavaKind kind = ObjectLayoutCompilerSupport.getCallSignatureKind(isEntryPoint, parameterTypes[i], metaAccess, target);
                 kinds[i] = kind;
 
                 if (type.nativeABI() && Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)) {
@@ -382,14 +389,14 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
             VMError.guarantee(parameterTypes.length == type.fixedParameterAssignment.length, "Parameters/assignments size mismatch.");
 
             for (int i = firstActualArgument; i < locations.length; i++) {
-                JavaKind kind = ObjectLayout.getCallSignatureKind(isEntryPoint, parameterTypes[i], metaAccess, target);
+                JavaKind kind = ObjectLayoutCompilerSupport.getCallSignatureKind(isEntryPoint, parameterTypes[i], metaAccess, target);
                 kinds[i] = kind;
 
                 ValueKind<?> paramValueKind = valueKindFactory.getValueKind(isEntryPoint ? kind : kind.getStackKind());
 
                 AssignedLocation storage = type.fixedParameterAssignment[i];
                 if (storage.assignsToRegister()) {
-                    if (!kind.isNumericInteger() && !kind.isNumericFloat()) {
+                    if (kind == JavaKind.Void || kind == JavaKind.Illegal) {
                         throw unsupportedFeature("Unsupported storage/kind pair - Storage: " + storage + " ; Kind: " + kind);
                     }
                     Register reg = storage.register();
@@ -419,7 +426,7 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
          * SubstrateAMD64NodeLIRBuilder.visitInvokeArguments. This information can be useful for
          * functions taking a variable number of arguments (varargs).
          */
-        if (type.nativeABI()) {
+        if (type.nativeABI() && type.mayBeVarargs()) {
             kinds = Arrays.copyOf(kinds, kinds.length + 1);
             locations = Arrays.copyOf(locations, locations.length + 1);
             kinds[kinds.length - 1] = JavaKind.Int;
@@ -434,9 +441,27 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
             }
         }
 
-        JavaKind returnKind = returnType == null ? JavaKind.Void : ObjectLayout.getCallSignatureKind(isEntryPoint, returnType, metaAccess, target);
-        AllocatableValue returnLocation = returnKind == JavaKind.Void ? Value.ILLEGAL : getReturnRegister(returnKind).asValue(valueKindFactory.getValueKind(returnKind.getStackKind()));
-        return new SubstrateCallingConvention(type, kinds, currentStackOffset, returnLocation, locations);
+        JavaKind returnKind = returnType == null ? JavaKind.Void : ObjectLayoutCompilerSupport.getCallSignatureKind(isEntryPoint, returnType, metaAccess, target);
+        AllocatableValue returnLocation = Value.ILLEGAL;
+        if (returnKind != JavaKind.Void) {
+            ValueKind<?> returnValueKind = valueKindFactory.getValueKind(returnKind.getStackKind());
+            if (type.customABI() && type.returnSaving.length == 1 && type.returnSaving[0].assignsToRegister()) {
+                Register register = type.returnSaving[0].register();
+                VMError.guarantee(target.arch.canStoreValue(register.getRegisterCategory(), returnValueKind.getPlatformKind()), "Cannot assign return value to register.");
+                returnLocation = register.asValue(returnValueKind);
+            } else {
+                returnLocation = getReturnRegister(returnKind).asValue(returnValueKind);
+            }
+        }
+        AllocatableValue[] additionalReturnLocations = new AllocatableValue[type.additionalReturnAssignments.length];
+        for (int i = 0; i < additionalReturnLocations.length; i++) {
+            AssignedLocation assignment = type.additionalReturnAssignments[i];
+            VMError.guarantee(assignment.assignsToRegister(), "Additional return must be assigned to a register");
+            ValueKind<?> valueKind = valueKindFactory.getValueKind(type.additionalReturnKinds[i].getStackKind());
+            VMError.guarantee(target.arch.canStoreValue(assignment.register().getRegisterCategory(), valueKind.getPlatformKind()), "Cannot assign additional return to register.");
+            additionalReturnLocations[i] = assignment.register().asValue(valueKind);
+        }
+        return new SubstrateCallingConvention(type, kinds, currentStackOffset, returnLocation, additionalReturnLocations, locations);
     }
 
     @Override
@@ -453,6 +478,10 @@ public class SubstrateAMD64RegisterConfig implements SubstrateRegisterConfig {
 
     public List<Register> getJavaGeneralParameterRegs() {
         return javaGeneralParameterRegs;
+    }
+
+    public List<Register> getNativeGeneralParameterRegs() {
+        return nativeGeneralParameterRegs;
     }
 
     public List<Register> getFloatingPointParameterRegs() {

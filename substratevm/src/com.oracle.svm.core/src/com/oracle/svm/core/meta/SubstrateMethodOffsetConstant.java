@@ -26,27 +26,39 @@ package com.oracle.svm.core.meta;
 
 import java.util.Objects;
 
-import com.oracle.svm.core.snippets.KnownIntrinsics;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 
-import jdk.vm.ci.meta.VMConstant;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
 
 /**
  * Constant for the offset of a compiled method from the {@link KnownIntrinsics#codeBase()}. The
  * value is patched when writing the image.
- *
- * At this time, code offset constants are required only in the heap. When supporting embedding them
- * in code, this class could be merged with {@link SubstrateMethodPointerConstant}.
  */
-public class SubstrateMethodOffsetConstant implements VMConstant {
+public final class SubstrateMethodOffsetConstant implements SubstrateMethodRefConstant {
 
+    /*
+     * This entire class should be hosted-only, but with runtime compilation the analysis encounters
+     * it in type checks in the compiler backend. We mark this field hosted-only to fail on any
+     * actual runtime usage of this class.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class) //
     private final MethodOffset offset;
 
+    @Platforms(Platform.HOSTED_ONLY.class)
     public SubstrateMethodOffsetConstant(MethodOffset offset) {
         this.offset = Objects.requireNonNull(offset);
     }
 
-    public MethodOffset offset() {
+    @Override
+    public MethodOffset getMethodRef() {
         return offset;
+    }
+
+    @Override
+    public SubstrateMethodPointerConstant toMethodPointerConstant() {
+        return new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(MethodRefSupport.getMethod(offset), offset.permitsRewriteToPLT()));
     }
 
     @Override
@@ -61,7 +73,7 @@ public class SubstrateMethodOffsetConstant implements VMConstant {
 
     @Override
     public String toString() {
-        return "method offset: " + offset.getMethod().format("%H.%n");
+        return "method offset: " + MethodRefSupport.getMethod(offset).format("%H.%n");
     }
 
     @Override
@@ -69,11 +81,13 @@ public class SubstrateMethodOffsetConstant implements VMConstant {
         if (this == obj) {
             return true;
         }
-        return obj instanceof SubstrateMethodOffsetConstant other && offset.getMethod().equals(other.offset.getMethod());
+        return obj instanceof SubstrateMethodOffsetConstant other &&
+                        MethodRefSupport.getMethod(offset).equals(MethodRefSupport.getMethod(other.offset)) &&
+                        offset.permitsRewriteToPLT() == other.offset.permitsRewriteToPLT();
     }
 
     @Override
     public int hashCode() {
-        return Objects.hashCode(offset.getMethod());
+        return Objects.hashCode(MethodRefSupport.getMethod(offset));
     }
 }

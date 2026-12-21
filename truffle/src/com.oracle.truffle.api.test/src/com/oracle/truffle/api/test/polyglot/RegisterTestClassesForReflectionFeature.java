@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -40,10 +40,12 @@
  */
 package com.oracle.truffle.api.test.polyglot;
 
+import java.lang.reflect.Proxy;
 import java.util.List;
 
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
+import org.graalvm.nativeimage.hosted.RuntimeProxyCreation;
 
 import com.oracle.truffle.tck.tests.ValueAssert;
 
@@ -68,7 +70,24 @@ public class RegisterTestClassesForReflectionFeature implements Feature {
                     ContextAPITest.class,
                     GR40903Outer.class,
                     GR40903Outer.Inner.class,
-                    HostObjectToStringTest.class);
+                    HostObjectToStringTest.class,
+                    HostStackTraceTest.class,
+                    GuestFunctionToHostInterfaceProxyTest.class);
+
+    /* Keep proxy implementation reflection metadata explicit for HostAccess tests using getMethods(). */
+    private static final List<Class<?>[]> TEST_PROXY_INTERFACES = List.<Class<?>[]> of(
+                    new Class<?>[]{HostAccessTest.ProxiedPoint.class},
+                    new Class<?>[]{HostAccessTest.ProxiedPoint2.class},
+                    new Class<?>[]{HostStackTraceTest.StackTraceFunction.class},
+                    new Class<?>[]{HostStackTraceTest.StackTraceObject.class},
+                    new Class<?>[]{HostStackTraceTest.StackTraceVarArgsFunction.class},
+                    new Class<?>[]{GuestFunctionToHostInterfaceProxyTest.SharedSumFunction.class},
+                    new Class<?>[]{GuestFunctionToHostInterfaceProxyTest.LegacyVarArgsFunction.class},
+                    new Class<?>[]{GuestFunctionToHostInterfaceProxyTest.LegacyVarArgsOnlyFunction.class},
+                    new Class<?>[]{GuestFunctionToHostInterfaceProxyTest.LegacyVarArgs.class},
+                    new Class<?>[]{GuestFunctionToHostInterfaceProxyTest.LegacyInheritedVarArgsFunction.class},
+                    new Class<?>[]{GuestFunctionToHostInterfaceProxyTest.LegacyInheritedArrayFunction.class},
+                    new Class<?>[]{GuestFunctionToHostInterfaceProxyTest.LegacyCovariantFunction.class});
 
     protected static void registerClass(Class<?> clazz) {
         RuntimeReflection.register(clazz);
@@ -80,11 +99,21 @@ public class RegisterTestClassesForReflectionFeature implements Feature {
         RuntimeReflection.register(clazz.getDeclaredFields());
     }
 
+    @SuppressWarnings("deprecation")
+    protected static void registerProxyClass(Class<?>... interfaces) {
+        RuntimeProxyCreation.register(interfaces);
+        Class<?> proxyClass = Proxy.getProxyClass(interfaces[0].getClassLoader(), interfaces);
+        registerClass(proxyClass);
+    }
+
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         for (Class<?> testClass : TEST_CLASSES) {
             for (Class<?> innerClass : testClass.getDeclaredClasses()) {
                 registerClass(innerClass);
             }
+        }
+        for (Class<?>[] proxyInterfaces : TEST_PROXY_INTERFACES) {
+            registerProxyClass(proxyInterfaces);
         }
     }
 

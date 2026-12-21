@@ -31,10 +31,10 @@ import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
-import com.oracle.svm.core.meta.MethodRef;
+import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.ameta.FieldValueInterceptionSupport;
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.util.GuestAnnotationAccess;
 
 import jdk.graal.compiler.core.common.spi.JavaConstantFieldProvider;
 import jdk.vm.ci.meta.JavaConstant;
@@ -70,7 +70,7 @@ public abstract class SharedConstantFieldProvider extends JavaConstantFieldProvi
          * the class loader of the using class into account. So we look at the annotation directly
          * for now.
          */
-        if (AnnotationUtil.isAnnotationPresent(field, jdk.internal.vm.annotation.Stable.class)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(field, jdk.internal.vm.annotation.Stable.class)) {
             stable = true;
         } else {
             stable = super.isStableField(field, tool);

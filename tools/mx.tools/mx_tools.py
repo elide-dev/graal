@@ -1,7 +1,7 @@
 #
 # mx_tools.py - the GraalVM specific commands
 #
-# Copyright (c) 2018, 2018, Oracle and/or its affiliates. All rights reserved.
+# Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
 # DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
 #
 # This code is free software; you can redistribute it and/or modify it
@@ -41,6 +41,8 @@ import mx_sdk_vm
 
 import sys
 
+from mx_sdk_shaded import ShadedLibraryProject  # pylint: disable=unused-import
+
 if sys.version_info[0] < 3:
     from urlparse import urljoin
 else:
@@ -61,7 +63,7 @@ class JMHRunnerToolsBenchmarkSuite(mx_benchmark.JMHRunnerBenchmarkSuite):
         return "tools"
 
     def extraVmArgs(self):
-        return ['-XX:-UseJVMCIClassLoader'] + super(JMHRunnerToolsBenchmarkSuite, self).extraVmArgs()
+        return ['-XX:-UseJVMCIClassLoader'] + super().extraVmArgs()
 
 mx_benchmark.add_bm_suite(JMHRunnerToolsBenchmarkSuite())
 
@@ -71,6 +73,8 @@ def javadoc(args):
     if not args:
         projectNames = []
         for p in mx.projects(True, True):
+            if getattr(p, "noMavenJavadoc", False):
+                continue
             projectNames.append(p.name)
         mx.javadoc(['--unified', '--disallow-all-warnings', '--projects', ','.join(projectNames)], includeDeps=False)
     else:
@@ -78,9 +82,10 @@ def javadoc(args):
     javadocDir = os.sep.join([_suite.dir, 'javadoc'])
     index = os.sep.join([javadocDir, 'index.html'])
     if exists(index):
-        indexContent = open(index, 'r').read()
-        new_file = open(index, "w")
-        new_file.write(indexContent)
+        with open(index, encoding='utf-8') as existing_index:
+            indexContent = existing_index.read()
+        with open(index, "w", encoding='utf-8') as new_file:
+            new_file.write(indexContent)
     checkLinks(javadocDir)
 
 def checkLinks(javadocDir):
@@ -90,7 +95,8 @@ def checkLinks(javadocDir):
         for f in files:
             if f.endswith('.html'):
                 html = os.path.join(root, f)
-                content = open(html, 'r').read()
+                with open(html, encoding='utf-8') as html_file:
+                    content = html_file.read()
                 for url in href.findall(content):
                     full = urljoin(html, url)
                     sectionIndex = full.find('#')
@@ -119,9 +125,10 @@ def checkLinks(javadocDir):
             mx.warn('Referenced file ' + referencedfile + ' does not exist. Referenced from ' + sections[0][0])
             err = True
         else:
-            content = open(referencedfile, 'r').read()
+            with open(referencedfile, encoding='utf-8') as referenced:
+                content = referenced.read()
             for path, s in sections:
-                if not s is None:
+                if s is not None:
                     s = s.replace("%3C", "&lt;")
                     s = s.replace("%3E", "&gt;")
                     whereName = content.find('name="' + s + '"')
@@ -136,7 +143,7 @@ def checkLinks(javadocDir):
 class ToolsUnittestConfig(mx_unittest.MxUnittestConfig):
 
     def __init__(self):
-        super(ToolsUnittestConfig, self).__init__('tools')
+        super().__init__('tools')
 
     def apply(self, config):
         vmArgs, mainClass, mainClassArgs = config
@@ -157,7 +164,12 @@ mx_unittest.register_unittest_config(ToolsUnittestConfig())
 
 def _tools_gate_runner(args, tasks):
     with Task('Tools Signature Tests', tasks) as t:
-        if t: sigtest(['--check', 'binary'])
+        if t:
+            jdk = mx.get_jdk(tag=mx.DEFAULT_JDK_TAG)
+            if jdk.javaCompliance == '25':
+                sigtest(['--check', 'all'])
+            else:
+                sigtest(['--check', 'binary'])
     with Task('Tools UnitTests', tasks) as t:
         if t: unittest(['--suite', 'tools', '--enable-timing', '--verbose', '--max-class-failures=25'])
 

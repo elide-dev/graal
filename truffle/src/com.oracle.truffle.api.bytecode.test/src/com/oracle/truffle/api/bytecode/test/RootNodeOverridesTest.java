@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,6 +42,8 @@ package com.oracle.truffle.api.bytecode.test;
 
 import static org.junit.Assert.assertEquals;
 
+import java.util.Set;
+
 import org.junit.Test;
 
 import com.oracle.truffle.api.bytecode.BytecodeConfig;
@@ -49,6 +51,7 @@ import com.oracle.truffle.api.bytecode.BytecodeParser;
 import com.oracle.truffle.api.bytecode.BytecodeRootNode;
 import com.oracle.truffle.api.bytecode.BytecodeRootNodes;
 import com.oracle.truffle.api.bytecode.BytecodeTier;
+import com.oracle.truffle.api.bytecode.BytecodeVersion;
 import com.oracle.truffle.api.bytecode.ContinuationResult;
 import com.oracle.truffle.api.bytecode.ContinuationRootNode;
 import com.oracle.truffle.api.bytecode.GenerateBytecode;
@@ -69,6 +72,54 @@ public class RootNodeOverridesTest {
     private static RootNodeWithParentOverrides parseRootNodeWithParentOverrides(BytecodeParser<RootNodeWithParentOverridesGen.Builder> builder) {
         BytecodeRootNodes<RootNodeWithParentOverrides> nodes = RootNodeWithParentOverridesGen.create(LANGUAGE, BytecodeConfig.DEFAULT, builder);
         return nodes.getNode(0);
+    }
+
+    @Test
+    public void testPrepareForCall() {
+        RootNodeWithOverrides root = parseRootNodeWithOverrides(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.emitLoadConstant(42L);
+            b.endReturn();
+            b.endRoot();
+        });
+
+        assertEquals(0, root.prepareForCallCount);
+        root.getCallTarget();
+        assertEquals(1, root.prepareForCallCount);
+        root.getCallTarget();
+        assertEquals(1, root.prepareForCallCount);
+    }
+
+    @Test
+    public void testIsInstrumentable() {
+        RootNodeWithOverrides root = parseRootNodeWithOverrides(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.emitLoadConstant(42L);
+            b.endReturn();
+            b.endRoot();
+        });
+
+        root.instrumentable = false;
+        assertEquals(false, root.isInstrumentable());
+        root.instrumentable = true;
+        assertEquals(true, root.isInstrumentable());
+    }
+
+    @Test
+    public void testPrepareForInstrumentation() {
+        RootNodeWithOverrides root = parseRootNodeWithOverrides(b -> {
+            b.beginRoot();
+            b.beginReturn();
+            b.emitLoadConstant(42L);
+            b.endReturn();
+            b.endRoot();
+        });
+
+        assertEquals(0, root.prepareForInstrumentationCount);
+        root.prepareForInstrumentation(Set.of());
+        assertEquals(1, root.prepareForInstrumentationCount);
     }
 
     @Test
@@ -157,6 +208,12 @@ public class RootNodeOverridesTest {
         });
 
         ContinuationResult cont = (ContinuationResult) root.getCallTarget().call();
+        root.readyForCompilation = true;
+        assertEquals(BytecodeTier.UNCACHED, cont.getBytecodeLocation().getBytecodeNode().getTier());
+        assertEquals(false, invokePrepareForCompilation(cont.getContinuationRootNode()));
+
+        cont.continueWith(123L);
+        assertEquals(BytecodeTier.CACHED, cont.getBytecodeLocation().getBytecodeNode().getTier());
         root.readyForCompilation = false;
         assertEquals(false, invokePrepareForCompilation(cont.getContinuationRootNode()));
         root.readyForCompilation = true;
@@ -171,9 +228,12 @@ public class RootNodeOverridesTest {
         }
     }
 
-    @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, enableYield = true, enableUncachedInterpreter = true)
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, enableYield = true, enableUncachedInterpreter = true, enableTagInstrumentation = true)
     abstract static class RootNodeWithOverrides extends RootNode implements BytecodeRootNode {
         public boolean readyForCompilation = false;
+        public boolean instrumentable = true;
+        public int prepareForCallCount = 0;
+        public int prepareForInstrumentationCount = 0;
 
         protected RootNodeWithOverrides(BytecodeDSLTestLanguage language, FrameDescriptor frameDescriptor) {
             super(language, frameDescriptor);
@@ -193,9 +253,27 @@ public class RootNodeOverridesTest {
             return readyForCompilation;
         }
 
+        // The generated code should delegate to this method.
+        @Override
+        public void prepareForCall() {
+            prepareForCallCount++;
+        }
+
+        // The generated code should delegate to this method.
+        @Override
+        public boolean isInstrumentable() {
+            return instrumentable;
+        }
+
+        // The generated code should delegate to this method.
+        @Override
+        public void prepareForInstrumentation(Set<Class<?>> tags) {
+            prepareForInstrumentationCount++;
+        }
+
     }
 
-    @GenerateBytecode(languageClass = BytecodeDSLTestLanguage.class, enableYield = true)
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, enableYield = true)
     abstract static class RootNodeWithParentOverrides extends ParentClassWithOverride implements BytecodeRootNode {
 
         protected RootNodeWithParentOverrides(BytecodeDSLTestLanguage language, FrameDescriptor frameDescriptor) {
@@ -210,8 +288,7 @@ public class RootNodeOverridesTest {
             }
         }
 
-        // This root node has no uncached interpreter, so there should be no override. The
-        // continuation root node should still delegate to the parent implementation.
+        // The generated readiness check should also honor an override inherited from a parent.
     }
 
     abstract static class ParentClassWithOverride extends RootNode {

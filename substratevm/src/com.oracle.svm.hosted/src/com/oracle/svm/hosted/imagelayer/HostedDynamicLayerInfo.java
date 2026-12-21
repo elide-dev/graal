@@ -40,33 +40,31 @@ import org.graalvm.word.PointerBase;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.objectfile.ObjectFile;
-import com.oracle.svm.core.BuildPhaseProvider;
-import com.oracle.svm.core.c.CGlobalData;
-import com.oracle.svm.core.c.CGlobalDataFactory;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredImageSingleton;
+import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.singletons.AutomaticallyRegisteredImageSingleton;
 import com.oracle.svm.core.graal.code.CGlobalDataInfo;
 import com.oracle.svm.core.imagelayer.BuildingImageLayerPredicate;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonLoader;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonWriter;
-import com.oracle.svm.core.layeredimagesingleton.LayeredPersistFlags;
-import com.oracle.svm.core.meta.SharedMethod;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacksSupplier;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTrait;
-import com.oracle.svm.core.traits.SingletonTraitKind;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.guest.staging.c.CGlobalData;
+import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
 import com.oracle.svm.hosted.image.NativeImage;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedMethodNameFactory.MethodNameInfo;
+import com.oracle.svm.shared.singletons.ImageSingletonLoader;
+import com.oracle.svm.shared.singletons.ImageSingletonWriter;
+import com.oracle.svm.shared.singletons.LayeredPersistFlags;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
 @AutomaticallyRegisteredImageSingleton(value = DynamicImageLayerInfo.class, onlyWith = BuildingImageLayerPredicate.class)
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = HostedDynamicLayerInfo.LayeredCallbacks.class, layeredInstallationKind = Independent.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = HostedDynamicLayerInfo.LayeredCallbacks.class)
 public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
     private final CGlobalData<PointerBase> cGlobalData;
     private final EconomicSet<String> priorLayerMethodSymbols = EconomicSet.create();
@@ -104,6 +102,10 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
 
     public static HostedDynamicLayerInfo singleton() {
         return (HostedDynamicLayerInfo) ImageSingletons.lookup(DynamicImageLayerInfo.class);
+    }
+
+    public boolean isDelayedMethodSymbol(String symbolName) {
+        return symbolName != null && (previousLayerDelayedMethodSymbols.contains(symbolName) || (delayedMethodSymbols != null && delayedMethodSymbols.containsKey(symbolName)));
     }
 
     private HostedDynamicLayerInfo(int layerNumber, String codeSectionStartSymbol, List<String> libNames,
@@ -151,7 +153,7 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
         if (aMethod.isInSharedLayer()) {
             var loader = HostedImageLayerBuildingSupport.singleton().getLoader();
             var methodData = loader.getHostedMethodData(aMethod);
-            return new MethodNameInfo(methodData.getHostedMethodName().toString(), methodData.getHostedMethodUniqueName().toString());
+            return new MethodNameInfo(methodData.getHostedMethodName(), methodData.getHostedMethodUniqueName());
         } else {
             return null;
         }
@@ -226,8 +228,8 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
     static class LayeredCallbacks extends SingletonLayeredCallbacksSupplier {
 
         @Override
-        public SingletonTrait getLayeredCallbacksTrait() {
-            return new SingletonTrait(SingletonTraitKind.LAYERED_CALLBACKS, new SingletonLayeredCallbacks<HostedDynamicLayerInfo>() {
+        public LayeredCallbacksSingletonTrait getLayeredCallbacksTrait() {
+            return new LayeredCallbacksSingletonTrait(new SingletonLayeredCallbacks<HostedDynamicLayerInfo>() {
                 @Override
                 public LayeredPersistFlags doPersist(ImageSingletonWriter writer, HostedDynamicLayerInfo singleton) {
                     /*
@@ -239,8 +241,8 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
                     /*
                      * First write out next layer number.
                      */
-                    var snapshotBuilder = ((SVMImageLayerWriter.ImageSingletonWriterImpl) writer).getSnapshotBuilder();
-                    snapshotBuilder.setNextLayerNumber(singleton.nextLayerNumber);
+                    var snapshotWriter = ((SVMImageSingletonWriter) writer).getSnapshotWriter();
+                    snapshotWriter.setNextLayerNumber(singleton.nextLayerNumber);
 
                     /*
                      * Next write the start of the code section
@@ -271,8 +273,8 @@ public class HostedDynamicLayerInfo extends DynamicImageLayerInfo {
     static class SingletonInstantiator implements SingletonLayeredCallbacks.LayeredSingletonInstantiator<HostedDynamicLayerInfo> {
         @Override
         public HostedDynamicLayerInfo createFromLoader(ImageSingletonLoader loader) {
-            var snapshotReader = ((SVMImageLayerSingletonLoader.ImageSingletonLoaderImpl) loader).getSnapshotReader();
-            int layerNumber = snapshotReader.getNextLayerNumber();
+            var snapshotLoader = ((SVMImageLayerSingletonLoader.ImageSingletonLoaderImpl) loader).getSnapshotLoader();
+            int layerNumber = snapshotLoader.getNextLayerNumber();
 
             String codeSectionStartSymbol = loader.readString("codeSectionStartSymbol");
 

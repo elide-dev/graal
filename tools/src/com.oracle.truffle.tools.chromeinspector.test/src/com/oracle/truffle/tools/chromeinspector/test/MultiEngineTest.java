@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -134,10 +134,11 @@ public class MultiEngineTest extends EnginesGCedTest {
         }
         AtomicReference<Throwable> error = new AtomicReference<>();
         AtomicInteger port = new AtomicInteger(0);
-        verifySerialDebug(port, isUp, error);
+        verifySerialDebug(sources, port, isUp, error);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
         for (int i = 0; i < sources.length; i++) {
-            runEngine(sources[i], port, out, isUp[i]);
+            runEngine(sources[i], port, out, err, isUp[i]);
         }
         if (error.get() != null) {
             throw new AssertionError(error.get());
@@ -148,12 +149,12 @@ public class MultiEngineTest extends EnginesGCedTest {
         }
     }
 
-    private static void verifySerialDebug(AtomicInteger port, CountDownLatch[] isUp, AtomicReference<Throwable> error) {
+    private static void verifySerialDebug(Source[] sources, AtomicInteger port, CountDownLatch[] isUp, AtomicReference<Throwable> error) {
         new Thread(() -> {
             try {
                 for (int i = 0; i < isUp.length; i++) {
                     isUp[i].await();
-                    String path = "MTest" + (i + 1) + ".sl." + SecureInspectorPathGenerator.getToken();
+                    String path = sources[i].getName();
                     checkInfo(port.get(), path);
                     checkSuspendAndResume(port.get(), path);
                 }
@@ -178,14 +179,15 @@ public class MultiEngineTest extends EnginesGCedTest {
         }
         List<Throwable> errors = Collections.synchronizedList(new LinkedList<>());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
         Thread[] threads = new Thread[sources.length];
         int port = getFreePort();
-        verifyParallelDebug(port, isUp, errors);
+        verifyParallelDebug(sources, port, isUp, errors);
         for (int i = 0; i < sources.length; i++) {
             int index = i;
             Thread t = new Thread(() -> {
                 try {
-                    runEngine(sources[index], new AtomicInteger(port), out, isUp[index]);
+                    runEngine(sources[index], new AtomicInteger(port), out, err, isUp[index]);
                 } catch (Throwable thr) {
                     thr.printStackTrace();
                     errors.add(thr);
@@ -198,11 +200,11 @@ public class MultiEngineTest extends EnginesGCedTest {
             threads[i].join();
         }
         if (!errors.isEmpty()) {
-            AssertionError err = new AssertionError();
+            AssertionError assertionError = new AssertionError();
             for (Throwable thr : errors) {
-                err.addSuppressed(thr);
+                assertionError.addSuppressed(thr);
             }
-            throw err;
+            throw assertionError;
         }
         String output = new String(out.toByteArray());
         for (int i = 0; i < sources.length; i++) {
@@ -225,12 +227,13 @@ public class MultiEngineTest extends EnginesGCedTest {
         };
         List<Throwable> errors = Collections.synchronizedList(new LinkedList<>());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
         CountDownLatch isUp = new CountDownLatch(1);
-        final String samePath = "samePath" + SecureInspectorPathGenerator.getToken();
+        final String samePath = "samePath";
         AtomicInteger port = new AtomicInteger(0);
         Thread t = new Thread(() -> {
             try {
-                runEngine(sources[0], port, samePath, out, isUp);
+                runEngine(sources[0], port, samePath, out, err, isUp);
             } catch (Throwable thr) {
                 errors.add(thr);
                 isUp.countDown();
@@ -239,7 +242,7 @@ public class MultiEngineTest extends EnginesGCedTest {
         t.start();
         isUp.await();
         try {
-            runEngine(sources[1], port, samePath, out, isUp);
+            runEngine(sources[1], port, samePath, out, err, isUp);
             fail();
         } catch (Throwable thr) {
             String message = thr.getMessage();
@@ -248,15 +251,15 @@ public class MultiEngineTest extends EnginesGCedTest {
         checkSuspendAndResume(port.get(), samePath);
         t.join();
         if (!errors.isEmpty()) {
-            AssertionError err = new AssertionError();
+            AssertionError assertionError = new AssertionError();
             for (Throwable thr : errors) {
-                err.addSuppressed(thr);
+                assertionError.addSuppressed(thr);
             }
-            throw err;
+            throw assertionError;
         }
     }
 
-    private static void verifyParallelDebug(int port, CountDownLatch[] isUp, List<Throwable> errors) {
+    private static void verifyParallelDebug(Source[] sources, int port, CountDownLatch[] isUp, List<Throwable> errors) {
         new Thread(() -> {
             try {
                 for (int i = 0; i < isUp.length; i++) {
@@ -264,7 +267,7 @@ public class MultiEngineTest extends EnginesGCedTest {
                 }
                 String[] paths = new String[isUp.length];
                 for (int i = 0; i < paths.length; i++) {
-                    paths[i] = "MTest" + (i + 1) + ".sl." + SecureInspectorPathGenerator.getToken();
+                    paths[i] = sources[i].getName();
                 }
                 checkInfo(port, paths);
                 for (int i = 0; i < paths.length; i++) {
@@ -285,12 +288,12 @@ public class MultiEngineTest extends EnginesGCedTest {
         }).start();
     }
 
-    private String runEngine(Source src, AtomicInteger port, OutputStream out, CountDownLatch isUp) {
-        return runEngine(src, port, src.getName() + "." + SecureInspectorPathGenerator.getToken(), out, isUp);
+    private String runEngine(Source src, AtomicInteger port, OutputStream out, OutputStream err, CountDownLatch isUp) {
+        return runEngine(src, port, src.getName(), out, err, isUp);
     }
 
-    private String runEngine(Source src, AtomicInteger port, String path, OutputStream out, CountDownLatch isUp) {
-        try (Engine e = Engine.newBuilder().option("inspect", Integer.toString(port.get())).option("inspect.Path", path).err(out).build()) {
+    private String runEngine(Source src, AtomicInteger port, String path, OutputStream out, OutputStream err, CountDownLatch isUp) {
+        try (Engine e = Engine.newBuilder().option("inspect", Integer.toString(port.get())).option("inspect.Path", path).out(out).err(err).build()) {
             addEngineReference(e);
             Context c = Context.newBuilder().engine(e).option("sl.UseBytecode", Boolean.toString(useBytecode)).allowAllAccess(true).build();
             if (port.get() == 0) {

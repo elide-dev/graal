@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -301,6 +301,14 @@ public final class NodeParser extends AbstractParser<NodeData> {
         return node;
     }
 
+    /**
+     * Returns whether this type has execute metadata errors from an earlier default parse. A later
+     * parser for another annotation on the same type must not replace those diagnostics.
+     */
+    public static boolean hasInvalidExecutionMetadata(TypeElement type) {
+        return ProcessorContext.getInstance().<String, Boolean> getCacheMap(NodeParser.class).containsKey(ElementUtils.getUniqueIdentifier(type.asType()));
+    }
+
     public NodeData parseNode(TypeElement originalTemplateType) {
         // reloading the type elements is needed for ecj
         TypeElement templateType;
@@ -329,6 +337,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
         List<TypeElement> lookupTypes = collectSuperClasses(new ArrayList<>(), templateType);
 
         NodeData node = parseNodeData(templateType, lookupTypes);
+        initializeExecutionMetadata(node, templateType);
 
         List<Element> declaredMembers = ElementUtils.loadFilteredMembers(templateType);
         // ensure the processed element has at least one @Specialization annotation.
@@ -408,6 +417,14 @@ public final class NodeParser extends AbstractParser<NodeData> {
         node.getChildren().addAll(parseChildren(node, lookupTypes, declaredMembers));
         node.getChildExecutions().addAll(parseExecutions(node, node.getFields(), node.getChildren(), declaredMembers));
         node.getExecutableTypes().addAll(parseExecutableTypeData(node, declaredMembers, node.getSignatureSize(), context.getFrameTypes(), false));
+        for (ExecutableTypeData executable : node.getExecutableTypes()) {
+            if (executable.hasErrors()) {
+                if (mode == ParseMode.DEFAULT) {
+                    context.<String, Boolean> getCacheMap(NodeParser.class).put(ElementUtils.getUniqueIdentifier(node.getTemplateType().asType()), true);
+                }
+                return node; // malformed metadata prefixes cannot be used to infer signatures
+            }
+        }
 
         initializeExecutableTypes(node);
 
@@ -442,6 +459,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
             return node;  // error sync point
         }
 
+        initializeCacheUsedInCache(node);
         initializeUncachable(node);
         initializeAOT(node);
         boolean recommendInline = initializeInlinable(resolver, node);
@@ -462,6 +480,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
         verifyConstructors(node);
         verifySpecializationThrows(node);
         verifyFrame(node);
+        verifyExecutionMetadata(node);
         verifyReportPolymorphism(node);
 
         removeSpecializations(node, node.getSharedCaches(), isGenerateSlowPathOnly(node));
@@ -510,6 +529,19 @@ public final class NodeParser extends AbstractParser<NodeData> {
         }
     }
 
+    private void initializeExecutionMetadata(NodeData node, TypeElement templateType) {
+        AnnotationMirror proxyable = findAnnotationMirror(templateType.getAnnotationMirrors(), types.OperationProxy_Proxyable);
+        if (proxyable == null) {
+            return;
+        }
+        node.setBindFrame(getAnnotationValue(Boolean.class, proxyable, "bindFrame"));
+        if (mode == ParseMode.DEFAULT) {
+            // Operation nodes receive bytecode metadata through their interpreter plugs instead.
+            node.setBindBytecodeNode(getAnnotationValue(Boolean.class, proxyable, "bindBytecodeNode"));
+            node.setBindBytecodeIndex(getAnnotationValue(Boolean.class, proxyable, "bindBytecodeIndex"));
+        }
+    }
+
     private DSLExpressionResolver createBaseResolver(NodeData node, List<Element> members) {
         List<VariableElement> fields = new ArrayList<>();
         for (NodeFieldData field : node.getFields()) {
@@ -526,9 +558,8 @@ public final class NodeParser extends AbstractParser<NodeData> {
 
         if (mode == ParseMode.OPERATION) {
             /*
-             * Operation nodes can bind extra variables.
-             *
-             * Note that Proxyable nodes cannot bind these symbols.
+             * Operation nodes bind interpreter state supplied by BytecodeDSLNodeGeneratorPlugs.
+             * These values are not operation operands or ordinary proxy execute parameters.
              */
             globalMembers.add(new CodeVariableElement(customOperationModel.bytecode.getTemplateType().asType(), BytecodeDSLParser.SYMBOL_ROOT_NODE));
             globalMembers.add(new CodeVariableElement(types.BytecodeNode, BytecodeDSLParser.SYMBOL_BYTECODE_NODE));
@@ -536,6 +567,12 @@ public final class NodeParser extends AbstractParser<NodeData> {
             globalMembers.add(new CodeVariableElement(types.ContinuationRootNode, BytecodeDSLParser.SYMBOL_CONTINUATION_ROOT));
             // Names should be visible from the package of the generated BytecodeRootNode.
             accessingType = customOperationModel.bytecode.getTemplateType();
+        } else if (mode == ParseMode.DEFAULT && findAnnotationMirror(node.getTemplateType().getAnnotationMirrors(), types.OperationProxy_Proxyable) != null) {
+            /* Preserve the legacy -1 bytecode-index binding for all proxyable AST nodes. */
+            globalMembers.add(new CodeVariableElement(context.getType(int.class), BytecodeDSLParser.SYMBOL_BYTECODE_INDEX));
+            if (node.isBindBytecodeNode()) {
+                globalMembers.add(new CodeVariableElement(types.BytecodeNode, BytecodeDSLParser.SYMBOL_BYTECODE_NODE));
+            }
         }
         return new DSLExpressionResolver(context, accessingType, globalMembers);
     }
@@ -942,7 +979,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
                 if (cache.getInlinedNode() != null && inline != null && inline) {
                     if (emitErrors) {
                         cache.addSuppressableWarning(TruffleSuppressedWarnings.UNUSED, inlineValue, "Redundant specification of @%s(... inline=true). " + //
-                                        "Cached values of nodes with @%s are implicitely inlined.",
+                                        "Cached values of nodes with @%s are implicitly inlined.",
                                         getSimpleName(types.GenerateInline),
                                         getSimpleName(types.Cached),
                                         getSimpleName(types.GenerateInline));
@@ -1709,10 +1746,10 @@ public final class NodeParser extends AbstractParser<NodeData> {
                     usedTypes.add(parameter.getType());
                 }
                 usedTypes = uniqueSortedTypes(usedTypes, false);
-
                 if (usedTypes.size() == 1) {
                     polymorphicType = usedTypes.iterator().next();
                 } else {
+                    // we cannot compute a common super type as it might be ambiguous
                     polymorphicType = getCommonSuperType(context, usedTypes);
                 }
 
@@ -2209,9 +2246,11 @@ public final class NodeParser extends AbstractParser<NodeData> {
                     }
 
                     // skip optionals
-                    for (TypeMirror frameType : frameTypes) {
-                        if (typeEquals(type, frameType)) {
-                            continue parameter;
+                    if (node.isBindFrame()) {
+                        for (TypeMirror frameType : frameTypes) {
+                            if (typeEquals(type, frameType)) {
+                                continue parameter;
+                            }
                         }
                     }
                 }
@@ -2261,7 +2300,13 @@ public final class NodeParser extends AbstractParser<NodeData> {
                 varArgsIndex = varArgParameter ? Math.abs(childIndex - i) : -1;
                 child = children.get(childIndex);
             }
-            executions.add(new NodeExecutionData(child, i, varArgsIndex));
+            boolean constantOperand = false;
+            if (mode == ParseMode.OPERATION) {
+                // Keep operand stability available to guard idempotence analysis.
+                var constantOperands = customOperationModel.operation.constantOperands;
+                constantOperand = i < constantOperands.before().size() || i >= maxSignatureSize - constantOperands.after().size();
+            }
+            executions.add(new NodeExecutionData(child, i, varArgsIndex, constantOperand));
         }
         return executions;
     }
@@ -2285,7 +2330,17 @@ public final class NodeParser extends AbstractParser<NodeData> {
             }
             boolean ignoreUnexpected = mode == ParseMode.EXPORTED_MESSAGE;
             boolean reachableForRuntimeCompilation = !(mode == ParseMode.OPERATION && node.isGenerateUncached());
-            ExecutableTypeData executableType = new ExecutableTypeData(node, method, signatureSize, context.getFrameTypes(), ignoreUnexpected, reachableForRuntimeCompilation);
+            ExecutableTypeData executableType = new ExecutableTypeData(node, method, signatureSize,
+                            node.isBindFrame() || mode == ParseMode.OPERATION ? context.getFrameTypes() : List.of(), ignoreUnexpected, reachableForRuntimeCompilation);
+
+            List<? extends VariableElement> parameters = method.getParameters();
+            int parameterIndex = executableType.getFrameParameter() != null ? 1 : 0;
+            if (node.isBindBytecodeNode()) {
+                parameterIndex = consumeRequiredMetadataParameter(executableType, parameters, parameterIndex, types.BytecodeNode, "BytecodeNode", "bindBytecodeNode");
+            }
+            if (node.isBindBytecodeIndex()) {
+                consumeRequiredMetadataParameter(executableType, parameters, parameterIndex, context.getType(int.class), "int", "bindBytecodeIndex");
+            }
 
             if (executableType.getFrameParameter() != null) {
                 boolean supportedType = false;
@@ -2306,6 +2361,22 @@ public final class NodeParser extends AbstractParser<NodeData> {
         namesUnique(typeData);
 
         return typeData;
+    }
+
+    private static int consumeRequiredMetadataParameter(ExecutableTypeData executableType, List<? extends VariableElement> parameters, int parameterIndex, TypeMirror expectedType,
+                    String expectedTypeName, String attributeName) {
+        if (parameterIndex >= parameters.size()) {
+            executableType.addError("Invalid execute method metadata prefix: @OperationProxy.Proxyable(%s=true) requires a %s parameter after the optional leading Frame metadata parameter.",
+                            attributeName, expectedTypeName);
+            return parameterIndex;
+        }
+        TypeMirror actualType = parameters.get(parameterIndex).asType();
+        if (!typeEquals(actualType, expectedType)) {
+            executableType.addError("Invalid execute method metadata prefix: @OperationProxy.Proxyable(%s=true) requires %s at parameter index %d, but found %s. " +
+                            "Execution metadata must be declared in the order Frame, BytecodeNode, int, followed by evaluated parameters.",
+                            attributeName, expectedTypeName, parameterIndex, getSimpleName(actualType));
+        }
+        return parameterIndex + 1;
     }
 
     private static boolean hasValidExecutableName(ExecutableElement method) {
@@ -2394,12 +2465,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
         if (node.isGenerateInline()) {
             if (nodeChildDeclarations <= 0) {
                 for (ExecutableTypeData type : allExecutes) {
-                    int index;
-                    if (type.getFrameParameter() != null) {
-                        index = 1;
-                    } else {
-                        index = 0;
-                    }
+                    int index = type.getMetadataParameterCount();
                     TypeMirror firstParameter;
                     if (index < type.getMethod().getParameters().size()) {
                         firstParameter = type.getMethod().getParameters().get(index).asType();
@@ -2424,7 +2490,20 @@ public final class NodeParser extends AbstractParser<NodeData> {
                                 "The following execute methods do not provide all evaluated values for the expected signature size %s: %s.", executions.size(), requireNodeChildDeclarations);
             }
 
-            if (nodeChildDeclarations > 0 && executions.size() == node.getMinimalEvaluatedParameters()) {
+            boolean hasEmptyVariadicChild = false;
+            if (!node.getChildren().isEmpty()) {
+                NodeChildData lastChild = node.getChildren().getLast();
+                if (lastChild.getCardinality().isMany()) {
+                    hasEmptyVariadicChild = true;
+                    for (NodeExecutionData execution : executions) {
+                        if (execution.getChild() == lastChild) {
+                            hasEmptyVariadicChild = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (nodeChildDeclarations > 0 && executions.size() == node.getMinimalEvaluatedParameters() && !hasEmptyVariadicChild) {
                 for (NodeChildData child : node.getChildren()) {
                     child.addError("Unnecessary @NodeChild declaration. All evaluated child values are provided as parameters in execute methods.");
                 }
@@ -2560,6 +2639,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
 
         List<? extends Element> members = CompilerFactory.getCompiler(templateType).getAllMembersInDeclarationOrder(processingEnv, templateType);
         NodeData node = parseNodeData(templateType, lookupTypes);
+        initializeExecutionMetadata(node, templateType);
         if (node.hasErrors()) {
             return node;
         }
@@ -2609,6 +2689,24 @@ public final class NodeParser extends AbstractParser<NodeData> {
         initializeSpecializationIdsWithMethodNames(node.getSpecializations());
     }
 
+    private static void initializeCacheUsedInCache(final NodeData node) {
+        for (SpecializationData specialization : node.getSpecializations()) {
+            for (CacheExpression cache : specialization.getCaches()) {
+                if (cache.isAlwaysInitialized()) {
+                    continue;
+                }
+                DSLExpression cacheExpression = cache.getDefaultExpression();
+                if (cacheExpression == null) {
+                    continue;
+                }
+                Set<CacheExpression> caches = specialization.getBoundCaches(cacheExpression, false);
+                for (CacheExpression boundCache : caches) {
+                    boundCache.setUsedInCache(true);
+                }
+            }
+        }
+    }
+
     private void initializeExcludeForUncached(NodeData node) {
         boolean allExcluded = true;
         for (SpecializationData s : node.getReachableSpecializations()) {
@@ -2655,6 +2753,14 @@ public final class NodeParser extends AbstractParser<NodeData> {
 
                             replacingSpecialization.getBoxingOverloads().add(specialization);
                         } else {
+                            if (isReplacedThroughBoxingOverload(specialization, replacingSpecialization)) {
+                                /*
+                                 * Replaces is transitive. A broader specialization may replace a
+                                 * compatible object specialization together with its boxing
+                                 * overloads without itself being a boxing overload.
+                                 */
+                                continue;
+                            }
                             if (specialization.hasMultipleInstances() != replacingSpecialization.hasMultipleInstances()) {
                                 /*
                                  * Avoid warnings for cases where the replaced specialization has an
@@ -2919,6 +3025,16 @@ public final class NodeParser extends AbstractParser<NodeData> {
         for (int i = 0; i < specializations.size(); i++) {
             specializations.get(i).setIndex(i);
         }
+    }
+
+    private static boolean isReplacedThroughBoxingOverload(SpecializationData specialization, SpecializationData replacingSpecialization) {
+        for (SpecializationData intermediate : specialization.getReplacedBy()) {
+            if (replacingSpecialization.getReplaces().contains(intermediate) && ElementUtils.isObject(intermediate.getReturnType().getType()) &&
+                            intermediate.isBoxingOverloadable(specialization)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void resolveReplaces(NodeData node, boolean emitMessages) {
@@ -3346,7 +3462,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
                     weakCache.setWeakReference(true);
                     weakCache.setNeverDefault(true);
 
-                    caches.add(0, weakCache);
+                    caches.add(caches.size() - 1, weakCache);
 
                     DSLExpressionResolver weakResolver = resolver.copy(Arrays.asList());
                     weakResolver.addVariable(weakName, weakVariable);
@@ -3438,7 +3554,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
                     Iterator<Parameter> firstParameter = specialization.getSignatureParameters().iterator();
                     if (firstParameter.hasNext() && firstParameter.next().getVariableElement().getSimpleName().toString().equals(NodeParser.SYMBOL_THIS)) {
                         cache.addError("Variable 'this' is reserved for library receiver values in methods annotated with @%s. " +
-                                        "If the intention was to access the encapsulting Node for inlined nodes or profiles, you may use '%s' as expression instead.",
+                                        "If the intention was to access the encapsulating Node for inlined nodes or profiles, you may use '%s' as expression instead.",
                                         getSimpleName(types.ExportMessage),
                                         NodeParser.SYMBOL_NODE);
                     }
@@ -3534,7 +3650,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
     }
 
     private boolean warnForThisVariable(CacheExpression cache, DSLExpression expression) {
-        if (expression != null && expression.isSymbolBoundBound(types.Node, NodeParser.SYMBOL_THIS)) {
+        if (expression != null && expression.isSymbolBound(types.Node, NodeParser.SYMBOL_THIS)) {
             cache.addSuppressableWarning(TruffleSuppressedWarnings.TRUFFLE,
                             "This expression binds variable '%s' which should no longer be used. Use the '%s' variable instead to resolve this warning.",
                             NodeParser.SYMBOL_THIS, NodeParser.SYMBOL_NODE);
@@ -3544,7 +3660,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
     }
 
     private void checkFrameVariable(CacheExpression cache, DSLExpression expression, SpecializationData specialization) {
-        if (cache.hasErrors() || expression == null || !expression.isSymbolBoundBound(types.Frame, NodeParser.SYMBOL_FRAME)) {
+        if (cache.hasErrors() || expression == null || !expression.isSymbolBound(types.Frame, NodeParser.SYMBOL_FRAME)) {
             return;
         }
         if (specialization.getNode().supportsFrame()) {
@@ -3555,7 +3671,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
     }
 
     private void checkContinuationRootVariable(CacheExpression cache, DSLExpression expression) {
-        if (cache.hasErrors() || expression == null || !expression.isSymbolBoundBound(types.ContinuationRootNode, BytecodeDSLParser.SYMBOL_CONTINUATION_ROOT)) {
+        if (cache.hasErrors() || expression == null || !expression.isSymbolBound(types.ContinuationRootNode, BytecodeDSLParser.SYMBOL_CONTINUATION_ROOT)) {
             return;
         }
 
@@ -4314,24 +4430,26 @@ public final class NodeParser extends AbstractParser<NodeData> {
                 return null;
             }
 
-            Map<String, ExecutableElement> inlineSignatureCache = context.getInlineSignatureCache();
-            String id = ElementUtils.getUniqueIdentifier(parameterType.asType());
-            ExecutableElement cachedInline;
-            if (inlineSignatureCache.containsKey(id)) {
-                cachedInline = inlineSignatureCache.get(id);
-            } else {
-                NodeData inlinedNode = lookupNodeData(node, type, errorTarget);
-                if (inlinedNode != null && inlinedNode.isGenerateInline()) {
-                    CodeExecutableElement method = NodeFactoryFactory.createInlineMethod(inlinedNode, null);
-                    method.setEnclosingElement(NodeCodeGenerator.nodeElement(inlinedNode));
-                    cachedInline = method;
+            if (inlineMethod == null) {
+                Map<String, ExecutableElement> inlineSignatureCache = context.getInlineSignatureCache();
+                String id = ElementUtils.getUniqueIdentifier(parameterType.asType());
+                ExecutableElement cachedInline;
+                if (inlineSignatureCache.containsKey(id)) {
+                    cachedInline = inlineSignatureCache.get(id);
                 } else {
-                    cachedInline = null;
+                    NodeData inlinedNode = lookupNodeData(node, type, errorTarget);
+                    if (inlinedNode != null && inlinedNode.isGenerateInline()) {
+                        CodeExecutableElement method = NodeFactoryFactory.createInlineMethod(inlinedNode, null);
+                        method.setEnclosingElement(NodeCodeGenerator.nodeElement(inlinedNode));
+                        cachedInline = method;
+                    } else {
+                        cachedInline = null;
+                    }
+                    inlineSignatureCache.put(id, cachedInline);
                 }
-                inlineSignatureCache.put(id, cachedInline);
-            }
-            if (cachedInline != null) {
-                inlineMethod = cachedInline;
+                if (cachedInline != null) {
+                    inlineMethod = cachedInline;
+                }
             }
         }
         return inlineMethod;
@@ -4342,8 +4460,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
         if (parameterType == null) {
             return false;
         }
-        ExecutableElement createMethod = ElementUtils.findStaticMethod(parameterType, "create");
-        if (createMethod != null) {
+        if (ElementUtils.hasStaticMethod(parameterType, "create")) {
             return true;
         }
         AnnotationMirror annotation = findGenerateAnnotation(parameterType.asType(), ProcessorContext.getInstance().getTypes().GenerateCached);
@@ -4416,7 +4533,7 @@ public final class NodeParser extends AbstractParser<NodeData> {
         NodeParser parser = NodeParser.createDefaultParser();
         parser.nodeOnly = true; // make sure we cannot have cycles
         TypeElement element = ElementUtils.castTypeElement(nodeType);
-        NodeData parsedNode = parser.parse(element);
+        NodeData parsedNode = parser.parse(element, false);
         List<CodeExecutableElement> executables = null;
         if (parsedNode != null) {
             executables = NodeFactoryFactory.createFactoryMethods(parsedNode, ElementFilter.constructorsIn(element.getEnclosedElements()));
@@ -4496,9 +4613,9 @@ public final class NodeParser extends AbstractParser<NodeData> {
                     }
                 }
             }
-
             newGuards.add(guard);
         }
+
         for (CacheExpression cache : specialization.getCaches()) {
             if (cache.isWeakReferenceGet()) {
                 if (handledCaches.contains(cache)) {
@@ -4736,6 +4853,34 @@ public final class NodeParser extends AbstractParser<NodeData> {
                                             createMethodSignature(requiresFrameParameter[executionIndex].getMethod()),
                                             createMethodSignature(executable.getMethod())));
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void verifyExecutionMetadata(NodeData node) {
+        List<NodeExecutionData> childExecutions = node.getChildExecutions();
+        for (ExecutableTypeData executable : node.getExecutableTypes()) {
+            for (int executionIndex = executable.getEvaluatedCount(); executionIndex < childExecutions.size(); executionIndex++) {
+                NodeChildData child = childExecutions.get(executionIndex).getChild();
+                if (child == null || child.getNodeData() == null) {
+                    continue;
+                }
+                for (ExecutableTypeData childExecutable : child.getNodeData().getExecutableTypes()) {
+                    if (childExecutable.getBytecodeNodeParameter() != null && executable.getBytecodeNodeParameter() == null) {
+                        executable.addError(
+                                        "Child execution method %s requires BytecodeNode execution metadata, but this execute method does not supply it. " +
+                                                        "Enable bindBytecodeNode and declare the required metadata prefix, or pass the child result as an evaluated argument.",
+                                        createMethodSignature(childExecutable.getMethod()));
+                        break;
+                    }
+                    if (childExecutable.getBytecodeIndexParameter() != null && executable.getBytecodeIndexParameter() == null) {
+                        executable.addError(
+                                        "Child execution method %s requires bytecode-index execution metadata, but this execute method does not supply it. " +
+                                                        "Enable bindBytecodeIndex and declare the required metadata prefix, or pass the child result as an evaluated argument.",
+                                        createMethodSignature(childExecutable.getMethod()));
+                        break;
                     }
                 }
             }

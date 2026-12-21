@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -50,8 +50,12 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeMirror;
 
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
+import com.oracle.truffle.dsl.processor.java.model.CodeNames;
+import com.oracle.truffle.dsl.processor.java.model.CodeTypeElement;
+import com.oracle.truffle.dsl.processor.java.model.CodeTypeMirror.DeclaredCodeTypeMirror;
 
 public class TruffleTypes {
 
@@ -61,12 +65,17 @@ public class TruffleTypes {
 
     // Testing API
 
-    private static final String[] EXPECT_ERROR_TYPES = new String[]{
+    private static final String[] EXPECT_ERROR_AND_WARNING_TYPES = new String[]{
                     TruffleTypes.EXPECT_ERROR_CLASS_NAME1,
                     TruffleTypes.EXPECT_ERROR_CLASS_NAME2,
                     TruffleTypes.EXPECT_ERROR_CLASS_NAME3,
                     TruffleTypes.EXPECT_WARNING_CLASS_NAME1,
                     TruffleTypes.EXPECT_WARNING_CLASS_NAME2,
+    };
+    private static final String[] EXPECT_ERROR_TYPES = new String[]{
+                    TruffleTypes.EXPECT_ERROR_CLASS_NAME1,
+                    TruffleTypes.EXPECT_ERROR_CLASS_NAME2,
+                    TruffleTypes.EXPECT_ERROR_CLASS_NAME3,
     };
     public static final String ALWAYS_SLOW_PATH_MODE_NAME = "com.oracle.truffle.api.dsl.test.AlwaysGenerateOnlySlowPath";
     public static final String DISABLE_STATE_BITWIDTH_MODIFICATION = "com.oracle.truffle.api.dsl.test.DisableStateBitWidthModfication";
@@ -81,9 +90,15 @@ public class TruffleTypes {
     public final DeclaredType SlowPathListener = c.getDeclaredTypeOptional(SlowPathListener_Name);
     public final DeclaredType AlwaysSlowPath = c.getDeclaredTypeOptional(ALWAYS_SLOW_PATH_MODE_NAME);
     public final DeclaredType DisableStateBitWidthModification = c.getDeclaredTypeOptional(DISABLE_STATE_BITWIDTH_MODIFICATION);
+    public final List<DeclaredType> ExpectErrorAndWarningTypes;
     public final List<DeclaredType> ExpectErrorTypes;
     {
-        List<DeclaredType> types = new ArrayList<>(EXPECT_ERROR_TYPES.length);
+        List<DeclaredType> types = new ArrayList<>(EXPECT_ERROR_AND_WARNING_TYPES.length);
+        for (String errorType : EXPECT_ERROR_AND_WARNING_TYPES) {
+            types.add(c.getDeclaredTypeOptional(errorType));
+        }
+        ExpectErrorAndWarningTypes = Collections.unmodifiableList(types);
+        types = new ArrayList<>(EXPECT_ERROR_TYPES.length);
         for (String errorType : EXPECT_ERROR_TYPES) {
             types.add(c.getDeclaredTypeOptional(errorType));
         }
@@ -96,6 +111,7 @@ public class TruffleTypes {
     public static final String OptionDescriptor_Name = "org.graalvm.options.OptionDescriptor";
     public static final String OptionDescriptors_Name = "org.graalvm.options.OptionDescriptors";
     public static final String OptionKey_Name = "org.graalvm.options.OptionKey";
+    public static final String ConstantOptionKey_Name = "org.graalvm.options.ConstantOptionKey";
     public static final String OptionMap_Name = "org.graalvm.options.OptionMap";
     public static final String OptionStability_Name = "org.graalvm.options.OptionStability";
     public static final String SandboxPolicy_Name = "org.graalvm.polyglot.SandboxPolicy";
@@ -106,6 +122,7 @@ public class TruffleTypes {
     public final DeclaredType OptionDescriptor = c.getDeclaredType(OptionDescriptor_Name);
     public final DeclaredType OptionDescriptors = c.getDeclaredType(OptionDescriptors_Name);
     public final DeclaredType OptionKey = c.getDeclaredType(OptionKey_Name);
+    public final DeclaredType ConstantOptionKey = c.getDeclaredType(ConstantOptionKey_Name);
     public final DeclaredType OptionMap = c.getDeclaredType(OptionMap_Name);
     public final DeclaredType OptionStability = c.getDeclaredType(OptionStability_Name);
     public final DeclaredType SandboxPolicy = c.getDeclaredType(SandboxPolicy_Name);
@@ -140,6 +157,12 @@ public class TruffleTypes {
     public static final String HostCompilerDirectives_BytecodeInterpreterSwitch_Name = "com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterSwitch";
     public static final String HostCompilerDirectives_InliningCutoff_Name = "com.oracle.truffle.api.HostCompilerDirectives.InliningCutoff";
     public static final String HostCompilerDirectives_InliningRoot_Name = "com.oracle.truffle.api.HostCompilerDirectives.InliningRoot";
+    public static final String HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Name = "com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterHandlerConfig";
+    public static final String HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_Name = "com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterHandlerConfig.Argument";
+    public static final String HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_ExpansionKind_Name = "com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterHandlerConfig.Argument.ExpansionKind";
+    public static final String HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_Field_Name = "com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterHandlerConfig.Argument.Field";
+    public static final String HostCompilerDirectives_BytecodeInterpreterFetchOpcode_Name = "com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterFetchOpcode";
+    public static final String HostCompilerDirectives_BytecodeInterpreterHandler_Name = "com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterHandler";
 
     public static final String InternalResource_Name = "com.oracle.truffle.api.InternalResource";
     public static final String InternalResource_Id_Name = "com.oracle.truffle.api.InternalResource.Id";
@@ -209,6 +232,14 @@ public class TruffleTypes {
     public final DeclaredType HostCompilerDirectives_BytecodeInterpreterSwitch = c.getDeclaredType(HostCompilerDirectives_BytecodeInterpreterSwitch_Name);
     public final DeclaredType HostCompilerDirectives_InliningCutoff = c.getDeclaredType(HostCompilerDirectives_InliningCutoff_Name);
     public final DeclaredType HostCompilerDirectives_InliningRoot = c.getDeclaredType(HostCompilerDirectives_InliningRoot_Name);
+    public final DeclaredType HostCompilerDirectives_BytecodeInterpreterHandlerConfig = c.getDeclaredType(HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Name);
+    public final DeclaredType HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument = c.getDeclaredType(HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_Name);
+    public final DeclaredType HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_ExpansionKind = c.getDeclaredType(
+                    HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_ExpansionKind_Name);
+    public final DeclaredType HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_Field = c.getDeclaredType(
+                    HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_Field_Name);
+    public final DeclaredType HostCompilerDirectives_BytecodeInterpreterFetchOpcode = c.getDeclaredType(HostCompilerDirectives_BytecodeInterpreterFetchOpcode_Name);
+    public final DeclaredType HostCompilerDirectives_BytecodeInterpreterHandler = c.getDeclaredType(HostCompilerDirectives_BytecodeInterpreterHandler_Name);
     public final DeclaredType InternalResource = c.getDeclaredType(InternalResource_Name);
     public final DeclaredType InternalResource_Id = c.getDeclaredType(InternalResource_Id_Name);
     public final DeclaredType InvalidAssumptionException = c.getDeclaredType(InvalidAssumptionException_Name);
@@ -383,15 +414,18 @@ public class TruffleTypes {
     public static final String BytecodeEncodingException_Name = "com.oracle.truffle.api.bytecode.BytecodeEncodingException";
     public static final String BytecodeLabel_Name = "com.oracle.truffle.api.bytecode.BytecodeLabel";
     public static final String BytecodeLocal_Name = "com.oracle.truffle.api.bytecode.BytecodeLocal";
+    public static final String StackValue_Name = "com.oracle.truffle.api.bytecode.StackValue";
     public static final String BytecodeParser_Name = "com.oracle.truffle.api.bytecode.BytecodeParser";
     public static final String BytecodeRootNode_Name = "com.oracle.truffle.api.bytecode.BytecodeRootNode";
     public static final String BytecodeRootNodes_Name = "com.oracle.truffle.api.bytecode.BytecodeRootNodes";
     public static final String BytecodeNode_Name = "com.oracle.truffle.api.bytecode.BytecodeNode";
     public static final String BytecodeLocation_Name = "com.oracle.truffle.api.bytecode.BytecodeLocation";
+    public static final String BytecodeTransition_Name = "com.oracle.truffle.api.bytecode.BytecodeTransition";
     public static final String BytecodeTier_Name = "com.oracle.truffle.api.bytecode.BytecodeTier";
     public static final String BytecodeSupport_Name = "com.oracle.truffle.api.bytecode.BytecodeSupport";
     public static final String BytecodeSupport_ConstantsBuffer_Name = "com.oracle.truffle.api.bytecode.BytecodeSupport.ConstantsBuffer";
     public static final String BytecodeSupport_CloneReferenceList_Name = "com.oracle.truffle.api.bytecode.BytecodeSupport.CloneReferenceList";
+    public static final String BytecodeSupport_LazyCyclicAssumption_Name = "com.oracle.truffle.api.bytecode.BytecodeSupport.LazyCyclicAssumption";
 
     public static final String ConstantOperand_Name = "com.oracle.truffle.api.bytecode.ConstantOperand";
     public static final String ContinuationResult_Name = "com.oracle.truffle.api.bytecode.ContinuationResult";
@@ -409,6 +443,7 @@ public class TruffleTypes {
     public static final String OperationProxy_Name = "com.oracle.truffle.api.bytecode.OperationProxy";
     public static final String OperationProxy_Proxyable_Name = "com.oracle.truffle.api.bytecode.OperationProxy.Proxyable";
     public static final String Prolog_Name = "com.oracle.truffle.api.bytecode.Prolog";
+    public static final String Return_Name = "com.oracle.truffle.api.bytecode.Return";
     public static final String ShortCircuitOperation_Name = "com.oracle.truffle.api.bytecode.ShortCircuitOperation";
     public static final String Variadic_Name = "com.oracle.truffle.api.bytecode.Variadic";
     public static final String Instrumentation_Name = "com.oracle.truffle.api.bytecode.Instrumentation";
@@ -457,15 +492,18 @@ public class TruffleTypes {
     public final DeclaredType BytecodeConfig_Builder = c.getDeclaredTypeOptional(BytecodeConfig_Builder_Name);
     public final DeclaredType BytecodeLabel = c.getDeclaredTypeOptional(BytecodeLabel_Name);
     public final DeclaredType BytecodeLocal = c.getDeclaredTypeOptional(BytecodeLocal_Name);
+    public final DeclaredType StackValue = c.getDeclaredTypeOptional(StackValue_Name);
     public final DeclaredType BytecodeParser = c.getDeclaredTypeOptional(BytecodeParser_Name);
     public final DeclaredType BytecodeRootNode = c.getDeclaredTypeOptional(BytecodeRootNode_Name);
     public final DeclaredType BytecodeRootNodes = c.getDeclaredTypeOptional(BytecodeRootNodes_Name);
     public final DeclaredType BytecodeNode = c.getDeclaredTypeOptional(BytecodeNode_Name);
     public final DeclaredType BytecodeLocation = c.getDeclaredTypeOptional(BytecodeLocation_Name);
+    public final DeclaredType BytecodeTransition = c.getDeclaredTypeOptional(BytecodeTransition_Name);
     public final DeclaredType BytecodeTier = c.getDeclaredTypeOptional(BytecodeTier_Name);
     public final DeclaredType BytecodeSupport = c.getDeclaredTypeOptional(BytecodeSupport_Name);
     public final DeclaredType BytecodeSupport_ConstantsBuffer = c.getDeclaredTypeOptional(BytecodeSupport_ConstantsBuffer_Name);
     public final DeclaredType BytecodeSupport_CloneReferenceList = c.getDeclaredTypeOptional(BytecodeSupport_CloneReferenceList_Name);
+    public final DeclaredType BytecodeSupport_LazyCyclicAssumption = c.getDeclaredTypeOptional(BytecodeSupport_LazyCyclicAssumption_Name);
     public final DeclaredType ConstantOperand = c.getDeclaredTypeOptional(ConstantOperand_Name);
     public final DeclaredType ContinuationResult = c.getDeclaredTypeOptional(ContinuationResult_Name);
     public final DeclaredType ContinuationRootNode = c.getDeclaredTypeOptional(ContinuationRootNode_Name);
@@ -481,6 +519,7 @@ public class TruffleTypes {
     public final DeclaredType Operation = c.getDeclaredTypeOptional(Operation_Name);
     public final DeclaredType OperationProxy = c.getDeclaredTypeOptional(OperationProxy_Name);
     public final DeclaredType Prolog = c.getDeclaredTypeOptional(Prolog_Name);
+    public final DeclaredType Return = c.getDeclaredTypeOptional(Return_Name);
     public final DeclaredType OperationProxy_Proxyable = c.getDeclaredTypeOptional(OperationProxy_Proxyable_Name);
     public final DeclaredType ShortCircuitOperation = c.getDeclaredTypeOptional(ShortCircuitOperation_Name);
     public final DeclaredType Variadic = c.getDeclaredTypeOptional(Variadic_Name);
@@ -489,7 +528,7 @@ public class TruffleTypes {
     public final DeclaredType InstructionTracer_InstructionAccess = c.getDeclaredTypeOptional(InstructionTracer_InstructionAccess_Name);
     public final DeclaredType Yield = c.getDeclaredTypeOptional(Yield_Name);
 
-    public final DeclaredType Instruction_Argument = c.getDeclaredTypeOptional(Instruction_Argument_Name);
+    public final DeclaredType Instruction_Argument = customType(c.getDeclaredTypeOptional(Instruction_Argument_Name), "com.oracle.truffle.api.bytecode", "Instruction.Argument");
     public final DeclaredType Instruction_Argument_BranchProfile = c.getDeclaredTypeOptional(Instruction_Argument_BranchProfile_Name);
     public final DeclaredType Instruction_Argument_Kind = c.getDeclaredTypeOptional(Instruction_Argument_Kind_Name);
     public final DeclaredType BytecodeIntrospection = c.getDeclaredTypeOptional(BytecodeIntrospection_Name);
@@ -522,6 +561,17 @@ public class TruffleTypes {
     public final DeclaredType FrameExtensions = c.getDeclaredTypeOptional(FrameExtensions_Name);
 
     public final DeclaredType GenerateInstructionRewriter = c.getDeclaredTypeOptional(GenerateInstructionRewriter_Name);
+
+    public static DeclaredCodeTypeMirror customType(TypeMirror type, String packageName, String name) {
+        if (type == null) {
+            return null;
+        }
+        CodeTypeElement element = CodeTypeElement.cloneShallow(ElementUtils.castTypeElement(type));
+        element.setEnclosingElement(ElementUtils.findPackageElement(element));
+        element.setPackageName(CodeNames.of(packageName));
+        element.setSimpleName(CodeNames.of(name));
+        return new DeclaredCodeTypeMirror(element);
+    }
 
     // Library API
     public static final String CachedLibrary_Name = "com.oracle.truffle.api.library.CachedLibrary";
@@ -606,11 +656,9 @@ public class TruffleTypes {
     // OM API
     public static final String DynamicObjectFactory_Name = "com.oracle.truffle.api.object.DynamicObjectFactory";
     public static final String DynamicObject_Name = "com.oracle.truffle.api.object.DynamicObject";
-    public static final String ObjectType_Name = "com.oracle.truffle.api.object.ObjectType";
 
     public final DeclaredType DynamicObjectFactory = c.getDeclaredTypeOptional(DynamicObjectFactory_Name);
     public final DeclaredType DynamicObject = c.getDeclaredTypeOptional(DynamicObject_Name);
-    public final DeclaredType ObjectType = c.getDeclaredTypeOptional(ObjectType_Name);
 
     // Utilities API
     public static final String TruffleWeakReference_Name = "com.oracle.truffle.api.utilities.TruffleWeakReference";

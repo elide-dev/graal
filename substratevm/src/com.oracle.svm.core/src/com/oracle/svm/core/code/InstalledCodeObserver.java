@@ -24,16 +24,13 @@
  */
 package com.oracle.svm.core.code;
 
+import org.graalvm.word.Pointer;
+
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
+
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.debug.DebugContext;
-import org.graalvm.nativeimage.c.struct.RawField;
-import org.graalvm.nativeimage.c.struct.RawStructure;
-import org.graalvm.word.Pointer;
-import org.graalvm.word.PointerBase;
-
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.c.struct.PinnedObjectField;
-import com.oracle.svm.core.meta.SharedMethod;
 
 /** Observes the life of one piece of runtime-compiled code. */
 public interface InstalledCodeObserver {
@@ -49,35 +46,4 @@ public interface InstalledCodeObserver {
      * for further actions.
      */
     InstalledCodeObserverHandle install();
-
-    @RawStructure
-    interface InstalledCodeObserverHandle extends PointerBase {
-        /**
-         * Provides an accessor object to perform actions with this handle. This object lives in the
-         * image heap so it is safe to access even across different isolates of the same image.
-         */
-        @PinnedObjectField
-        @RawField
-        InstalledCodeObserverHandleAccessor getAccessor();
-
-        @PinnedObjectField
-        @RawField
-        void setAccessor(InstalledCodeObserverHandleAccessor accessor);
-    }
-
-    @SuppressWarnings("unused")
-    interface InstalledCodeObserverHandleAccessor {
-        default void activate(InstalledCodeObserverHandle handle) {
-        }
-
-        @Uninterruptible(reason = "Called during GC or teardown.")
-        default void release(InstalledCodeObserverHandle handle) {
-        }
-
-        default void detachFromCurrentIsolate(InstalledCodeObserverHandle handle) {
-        }
-
-        default void attachToCurrentIsolate(InstalledCodeObserverHandle handle) {
-        }
-    }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -85,6 +85,7 @@ final class LanguageAccessor extends Accessor {
     static final RuntimeSupport RUNTIME = ACCESSOR.runtimeSupport();
     static final ExceptionSupport EXCEPTIONS = ACCESSOR.exceptionSupport();
     static final HostSupport HOST = ACCESSOR.hostSupport();
+    static final PolyglotIsolateSupport ISOLATE = ACCESSOR.polyglotIsolateSupport();
 
     private LanguageAccessor() {
     }
@@ -133,6 +134,16 @@ final class LanguageAccessor extends Accessor {
         @Override
         public Throwable getOrCreateLazyStackTrace(Throwable t) {
             return TruffleStackTrace.getOrCreateLazyStackTrace(t);
+        }
+
+        @Override
+        public boolean isEmptyStackTrace(Throwable t) {
+            if (t instanceof TruffleStackTrace.LazyStackTrace lazyStackTrace) {
+                return lazyStackTrace.getInternalStackTrace() == TruffleStackTrace.EMPTY;
+            } else {
+                throw new IllegalArgumentException(t);
+            }
+
         }
 
         @Override
@@ -311,6 +322,11 @@ final class LanguageAccessor extends Accessor {
         @Override
         public void addStackFrameInfo(Node callNode, RootCallTarget root, Throwable e, Frame frame) {
             TruffleStackTrace.addStackFrameInfo(callNode, root, e, frame);
+        }
+
+        @Override
+        public void addStackFrameInfo(Node callNode, RootCallTarget root, Throwable e, Frame frame, int bytecodeIndex) {
+            TruffleStackTrace.addStackFrameInfo(callNode, root, e, frame, bytecodeIndex);
         }
 
         @Override
@@ -588,8 +604,8 @@ final class LanguageAccessor extends Accessor {
         }
 
         @Override
-        public InternalResource.Env createInternalResourceEnv(InternalResource resource, BooleanSupplier contextPreinitializationCheck) {
-            return new InternalResource.Env(resource, contextPreinitializationCheck);
+        public InternalResource.Env createInternalResourceEnv(InternalResource resource, BooleanSupplier contextPreinitializationCheck, boolean forNativeImageBuild) {
+            return new InternalResource.Env(resource, contextPreinitializationCheck, forNativeImageBuild);
         }
     }
 

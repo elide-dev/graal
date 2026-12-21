@@ -32,19 +32,23 @@ import java.util.Collections;
 import java.util.List;
 import java.util.function.Function;
 
+import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.WordBase;
 
-import com.oracle.svm.core.BuildPhaseProvider.AfterCompilation;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.heap.UnknownObjectField;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.meta.SharedType;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
+import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
+import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.graal.isolated.IsolatedObjectConstant;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.RuntimeAnnotated;
 
 import jdk.vm.ci.meta.Assumptions.AssumptionResult;
@@ -58,7 +62,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.UnresolvedJavaType;
 import jdk.vm.ci.meta.annotation.AnnotationsInfo;
 
-public class SubstrateType implements SharedType, RuntimeAnnotated {
+public class SubstrateType implements SharedType, DynamicHubProvider, RuntimeAnnotated {
     private final JavaKind kind;
     private final DynamicHub hub;
 
@@ -122,7 +126,7 @@ public class SubstrateType implements SharedType, RuntimeAnnotated {
     @Override
     public final JavaKind getStorageKind() {
         if (isWordType()) {
-            return ConfigurationValues.getWordKind();
+            return SubstrateTarget.getWordKind();
         } else {
             return getJavaKind();
         }
@@ -131,6 +135,12 @@ public class SubstrateType implements SharedType, RuntimeAnnotated {
     @Override
     public boolean isWordType() {
         return WordBase.class.isAssignableFrom(DynamicHub.toClass(hub));
+    }
+
+    @Override
+    public TypeCheckInfo getTypeCheckInfo() {
+        DynamicHub typeHub = getHub();
+        return new TypeCheckInfo(typeHub.getTypeCheckStart(), typeHub.getTypeCheckRange(), typeHub.getTypeCheckSlot());
     }
 
     @Override
@@ -289,7 +299,7 @@ public class SubstrateType implements SharedType, RuntimeAnnotated {
         return result;
     }
 
-    private SubstrateType getSuperType() {
+    protected SubstrateType getSuperType() {
         if (isArray() || isInterface()) {
             return SubstrateMetaAccess.singleton().lookupJavaType(Object.class);
         } else {
@@ -420,7 +430,7 @@ public class SubstrateType implements SharedType, RuntimeAnnotated {
 
     @Override
     public <T extends Annotation> T getAnnotation(Class<T> annotationClass) {
-        return DynamicHub.toClass(getHub()).getAnnotation(annotationClass);
+        return AnnotationAccess.getAnnotation(DynamicHub.toClass(getHub()), annotationClass);
     }
 
     @Override
@@ -532,7 +542,12 @@ public class SubstrateType implements SharedType, RuntimeAnnotated {
     @Override
     public void link() {
         if (!isLinked()) {
-            throw new LinkageError(String.format("Cannot link new type at run time: %s", this));
+            if (RuntimeClassLoading.isSupported()) {
+                // Attempt linking. Will throw LinkageError for AOT types.
+                DynamicHubUtils.getInterpreterType(hub).link();
+            } else {
+                throw new LinkageError("Cannot link new type at run time: " + this);
+            }
         }
     }
 
@@ -554,6 +569,11 @@ public class SubstrateType implements SharedType, RuntimeAnnotated {
     @Override
     public ResolvedJavaType lookupType(UnresolvedJavaType unresolvedJavaType, boolean resolve) {
         throw VMError.intentionallyUnimplemented(); // ExcludeFromJacocoGeneratedReport
+    }
+
+    @Override
+    public boolean isInternalVMMethods() {
+        return hub.isVMInternal();
     }
 
     @Override

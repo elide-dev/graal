@@ -24,6 +24,7 @@
  */
 package jdk.graal.compiler.hotspot.replaycomp;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -32,7 +33,6 @@ import java.util.function.Predicate;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompilerProfiler;
-import jdk.graal.compiler.core.common.LibGraalSupport;
 import jdk.graal.compiler.core.common.spi.ForeignCallSignature;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
@@ -48,10 +48,10 @@ import jdk.graal.compiler.hotspot.Platform;
 import jdk.graal.compiler.hotspot.meta.HotSpotHostForeignCallsProvider;
 import jdk.graal.compiler.hotspot.meta.HotSpotProviders;
 import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.options.LibGraalSupport;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.replacements.SnippetTemplate;
 import jdk.graal.compiler.serviceprovider.GraalServices;
-import jdk.graal.compiler.util.json.JsonWriter;
 import jdk.vm.ci.hotspot.HotSpotCompilationRequest;
 import jdk.vm.ci.hotspot.HotSpotJVMCIRuntime;
 import jdk.vm.ci.hotspot.HotSpotResolvedJavaMethod;
@@ -71,8 +71,8 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * <p>
  * <b>Proxies.</b> Recording and replay require creating proxies for JVMCI objects. During
  * recording, these proxies record the arguments and results of methods to serialize them into a
- * JSON file ({@link RecordedOperationPersistence}). During replay, they look up and return the
- * appropriate results. The behavior of every proxy and method is configured in
+ * replay file ({@link BinaryReplayCodec}). During replay, they look up and return the appropriate
+ * results. The behavior of every proxy and method is configured in
  * {@link CompilerInterfaceDeclarations}.
  *
  * <p>
@@ -95,9 +95,9 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * <b>Local Mirrors.</b> During replay, we search for equivalent JVMCI objects for some of the
  * proxies ({@link #findLocalMirrors}). This is useful when the compiler queries information that
  * was not recorded, including the information used to process snippets. There are also local-only
- * proxies that do not originate from the recorded JSON but are instead created from local JVMCI
- * objects (created using {@link CompilationProxies#proxify}). The exact rules when operations are
- * delegated to local mirrors are dictated by the strategies defined in
+ * proxies that do not originate from the recorded replay file but are instead created from local
+ * JVMCI objects (created using {@link CompilationProxies#proxify}). The exact rules when operations
+ * are delegated to local mirrors are dictated by the strategies defined in
  * {@link CompilerInterfaceDeclarations}.
  *
  * <p>
@@ -107,6 +107,11 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * replay is close to the code compiled during recording.
  */
 public final class ReplayCompilationSupport {
+    /**
+     * File extension for binary replay compilation recordings.
+     */
+    public static final String REPLAY_FILE_EXTENSION = ".replay";
+
     /**
      * Checks whether the given method's compilation should be recorded according to the given
      * options.
@@ -274,17 +279,18 @@ public final class ReplayCompilationSupport {
             String directory = PathUtilities.getPath(DebugOptions.getDumpDirectory(initialOptions), "replaycomp");
             PathUtilities.createDirectories(directory);
             String requestId = Integer.toString(originalRequest.getId());
-            String fileName = requestId + ".json";
+            String fileName = requestId + REPLAY_FILE_EXTENSION;
             Path path = Path.of(directory, fileName);
-            RecordedOperationPersistence persistence = new RecordedOperationPersistence(proxies.getDeclarations(), Platform.ofCurrentHost(),
-                            HotSpotJVMCIRuntime.runtime().getHostJVMCIBackend().getTarget());
+            Platform hostPlatform = Platform.ofCurrentHost();
+            var hostTarget = HotSpotJVMCIRuntime.runtime().getHostJVMCIBackend().getTarget();
             RecordingCompilationProxies recordingCompilationProxies = (RecordingCompilationProxies) proxies;
             CompilationTaskProduct product = clearCompilationTaskProduct();
-            RecordedOperationPersistence.RecordedCompilationUnit compilationUnit = new RecordedOperationPersistence.RecordedCompilationUnit(originalRequest, compilerConfigurationName,
+            RecordedCompilationUnit compilationUnit = new RecordedCompilationUnit(originalRequest, compilerConfigurationName,
                             LibGraalSupport.inLibGraalRuntime(), recordingCompilationProxies.targetPlatform(), GraalServices.getSavedProperties(), linkages, product,
                             recordingCompilationProxies.collectOperationsForSerialization());
-            try (JsonWriter jsonWriter = new JsonWriter(path)) {
-                persistence.dump(compilationUnit, jsonWriter);
+            BinaryReplayCodec codec = new BinaryReplayCodec(proxies.getDeclarations(), hostPlatform, hostTarget);
+            try (var output = new BufferedOutputStream(PathUtilities.openOutputStream(path.toString()))) {
+                codec.write(compilationUnit, output);
             }
             TTY.println("Serialized " + originalRequest + " to " + path);
         } catch (Exception exception) {

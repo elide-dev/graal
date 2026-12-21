@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -48,6 +48,7 @@ import java.util.Objects;
 import java.util.concurrent.Callable;
 
 import com.oracle.truffle.api.nodes.ExplodeLoop;
+import com.oracle.truffle.api.nodes.ExplodeLoop.LoopExplosionKind;
 
 /**
  * Directives that influence the optimizations of the Truffle compiler. All of the operations have
@@ -128,6 +129,18 @@ public final class CompilerDirectives {
      */
     public static boolean inCompiledCode() {
         return false;
+    }
+
+    /**
+     * Inserts a state-split marker at this program point so deoptimization restores frame state for
+     * the current bytecode location.
+     * <p>
+     * This is intended for bytecode interpreters that need reliable transfer-to-interpreter
+     * transition reporting at specific program points.
+     *
+     * @since 25.1
+     */
+    public static void preserveFrameStateHere() {
     }
 
     /**
@@ -244,10 +257,33 @@ public final class CompilerDirectives {
      * {@link #LIKELY_PROBABILITY} , {@link #UNLIKELY_PROBABILITY}, {@link #SLOWPATH_PROBABILITY},
      * {@link #FASTPATH_PROBABILITY} ).
      *
+     * For probabilities measured while executing the current program, use
+     * {@link #reportBranchProbability(double, boolean)} instead.
+     *
      * @param probability the probability value between 0.0 and 1.0 that should be injected
      * @since 0.8 or earlier
      */
     public static boolean injectBranchProbability(double probability, boolean condition) {
+        assert probability >= 0.0 && probability <= 1.0;
+        return condition;
+    }
+
+    /**
+     * Supplies a probability measured during execution of the current program to the compiler as
+     * profile data for the branch that consumes the condition. If no measured probability is
+     * available, use the condition directly instead of supplying a default.
+     * <p>
+     * The probability must be constant during compilation. As with
+     * {@link #injectBranchProbability(double, boolean)}, pass a simple condition and use the result
+     * as a branch condition.
+     *
+     * @param probability the measured probability that the condition is true, between 0.0 and 1.0
+     *            (inclusive)
+     * @param condition the condition to profile
+     * @return the condition, unchanged
+     * @since 25.7
+     */
+    public static boolean reportBranchProbability(double probability, boolean condition) {
         assert probability >= 0.0 && probability <= 1.0;
         return condition;
     }
@@ -790,4 +826,73 @@ public final class CompilerDirectives {
         }
 
     }
+
+    /**
+     * Marks a local variable as the key used for merging loop iterations in methods annotated with
+     * {@link LoopExplosionKind#MERGE_EXPLODE}. Using this outside of merge exploded methods will
+     * lead to a compilation failure.
+     *
+     * Call this method once before the loop, preferably immediately before it, and assign the
+     * return value back to the variable:
+     *
+     * <pre>
+     * int bci = 0;
+     * // ...
+     * bci = CompilerDirectives.mergeExplodeKey(bci);
+     * while (bci != END_BCI) {
+     *     // ...
+     * }
+     * </pre>
+     *
+     * Direct adjacency is not required, but the marked value must reach the first loop header
+     * unchanged and must not be consumed by an intervening merge-exploded loop. Key discovery
+     * happens only at initial entry; calling this method inside the loop is too late. Later
+     * iterations track the current value at the discovered location.
+     * <p>
+     * A nested {@code int} or {@code long} value stored in objects virtualized by
+     * {@link EarlyEscapeAnalysis} can also be marked, for example {@code state.inner.key =
+     * CompilerDirectives.mergeExplodeKey(state.inner.key);}. This is only supported while every
+     * object on that access path remains virtual and never escapes.
+     * <p>
+     * Only a single variable can currently be marked with this method; marking multiple variables
+     * causes a compilation failure. This restriction will be lifted in a future release.
+     * <p>
+     * At every iteration, the key value must be a compile-time constant {@code int} or {@code long}
+     * so the compiler can create a distinct merge point for each key value and correctly handle
+     * irreducibly exploded structures. If this is not upheld, a compilation failure occurs.
+     * <p>
+     * Other variables must have the same value at every iteration where the key matches (e.g.,
+     * partial evaluate to the same constant or remain unchanged). If a non-key variable changes
+     * while the key stays the same, a compilation failure occurs because the states cannot be
+     * merged. A way to explicitly mark a variable as exempt from the same-value requirement is
+     * planned.
+     *
+     * @param i the variable that should be used as the merge key.
+     * @return the unchanged value
+     * @since 25.5
+     * @see #mergeExplodeKey(long)
+     */
+    public static int mergeExplodeKey(int i) {
+        return i;
+    }
+
+    /**
+     * Marks a {@code long} variable as the key used for merging loop iterations in methods
+     * annotated with {@link LoopExplosionKind#MERGE_EXPLODE}. Using this outside of merge exploded
+     * methods will lead to a compilation failure.
+     * <p>
+     * The usage and restrictions are the same as for {@link #mergeExplodeKey(int)}, including the
+     * requirement that the key be a compile-time constant at every loop header. For irreducible
+     * loops, {@code long} key values must also fit in the signed 32-bit {@code int} range. Values
+     * outside of this range will cause a compilation failure.
+     *
+     * @param i the variable that should be used as the merge key.
+     * @return the unchanged value
+     * @since 25.5
+     * @see #mergeExplodeKey(int)
+     */
+    public static long mergeExplodeKey(long i) {
+        return i;
+    }
+
 }

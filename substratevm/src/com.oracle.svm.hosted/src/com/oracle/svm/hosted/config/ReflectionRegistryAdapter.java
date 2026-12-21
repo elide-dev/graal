@@ -26,14 +26,20 @@ package com.oracle.svm.hosted.config;
 
 import static com.oracle.svm.core.MissingRegistrationUtils.throwMissingRegistrationErrors;
 
+import java.io.ObjectStreamClass;
+import java.io.ObjectStreamField;
+import java.io.Serializable;
+import java.lang.invoke.SerializedLambda;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.List;
 
+import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.impl.RuntimeJNIAccessSupport;
 import org.graalvm.nativeimage.impl.RuntimeProxyRegistrySupport;
-import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
 
@@ -41,8 +47,11 @@ import com.oracle.svm.configure.ClassNameSupport;
 import com.oracle.svm.configure.ConfigurationTypeDescriptor;
 import com.oracle.svm.configure.NamedConfigurationTypeDescriptor;
 import com.oracle.svm.hosted.ImageClassLoader;
-import com.oracle.svm.hosted.reflect.ReflectionDataBuilder;
+import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.util.TypeResult;
+
+import jdk.graal.compiler.java.LambdaUtils;
+import jdk.vm.ci.meta.JavaKind;
 
 public class ReflectionRegistryAdapter extends RegistryAdapter {
     private final RuntimeReflectionSupport reflectionSupport;
@@ -96,40 +105,38 @@ public class ReflectionRegistryAdapter extends RegistryAdapter {
 
     @Override
     public void registerPublicClasses(AccessCondition condition, Class<?> type) {
-        reflectionSupport.registerAllClassesQuery(condition, false, type);
+        /* Inner classes are registered with the declaring type */
     }
 
     @Override
     public void registerDeclaredClasses(AccessCondition condition, Class<?> type) {
-        reflectionSupport.registerAllDeclaredClassesQuery(condition, false, type);
+        /* Inner classes are registered with the declaring type */
     }
 
     @Override
     public void registerRecordComponents(AccessCondition condition, Class<?> type) {
-        reflectionSupport.registerAllRecordComponentsQuery(condition, type);
+        /* Record components are registered with the declaring type */
     }
 
     @Override
     public void registerPermittedSubclasses(AccessCondition condition, Class<?> type) {
-        reflectionSupport.registerAllPermittedSubclassesQuery(condition, false, type);
+        /* Permitted subclasses are registered with the declaring type */
     }
 
     @Override
     public void registerNestMembers(AccessCondition condition, Class<?> type) {
-        reflectionSupport.registerAllNestMembersQuery(condition, false, type);
+        /* Nest members are registered with the declaring type */
     }
 
     @Override
     public void registerSigners(AccessCondition condition, Class<?> type) {
-        reflectionSupport.registerAllSignersQuery(condition, type);
+        /* Signers are registered with the declaring type */
     }
 
     @Override
     public void registerPublicFields(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (queriedOnly && reflectionSupport instanceof ReflectionDataBuilder reflectionDataBuilder) {
-            reflectionDataBuilder.registerAllFieldsQuery(condition, true, false, type);
-        } else if (!queriedOnly) {
-            reflectionSupport.registerAllFields(condition, false, type);
+        if (!queriedOnly) {
+            reflectionSupport.register(condition, false, false, type.getFields());
             if (jniAccessible) {
                 jniSupport.register(condition, false, false, type.getFields());
             }
@@ -138,10 +145,8 @@ public class ReflectionRegistryAdapter extends RegistryAdapter {
 
     @Override
     public void registerDeclaredFields(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        if (queriedOnly && reflectionSupport instanceof ReflectionDataBuilder reflectionDataBuilder) {
-            reflectionDataBuilder.registerAllDeclaredFieldsQuery(condition, true, false, type);
-        } else if (!queriedOnly) {
-            reflectionSupport.registerAllDeclaredFields(condition, false, type);
+        if (!queriedOnly) {
+            reflectionSupport.register(condition, false, false, type.getDeclaredFields());
             if (jniAccessible) {
                 jniSupport.register(condition, false, false, type.getDeclaredFields());
             }
@@ -150,39 +155,81 @@ public class ReflectionRegistryAdapter extends RegistryAdapter {
 
     @Override
     public void registerPublicMethods(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        reflectionSupport.registerAllMethodsQuery(condition, queriedOnly, false, type);
-        if (!queriedOnly && jniAccessible) {
-            jniSupport.register(condition, false, false, type.getMethods());
+        if (!queriedOnly) {
+            reflectionSupport.register(condition, false, type.getMethods());
+            if (jniAccessible) {
+                jniSupport.register(condition, false, type.getMethods());
+            }
         }
     }
 
     @Override
     public void registerDeclaredMethods(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        reflectionSupport.registerAllDeclaredMethodsQuery(condition, queriedOnly, false, type);
-        if (!queriedOnly && jniAccessible) {
-            jniSupport.register(condition, false, false, type.getDeclaredMethods());
+        if (!queriedOnly) {
+            reflectionSupport.register(condition, false, type.getDeclaredMethods());
+            if (jniAccessible) {
+                jniSupport.register(condition, false, type.getDeclaredMethods());
+            }
         }
     }
 
     @Override
     public void registerPublicConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        reflectionSupport.registerAllConstructorsQuery(condition, queriedOnly, false, type);
-        if (!queriedOnly && jniAccessible) {
-            jniSupport.register(condition, false, false, type.getConstructors());
+        if (!queriedOnly) {
+            reflectionSupport.register(condition, false, type.getConstructors());
+            if (jniAccessible) {
+                jniSupport.register(condition, false, type.getConstructors());
+            }
         }
     }
 
     @Override
     public void registerDeclaredConstructors(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Class<?> type) {
-        reflectionSupport.registerAllDeclaredConstructorsQuery(condition, queriedOnly, false, type);
-        if (!queriedOnly && jniAccessible) {
-            jniSupport.register(condition, false, false, type.getDeclaredConstructors());
+        if (!queriedOnly) {
+            reflectionSupport.register(condition, false, type.getDeclaredConstructors());
+            if (jniAccessible) {
+                jniSupport.register(condition, false, type.getDeclaredConstructors());
+            }
         }
     }
 
     @Override
     public void registerAsSerializable(AccessCondition condition, Class<?> clazz) {
+        if (LambdaUtils.isLambdaClass(clazz) && Serializable.class.isAssignableFrom(clazz)) {
+            registerLambdaCapturingClassForDeserialization(condition, clazz);
+            reflectionSupport.register(condition, false, ReflectionUtil.lookupMethod(clazz, "writeReplace"));
+            serializationSupport.register(condition, false, SerializedLambda.class);
+            registerSerializedLambdaFieldTypes(condition);
+            for (Field field : clazz.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers())) {
+                    registerSerializationFieldType(condition, field.getType());
+                }
+            }
+        }
         serializationSupport.register(condition, false, clazz);
+    }
+
+    private void registerLambdaCapturingClassForDeserialization(AccessCondition condition, Class<?> lambdaClass) {
+        Class<?> lambdaCapturingClass = ReflectionUtil.lookupClass(false, LambdaUtils.capturingClass(lambdaClass.getName()),
+                        lambdaClass.getClassLoader());
+        Method deserializeLambdaMethod = ReflectionUtil.lookupMethod(lambdaCapturingClass, "$deserializeLambda$",
+                        SerializedLambda.class);
+        reflectionSupport.register(condition, false, lambdaCapturingClass);
+        reflectionSupport.register(condition, false, deserializeLambdaMethod);
+    }
+
+    private void registerSerializedLambdaFieldTypes(AccessCondition condition) {
+        ObjectStreamClass serializedLambdaDescriptor = ObjectStreamClass.lookup(SerializedLambda.class);
+        for (ObjectStreamField field : serializedLambdaDescriptor.getFields()) {
+            registerSerializationFieldType(condition, field.getType());
+        }
+    }
+
+    private void registerSerializationFieldType(AccessCondition condition, Class<?> fieldType) {
+        Class<?> serializationFieldType = fieldType.isPrimitive()
+                        ? JavaKind.fromJavaClass(fieldType).toBoxedJavaClass()
+                        : fieldType;
+        serializationSupport.register(condition, false, serializationFieldType);
     }
 
     @Override
@@ -207,10 +254,10 @@ public class ReflectionRegistryAdapter extends RegistryAdapter {
     }
 
     @Override
-    protected void registerExecutable(AccessCondition condition, boolean queriedOnly, boolean jniAccessible, Executable... executable) {
-        super.registerExecutable(condition, queriedOnly, jniAccessible, executable);
+    protected void registerExecutable(AccessCondition condition, boolean jniAccessible, Executable... executable) {
+        super.registerExecutable(condition, jniAccessible, executable);
         if (jniAccessible) {
-            jniSupport.register(condition, queriedOnly, false, executable);
+            jniSupport.register(condition, false, executable);
         }
     }
 

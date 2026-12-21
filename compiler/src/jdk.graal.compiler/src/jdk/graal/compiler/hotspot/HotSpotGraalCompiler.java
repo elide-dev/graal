@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -39,13 +39,13 @@ import jdk.graal.compiler.core.CompilationWatchDog;
 import jdk.graal.compiler.core.CompilationWrapper;
 import jdk.graal.compiler.core.GraalCompiler;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
-import jdk.graal.compiler.core.common.LibGraalSupport;
 import jdk.graal.compiler.core.common.util.CompilationAlarm;
 import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.DebugContext.Activation;
 import jdk.graal.compiler.debug.DebugDumpHandlersFactory;
 import jdk.graal.compiler.debug.DebugOptions;
+import jdk.graal.compiler.graph.Cancellable;
 import jdk.graal.compiler.hotspot.HotSpotGraalRuntime.HotSpotGC;
 import jdk.graal.compiler.hotspot.meta.HotSpotProviders;
 import jdk.graal.compiler.hotspot.phases.OnStackReplacementPhase;
@@ -53,11 +53,11 @@ import jdk.graal.compiler.hotspot.phases.VerifyLockDepthPhase;
 import jdk.graal.compiler.java.GraphBuilderPhase;
 import jdk.graal.compiler.lir.asm.CompilationResultBuilderFactory;
 import jdk.graal.compiler.lir.phases.LIRSuites;
-import jdk.graal.compiler.nodes.Cancellable;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.StructuredGraph.AllowAssumptions;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
 import jdk.graal.compiler.nodes.spi.ProfileProvider;
+import jdk.graal.compiler.options.LibGraalSupport;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
@@ -176,7 +176,7 @@ public class HotSpotGraalCompiler implements GraalJVMCICompiler, Cancellable, JV
                         // PerMethodRecompilationCutoff flag but since it's under our control we can
                         // produce more useful diagnostics. The default HotSpot limit of 400 is
                         // probably too large as well.
-                        ProfilingInfo info = task.getProfileProvider().getProfilingInfo(request.getMethod());
+                        ProfilingInfo info = task.getProfileProvider().getProfilingInfo(null, request.getMethod());
                         return HotSpotCompilationRequestResult.failure("too many decompiles: " + decompileCount + " " + ForceDeoptSpeculationPhase.getDeoptSummary(info), false);
                     }
 
@@ -259,10 +259,15 @@ public class HotSpotGraalCompiler implements GraalJVMCICompiler, Cancellable, JV
          * root methods isn't required for correctness.
          */
 
+        /*
+         * Retry diagnostics must finish even after VM shutdown starts.
+         */
+        Cancellable cancellable = debug.inRetryCompilation() ? null : this;
+
         // @formatter:off
         return new StructuredGraph.Builder(options, debug, allowAssumptions).
                                    method(method).
-                                   cancellable(this).
+                                   cancellable(cancellable).
                                    entryBCI(entryBCI).
                                    speculationLog(speculationLog).
                                    profileProvider(profileProvider).
@@ -282,7 +287,8 @@ public class HotSpotGraalCompiler implements GraalJVMCICompiler, Cancellable, JV
         final boolean isOSR = entryBCI != JVMCICompiler.INVOCATION_ENTRY_BCI;
 
         LIRSuites lirSuites = getLIRSuites(providers, options);
-        ProfilingInfo profilingInfo = graph.getProfileProvider() != null ? graph.getProfileProvider().getProfilingInfo(method, !isOSR, isOSR) : DefaultProfilingInfo.get(TriState.FALSE);
+        ProfilingInfo profilingInfo = graph.getProfileProvider() != null ? graph.getProfileProvider().getProfilingInfo(null, method, !isOSR, isOSR)
+                        : DefaultProfilingInfo.get(TriState.FALSE);
         OptimisticOptimizations optimisticOpts = getOptimisticOpts(profilingInfo, options);
 
         /*

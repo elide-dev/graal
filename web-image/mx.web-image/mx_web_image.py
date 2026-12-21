@@ -1,7 +1,7 @@
 #
 # ----------------------------------------------------------------------------------------------------
 #
-# Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+# Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
 # DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
 #
 # This code is free software; you can redistribute it and/or modify it
@@ -35,6 +35,7 @@ from typing import List, Optional, Union
 import mx
 import mx_gate
 import mx_javamodules
+from mx_sdk_shaded import ShadedLibraryProject  # pylint: disable=unused-import
 import mx_sdk_vm
 import mx_sdk_vm_impl
 import mx_substratevm
@@ -104,7 +105,6 @@ web_image_hosted_options = [
     "RuntimeDebugChecks",
     "SILENT_COMPILE",
     "SourceMapSourceRoot=",
-    "StackSize=",
     "StrictWarnings",
     "UnsafeErrorMessages",
     "UseBinaryen",
@@ -150,6 +150,11 @@ class WebImageConfiguration:
     to add the Wasm codegen jars to builder's classpath, because that would make it produce a Wasm binary.
     """
 
+    suites: List[mx.Suite] = [_suite]
+    """
+    All Web Image suites.
+    """
+
     suite = None
     """Suite used to resolve the location of the web-image executable"""
 
@@ -160,6 +165,10 @@ class WebImageConfiguration:
     @classmethod
     def get_svm_wasm_component(cls) -> mx_sdk_vm.GraalVmComponent:
         return mx_sdk_vm.graalvm_component_by_name(cls.svm_wasm_component)
+
+    @classmethod
+    def get_all_suites(cls) -> List[mx.Suite]:
+        return cls.suites
 
     @classmethod
     def get_suite(cls) -> mx.Suite:
@@ -282,7 +291,7 @@ def prettier(args=None):
 
     if rc != 0:
         if not diff_files:
-            mx.abort("An error occured while formatting")
+            mx.abort("An error occurred while formatting")
 
         for f in diff_files:
             mx.log(f)
@@ -290,13 +299,13 @@ def prettier(args=None):
             mx.run(["diff", "-u", "-p", f, "-"], stdin=formatted, nonZeroIsFatal=False)
 
             if not parsed_args.dry_run:
-                with open(f, "w") as out_file:
+                with open(f, "w", encoding="utf-8") as out_file:
                     out_file.write(formatted)
 
         if parsed_args.dry_run:
-            mx.abort("{} files have formatting errors. Run mx webimageprettier".format(len(diff_files)))
+            mx.abort(f"{len(diff_files)} files have formatting errors. Run mx webimageprettier")
         else:
-            mx.log("Formatted {} files".format(len(diff_files)))
+            mx.log(f"Formatted {len(diff_files)} files")
     else:
         mx.log("No files with formatting errors")
 
@@ -466,7 +475,7 @@ mx_gate.add_gate_argument(
 )
 
 
-def get_launcher_flags(names: [str], cp_suffix: str = None) -> [str]:
+def get_launcher_flags(names: List[str], cp_suffix: str = None) -> List[str]:
     """
     This gathers all the flags (class path, module path, etc.) needed to compile the given names
     (distributions, projects) with web image.
@@ -483,7 +492,11 @@ def get_launcher_flags(names: [str], cp_suffix: str = None) -> [str]:
     return mx.get_runtime_jvm_args(names, cp_suffix=cp_suffix, exclude_names=builder_jars)
 
 
-class WebImageUnittestConfig(mx_unittest.MxUnittestConfig):
+class WebImageSpecTestConfig(mx_unittest.MxUnittestConfig):
+    """
+    "Unit test" config for running JTTTestSuite test suites, which compile Web Images as part of the test.
+    """
+
     def __init__(self):
         super().__init__("web-image")
 
@@ -521,12 +534,14 @@ class WebImageUnittestConfig(mx_unittest.MxUnittestConfig):
         main_class_args += [
             "-JUnitOpenPackages",
             "jdk.internal.vm.ci/jdk.vm.ci.meta.annotation=jdk.graal.compiler.vmaccess",
+            "-JUnitOpenPackages",
+            "java.base/jdk.internal.module=jdk.graal.compiler.vmaccess",
         ]
 
         return vm_args, main_class, main_class_args
 
 
-mx_unittest.register_unittest_config(WebImageUnittestConfig())
+mx_unittest.register_unittest_config(WebImageSpecTestConfig())
 
 
 class WebImageMacroBuilder(mx.ArchivableProject):
@@ -612,7 +627,7 @@ class WebImageMacroBuildTask(mx.ArchivableBuildTask):
 
         # We are already computing the file contents here so that we only return True if we would produce different file
         # contents. This way, things that depend on this project are only rebuilt if this dependency really changed
-        with open(file_path, "r") as existing_file:
+        with open(file_path, encoding="utf-8") as existing_file:
             if existing_file.read() != "\n".join(self.get_or_compute_lines()):
                 return True, "Generated native-image.properties file will be different"
 
@@ -644,7 +659,7 @@ class WebImageMacroBuildTask(mx.ArchivableBuildTask):
         Converts the given lists of paths, which are relative to the macro folder to a colon-separated path spec using
         the ``${.}`` syntax.
         """
-        return mx_sdk_vm_impl.java_properties_escape(":".join((cls._path_for_macro(e) for e in macro_relative_paths)))
+        return mx_sdk_vm_impl.java_properties_escape(":".join(cls._path_for_macro(e) for e in macro_relative_paths))
 
     def get_or_compute_lines(self) -> List[str]:
         if self._computed_lines is None:
@@ -691,7 +706,7 @@ class WebImageMacroBuildTask(mx.ArchivableBuildTask):
 
     def build(self):
         mx_util.ensure_dir_exists(self.subject.output_dir())
-        with open(self.subject.get_file_path(), "w") as properties_file:
+        with open(self.subject.get_file_path(), "w", encoding="utf-8") as properties_file:
             properties_file.write("\n".join(self.get_or_compute_lines()))
 
         return True

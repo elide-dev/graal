@@ -24,6 +24,8 @@
  */
 package com.oracle.svm.core.genscavenge.graal;
 
+import static com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets.Templates.canUseOptimizedFilling;
+
 import java.util.Map;
 
 import org.graalvm.nativeimage.ImageSingletons;
@@ -37,10 +39,10 @@ import com.oracle.svm.core.genscavenge.graal.nodes.FormatStoredContinuationNode;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
 import com.oracle.svm.core.graal.snippets.SubstrateTemplates;
-import com.oracle.svm.core.heap.Pod;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.LayoutEncoding;
+import com.oracle.svm.core.heap.PodBuildTimeSupport;
 import com.oracle.svm.core.thread.ContinuationSupport;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.Snippet;
@@ -58,8 +60,8 @@ import jdk.graal.compiler.replacements.SnippetTemplate;
 import jdk.graal.compiler.replacements.SnippetTemplate.Arguments;
 import jdk.graal.compiler.replacements.SnippetTemplate.SnippetInfo;
 import jdk.graal.compiler.replacements.Snippets;
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.meta.JavaKind;
+import org.graalvm.word.impl.Word;
 
 public final class GenScavengeAllocationSnippets implements Snippets {
     @Snippet
@@ -129,7 +131,8 @@ public final class GenScavengeAllocationSnippets implements Snippets {
             formatObject = snippet(providers, GenScavengeAllocationSnippets.class, "formatObjectSnippet");
             formatArray = snippet(providers, GenScavengeAllocationSnippets.class, "formatArraySnippet");
             formatStoredContinuation = ContinuationSupport.isSupported() ? snippet(providers, GenScavengeAllocationSnippets.class, "formatStoredContinuation") : null;
-            formatPod = Pod.RuntimeSupport.isPresent() ? snippet(providers, GenScavengeAllocationSnippets.class, "formatPodSnippet", NamedLocationIdentity.getArrayLocation(JavaKind.Byte)) : null;
+            formatPod = PodBuildTimeSupport.hasRuntimeSupport() ? snippet(providers, GenScavengeAllocationSnippets.class, "formatPodSnippet", NamedLocationIdentity.getArrayLocation(JavaKind.Byte))
+                            : null;
         }
 
         public void registerLowering(Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings) {
@@ -138,7 +141,7 @@ public final class GenScavengeAllocationSnippets implements Snippets {
             if (ContinuationSupport.isSupported()) {
                 lowerings.put(FormatStoredContinuationNode.class, new FormatStoredContinuationLowering());
             }
-            if (Pod.RuntimeSupport.isPresent()) {
+            if (PodBuildTimeSupport.hasRuntimeSupport()) {
                 lowerings.put(FormatPodNode.class, new FormatPodLowering());
             }
         }
@@ -177,7 +180,7 @@ public final class GenScavengeAllocationSnippets implements Snippets {
                 args.add("fillContents", node.getFillContents());
                 args.add("emitMemoryBarrier", node.getEmitMemoryBarrier());
                 args.add("supportsBulkZeroing", tool.getLowerer().supportsBulkZeroingOfEden());
-                args.add("supportsOptimizedFilling", tool.getLowerer().supportsOptimizedFilling(graph.getOptions()));
+                args.add("supportsOptimizedFilling", canUseOptimizedFilling(graph, tool));
                 args.add("snippetCounters", baseTemplates.getSnippetCounters());
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
             }
@@ -220,7 +223,7 @@ public final class GenScavengeAllocationSnippets implements Snippets {
                 args.add("fillContents", node.getFillContents());
                 args.add("emitMemoryBarrier", node.getEmitMemoryBarrier());
                 args.add("supportsBulkZeroing", tool.getLowerer().supportsBulkZeroingOfEden());
-                args.add("supportsOptimizedFilling", tool.getLowerer().supportsOptimizedFilling(graph.getOptions()));
+                args.add("supportsOptimizedFilling", canUseOptimizedFilling(graph, tool));
                 args.add("snippetCounters", baseTemplates.getSnippetCounters());
                 template(tool, node, args).instantiate(tool.getMetaAccess(), node, SnippetTemplate.DEFAULT_REPLACER, args);
             }

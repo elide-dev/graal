@@ -24,8 +24,8 @@
  */
 package com.oracle.svm.core.gc.shared;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.core.thread.VMOperationControl.isDedicatedVMOperationThread;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import org.graalvm.nativeimage.Isolate;
 import org.graalvm.nativeimage.IsolateThread;
@@ -38,16 +38,15 @@ import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.nativeimage.c.struct.RawField;
 import org.graalvm.nativeimage.c.struct.RawStructure;
 
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.c.function.CEntryPointOptions;
-import com.oracle.svm.core.c.function.CEntryPointOptions.NoEpilogue;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions.NoEpilogue;
 import com.oracle.svm.core.heap.AbstractPinnedObjectSupport;
-import com.oracle.svm.core.heap.RestrictHeapAccess;
-import com.oracle.svm.core.heap.RestrictHeapAccess.Access;
+import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
+import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess.Access;
 import com.oracle.svm.core.heap.VMOperationInfo;
 import com.oracle.svm.core.heap.VMOperationInfos;
-import com.oracle.svm.core.locks.VMCondition;
-import com.oracle.svm.core.locks.VMMutex;
+import com.oracle.svm.guest.staging.core.locks.VMCondition;
+import com.oracle.svm.guest.staging.core.locks.VMMutex;
 import com.oracle.svm.core.thread.NativeVMOperation;
 import com.oracle.svm.core.thread.NativeVMOperationData;
 import com.oracle.svm.core.thread.RecurringCallbackSupport;
@@ -55,7 +54,8 @@ import com.oracle.svm.core.thread.ThreadStatusTransition;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.core.thread.VMOperationControl;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
-import com.oracle.svm.core.util.DuplicatedInNativeCode;
+import com.oracle.svm.shared.util.DuplicatedInNativeCode;
+import com.oracle.svm.shared.Uninterruptible;
 
 /**
  * GC-related VM operations can be scheduled by any isolate thread (including the VM operation
@@ -217,7 +217,7 @@ public class NativeGCVMOperationSupport {
         private static final int FINISHED = ADJUST_THREAD_STATUS + 1;
 
         private static final VMMutex EXECUTION_STATUS_MUTEX = new VMMutex("vmOpExecutionStatus");
-        private static final VMCondition EXECUTION_STATUS_CONDITION = new VMCondition(EXECUTION_STATUS_MUTEX);
+        private static final VMCondition EXECUTION_STATUS_CONDITION = new VMCondition(EXECUTION_STATUS_MUTEX, "vmOpExecutionStatus");
 
         protected NativeGCVMOperationWrapper() {
             super(VMOperationInfos.get(NativeGCVMOperationWrapper.class, "Native GC VM operation wrapper", SystemEffect.NONE));
@@ -323,7 +323,7 @@ public class NativeGCVMOperationSupport {
         @Override
         protected void operate(NativeVMOperationData data) {
             /* Cleanup obsolete pinned objects before calling into C++. */
-            AbstractPinnedObjectSupport.singleton().removeClosedObjectsAndGetFirstOpenObject();
+            AbstractPinnedObjectSupport.singleton().removeClosedObjects();
             operate0((NativeGCVMOperationData) data);
         }
 

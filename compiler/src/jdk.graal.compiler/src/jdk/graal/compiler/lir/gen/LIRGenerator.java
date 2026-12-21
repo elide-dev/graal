@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2009, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2009, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -310,11 +310,10 @@ public abstract class LIRGenerator extends CoreProvidersDelegate implements LIRG
     }
 
     private static boolean verify(final LIRInstruction op) {
-        op.visitEachInput(LIRGenerator::allowed);
-        op.visitEachAlive(LIRGenerator::allowed);
+        // Operand-flag validation is a single boundary walk over operand buckets, so it uses the
+        // canonical forward operand order.
+        op.visitEachValueForward(LIRGenerator::allowed);
         op.visitEachState(LIRGenerator::allowed);
-        op.visitEachTemp(LIRGenerator::allowed);
-        op.visitEachOutput(LIRGenerator::allowed);
 
         op.verify();
         return true;
@@ -430,6 +429,10 @@ public abstract class LIRGenerator extends CoreProvidersDelegate implements LIRG
 
     public void emitIncomingValues(Value[] params) {
         ((StandardOp.LabelOp) res.getLIR().getLIRforBlock(getCurrentBlock()).get(0)).setIncomingValues(params);
+    }
+
+    public void addIncomingValues(Value[] params) {
+        ((StandardOp.LabelOp) res.getLIR().getLIRforBlock(getCurrentBlock()).get(0)).addIncomingValues(params);
     }
 
     @Override

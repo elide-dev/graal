@@ -52,10 +52,6 @@ public class HeapHistogram {
         }
     }
 
-    public HeapHistogram() {
-        this.out = new PrintWriter(System.out);
-    }
-
     public HeapHistogram(PrintWriter out) {
         this.out = out;
     }
@@ -89,7 +85,7 @@ public class HeapHistogram {
         if (PrintStrings && objectInfo.getObject() instanceof String) {
             String reason = String.valueOf(objectInfo.getMainReason());
             String value = ((String) objectInfo.getObject()).replace("\n", "");
-            if (!reason.startsWith("com.oracle.svm.core.hub.DynamicHub")) {
+            if (!reason.startsWith("com.oracle.svm.guest.staging.core.hub.DynamicHub")) {
                 out.format("%120s ::: %s%n", value, reason);
             }
         }

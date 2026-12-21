@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,14 +28,15 @@ import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.LinkedList;
 import java.util.List;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.hosted.Feature.DuringAnalysisAccess;
@@ -57,7 +58,8 @@ import com.oracle.graal.pointsto.util.AnalysisFuture;
 import com.oracle.graal.pointsto.util.AtomicUtils;
 import com.oracle.graal.pointsto.util.ConcurrentLightHashMap;
 import com.oracle.graal.pointsto.util.ConcurrentLightHashSet;
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
 
@@ -68,6 +70,7 @@ import jdk.vm.ci.meta.Assumptions.AssumptionResult;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
+import jdk.vm.ci.meta.MetaUtil;
 import jdk.vm.ci.meta.PrimitiveConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -173,6 +176,7 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
     private final AnalysisType elementalType;
 
     private final AnalysisType[] interfaces;
+    private AnalysisType[] declaredTypes;
     private AnalysisMethod[] declaredMethods;
 
     /* isArray is an expensive operation so we eagerly compute it */
@@ -240,6 +244,9 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
     public AnalysisType(AnalysisUniverse universe, ResolvedJavaType javaType, JavaKind storageKind, AnalysisType objectType, AnalysisType cloneableType) {
         super(universe.hostVM.enableTrackAcrossLayers());
         this.universe = universe;
+        ResolvedJavaType originalType = OriginalClassProvider.getOriginalType(javaType);
+        AnalysisError.guarantee(originalType == null || originalType instanceof BaseLayerType || GuestAccess.get().owns(originalType),
+                        "Analysis type is not owned by the guest context: %s", javaType);
         this.wrapped = javaType;
         qualifiedName = wrapped.toJavaName(true);
         unqualifiedName = wrapped.toJavaName(false);
@@ -525,7 +532,7 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
             }
         });
         if (!mismatchedAssignableResults.isEmpty()) {
-            mismatchedAssignableResults.forEach(System.err::println);
+            mismatchedAssignableResults.forEach(System.out::println);
             throw new AssertionError("Verification of all-instantiated type flows failed");
         }
         return true;
@@ -678,7 +685,7 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
         ConcurrentLightHashSet.addElement(this, subtypeReachableNotificationsUpdater, notification);
     }
 
-    public <T> void registerObjectReachableCallback(ObjectReachableCallback<T> callback) {
+    public void registerObjectReachableCallback(JVMCIObjectReachableCallback callback) {
         ConcurrentLightHashSet.addElement(this, objectReachableCallbacksUpdater, callback);
         /* Register the callback with already discovered subtypes too. */
         ConcurrentLightHashSet.forEach(this, SUBTYPES_UPDATER, (AnalysisType subType) -> {
@@ -689,9 +696,16 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
         });
     }
 
-    public <T> void notifyObjectReachable(T object, ScanReason reason) {
+    public void notifyObjectReachable(JavaConstant object, ScanReason reason) {
         ConcurrentLightHashSet.forEach(this, objectReachableCallbacksUpdater,
-                        (ObjectReachableCallback<T> c) -> c.doCallback(universe.getConcurrentAnalysisAccess(), object, reason));
+                        (JVMCIObjectReachableCallback c) -> c.doCallback(universe.getConcurrentAnalysisAccess(), object, reason));
+    }
+
+    /**
+     * Returns whether this type currently has object-reachability callbacks registered.
+     */
+    public boolean hasReachabilityCallbacks() {
+        return ConcurrentLightHashSet.size(this, objectReachableCallbacksUpdater) > 0;
     }
 
     public void registerInstantiatedCallback(Consumer<DuringAnalysisAccess> callback) {
@@ -918,18 +932,35 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
         return wrapped;
     }
 
+    /**
+     * Returns whether this type is backed by a host VM type rather than an incomplete placeholder
+     * loaded from a shared layer.
+     */
+    public boolean isBackedByHostType() {
+        return !(wrapped instanceof BaseLayerType);
+    }
+
     @Override
     public ResolvedJavaType unwrapTowardsOriginalType() {
         return wrapped;
     }
 
-    public Class<?> getJavaClass() {
-        return OriginalClassProvider.getJavaClass(this);
-    }
-
     @Override
     public final String getName() {
         return wrapped.getName();
+    }
+
+    /**
+     * Array names must incorporate substituted component names rather than the original VM name
+     * retained by the wrapped array type. This keeps runtime class names consistent with their
+     * component types, including when names are constant-folded.
+     */
+    @Override
+    public String toClassName() {
+        if (isArray()) {
+            return MetaUtil.internalNameToJava("[".repeat(getArrayDimension()) + getElementalType().getName(), true, true);
+        }
+        return wrapped.toClassName();
     }
 
     @Override
@@ -992,10 +1023,73 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
     @Override
     public List<? extends AnalysisType> getPermittedSubclasses() {
         if (permittedSubclasses == PERMITTED_SUBCLASSES_UNINITIALIZED) {
-            List<? extends JavaType> wrappedPermittedSubclasses = wrapped.getPermittedSubclasses();
-            permittedSubclasses = wrappedPermittedSubclasses == null ? null : wrappedPermittedSubclasses.stream().map(universe::lookup).collect(Collectors.toUnmodifiableList());
+            permittedSubclasses = buildPermittedSubclasses(wrapped.getPermittedSubclasses());
         }
         return permittedSubclasses;
+    }
+
+    private List<AnalysisType> buildPermittedSubclasses(List<? extends JavaType> wrappedPermittedSubclasses) {
+        if (wrappedPermittedSubclasses == null) {
+            return null;
+        }
+        if (universe.sealed()) {
+            return buildPermittedSubclassesAfterAnalysis(wrappedPermittedSubclasses);
+        }
+        return buildPermittedSubclassesDuringAnalysis(wrappedPermittedSubclasses);
+    }
+
+    /**
+     * Builds the list of permitted subclasses during the analysis. This may add types to the
+     * analysis universe.
+     */
+    private List<AnalysisType> buildPermittedSubclassesDuringAnalysis(List<? extends JavaType> wrappedPermittedSubclasses) {
+        assert !universe.sealed();
+        List<AnalysisType> result = new ArrayList<>(wrappedPermittedSubclasses.size());
+        for (JavaType permittedSubclass : wrappedPermittedSubclasses) {
+            /*
+             * It is possible that we see unresolved types here. If the permitted subclasses are
+             * queried during analysis, we need to resolve them.
+             */
+            ResolvedJavaType resolvedPermittedSubclass;
+            try {
+                resolvedPermittedSubclass = permittedSubclass.resolve(wrapped);
+            } catch (LinkageError e) {
+                /*
+                 * Like Class.getPermittedSubclasses(), omit subclasses that cannot be loaded. A
+                 * permitted subclass may be absent from the application class path, for example
+                 * after removing unused classes. Such a subclass cannot be instantiated and must
+                 * not prevent analysis of the remaining sealed hierarchy.
+                 */
+                continue;
+            }
+            /*
+             * The permitted subclasses of the wrapped type may contain types that are unsupported
+             * on the target platform (e.g. hosted-only types). We therefore need to filter the list
+             * and remove those types. This is fine because such types cannot be part of the
+             * analysis universe anyway.
+             */
+            if (universe.hostVM.platformSupported(resolvedPermittedSubclass)) {
+                result.add(universe.lookup(resolvedPermittedSubclass));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Builds the list of permitted subclasses if the analysis universe was sealed. This never adds
+     * types to the analysis universe. The list will only contain the permitted subclasses of the
+     * wrapped type that were reachable during analysis.
+     */
+    private List<AnalysisType> buildPermittedSubclassesAfterAnalysis(List<? extends JavaType> wrappedPermittedSubclasses) {
+        assert universe.sealed();
+        List<AnalysisType> result = new ArrayList<>(wrappedPermittedSubclasses.size());
+        for (JavaType permittedSubclass : wrappedPermittedSubclasses) {
+            AnalysisType analysisType;
+            if (permittedSubclass instanceof ResolvedJavaType resolvedPermittedSubclass && (analysisType = universe.optionalLookup(resolvedPermittedSubclass)) != null) {
+                result.add(analysisType);
+            }
+        }
+        return result;
     }
 
     @Override
@@ -1071,10 +1165,22 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
     @Override
     public ResolvedJavaType getSingleImplementor() {
         /*
+         * Make use of a sealed class hierarchy. Try to find a single implementing (abstract) class
+         * by following the one permitted subclass of this interface.
+         */
+        assert isInterface();
+        if (isSealed() && hasSinglePermittedImplementor(getPermittedSubclasses())) {
+            return getPermittedSubclasses().getFirst();
+        }
+        /*
          * New classes can be loaded during the analysis, so we cannot guarantee a consistent and
          * correct result. So we need to conservatively say that there is no single implementor.
          */
         return this;
+    }
+
+    private static boolean hasSinglePermittedImplementor(List<? extends AnalysisType> permittedSubclasses) {
+        return permittedSubclasses.size() == 1 && !permittedSubclasses.getFirst().isInterface();
     }
 
     /** Get the immediate subtypes, including this type itself. */
@@ -1087,7 +1193,7 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
         /* Register the object reachability callbacks with the newly discovered subtype. */
         if (!subType.equals(this)) {
             /* Subtypes include this type itself. */
-            ConcurrentLightHashSet.forEach(this, objectReachableCallbacksUpdater, (ObjectReachableCallback<Object> callback) -> subType.registerObjectReachableCallback(callback));
+            ConcurrentLightHashSet.forEach(this, objectReachableCallbacksUpdater, (JVMCIObjectReachableCallback callback) -> subType.registerObjectReachableCallback(callback));
         }
         assert result : "Tried to add a " + subType + " which is already registered";
     }
@@ -1199,10 +1305,61 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
 
     @Override
     public AssumptionResult<ResolvedJavaMethod> findUniqueConcreteMethod(ResolvedJavaMethod method) {
-        // ResolvedJavaMethod subst = universe.substitutions.resolve(((AnalysisMethod)
-        // method).wrapped);
-        // return universe.lookup(wrapped.findUniqueConcreteMethod(subst));
+        if (!isInterface() && isSealed()) {
+            ResolvedJavaMethod uniqueConcreteMethodInPermittedSubclasses = findUniqueConcreteMethodInPermittedSubclasses(method);
+            if (uniqueConcreteMethodInPermittedSubclasses != null) {
+                return new AssumptionResult<>(uniqueConcreteMethodInPermittedSubclasses);
+            }
+        }
         return null;
+    }
+
+    private ResolvedJavaMethod findUniqueConcreteMethodInPermittedSubclasses(ResolvedJavaMethod method) {
+        assert isSealed();
+
+        ResolvedJavaMethod uniqueImplementation = resolveConcreteMethod(method);
+        Queue<AnalysisType> worklist = new LinkedList<>(getPermittedSubclasses());
+        AnalysisType currentType;
+        while ((currentType = worklist.poll()) != null) {
+            boolean currentTypeIsSealed = currentType.isSealed();
+            boolean currentTypeIsFinal = currentType.isFinalFlagSet();
+            /*
+             * If any class in the hierarchy is non-sealed (i.e. not final and not sealed), we
+             * abort. In this case, arbitrary user classes may extend the base class, and we cannot
+             * do further reasoning here.
+             */
+            if (!currentTypeIsSealed && !currentTypeIsFinal) {
+                return null;
+            }
+
+            if (currentTypeIsSealed) {
+                /* If sealed, 'getPermittedSubclasses' is guaranteed to be non-null. */
+                worklist.addAll(currentType.getPermittedSubclasses());
+            }
+
+            ResolvedJavaMethod currentImplementation = currentType.resolveConcreteMethod(method);
+            if (currentImplementation == null) {
+                continue;
+            }
+
+            // remember the first concrete method
+            if (uniqueImplementation == null) {
+                uniqueImplementation = currentImplementation;
+                continue;
+            }
+
+            /*
+             * We can only return a unique concrete method if every implementation in the permitted
+             * subclass hierarchy resolves to the same target method.
+             */
+            if (uniqueImplementation.equals(currentImplementation)) {
+                continue;
+            }
+
+            // bailout: found two different implementations
+            return null;
+        }
+        return uniqueImplementation;
     }
 
     @Override
@@ -1356,12 +1513,15 @@ public abstract class AnalysisType extends AnalysisElement implements WrappedJav
     }
 
     @Override
-    public ResolvedJavaType[] getDeclaredTypes() {
-        ResolvedJavaType[] declaredTypes = wrapped.getDeclaredTypes();
-        for (int i = 0; i < declaredTypes.length; i++) {
-            declaredTypes[i] = universe.lookup(declaredTypes[i]);
+    public AnalysisType[] getDeclaredTypes() {
+        AnalysisType[] result = declaredTypes;
+        if (result == null) {
+            result = universe.lookup(wrapped.getDeclaredTypes());
+            /* Ensure array element initializations are published before publishing the array. */
+            VarHandle.storeStoreFence();
+            declaredTypes = result;
         }
-        return declaredTypes;
+        return result;
     }
 
     @Override

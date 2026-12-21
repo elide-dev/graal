@@ -18,6 +18,7 @@ Moreover, it reduces the time to build an application since shared layers are on
 ### Table of Contents
 
 * [Native Image Layers Architecture](#native-image-layers-architecture)
+* [Supported Platforms](#supported-platforms)
 * [Creating Native Image Layers](#creating-native-image-layers)
 * [Packaging Native Image Layers](#packaging-native-image-layers)
 
@@ -31,30 +32,49 @@ The _initial_ or _base_ layer is a shared layer containing VM internals and core
 It can also contain modules specific to a certain framework that the application may be built upon.
 We refer to any subsequent layer built on top of a shared layer as an _extension layer_.
 
-At run time a shared layer is a shared object file on which other intermediate layers or executable application
-layers can be dependent.
+At run time a shared layer is a platform-native shared library on which other intermediate layers or executable
+application layers can be dependent.
 Thus, the application and its supporting shared layers form a chain:
 
 ```shell
-base-layer.so                    # initial layer (includes VM/JDK code)
-└── mid-layer.so                 # intermediate layer, depends on base-layer.so, adds extra functionality 
-    └── executable-image         # final application executable, depends on mid-layer.so and base-layer.so
+base-layer.<lib>                 # initial layer (includes VM/JDK code)
+└── mid-layer.<lib>              # intermediate layer, depends on base-layer.<lib>, adds extra functionality
+    └── executable-image         # final application executable, depends on mid-layer.<lib> and base-layer.<lib>
 ```
+
+Here and below, `<lib>` stands for the platform-native shared-library format, for example `.so` on Linux,
+`.dylib` on macOS, and `.dll` on Windows.
 
 This architecture enables the sharing of layers between applications when the hierarchy of layers forms a tree structure.
 For example, at run time there could be four applications that share one base layer and two intermediate layers:
 
 ```shell
-base-layer.so                    # initial layer (includes VM/JDK code)
-├── executable-image-0           # final application executable, depends on base-layer.so
-├── mid-layer-0.so               # intermediate layer, depends on base-layer.so, adds extra functionality 
-│   ├── executable-image-00      # final application executable, depends on mid-layer-0.so and base-layer.so
-│   └── executable-image-01      # final application executable, depends on mid-layer-0.so and base-layer.so
-└── mid-layer-1.so               # intermediate layer, depends on base-layer.so, adds extra functionality
-    └── executable-image-10      # final application executable, depends on mid-layer-1.so and base-layer.so
+base-layer.<lib>                 # initial layer (includes VM/JDK code)
+├── executable-image-0           # final application executable, depends on base-layer.<lib>
+├── mid-layer-0.<lib>            # intermediate layer, depends on base-layer.<lib>, adds extra functionality
+│   ├── executable-image-00      # final application executable, depends on mid-layer-0.<lib> and base-layer.<lib>
+│   └── executable-image-01      # final application executable, depends on mid-layer-0.<lib> and base-layer.<lib>
+└── mid-layer-1.<lib>            # intermediate layer, depends on base-layer.<lib>, adds extra functionality
+    └── executable-image-10      # final application executable, depends on mid-layer-1.<lib> and base-layer.<lib>
 ```
 
 > Note: The current implementation is limited to only a base layer and an application layer.
+
+## Supported Platforms
+
+Native Image Layers are currently supported on:
+
+| Operating system | Architectures |
+| --- | --- |
+| Linux | AMD64, AArch64 |
+| macOS/Darwin | AArch64 |
+| Windows | AMD64 |
+
+Layer archives are platform-dependent. A layer built for one operating system, architecture, GraalVM version, JDK, and
+native toolchain must only be used with a compatible configuration.
+
+The current implementation supports the base-layer + application-layer topology. Multi shared-layer chains are not
+generally supported yet.
 
 ## Creating Native Image Layers
 
@@ -72,7 +92,7 @@ To create and use layers `native-image` accepts two options: `--layer-create` an
               and have the *.nil extension. Otherwise, the layer-file name is derived from the image name.
               This will generate a Native Image Layer archive file containing metadata required to build
               either another layer or a final application executable that depends on this layer.
-              The archive also contains the shared object file corresponding to this layer. 
+              The archive also contains the platform-native shared library corresponding to this layer.
               If this option is specified with an empty value then it disables any prior layer creation option on the command line.
 ```
 
@@ -99,42 +119,46 @@ When a given package name ends with `.*`, all packages that share the same packa
 
 ##### `--layer-create` suboption `path=<classpath-entry>`
 
-This is a convenience suboption that requires a `classpath entry`.
+This is a convenience suboption that requires a `classpath entry`. The path cannot contain a comma because commas separate suboptions.
 If the provided entry is not also specified in the classpath of the given `native-image` invocation, an error message is shown.
 All classes and all resources from the given classpath entry are included in the layer. Note that using this suboption might lead to larger than necessary layers. Only use this suboption for uses-cases where this is not an issue.
 
-#### `--layer-create` option argument file
+#### Layer Creation Argument Files
 
-For complex use-cases, the `--layer-create` option argument can become very large.
-To make this more manageable it is possible to have the `--layer-create` option argument specified via a separate file where each line corresponds to an entry of the option argument.
+Use an ordinary [Native Image argument file](../../../../../../../../../docs/reference-manual/native-image/BuildOptions.md#argument-files) to keep a long layer creation option in a separate file.
+For an embedded configuration, use the following _native-image.properties_ entry:
 
-This currently only works if the `--layer-create` option is specified from a `native-image.properties` file in a `META-INF/native-image` subdirectory.
-If this requirement is met, the following can be used:
 ```properties
-Args = --layer-create=@layer-create.args
+Args = @layer-create.args
 ```
-The `layer-create.args` file-path is relative to the directory that contains the `native-image.properties` file and might look like this:
-```
+
+The referenced file contains complete options, with the continuation directive on its first line:
+
+```text
+# native-image: value-continuations
+
+-H:LayerCreate=...
 base-layer.nil
-# ignore this classpath/modulepath entry during layer compatibility checks
 digest-ignore
 module=java.base
-# micronaut and dependencies
 package=io.micronaut.*
 package=io.netty.*
-package=jakarta.*
-package=com.fasterxml.jackson.*
-package=org.slf4j.*
-# io.projectreactor:reactor-core and dependencies
-package=reactor.*
-package=org.reactivestreams.*
 ```
-Each line corresponds to one entry in the list of comma-separated entries that can usually be found in a regular `--layer-create` argument.
-Lines starting with `#` are ignored and can therefore be used to provide comments in such an option argument file.
 
-Note the use of the `digest-ignore` suboption in the `layer-create.args` example file above.
-This suboption _only takes effect_ when the `--layer-create` option is specified _within a file_, and is ignored if provided via the command line.
-When defining `--layer-create` in a file, always include this suboption (see [compatibility rules](#compatibility-rules)).
+The argument file is resolved relative to _native-image.properties_, using the existing directory, JAR, or macro lookup rules and containment checks.
+You can also pass a complete argument file on the command line as `native-image @layer-create.args`.
+Option values such as `path=` resolve against the build working directory even when they appear in an argument file.
+
+The former `-H:LayerCreate=@layer-create.args` value redirection is no longer supported.
+Migrate both the properties entry and its referenced file as shown above.
+For saved Native Image bundles, regenerate the bundle or migrate the captured configuration. Deriving a bundle alone leaves obsolete option syntax in place.
+
+The `digest-ignore` suboption takes effect only when it originates from embedded configuration, including an argument file referenced by that configuration.
+It exempts the class-path or module-path entry containing _native-image.properties_ from compatibility checks, so later layer builds can omit that entry.
+A standalone argument file passed as `native-image @layer-create.args` is outside those checks. You can omit `digest-ignore` there because the file has no containing entry to exempt.
+
+Inline `LayerCreate` `path=` selections are rewritten to captured bundle inputs when creating, applying, or deriving a bundle.
+Older bundles whose LayerCreate paths were not captured as input references may require explicit path migration while the original inputs are still available.
 
 Avoid placing other class or resource files in the same classpath/modulepath entry as the file(s) defining `--layer-create`.
 These files would be excluded from compatibility checks, potentially leading to subtle, difficult-to-debug issues.
@@ -237,8 +261,8 @@ These entries should be _excluded_ from subsequent layer builds.
   cannot be loaded by `--layer-use` on a different OS/architecture.
 - Each layer can only depend on a previous layer. We explicitly make it impossible to depend on more than one layer to
   avoid any potential issues that can stem from _multiple inheritance_.
-- A shared layer is using the _.so_ extension to conform with the standard OS loader restrictions. However, it is not a
-  standard shared library file, and it cannot be used with other applications.
+- A shared layer uses the platform-native shared-library format, such as _.so_ on Linux, _.dylib_ on macOS, and _.dll_
+  on Windows. It is not a standard shared library file and cannot be used with other applications.
 
 ### Class Initialization
 
@@ -258,14 +282,14 @@ At build time a shared layer is stored in a layer archive that contains the foll
 [shared-layer.nil]                   # shared layer archive file
   ├── shared-layer.lsb               # snapshot of the shared layer metadata; used by subsequent build processes
   ├── shared-layer.big               # serialized shared layer compiler graphs; used by subsequent build processes
-  ├── shared-layer.so                # shared object of the shared layer; used by subsequent build processes and at run time
+  ├── shared-layer.<lib>             # shared library of the shared layer; used by subsequent build processes and at run time
   └── shared-layer.properties        # contains info about layer input data
 ```
 
 The layer snapshot file will be consumed by subsequent build processes that depend on this layer.
 It contains Native Image metadata, such as the analysis universe and available image singletons.
 Sharing compiler graphs between layers enables cross-layer optimizations such as inlining.
-The shared object file will be used at build time for symbol resolution, and at run time for application execution.
+The shared library file will be used at build time for symbol resolution, and at run time for application execution.
 The layer properties file contains metadata that uniquely identifies this layer: the options used to create the
 layer, all the input files and their checksum.
 Subsequent layer builds use the properties file to validate the layers they depend on: the JAR files that the build

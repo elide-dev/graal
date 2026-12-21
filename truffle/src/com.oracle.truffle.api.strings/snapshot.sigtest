@@ -86,8 +86,6 @@ meth public com.oracle.truffle.api.strings.TruffleString toValidStringUncached(c
 meth public final boolean codeRangeEqualsUncached(com.oracle.truffle.api.strings.TruffleString$CodeRange)
 meth public final boolean equals(java.lang.Object)
 meth public final boolean equalsUncached(com.oracle.truffle.api.strings.AbstractTruffleString,com.oracle.truffle.api.strings.TruffleString$Encoding)
-meth public final boolean isCompatibleTo(com.oracle.truffle.api.strings.TruffleString$Encoding)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="23.0")
 meth public final boolean isCompatibleToUncached(com.oracle.truffle.api.strings.TruffleString$Encoding)
 meth public final boolean isEmpty()
 meth public final boolean isImmutable()
@@ -130,6 +128,7 @@ meth public final int byteLengthOfCodePointUncached(int,com.oracle.truffle.api.s
 meth public final int charIndexOfAnyCharUTF16Uncached(int,int,char[])
 meth public final int codePointAtByteIndexUncached(int,com.oracle.truffle.api.strings.TruffleString$Encoding)
 meth public final int codePointAtByteIndexUncached(int,com.oracle.truffle.api.strings.TruffleString$Encoding,com.oracle.truffle.api.strings.TruffleString$ErrorHandling)
+meth public final int codePointAtIndexUTF32Uncached(int)
 meth public final int codePointAtIndexUncached(int,com.oracle.truffle.api.strings.TruffleString$Encoding)
 meth public final int codePointAtIndexUncached(int,com.oracle.truffle.api.strings.TruffleString$Encoding,com.oracle.truffle.api.strings.TruffleString$ErrorHandling)
 meth public final int codePointIndexToByteIndexUncached(int,int,com.oracle.truffle.api.strings.TruffleString$Encoding)
@@ -155,13 +154,10 @@ meth public final java.lang.Object getInternalNativePointerUncached(com.oracle.t
 meth public final java.lang.String toJavaStringUncached()
 meth public final java.lang.String toString()
 meth public final java.lang.String toStringDebug()
+meth public final long byteIndexOfStringSetUncached(int,int,com.oracle.truffle.api.strings.TruffleString$StringSet)
 meth public final long parseLongUncached() throws com.oracle.truffle.api.strings.TruffleString$NumberFormatException
 meth public final long parseLongUncached(int) throws com.oracle.truffle.api.strings.TruffleString$NumberFormatException
-meth public final void copyToByteArrayNodeUncached(int,byte[],int,int,com.oracle.truffle.api.strings.TruffleString$Encoding)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.3")
 meth public final void copyToByteArrayUncached(int,byte[],int,int,com.oracle.truffle.api.strings.TruffleString$Encoding)
-meth public final void copyToNativeMemoryNodeUncached(int,java.lang.Object,int,int,com.oracle.truffle.api.strings.TruffleString$Encoding)
- anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="22.3")
 meth public final void copyToNativeMemoryUncached(int,java.lang.Object,int,int,com.oracle.truffle.api.strings.TruffleString$Encoding)
 meth public void materializeUncached(com.oracle.truffle.api.strings.AbstractTruffleString,com.oracle.truffle.api.strings.TruffleString$Encoding)
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="25.1")
@@ -305,6 +301,7 @@ innr public abstract static ByteIndexOfAnyByteNode
 innr public abstract static ByteIndexOfCodePointNode
 innr public abstract static ByteIndexOfCodePointSetNode
 innr public abstract static ByteIndexOfStringNode
+innr public abstract static ByteIndexOfStringSetNode
 innr public abstract static ByteIndexToCodePointIndexNode
 innr public abstract static ByteLengthOfCodePointNode
 innr public abstract static CharIndexOfAnyCharUTF16Node
@@ -325,12 +322,15 @@ innr public abstract static CreateCodePointIteratorNode
 innr public abstract static EqualNode
 innr public abstract static ForceEncodingNode
 innr public abstract static FromByteArrayNode
+innr public abstract static FromByteArrayWithCompactionUTF32Node
 innr public abstract static FromCharArrayUTF16Node
 innr public abstract static FromCodePointNode
 innr public abstract static FromIntArrayUTF32Node
 innr public abstract static FromJavaStringNode
 innr public abstract static FromLongNode
 innr public abstract static FromNativePointerNode
+innr public abstract static FromNativePointerWithCompactionUTF32Node
+innr public abstract static FromZeroTerminatedNativePointerNode
 innr public abstract static GetByteCodeRangeNode
 innr public abstract static GetCodeRangeImpreciseNode
 innr public abstract static GetCodeRangeNode
@@ -368,11 +368,13 @@ innr public final static !enum ErrorHandling
 innr public final static CodePointSet
 innr public final static IllegalByteArrayLengthException
 innr public final static NumberFormatException
+innr public final static StringSet
 innr public final static WithMask
 meth public com.oracle.truffle.api.strings.TruffleString asNativeUncached(com.oracle.truffle.api.strings.NativeAllocator,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean,boolean)
 meth public static com.oracle.truffle.api.strings.TruffleString fromByteArrayUncached(byte[],com.oracle.truffle.api.strings.TruffleString$Encoding)
 meth public static com.oracle.truffle.api.strings.TruffleString fromByteArrayUncached(byte[],com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
 meth public static com.oracle.truffle.api.strings.TruffleString fromByteArrayUncached(byte[],int,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
+meth public static com.oracle.truffle.api.strings.TruffleString fromByteArrayWithCompactionUTF32Uncached(byte[],int,int,com.oracle.truffle.api.strings.TruffleString$CompactionLevel,boolean)
 meth public static com.oracle.truffle.api.strings.TruffleString fromCharArrayUTF16Uncached(char[])
 meth public static com.oracle.truffle.api.strings.TruffleString fromCharArrayUTF16Uncached(char[],int,int)
 meth public static com.oracle.truffle.api.strings.TruffleString fromCodePointUncached(int,com.oracle.truffle.api.strings.TruffleString$Encoding)
@@ -384,6 +386,10 @@ meth public static com.oracle.truffle.api.strings.TruffleString fromJavaStringUn
 meth public static com.oracle.truffle.api.strings.TruffleString fromJavaStringUncached(java.lang.String,int,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
 meth public static com.oracle.truffle.api.strings.TruffleString fromLongUncached(long,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
 meth public static com.oracle.truffle.api.strings.TruffleString fromNativePointerUncached(java.lang.Object,int,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
+meth public static com.oracle.truffle.api.strings.TruffleString fromNativePointerWithCompactionUTF32Uncached(java.lang.Object,int,int,com.oracle.truffle.api.strings.TruffleString$CompactionLevel,boolean)
+meth public static com.oracle.truffle.api.strings.TruffleString fromZeroTerminatedNativePointer16BitUncached(java.lang.Object,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
+meth public static com.oracle.truffle.api.strings.TruffleString fromZeroTerminatedNativePointer32BitUncached(java.lang.Object,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
+meth public static com.oracle.truffle.api.strings.TruffleString fromZeroTerminatedNativePointer8BitUncached(java.lang.Object,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
 supr com.oracle.truffle.api.strings.AbstractTruffleString
 hfds ETERNAL_POINTER,FLAG_CACHE_HEAD,NEXT_UPDATER,next
 hcls InternalAsTruffleStringNode,InternalCopyToByteArrayNode,InternalSwitchEncodingNode
@@ -440,6 +446,17 @@ meth public final int execute(com.oracle.truffle.api.strings.AbstractTruffleStri
 meth public static com.oracle.truffle.api.strings.TruffleString$ByteIndexOfStringNode create()
 meth public static com.oracle.truffle.api.strings.TruffleString$ByteIndexOfStringNode getUncached()
 supr com.oracle.truffle.api.nodes.Node
+
+CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$ByteIndexOfStringSetNode
+ outer com.oracle.truffle.api.strings.TruffleString
+meth public abstract long execute(com.oracle.truffle.api.strings.AbstractTruffleString,int,int,com.oracle.truffle.api.strings.TruffleString$StringSet)
+meth public static boolean resultIsMatch(long)
+meth public static com.oracle.truffle.api.strings.TruffleString$ByteIndexOfStringSetNode create()
+meth public static com.oracle.truffle.api.strings.TruffleString$ByteIndexOfStringSetNode getUncached()
+meth public static int unpackResultByteIndex(long)
+meth public static int unpackResultPatternIndex(long)
+supr com.oracle.truffle.api.nodes.Node
+hfds NO_MATCH
 
 CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$ByteIndexToCodePointIndexNode
  outer com.oracle.truffle.api.strings.TruffleString
@@ -743,6 +760,13 @@ meth public static com.oracle.truffle.api.strings.TruffleString$FromByteArrayNod
 meth public static com.oracle.truffle.api.strings.TruffleString$FromByteArrayNode getUncached()
 supr com.oracle.truffle.api.nodes.Node
 
+CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$FromByteArrayWithCompactionUTF32Node
+ outer com.oracle.truffle.api.strings.TruffleString
+meth public abstract com.oracle.truffle.api.strings.TruffleString execute(byte[],int,int,com.oracle.truffle.api.strings.TruffleString$CompactionLevel,boolean)
+meth public static com.oracle.truffle.api.strings.TruffleString$FromByteArrayWithCompactionUTF32Node create()
+meth public static com.oracle.truffle.api.strings.TruffleString$FromByteArrayWithCompactionUTF32Node getUncached()
+supr com.oracle.truffle.api.nodes.Node
+
 CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$FromCharArrayUTF16Node
  outer com.oracle.truffle.api.strings.TruffleString
 meth public abstract com.oracle.truffle.api.strings.TruffleString execute(char[],int,int)
@@ -787,6 +811,22 @@ CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$FromNat
 meth public abstract com.oracle.truffle.api.strings.TruffleString execute(java.lang.Object,int,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
 meth public static com.oracle.truffle.api.strings.TruffleString$FromNativePointerNode create()
 meth public static com.oracle.truffle.api.strings.TruffleString$FromNativePointerNode getUncached()
+supr com.oracle.truffle.api.nodes.Node
+
+CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$FromNativePointerWithCompactionUTF32Node
+ outer com.oracle.truffle.api.strings.TruffleString
+meth public abstract com.oracle.truffle.api.strings.TruffleString execute(java.lang.Object,int,int,com.oracle.truffle.api.strings.TruffleString$CompactionLevel,boolean)
+meth public static com.oracle.truffle.api.strings.TruffleString$FromNativePointerWithCompactionUTF32Node create()
+meth public static com.oracle.truffle.api.strings.TruffleString$FromNativePointerWithCompactionUTF32Node getUncached()
+supr com.oracle.truffle.api.nodes.Node
+
+CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$FromZeroTerminatedNativePointerNode
+ outer com.oracle.truffle.api.strings.TruffleString
+meth public final com.oracle.truffle.api.strings.TruffleString execute16Bit(java.lang.Object,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
+meth public final com.oracle.truffle.api.strings.TruffleString execute32Bit(java.lang.Object,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
+meth public final com.oracle.truffle.api.strings.TruffleString execute8Bit(java.lang.Object,int,com.oracle.truffle.api.strings.TruffleString$Encoding,boolean)
+meth public static com.oracle.truffle.api.strings.TruffleString$FromZeroTerminatedNativePointerNode create()
+meth public static com.oracle.truffle.api.strings.TruffleString$FromZeroTerminatedNativePointerNode getUncached()
 supr com.oracle.truffle.api.nodes.Node
 
 CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$GetByteCodeRangeNode
@@ -980,6 +1020,14 @@ meth public abstract com.oracle.truffle.api.strings.TruffleString execute(com.or
 meth public static com.oracle.truffle.api.strings.TruffleString$RepeatNode create()
 meth public static com.oracle.truffle.api.strings.TruffleString$RepeatNode getUncached()
 supr com.oracle.truffle.api.nodes.Node
+
+CLSS public final static com.oracle.truffle.api.strings.TruffleString$StringSet
+ outer com.oracle.truffle.api.strings.TruffleString
+meth public boolean isIntrinsicCandidate(com.oracle.truffle.api.strings.TruffleString$CodeRange)
+meth public static com.oracle.truffle.api.strings.TruffleString$StringSet fromArray(com.oracle.truffle.api.strings.AbstractTruffleString[],com.oracle.truffle.api.strings.TruffleString$Encoding)
+meth public static com.oracle.truffle.api.strings.TruffleString$StringSet fromArray(com.oracle.truffle.api.strings.TruffleString$WithMask[],com.oracle.truffle.api.strings.TruffleString$Encoding)
+supr java.lang.Object
+hfds encoding,indexOfOps,isUTF16Or32
 
 CLSS public abstract static com.oracle.truffle.api.strings.TruffleString$SubstringByteIndexNode
  outer com.oracle.truffle.api.strings.TruffleString
@@ -1199,7 +1247,7 @@ CLSS public final com.oracle.truffle.api.strings.TruffleStringFactory
 cons public init()
 innr public final static WithMaskFactory
 supr java.lang.Object
-hcls AsManagedNodeGen,AsNativeNodeGen,AsTruffleStringNodeGen,ByteIndexOfAnyByteNodeGen,ByteIndexOfCodePointNodeGen,ByteIndexOfCodePointSetNodeGen,ByteIndexOfStringNodeGen,ByteIndexToCodePointIndexNodeGen,ByteLengthOfCodePointNodeGen,CharIndexOfAnyCharUTF16NodeGen,CodePointAtByteIndexNodeGen,CodePointAtIndexNodeGen,CodePointAtIndexUTF32NodeGen,CodePointIndexToByteIndexNodeGen,CodePointLengthNodeGen,CodeRangeEqualsNodeGen,CompareBytesNodeGen,CompareCharsUTF16NodeGen,CompareIntsUTF32NodeGen,ConcatNodeGen,CopyToByteArrayNodeGen,CopyToNativeMemoryNodeGen,CreateBackwardCodePointIteratorNodeGen,CreateCodePointIteratorNodeGen,EqualNodeGen,ForceEncodingNodeGen,FromByteArrayNodeGen,FromCharArrayUTF16NodeGen,FromCodePointNodeGen,FromIntArrayUTF32NodeGen,FromJavaStringNodeGen,FromLongNodeGen,FromNativePointerNodeGen,GetByteCodeRangeNodeGen,GetCodeRangeImpreciseNodeGen,GetCodeRangeNodeGen,GetInternalByteArrayNodeGen,GetInternalNativePointerNodeGen,GetStringCompactionLevelNodeGen,HashCodeNodeGen,IndexOfCodePointNodeGen,IndexOfStringNodeGen,IntIndexOfAnyIntUTF32NodeGen,InternalAsTruffleStringNodeGen,InternalCopyToByteArrayNodeGen,InternalSwitchEncodingNodeGen,IsValidNodeGen,LastByteIndexOfCodePointNodeGen,LastByteIndexOfStringNodeGen,LastIndexOfCodePointNodeGen,LastIndexOfStringNodeGen,MaterializeNodeGen,MaterializeSubstringNodeGen,ParseDoubleNodeGen,ParseIntNodeGen,ParseLongNodeGen,ReadByteNodeGen,ReadCharUTF16NodeGen,RegionEqualByteIndexNodeGen,RegionEqualNodeGen,RepeatNodeGen,SubstringByteIndexNodeGen,SubstringNodeGen,SwitchEncodingNodeGen,ToJavaStringNodeGen,ToValidStringNodeGen
+hcls AsManagedNodeGen,AsNativeNodeGen,AsTruffleStringNodeGen,ByteIndexOfAnyByteNodeGen,ByteIndexOfCodePointNodeGen,ByteIndexOfCodePointSetNodeGen,ByteIndexOfStringNodeGen,ByteIndexOfStringSetNodeGen,ByteIndexToCodePointIndexNodeGen,ByteLengthOfCodePointNodeGen,CharIndexOfAnyCharUTF16NodeGen,CodePointAtByteIndexNodeGen,CodePointAtIndexNodeGen,CodePointAtIndexUTF32NodeGen,CodePointIndexToByteIndexNodeGen,CodePointLengthNodeGen,CodeRangeEqualsNodeGen,CompareBytesNodeGen,CompareCharsUTF16NodeGen,CompareIntsUTF32NodeGen,ConcatNodeGen,CopyToByteArrayNodeGen,CopyToNativeMemoryNodeGen,CreateBackwardCodePointIteratorNodeGen,CreateCodePointIteratorNodeGen,EqualNodeGen,ForceEncodingNodeGen,FromByteArrayNodeGen,FromByteArrayWithCompactionUTF32NodeGen,FromCharArrayUTF16NodeGen,FromCodePointNodeGen,FromIntArrayUTF32NodeGen,FromJavaStringNodeGen,FromLongNodeGen,FromNativePointerNodeGen,FromNativePointerWithCompactionUTF32NodeGen,FromZeroTerminatedNativePointerNodeGen,GetByteCodeRangeNodeGen,GetCodeRangeImpreciseNodeGen,GetCodeRangeNodeGen,GetInternalByteArrayNodeGen,GetInternalNativePointerNodeGen,GetStringCompactionLevelNodeGen,HashCodeNodeGen,IndexOfCodePointNodeGen,IndexOfStringNodeGen,IntIndexOfAnyIntUTF32NodeGen,InternalAsTruffleStringNodeGen,InternalCopyToByteArrayNodeGen,InternalSwitchEncodingNodeGen,IsValidNodeGen,LastByteIndexOfCodePointNodeGen,LastByteIndexOfStringNodeGen,LastIndexOfCodePointNodeGen,LastIndexOfStringNodeGen,MaterializeNodeGen,MaterializeSubstringNodeGen,ParseDoubleNodeGen,ParseIntNodeGen,ParseLongNodeGen,ReadByteNodeGen,ReadCharUTF16NodeGen,RegionEqualByteIndexNodeGen,RegionEqualNodeGen,RepeatNodeGen,SubstringByteIndexNodeGen,SubstringNodeGen,SwitchEncodingNodeGen,ToJavaStringNodeGen,ToValidStringNodeGen
 
 CLSS public final static com.oracle.truffle.api.strings.TruffleStringFactory$WithMaskFactory
  outer com.oracle.truffle.api.strings.TruffleStringFactory

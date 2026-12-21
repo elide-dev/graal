@@ -24,9 +24,9 @@
  */
 package com.oracle.svm.core.jdk;
 
-import static jdk.graal.compiler.core.common.LibGraalSupport.LIBGRAAL_SETTING_PROPERTY_PREFIX;
+import static jdk.graal.compiler.options.LibGraalSupport.LIBGRAAL_SETTING_PROPERTY_PREFIX;
 
-import java.nio.file.Path;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -40,21 +40,31 @@ import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.ProcessProperties;
 import org.graalvm.nativeimage.hosted.RuntimeSystemProperties;
 import org.graalvm.nativeimage.impl.ProcessPropertiesSupport;
 import org.graalvm.nativeimage.impl.RuntimeSystemPropertiesSupport;
 
 import com.oracle.svm.core.FutureDefaultsOptions;
-import com.oracle.svm.core.NeverInline;
+import com.oracle.svm.core.OS;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.VM;
 import com.oracle.svm.core.c.locale.LocaleSupport;
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.libjvm.LibJVMMainMethodWrappers;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.hub.registry.ClassRegistries;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
+import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+import com.oracle.svm.core.jdk.localization.DefaultCharsetSingleton;
+import com.oracle.svm.core.jdk.localization.LocalizationSupport;
+import com.oracle.svm.core.libjvm.LibJVMSupport;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
+import jdk.graal.compiler.options.LibGraalSupport;
 
 /**
  * This class maintains the system properties at run time.
@@ -66,6 +76,11 @@ import jdk.graal.compiler.api.replacements.Fold;
  * accessed, or when all properties are accessed.
  */
 public abstract class SystemPropertiesSupport implements RuntimeSystemPropertiesSupport {
+
+    private static final String FILE_ENCODING = "file.encoding";
+    private static final String NATIVE_ENCODING = "native.encoding";
+    private static final String SUN_JNU_ENCODING = "sun.jnu.encoding";
+    private static final String FILE_ENCODING_COMPAT = "COMPAT";
 
     /** System properties that are taken from the VM hosting the image generator. */
     @Platforms(Platform.HOSTED_ONLY.class) //
@@ -81,7 +96,6 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
                     "java.vm.specification.name",
                     "java.vm.specification.vendor",
                     "java.vm.specification.version",
-                    ImageInfo.PROPERTY_IMAGE_KIND_KEY,
                     /*
                      * We do not support cross-compilation for now. Separators might also be cached
                      * in other classes, so changing them would be tricky.
@@ -92,9 +106,9 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
                     /* Platform Unicode byte order. */
                     "sun.io.unicode.encoding",
                     /* For our convenience for now. */
-                    "file.encoding",
-                    "sun.jnu.encoding",
-                    "native.encoding",
+                    FILE_ENCODING,
+                    SUN_JNU_ENCODING,
+                    NATIVE_ENCODING,
                     "stdout.encoding",
                     "stderr.encoding",
                     "stdin.encoding",
@@ -113,15 +127,17 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
 
     private Properties currentProperties = new Properties();
     private boolean allPropertiesInitialized;
+    private volatile boolean runtimeEncodingInitialized;
+    private volatile String runtimeNativeEncoding;
 
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     public static SystemPropertiesSupport singleton() {
         return ImageSingletons.lookup(SystemPropertiesSupport.class);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     @SuppressWarnings("this-escape")
-    protected SystemPropertiesSupport() {
+    protected SystemPropertiesSupport(boolean compatibilityMode) {
         for (String key : HOSTED_PROPERTIES) {
             String value = System.getProperty(key);
             if (value != null) {
@@ -142,18 +158,8 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
         initializeProperty("java.vm.version", vm.version);
 
         initializeProperty("java.class.path", "");
-        initializeProperty("java.endorsed.dirs", "");
-        initializeProperty("java.ext.dirs", "");
-        initializeProperty("sun.arch.data.model", Integer.toString(ConfigurationValues.getTarget().wordJavaKind.getBitCount()));
 
-        initializeProperty(ImageInfo.PROPERTY_IMAGE_CODE_KEY, ImageInfo.PROPERTY_IMAGE_CODE_VALUE_RUNTIME);
-
-        for (String futureDefault : FutureDefaultsOptions.getFutureDefaults()) {
-            initializeProperty(FutureDefaultsOptions.SYSTEM_PROPERTY_PREFIX + futureDefault, Boolean.TRUE.toString());
-        }
-        for (String futureDefault : FutureDefaultsOptions.getRetiredFutureDefaults()) {
-            initializeProperty(FutureDefaultsOptions.SYSTEM_PROPERTY_PREFIX + futureDefault, Boolean.TRUE.toString());
-        }
+        initializeProperty("sun.arch.data.model", Integer.toString(SubstrateTarget.getWordKind().getBitCount()));
 
         ArrayList<LazySystemProperty> lazyProperties = new ArrayList<>();
         lazyProperties.add(new LazySystemProperty(UserSystemProperty.NAME, this::userNameValue));
@@ -162,6 +168,7 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
         lazyProperties.add(new LazySystemProperty("java.home", this::javaHomeValue));
         lazyProperties.add(new LazySystemProperty("java.io.tmpdir", this::javaIoTmpdirValue));
         lazyProperties.add(new LazySystemProperty("java.library.path", this::javaLibraryPathValue));
+        lazyProperties.add(new LazySystemProperty("sun.boot.library.path", this::sunBootLibraryPathValue));
         lazyProperties.add(new LazySystemProperty("os.version", this::osVersionValue));
         lazyProperties.add(new LazySystemProperty(UserSystemProperty.LANGUAGE, () -> LocaleSupport.singleton().getLocale().language()));
         lazyProperties.add(new LazySystemProperty(UserSystemProperty.LANGUAGE_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayLanguage()));
@@ -175,6 +182,10 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
         lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT, () -> LocaleSupport.singleton().getLocale().variant()));
         lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT_DISPLAY, () -> LocaleSupport.singleton().getLocale().displayVariant()));
         lazyProperties.add(new LazySystemProperty(UserSystemProperty.VARIANT_FORMAT, () -> LocaleSupport.singleton().getLocale().formatVariant()));
+
+        if (!compatibilityMode) {
+            initializeNonStandardProperties(lazyProperties);
+        }
 
         String targetName = System.getProperty("svm.targetName");
         if (targetName != null) {
@@ -202,6 +213,23 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
         }
     }
 
+    private void initializeNonStandardProperties(ArrayList<LazySystemProperty> lazyProperties) {
+        initializeProperty(ImageInfo.PROPERTY_IMAGE_CODE_KEY, ImageInfo.PROPERTY_IMAGE_CODE_VALUE_RUNTIME);
+
+        for (String futureDefault : FutureDefaultsOptions.getFutureDefaults()) {
+            initializeProperty(FutureDefaultsOptions.SYSTEM_PROPERTY_PREFIX + futureDefault, Boolean.TRUE.toString());
+        }
+        for (String futureDefault : FutureDefaultsOptions.getRetiredFutureDefaults()) {
+            initializeProperty(FutureDefaultsOptions.SYSTEM_PROPERTY_PREFIX + futureDefault, Boolean.TRUE.toString());
+        }
+
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            lazyProperties.add(new LazySystemProperty(ImageInfo.PROPERTY_IMAGE_KIND_KEY, () -> ImageKindInfoSingleton.singleton().getImageKindInfoProperty()));
+        } else {
+            initializeProperty(ImageInfo.PROPERTY_IMAGE_KIND_KEY, System.getProperty(ImageInfo.PROPERTY_IMAGE_KIND_KEY));
+        }
+    }
+
     /**
      * Initializes a system property at build-time or during VM startup from external input (e.g.,
      * command line arguments).
@@ -211,8 +239,14 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
         VMError.guarantee(key != null, "The key for a system property must not be null.");
         VMError.guarantee(value != null, "System property must have a non-null value.");
 
-        initialProperties.put(key, value);
-        currentProperties.setProperty(key, value);
+        if (runtimeEncodingInitialized && (NATIVE_ENCODING.equals(key) || SUN_JNU_ENCODING.equals(key))) {
+            return;
+        }
+
+        String normalizedValue = normalizeInitialPropertyValue(key, value);
+
+        initialProperties.put(key, normalizedValue);
+        currentProperties.setProperty(key, normalizedValue);
 
         /*
          * If there is a lazy system property, then mark it as initialized to ensure that the lazy
@@ -222,6 +256,52 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
         if (property != null) {
             property.markAsInitialized();
         }
+    }
+
+    private String normalizeInitialPropertyValue(String key, String value) {
+        if (FILE_ENCODING.equals(key) && FILE_ENCODING_COMPAT.equals(value)) {
+            if (SubstrateUtil.HOSTED) {
+                return value;
+            }
+
+            initializeRuntimeEncoding();
+            Charset charset = LocalizationSupport.lookupCharset(runtimeNativeEncoding);
+            VMError.guarantee(charset != null, "The selected native encoding must be available in the image.");
+            DefaultCharsetSingleton.singleton().setDefaultCharset(charset);
+            return runtimeNativeEncoding;
+        }
+        return value;
+    }
+
+    /**
+     * Selects the native encoding for the execution environment when file.encoding=COMPAT is
+     * requested during runtime option parsing. The locale has already been initialized, and static
+     * JDK properties and JNI encoding support have not been initialized yet.
+     */
+    private synchronized void initializeRuntimeEncoding() {
+        if (runtimeEncodingInitialized) {
+            return;
+        }
+
+        String expectedEncoding = LocaleSupport.getNativeEncoding();
+        Charset selectedCharset = LocalizationSupport.lookupCharset(expectedEncoding);
+        boolean useDetectedEncoding = selectedCharset != null;
+        if (!useDetectedEncoding) {
+            selectedCharset = DefaultCharsetSingleton.singleton().getDefaultCharset();
+            if (expectedEncoding != null) {
+                // Checkstyle: Allow raw info or warning printing - begin
+                Log log = Log.log().string("Warning: The expected native.encoding '").string(expectedEncoding)
+                                .string("' is unavailable in this image. Using '").string(selectedCharset.name()).string("' instead.").newline();
+                log.string("If this encoding is supported by the JDK, rebuild with -H:DefaultCharset=").string(expectedEncoding)
+                                .string(" or -H:+AddAllCharsets.").newline();
+                // Checkstyle: Allow raw info or warning printing - end
+            }
+        }
+
+        runtimeNativeEncoding = useDetectedEncoding ? expectedEncoding : selectedCharset.name();
+        initializeProperty(NATIVE_ENCODING, runtimeNativeEncoding);
+        initializeProperty(SUN_JNU_ENCODING, runtimeNativeEncoding);
+        runtimeEncodingInitialized = true;
     }
 
     public Map<String, String> getInitialProperties() {
@@ -312,7 +392,7 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
      * If the current image being built is libgraal, sets a runtime system property used to describe
      * some aspect of the libgraal image configuration.
      *
-     * @see jdk.graal.compiler.core.common.LibGraalSupport#LIBGRAAL_SETTING_PROPERTY_PREFIX
+     * @see LibGraalSupport#LIBGRAAL_SETTING_PROPERTY_PREFIX
      */
     public void setLibGraalRuntimeProperty(String name, String value) {
         if (!SubstrateOptions.LibGraalClassLoader.getValue().isEmpty()) {
@@ -361,11 +441,9 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
 
     @NeverInline("Reads the return address.")
     private String javaHomeValue() {
-
-        if (!ImageSingletons.contains(LibJVMMainMethodWrappers.class)) {
+        if (!ImageSingletons.contains(LibJVMSupport.class)) {
             return null;
         }
-
         if (!SubstrateOptions.SharedLibrary.getValue()) {
             throw VMError.shouldNotReachHere("Invalid " + jvmLibName() + " image. Not a shared library image.");
         }
@@ -373,23 +451,93 @@ public abstract class SystemPropertiesSupport implements RuntimeSystemProperties
         if (objectFileStr == null) {
             throw VMError.shouldNotReachHere("Unable to get path to " + jvmLibName() + " image.");
         }
-        var pathToSharedLib = Path.of(objectFileStr);
-        if (!pathToSharedLib.endsWith(jvmLibName())) {
+        if (!pathEndsWithName(objectFileStr, jvmLibName())) {
             throw VMError.shouldNotReachHere("Invalid name for a " + jvmLibName() + " image: " + objectFileStr);
         }
-        // At this point we know that this is a libjvm shared library image
-        try {
-            return pathToSharedLib // <java.home>/{lib|bin}/svm/<jvmLibName()>
-                            .getParent() // <java.home>/{lib|bin}/svm
-                            .getParent() // <java.home>/{lib|bin}
-                            .getParent().toString();
-        } catch (NullPointerException e) {
+        /*
+         * Avoid java.io.File / java.nio.file.Path here. Initializing those classes needs system
+         * properties that can recursively query java.home. The path comes from the loaded libjvm
+         * object file on the current platform, so the platform separator is enough.
+         */
+        String svmDirectory = parentPath(objectFileStr); // <java.home>/{lib|bin}/svm
+        String libDirectory = parentPath(svmDirectory); // <java.home>/{lib|bin}
+        String javaHome = parentPath(libDirectory); // <java.home>
+        if (javaHome == null) {
             throw VMError.shouldNotReachHere("Unable to determine java.home for " + objectFileStr);
         }
+        return javaHome;
+    }
+
+    private String sunBootLibraryPathValue() {
+        if (!ClassRegistries.respectClassLoader()) {
+            return null;
+        }
+        return getBootLibraryPath();
+    }
+
+    /**
+     * Returns the directory containing the current image's run-time libraries. This is independent
+     * of whether the image respects class-loader hierarchy because it is also needed to load a
+     * dynamically linked {@code libjava} during isolate startup.
+     */
+    @NeverInline("Reads the return address.")
+    String getBootLibraryPath() {
+        /*
+         * Avoid java.io.File / java.nio.file.Path here. Initializing those classes needs system
+         * properties that can recursively query java.home. The path comes from the loaded libjvm
+         * object file on the current platform, so the platform separator is enough.
+         */
+        String objectFileStr = !SubstrateOptions.SharedLibrary.getValue() ? ProcessProperties.getExecutableName()
+                        : ImageSingletons.lookup(ProcessPropertiesSupport.class).getObjectFile(KnownIntrinsics.readReturnAddress());
+        if (objectFileStr == null) {
+            return null;
+        }
+        if (!ImageSingletons.contains(LibJVMSupport.class)) {
+            // This is not libjvm, use the image directory
+            return parentPath(objectFileStr);
+        }
+        if (!pathEndsWithName(objectFileStr, jvmLibName())) {
+            throw VMError.shouldNotReachHere("Invalid name for a " + jvmLibName() + " image: " + objectFileStr);
+        }
+        String svmDirectory = parentPath(objectFileStr); // <java.home>/{lib|bin}/svm
+        String libDirectory = parentPath(svmDirectory); // <java.home>/{lib|bin}
+        if (libDirectory == null) {
+            throw VMError.shouldNotReachHere("Unable to determine sun.boot.library.path for " + objectFileStr);
+        }
+        return libDirectory;
     }
 
     protected String jvmLibName() {
         throw VMError.shouldNotReachHere("System property java.home is not supported in this configuration");
+    }
+
+    private static boolean pathEndsWithName(String path, String name) {
+        int nameStart = path.lastIndexOf(pathSeparator()) + 1;
+        return path.regionMatches(nameStart, name, 0, name.length()) && nameStart + name.length() == path.length();
+    }
+
+    private static String parentPath(String path) {
+        if (path == null) {
+            return null;
+        }
+        char separator = pathSeparator();
+        int separatorIndex = path.lastIndexOf(separator);
+        if (separatorIndex < 0) {
+            return null;
+        }
+        boolean isRoot = separatorIndex == 0 || (separator == '\\' && separatorIndex == 2 && path.charAt(1) == ':');
+        return path.substring(0, separatorIndex + (isRoot ? 1 : 0));
+    }
+
+    static String joinPath(String directory, String file) {
+        if (directory.endsWith(String.valueOf(pathSeparator()))) {
+            return directory + file;
+        }
+        return directory + pathSeparator() + file;
+    }
+
+    private static char pathSeparator() {
+        return OS.getCurrent() == OS.WINDOWS ? '\\' : '/';
     }
 
     protected abstract String javaIoTmpdirValue();

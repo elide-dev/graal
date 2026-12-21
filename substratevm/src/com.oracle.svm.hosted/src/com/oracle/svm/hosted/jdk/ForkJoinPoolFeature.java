@@ -27,21 +27,16 @@ package com.oracle.svm.hosted.jdk;
 import java.util.concurrent.ForkJoinPool;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.DeferredCommonPool;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.imagelayer.CrossLayerConstantRegistry;
 
 import jdk.vm.ci.meta.JavaConstant;
 
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
 class ForkJoinPoolFeature implements InternalFeature {
 
     private static final String KEY_NAME = "ForkJoinPool#commonPool";
@@ -50,7 +45,11 @@ class ForkJoinPoolFeature implements InternalFeature {
     public void duringSetup(DuringSetupAccess access) {
         CrossLayerConstantRegistry registry = CrossLayerConstantRegistry.singletonOrNull();
         if (ImageLayerBuildingSupport.buildingExtensionLayer() && registry.constantExists(KEY_NAME)) {
-            ((FeatureImpl.DuringSetupAccessImpl) access).registerObjectToConstantReplacer(obj -> (ImageHeapConstant) replaceCommonPoolWithLayerConstant(registry, obj));
+            var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
+            var hostedValuesProvider = accessImpl.getUniverse().getHostedValuesProvider();
+            // JVMCI migration blocked by GR-80268: Migrate ForkJoinPoolFeature to Terminus
+            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> (ImageHeapConstant) replaceCommonPoolWithLayerConstant(registry,
+                            hostedValuesProvider.asObject(Object.class, constant)));
         } else {
             var commonPool = new DeferredCommonPool();
             access.registerObjectReplacer(obj -> replaceCommonPoolWithRuntimeObject(obj, commonPool));

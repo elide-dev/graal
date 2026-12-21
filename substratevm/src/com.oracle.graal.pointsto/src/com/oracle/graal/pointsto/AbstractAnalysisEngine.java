@@ -47,9 +47,9 @@ import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.graal.pointsto.util.CompletionExecutor;
 import com.oracle.graal.pointsto.util.Timer;
 import com.oracle.graal.pointsto.util.TimerCollection;
-import com.oracle.svm.common.meta.MultiMethod;
 import com.oracle.svm.core.annotate.TargetClass;
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
@@ -84,6 +84,8 @@ public abstract class AbstractAnalysisEngine implements BigBang {
     protected final int maxConstantObjectsPerType;
     protected final boolean profileConstantObjects;
     protected final boolean optimizeReturnedParameter;
+    protected final boolean conditionalEliminationBeforeAnalysis;
+    protected final boolean escapeAnalysisBeforeAnalysis;
     protected final boolean useExperimentalReachabilityAnalysis;
 
     protected final OptionValues options;
@@ -130,6 +132,8 @@ public abstract class AbstractAnalysisEngine implements BigBang {
         maxConstantObjectsPerType = PointstoOptions.MaxConstantObjectsPerType.getValue(options);
         profileConstantObjects = PointstoOptions.ProfileConstantObjects.getValue(options);
         optimizeReturnedParameter = PointstoOptions.OptimizeReturnedParameter.getValue(options);
+        conditionalEliminationBeforeAnalysis = PointstoOptions.ConditionalEliminationBeforeAnalysis.getValue(options);
+        escapeAnalysisBeforeAnalysis = PointstoOptions.EscapeAnalysisBeforeAnalysis.getValue(options);
         useExperimentalReachabilityAnalysis = PointstoOptions.UseExperimentalReachabilityAnalysis.getValue(options);
 
         this.snippetReflectionProvider = snippetReflectionProvider;
@@ -274,6 +278,16 @@ public abstract class AbstractAnalysisEngine implements BigBang {
     }
 
     @Override
+    public boolean conditionalEliminationBeforeAnalysis() {
+        return conditionalEliminationBeforeAnalysis;
+    }
+
+    @Override
+    public boolean escapeAnalysisBeforeAnalysis() {
+        return escapeAnalysisBeforeAnalysis;
+    }
+
+    @Override
     public boolean isPointsToAnalysis() {
         return !useExperimentalReachabilityAnalysis;
     }
@@ -315,7 +329,7 @@ public abstract class AbstractAnalysisEngine implements BigBang {
     }
 
     @Override
-    public final HostedProviders getProviders(MultiMethod.MultiMethodKey key) {
+    public final HostedProviders getProviders(MethodVariant.MethodVariantKey key) {
         return getHostVM().getProviders(key);
     }
 
@@ -432,13 +446,13 @@ public abstract class AbstractAnalysisEngine implements BigBang {
          * injects an annotation, or provides an alias, without changing the implementation. Those
          * methods should not be included in the image.
          */
-        if (AnnotationUtil.isAnnotationPresent(type, TargetClass.class)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(type, TargetClass.class)) {
             return;
         }
         ResolvedJavaMethod[] methods = tryApply(type, t -> t.getDeclaredMethods(false), NO_METHODS);
         for (ResolvedJavaMethod method : methods) {
             if (method.isNative()) {
-                if (getHostVM().isSupportedOriginalMethod(this, method)) {
+                if (classInclusionPolicy.isOriginalNativeMethodIncluded(method)) {
                     classInclusionPolicy.includeMethod(method);
                 }
             }

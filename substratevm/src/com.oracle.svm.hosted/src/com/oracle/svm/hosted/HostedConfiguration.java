@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,6 +27,7 @@ package com.oracle.svm.hosted;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -43,48 +44,50 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccessExtensionProvider;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
+import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisMethod;
 import com.oracle.graal.pointsto.results.StrengthenGraphs;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.core.MissingRegistrationSupport;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateTargetDescription;
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.config.ObjectLayout;
-import com.oracle.svm.core.config.ObjectLayout.IdentityHashMode;
+import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.shared.config.ObjectLayout.IdentityHashMode;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.code.SubstrateMetaAccessExtensionProvider;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.monitor.MultiThreadedMonitorSupport;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
 import com.oracle.svm.hosted.analysis.Inflation;
 import com.oracle.svm.hosted.analysis.flow.SVMMethodTypeFlowBuilder;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.code.CompileQueue;
+import com.oracle.svm.hosted.code.SnippetCompilationPolicy;
 import com.oracle.svm.hosted.config.DynamicHubLayout;
 import com.oracle.svm.hosted.config.HybridLayout;
-import com.oracle.svm.hosted.config.HybridLayoutSupport;
 import com.oracle.svm.hosted.image.LIRNativeImageCodeCache;
 import com.oracle.svm.hosted.image.NativeImageCodeCache;
 import com.oracle.svm.hosted.image.NativeImageCodeCacheFactory;
 import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.image.ObjectFileFactory;
-import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
-import com.oracle.svm.hosted.imagelayer.SVMImageLayerLoader;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil;
-import com.oracle.svm.hosted.imagelayer.SVMImageLayerWriter;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedInstanceClass;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
+import com.oracle.svm.hosted.meta.HostedMetaAccessExtensionProvider;
+import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
-import com.oracle.svm.util.AnnotationUtil;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.spi.MetaAccessExtensionProvider;
 import jdk.graal.compiler.debug.DebugContext;
@@ -94,8 +97,16 @@ import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
 
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public class HostedConfiguration {
+
+    /**
+     * Per-image default policy, using standard providers and folding behavior. Its template registry is
+     * shared with additional policies; provider sets, encodings and specialized-template caches are
+     * specific to this image.
+     */
+    private final SnippetCompilationPolicy defaultSnippetCompilationPolicy = new SnippetCompilationPolicy();
+    private List<SnippetCompilationPolicy> snippetCompilationPolicies;
 
     public HostedConfiguration() {
     }
@@ -110,48 +121,78 @@ public class HostedConfiguration {
         }
     }
 
-    public static void setDefaultIfEmpty() {
+    static void setDefaultIfEmpty() {
         setInstanceIfEmpty(new HostedConfiguration());
+
         if (!ImageSingletons.contains(CompressEncoding.class)) {
-            CompressEncoding compressEncoding = new CompressEncoding(SubstrateOptions.SpawnIsolates.getValue() ? 1 : 0, 0);
-            ImageSingletons.add(CompressEncoding.class, compressEncoding);
+            ImageSingletons.add(CompressEncoding.class, createCompressEncoding());
+        }
 
-            if (!ImageSingletons.contains(ObjectLayout.class)) {
-                ObjectLayout objectLayout = createObjectLayout(IdentityHashMode.TYPE_SPECIFIC);
-                ImageSingletons.add(ObjectLayout.class, objectLayout);
-            }
-
-            ImageSingletons.add(HybridLayoutSupport.class, new HybridLayoutSupport());
+        if (!ImageSingletons.contains(ObjectLayout.class)) {
+            ObjectLayout objectLayout = createObjectLayout();
+            ImageSingletons.add(ObjectLayout.class, objectLayout);
         }
     }
 
-    public static ObjectLayout createObjectLayout(IdentityHashMode identityHashMode) {
-        return createObjectLayout(JavaKind.Object, identityHashMode);
+    private static CompressEncoding createCompressEncoding() {
+        int compressBase = 1; // actual base is kept in a register
+        int compressShift = 0;
+        if (SubstrateOptions.useCompressedReferences() && SubstrateOptions.ConcealedOptions.UseCompressedReferenceShift.getValue()) {
+            // 8-byte object alignment, three object header bits
+            compressShift = 3;
+        }
+        return new CompressEncoding(compressBase, compressShift);
     }
 
     /**
-     * Defines the serial/epsilon GC object layout. The monitor slot and the identity hash code
-     * fields are appended to instance objects (unless there is an otherwise unused gap in the
-     * object that can be used).
+     * Defines the serial/epsilon GC object layout.
+     *
+     * The identity hash code field is optional by default (see
+     * {@link SubstrateOptions#OptionalIdentityHashCodes}) and it is only materialized
+     * during garbage collection. The field materialization may change the object size (unless there
+     * is an otherwise unused gap in the object that can be used instead) and writes a valid
+     * identity hash code into the field. Note that non-GC code may only access the identity hash
+     * code field after it was materialized (regardless if the field is placed in an unused gap or
+     * not).
+     *
+     * @see #createObjectLayout(JavaKind, IdentityHashMode)
+     */
+    public static ObjectLayout createObjectLayout() {
+        boolean useOptionalIdentityHashField = SubstrateOptions.canUseOptionalIdentityHashCodes() &&
+                        !Boolean.FALSE.equals(SubstrateOptions.OptionalIdentityHashCodes.getValue());
+        IdentityHashMode identityHashMode = useOptionalIdentityHashField ? IdentityHashMode.OPTIONAL : IdentityHashMode.TYPE_SPECIFIC;
+        JavaKind referenceKind = JavaKind.Object;
+        if (SubstrateOptions.useCompressedReferences()) {
+            referenceKind = JavaKind.Int;
+        }
+        return createObjectLayout(referenceKind, identityHashMode);
+    }
+
+    /**
+     * Defines the serial/epsilon GC object layout, using the given identity hash mode. The monitor
+     * slot is appended to instance objects unless there is an otherwise unused gap in the object
+     * that can be used.
      *
      * The layout of instance objects is:
      * <ul>
-     * <li>64 bit hub reference</li>
+     * <li>32/64 bit hub reference</li>
      * <li>instance fields (references, primitives)</li>
-     * <li>64 bit object monitor reference (if needed)</li>
-     * <li>32 bit identity hashcode (if needed)</li>
+     * <li>32/64 bit object monitor reference (if needed; may be placed in a gap between instance
+     * fields instead)</li>
+     * <li>32 bit identity hashcode (if needed; may be added at runtime or placed in a gap between
+     * instance fields instead)</li>
      * </ul>
      *
      * The layout of array objects is:
      * <ul>
-     * <li>64 bit hub reference</li>
+     * <li>32/64 bit hub reference</li>
      * <li>32 bit identity hashcode</li>
      * <li>32 bit array length</li>
      * <li>array elements (length * elementSize)</li>
      * </ul>
      */
     public static ObjectLayout createObjectLayout(JavaKind referenceKind, IdentityHashMode identityHashMode) {
-        SubstrateTargetDescription target = ConfigurationValues.getTarget();
+        SubstrateTarget target = SubstrateTarget.singleton();
         int referenceSize = target.arch.getPlatformKind(referenceKind).getSizeInBytes();
         int intSize = target.arch.getPlatformKind(JavaKind.Int).getSizeInBytes();
         int objectAlignment = 8;
@@ -182,7 +223,7 @@ public class HostedConfiguration {
         int identityHashNumBits = Integer.SIZE;
         int identityHashShift = 0;
 
-        return new ObjectLayout(target, referenceSize, objectAlignment, hubSize, hubOffset, firstFieldOffset, arrayLengthOffset, arrayBaseOffset,
+        return new ObjectLayout(referenceSize, objectAlignment, hubSize, hubOffset, firstFieldOffset, arrayLengthOffset, arrayBaseOffset,
                         headerIdentityHashOffset, identityHashMode, identityHashNumBits, identityHashShift);
     }
 
@@ -191,31 +232,32 @@ public class HostedConfiguration {
     }
 
     private static DynamicHubLayout createDynamicHubLayout(HostedMetaAccess hMetaAccess) {
-        var dynamicHubType = hMetaAccess.lookupJavaType(Class.class);
+        HostedType hDynamicHubType = hMetaAccess.lookupJavaType(Class.class);
+        AnalysisType aDynamicHubType = hDynamicHubType.getWrapped();
 
-        ObjectLayout layout = ConfigurationValues.getObjectLayout();
-        var vtableField = hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "vtable"));
+        ObjectLayout layout = ObjectLayout.singleton();
+        HostedField vtableField = lookupHubField(hMetaAccess, aDynamicHubType, "vtable");
         JavaKind vTableSlotStorageKind = vtableField.getType().getComponentType().getStorageKind();
-        int vTableSlotSize = layout.sizeInBytes(vTableSlotStorageKind);
+        int vTableSlotSize = ObjectLayoutCompilerSupport.sizeInBytes(layout, vTableSlotStorageKind);
 
-        var closedTypeWorldTypeCheckSlotsField = hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "closedTypeWorldTypeCheckSlots"));
+        HostedField closedTypeWorldTypeCheckSlotsField = lookupHubField(hMetaAccess, aDynamicHubType, "closedTypeWorldTypeCheckSlots");
         int closedTypeWorldTypeCheckSlotsOffset;
         int closedTypeWorldTypeCheckSlotSize;
 
         Set<HostedField> ignoredFields;
         if (SubstrateOptions.useClosedTypeWorldHubLayout()) {
-            closedTypeWorldTypeCheckSlotsOffset = layout.getArrayLengthOffset() + layout.sizeInBytes(JavaKind.Int);
-            closedTypeWorldTypeCheckSlotSize = layout.sizeInBytes(closedTypeWorldTypeCheckSlotsField.getType().getComponentType().getStorageKind());
+            closedTypeWorldTypeCheckSlotsOffset = layout.getArrayLengthOffset() + ObjectLayoutCompilerSupport.sizeInBytes(layout, JavaKind.Int);
+            closedTypeWorldTypeCheckSlotSize = ObjectLayoutCompilerSupport.sizeInBytes(layout, closedTypeWorldTypeCheckSlotsField.getType().getComponentType().getStorageKind());
 
             ignoredFields = Set.of(
                             closedTypeWorldTypeCheckSlotsField,
                             vtableField,
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "typeIDDepth")),
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "numClassTypes")),
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "numIterableInterfaceTypes")),
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "openTypeWorldTypeCheckSlots")),
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "openTypeWorldInterfaceHashParam")),
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "openTypeWorldInterfaceHashTable")));
+                            lookupHubField(hMetaAccess, aDynamicHubType, "typeIDDepth"),
+                            lookupHubField(hMetaAccess, aDynamicHubType, "numClassTypes"),
+                            lookupHubField(hMetaAccess, aDynamicHubType, "numIterableInterfaceTypes"),
+                            lookupHubField(hMetaAccess, aDynamicHubType, "openTypeWorldTypeCheckSlots"),
+                            lookupHubField(hMetaAccess, aDynamicHubType, "openTypeWorldInterfaceHashParam"),
+                            lookupHubField(hMetaAccess, aDynamicHubType, "openTypeWorldInterfaceHashTable"));
         } else {
             closedTypeWorldTypeCheckSlotsOffset = -1;
             closedTypeWorldTypeCheckSlotSize = -1;
@@ -223,39 +265,36 @@ public class HostedConfiguration {
             ignoredFields = Set.of(
                             closedTypeWorldTypeCheckSlotsField,
                             vtableField,
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "typeCheckStart")),
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "typeCheckRange")),
-                            hMetaAccess.lookupJavaField(ReflectionUtil.lookupField(DynamicHub.class, "typeCheckSlot")));
+                            lookupHubField(hMetaAccess, aDynamicHubType, "typeCheckStart"),
+                            lookupHubField(hMetaAccess, aDynamicHubType, "typeCheckRange"),
+                            lookupHubField(hMetaAccess, aDynamicHubType, "typeCheckSlot"));
 
         }
-        return new DynamicHubLayout(layout, dynamicHubType, closedTypeWorldTypeCheckSlotsField, closedTypeWorldTypeCheckSlotsOffset, closedTypeWorldTypeCheckSlotSize, vtableField,
+        return new DynamicHubLayout(layout, hDynamicHubType, closedTypeWorldTypeCheckSlotsField, closedTypeWorldTypeCheckSlotsOffset, closedTypeWorldTypeCheckSlotSize, vtableField,
                         vTableSlotStorageKind,
                         vTableSlotSize, ignoredFields);
+    }
+
+    private static HostedField lookupHubField(HostedMetaAccess hMetaAccess, AnalysisType aDynamicHubType, String name) {
+        /*
+         * Hub layout is initialized before the hosted type's field arrays are populated. Find the
+         * field on the analysis type, then retrieve its already-created hosted counterpart.
+         */
+        return hMetaAccess.getUniverse().lookup(JVMCIReflectionUtil.getUniqueDeclaredField(aDynamicHubType, name));
     }
 
     public static boolean isArrayLikeLayout(HostedType clazz) {
         return HybridLayout.isHybrid(clazz) || DynamicHubLayout.singleton().isDynamicHub(clazz);
     }
 
-    /**
-     * The hybrid array field and the type fields of the dynamic hub are directly inlined to the
-     * object to remove a level of indirection.
-     */
+    /** The type fields of the dynamic hub are directly inlined into the object. */
     public static boolean isInlinedField(HostedField field) {
-        return HybridLayout.isHybridField(field) || DynamicHubLayout.singleton().isInlinedField(field);
+        return DynamicHubLayout.singleton().isInlinedField(field);
     }
 
     public SVMHost createHostVM(OptionValues options, ImageClassLoader loader, ClassInitializationSupport classInitializationSupport, AnnotationSubstitutionProcessor annotationSubstitutions,
                     MissingRegistrationSupport missingRegistrationSupport) {
         return new SVMHost(options, loader, classInitializationSupport, annotationSubstitutions, missingRegistrationSupport);
-    }
-
-    public SVMImageLayerWriter createSVMImageLayerWriter(SVMImageLayerSnapshotUtil imageLayerSnapshotUtil, boolean useSharedLayerGraphs, boolean useSharedLayerStrengthenedGraphs) {
-        return new SVMImageLayerWriter(imageLayerSnapshotUtil, useSharedLayerGraphs, useSharedLayerStrengthenedGraphs);
-    }
-
-    public SVMImageLayerLoader createSVMImageLayerLoader(SVMImageLayerSnapshotUtil imageLayerSnapshotUtil, HostedImageLayerBuildingSupport imageLayerBuildingSupport, boolean useSharedLayerGraphs) {
-        return new SVMImageLayerLoader(imageLayerSnapshotUtil, imageLayerBuildingSupport, imageLayerBuildingSupport.getSnapshot(), imageLayerBuildingSupport.getGraphsChannel(), useSharedLayerGraphs);
     }
 
     public SVMImageLayerSnapshotUtil createSVMImageLayerSnapshotUtil(ImageClassLoader imageClassLoader) {
@@ -266,12 +305,131 @@ public class HostedConfiguration {
         return new CompileQueue(debug, featureHandler, hostedUniverse, runtimeConfiguration, deoptimizeAll, Collections.emptyList());
     }
 
+    /**
+     * Handles source mappings after a successful normal compile task, including fallback results.
+     * Preserves derived data and releases the originals unless a later phase needs them. Not called
+     * for caller-owned {@link CompileQueue#compileAdditionalMethod} results.
+     */
+    public final void handleSourceMappingsAfterCompilation(HostedMethod method, CompilationResult result) {
+        if (!requiresSourceMappingsAfterCompilation()) {
+            preserveSourceMappingData(method, result);
+            result.clearSourceMappings();
+        }
+    }
+
+    /**
+     * Describes readers of the original mappings after compilation. New late readers must extend
+     * this policy before using the mappings; the build report alone only needs a compact snapshot.
+     * The policy must remain stable while compilation workers are active.
+     */
+    protected boolean requiresSourceMappingsAfterCompilation() {
+        /* Default native debug info uses infopoints, not source mappings. */
+        return SubstrateOptions.useDebugInfoGeneration() && SubstrateOptions.DebugCodeInfoUseSourceMappings.getValue(HostedOptionValues.singleton().get());
+    }
+
+    /**
+     * Preserves derived data without retaining the mappings or their source positions. Invoked only
+     * when no late reader needs the originals, avoiding duplicate storage for retaining builds.
+     * Concurrent calls operate on distinct compilation results, but implementations must protect
+     * shared aggregation state and leave the result's mappings intact on error.
+     */
+    protected void preserveSourceMappingData(@SuppressWarnings("unused") HostedMethod method, @SuppressWarnings("unused") CompilationResult result) {
+    }
+
+    /**
+     * Invoked in a separate active executor pass after the normal compile queue and before later
+     * image-building phases consume compilation results. Implementations may compile additional
+     * methods.
+     */
+    public void afterCompileQueue(@SuppressWarnings("unused") DebugContext debug, @SuppressWarnings("unused") CompileQueue compileQueue) {
+    }
+
+    /**
+     * Selects providers for post-analysis hosted graph preparation and compilation of a method variant.
+     * Implementations must be thread-safe, leave the supplied providers unchanged, and preserve
+     * backend compatibility. Selected providers must remain stable while graphs and templates use them.
+     * <p>
+     * Selecting different providers cannot undo folding or specialization already performed in
+     * application or snippet graphs. Changing constant-reflection, constant-field, or
+     * meta-access-extension providers requires a {@link SnippetCompilationPolicy} registered before
+     * analysis. Return its prepared providers for the method's backend, and ensure application graphs
+     * were also prepared with compatible providers.
+     * <p>
+     * Inlining requires the same instances of all provider services and graph-builder plugins for
+     * caller and inlinee, except that each may retain its original backend code cache. Incompatible
+     * graphs are rejected even for forced inlining.
+     *
+     * @return the supplied providers, or a compatible bundle with selected providers replaced
+     */
+    public HostedProviders selectCompilationProviders(@SuppressWarnings("unused") HostedMethod method, HostedProviders providers) {
+        return providers;
+    }
+
+    /**
+     * Requests hosted preparation of this analyzed method variant for separate compilation or
+     * inlining, without making it a root of normal image compilation. Clients must create and
+     * analyze all required variants before hosted parsing; this hook does not add analysis roots.
+     * Register every possible inlinee variant, including ones selected only after earlier inlining
+     * exposes a new caller/callee pair.
+     */
+    public boolean isAdditionalParseRoot(@SuppressWarnings("unused") HostedMethod method) {
+        return false;
+    }
+
+    /**
+     * Selects the method variant whose graph may be inlined into {@code caller}. The selection does
+     * not change the destination of a call that remains uninlined. Return the callee itself by
+     * default, or another variant of the same Java method with compatible analysis and providers.
+     *
+     * Clients must create and analyze every possible variant, and request its hosted preparation
+     * through {@link #isAdditionalParseRoot} unless it is already a normal parse root. Selection can
+     * occur for calls exposed by earlier inlining; this hook neither prepares graphs nor repairs
+     * earlier specialization.
+     * Implementations must be thread-safe and return a consistent selection for each caller/callee.
+     */
+    public HostedMethod selectInlineeMethod(@SuppressWarnings("unused") HostedMethod caller, HostedMethod callee) {
+        return callee;
+    }
+
+    public final SnippetCompilationPolicy getDefaultSnippetCompilationPolicy() {
+        return defaultSnippetCompilationPolicy;
+    }
+
+    /** Returns additional policies in their build order. The default policy is added automatically. */
+    protected List<SnippetCompilationPolicy> getAdditionalSnippetCompilationPolicies() {
+        return List.of();
+    }
+
+    final HostedProviders createSnippetAnalysisProviders(HostedProviders original) {
+        assert snippetCompilationPolicies == null;
+        HostedProviders defaultProviders = defaultSnippetCompilationPolicy.createAnalysisProviders(original);
+        var policies = new ArrayList<SnippetCompilationPolicy>();
+        policies.add(defaultSnippetCompilationPolicy);
+        for (SnippetCompilationPolicy policy : getAdditionalSnippetCompilationPolicies()) {
+            VMError.guarantee(policies.stream().noneMatch(existing -> existing == policy), "Snippet compilation policies must be unique and must not repeat the default policy");
+            policy.createAnalysisProviders(defaultProviders);
+            policies.add(policy);
+        }
+        snippetCompilationPolicies = List.copyOf(policies);
+        return defaultProviders;
+    }
+
+    /** Returns the ordered policies established during analysis setup. */
+    public final List<SnippetCompilationPolicy> getSnippetCompilationPolicies() {
+        assert snippetCompilationPolicies != null;
+        return snippetCompilationPolicies;
+    }
+
     public MethodTypeFlowBuilder createMethodTypeFlowBuilder(PointsToAnalysis bb, PointsToAnalysisMethod method, MethodFlowsGraph flowsGraph, MethodFlowsGraph.GraphKind graphKind) {
         return new SVMMethodTypeFlowBuilder(bb, method, flowsGraph, graphKind);
     }
 
     public MetaAccessExtensionProvider createAnalysisMetaAccessExtensionProvider(AnalysisUniverse aUniverse) {
         return new AnalysisMetaAccessExtensionProvider(aUniverse);
+    }
+
+    public MetaAccessExtensionProvider createHostedCompilationMetaAccessExtensionProvider() {
+        return new HostedMetaAccessExtensionProvider();
     }
 
     public MetaAccessExtensionProvider createCompilationMetaAccessExtensionProvider(@SuppressWarnings("unused") MetaAccessProvider metaAccess) {
@@ -293,11 +451,6 @@ public class HostedConfiguration {
                      * Ignored fields do not need a field offset.
                      */
                     allFields.add(hField);
-                } else if (HybridLayout.isHybridField(hField)) {
-                    /*
-                     * The array field of a hybrid is not materialized, so it needs no field offset.
-                     */
-                    allFields.add(hField);
                 } else if (hField.isAccessed()) {
                     rawFields.add(hField);
                     allFields.add(hField);
@@ -317,8 +470,33 @@ public class HostedConfiguration {
             setMonitorField(hUniverse, type);
         }
 
-        /* Then decide what other types may need it. */
-        processedSynchronizedTypes(bb, hUniverse, immutableTypes);
+        boolean sharedLayer = ImageLayerBuildingSupport.buildingSharedLayer();
+        if (!sharedLayer) {
+            /*
+             * Single-image builds and final application layers consider all instantiated types
+             * for monitor slots. PGO can narrow this selection using recorded monitor-enter counts.
+             */
+            processedSynchronizedTypes(bb, hUniverse, immutableTypes);
+        }
+
+        if (ImageLayerBuildingSupport.buildingImageLayer()) {
+            /*
+             * In shared layers, reserve monitor slots for reachable, non-abstract classes because
+             * later layers may instantiate them or synchronize on their instances. Arrays omit slots to keep their
+             * headers small. Interfaces and primitives have no instances. Known immutable types
+             * must not gain mutable slots. @ValueBased classes omit slots to save space because
+             * synchronization on them is discouraged.
+             *
+             * In the final application layer, apply the same reservation only to imported
+             * classes so their layouts still match the shared layer.
+             */
+            for (HostedType hostedType : hUniverse.getTypes()) {
+                AnalysisType type = hostedType.getWrapped();
+                if (type.isReachable() && (sharedLayer || type.isInSharedLayer())) {
+                    maybeSetMonitorField(hUniverse, immutableTypes, type);
+                }
+            }
+        }
     }
 
     private static EconomicSet<AnalysisType> getForceMonitorSlotTypes(BigBang bb) {
@@ -344,6 +522,9 @@ public class HostedConfiguration {
     }
 
     /**
+     * Only concrete instance classes receive optional monitor fields. Abstract classes cannot be
+     * instantiated, and their synthetic monitor fields are not inherited by subclasses.
+     *
      * Monitor fields on arrays would enlarge the array header too much.
      *
      * Also, never burden @ValueBased classes with a monitor field, which in particular reduces
@@ -353,14 +534,18 @@ public class HostedConfiguration {
      * Types that must be immutable cannot have a monitor field.
      */
     protected static void maybeSetMonitorField(HostedUniverse hUniverse, EconomicSet<AnalysisType> immutableTypes, AnalysisType type) {
-        if (!type.isArray() && !immutableTypes.contains(type) && !AnnotationUtil.isAnnotationPresent(type, ValueBased.class)) {
+        if (type.isInstanceClass() && !type.isAbstract() && !immutableTypes.contains(type) && !GuestAnnotationAccess.isAnnotationPresent(type, ValueBased.class)) {
             setMonitorField(hUniverse, type);
         }
     }
 
     private static void setMonitorField(HostedUniverse hUniverse, AnalysisType type) {
-        final HostedInstanceClass hostedInstanceClass = (HostedInstanceClass) hUniverse.lookup(type);
-        hostedInstanceClass.setNeedMonitorField();
+        HostedType hostedType = hUniverse.lookup(type);
+        if (hostedType instanceof HostedInstanceClass hostedInstanceClass) {
+            hostedInstanceClass.setNeedMonitorField();
+        } else {
+            assert false : "Attempted setting of monitor field on a non-instance-class type.";
+        }
     }
 
     public NativeImageCodeCacheFactory newCodeCacheFactory() {
@@ -375,7 +560,7 @@ public class HostedConfiguration {
         return new HeapBreakdownProvider();
     }
 
-    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
+    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
     private static final class DefaultNativeImageCodeCacheFactory extends NativeImageCodeCacheFactory {
         @Override
         public NativeImageCodeCache newCodeCache(CompileQueue compileQueue, NativeImageHeap heap, Platform targetPlatform, Path tempDir) {
@@ -383,7 +568,7 @@ public class HostedConfiguration {
         }
     }
 
-    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
+    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
     private static final class DefaultObjectFileFactory implements ObjectFileFactory {
         @Override
         public ObjectFile newObjectFile(int pageSize, Path tempDir, BigBang bb) {

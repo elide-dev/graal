@@ -24,18 +24,18 @@
  */
 package com.oracle.svm.hosted.option;
 
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.option.SubstrateOptionKey;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
+import com.oracle.svm.guest.staging.SubstrateGCOptions;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.option.SubstrateOptionKey;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.options.OptionDescriptor;
+import jdk.vm.ci.meta.JavaConstant;
 
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
 @AutomaticallyRegisteredFeature
 public class BuildTimeOptionValidationFeature implements InternalFeature {
     @Override
@@ -52,11 +52,16 @@ public class BuildTimeOptionValidationFeature implements InternalFeature {
         while (cursor.advance()) {
             validate(cursor.getValue());
         }
+
+        GuestAccess guestAccess = GuestAccess.get();
+        var validateWriteBarrierOutlining = JVMCIReflectionUtil.getUniqueDeclaredMethod(guestAccess.lookupType(SubstrateGCOptions.class), "validateWriteBarrierOutlining",
+                        guestAccess.elements.primitiveBoolean);
+        guestAccess.invoke(validateWriteBarrierOutlining, null, JavaConstant.forBoolean(SubstrateOptions.useG1GC()));
     }
 
     private static void validate(OptionDescriptor desc) {
         if (desc.getOptionKey() instanceof SubstrateOptionKey<?> option) {
-            option.validate();
+            option.validateAfterParsing();
         }
     }
 }

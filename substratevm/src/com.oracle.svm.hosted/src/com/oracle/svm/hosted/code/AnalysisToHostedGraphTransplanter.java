@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -36,19 +36,20 @@ import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.svm.common.meta.MultiMethod;
+import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.graal.nodes.ComputedIndirectCallTargetNode;
 import com.oracle.svm.core.graal.nodes.SubstrateFieldLocationIdentity;
 import com.oracle.svm.core.graal.nodes.SubstrateNarrowOopStamp;
-import com.oracle.svm.core.meta.MethodOffset;
-import com.oracle.svm.core.meta.MethodPointer;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
 import jdk.graal.compiler.core.common.Fields;
@@ -108,7 +109,7 @@ public class AnalysisToHostedGraphTransplanter {
 
         List<ResolvedJavaMethod> inlinedHMethods = null;
         if (aGraph.isRecordingInlinedMethods()) {
-            inlinedHMethods = aGraph.getMethods().stream().map(m -> getHostedMethod(universe, m)).collect(Collectors.toList());
+            inlinedHMethods = aGraph.getInlinedMethods().stream().map(m -> getHostedMethod(universe, m)).collect(Collectors.toList());
         }
         StructuredGraph graph = aGraph.copy(hMethod, inlinedHMethods, compileOptions, debug, trackNodeSourcePosition);
 
@@ -227,10 +228,10 @@ public class AnalysisToHostedGraphTransplanter {
                 /*
                  * Queries to the HostedUniverse must be made on the original method.
                  */
-                AnalysisMethod aOrig = aMethod.getMultiMethod(MultiMethod.ORIGINAL_METHOD);
+                AnalysisMethod aOrig = aMethod.getMethodVariant(MethodVariant.ORIGINAL_METHOD);
                 assert aOrig != null;
                 HostedMethod hOrig = universe.lookup(aOrig);
-                HostedMethod hMethod = hOrig.getMultiMethod(aMethod.getMultiMethodKey());
+                HostedMethod hMethod = hOrig.getMethodVariant(aMethod.getMethodVariantKey());
                 assert hMethod != null;
                 return hMethod;
             }
@@ -336,17 +337,17 @@ public class AnalysisToHostedGraphTransplanter {
         } else if (obj.getClass() == SubstrateMethodPointerConstant.class) {
             SubstrateMethodPointerConstant methodPointerConstant = (SubstrateMethodPointerConstant) obj;
 
-            MethodPointer methodPointer = methodPointerConstant.pointer();
-            ResolvedJavaMethod method = methodPointer.getMethod();
+            MethodPointer methodPointer = methodPointerConstant.getMethodRef();
+            ResolvedJavaMethod method = methodPointerConstant.getMethod();
             ResolvedJavaMethod replacedMethod = (ResolvedJavaMethod) replaceAnalysisObjects(method, node, replacements, hUniverse);
-            newReplacement = new SubstrateMethodPointerConstant(new MethodPointer(replacedMethod));
+            newReplacement = new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(replacedMethod, methodPointer.permitsRewriteToPLT()));
 
         } else if (obj.getClass() == SubstrateMethodOffsetConstant.class) {
             SubstrateMethodOffsetConstant methodOffsetConstant = (SubstrateMethodOffsetConstant) obj;
 
-            MethodOffset methodOffset = methodOffsetConstant.offset();
-            ResolvedJavaMethod replacedMethod = (ResolvedJavaMethod) replaceAnalysisObjects(methodOffset.getMethod(), node, replacements, hUniverse);
-            newReplacement = new SubstrateMethodOffsetConstant(new MethodOffset(replacedMethod));
+            MethodOffset methodOffset = methodOffsetConstant.getMethodRef();
+            ResolvedJavaMethod replacedMethod = (ResolvedJavaMethod) replaceAnalysisObjects(MethodRefSupport.getMethod(methodOffset), node, replacements, hUniverse);
+            newReplacement = new SubstrateMethodOffsetConstant(MethodRefSupport.createMethodOffset(replacedMethod, methodOffset.permitsRewriteToPLT()));
 
         } else if (obj.getClass() == ComputedIndirectCallTargetNode.FieldLoad.class) {
             ComputedIndirectCallTargetNode.FieldLoad fieldLoad = (ComputedIndirectCallTargetNode.FieldLoad) obj;

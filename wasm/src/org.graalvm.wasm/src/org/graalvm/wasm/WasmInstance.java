@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,6 +42,9 @@ package org.graalvm.wasm;
 
 import java.util.List;
 
+import org.graalvm.collections.EconomicMap;
+import org.graalvm.wasm.predefined.WasmBuiltin;
+
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.interop.InteropLibrary;
 import com.oracle.truffle.api.interop.TruffleObject;
@@ -57,13 +60,14 @@ import com.oracle.truffle.api.library.ExportMessage;
 public final class WasmInstance extends RuntimeState implements TruffleObject {
 
     private List<LinkAction> linkActions;
+    private EconomicMap<WasmBuiltin, WasmFunctionInstance> builtinInstances;
 
     public WasmInstance(WasmStore store, WasmModule module) {
-        this(store, module, module.numFunctions(), module.droppedDataInstanceOffset());
+        this(store, module, module.numFunctions());
     }
 
-    private WasmInstance(WasmStore store, WasmModule module, int numberOfFunctions, int droppedDataInstanceAddress) {
-        super(store, module, numberOfFunctions, droppedDataInstanceAddress);
+    private WasmInstance(WasmStore store, WasmModule module, int numberOfFunctions) {
+        super(store, module, numberOfFunctions);
     }
 
     public String name() {
@@ -110,6 +114,18 @@ public final class WasmInstance extends RuntimeState implements TruffleObject {
 
     public void removeLinkActions() {
         this.linkActions = null;
+    }
+
+    public WasmFunctionInstance getOrCreateBuiltin(WasmBuiltin builtin, WasmFunction function) {
+        if (builtinInstances == null) {
+            builtinInstances = EconomicMap.create();
+        }
+        WasmFunctionInstance functionInstance = builtinInstances.get(builtin);
+        if (functionInstance == null) {
+            functionInstance = new WasmFunctionInstance(this, function, module().getOrCreateBuiltinCallTarget(builtin));
+            builtinInstances.put(builtin, functionInstance);
+        }
+        return functionInstance;
     }
 
     @Override

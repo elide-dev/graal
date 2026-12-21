@@ -28,18 +28,22 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.ListIterator;
 
-import jdk.graal.compiler.core.aarch64.AArch64NodeMatchRules;
-import jdk.graal.compiler.core.amd64.AMD64NodeMatchRules;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateBackendFactory;
 import com.oracle.svm.core.graal.code.SubstrateLoweringProviderFactory;
+import com.oracle.svm.core.graal.code.SubstrateRuntimeConstantBlindingPhase;
 import com.oracle.svm.core.graal.code.SubstrateSuitesCreatorProvider;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
+import jdk.graal.compiler.core.aarch64.AArch64NodeMatchRules;
+import jdk.graal.compiler.core.amd64.AMD64NodeMatchRules;
 import jdk.graal.compiler.core.common.spi.ForeignCallsProvider;
 import jdk.graal.compiler.core.common.spi.MetaAccessExtensionProvider;
 import jdk.graal.compiler.core.gen.NodeMatchRules;
@@ -47,6 +51,7 @@ import jdk.graal.compiler.core.match.MatchRuleRegistry;
 import jdk.graal.compiler.core.match.MatchStatement;
 import jdk.graal.compiler.core.riscv64.RISCV64NodeMatchRules;
 import jdk.graal.compiler.graph.Node;
+import jdk.graal.compiler.guards.optimistic.memory.OptimisticAliasingAnalysisPhase;
 import jdk.graal.compiler.hotspot.CommunityCompilerConfigurationFactory;
 import jdk.graal.compiler.lir.phases.LIRSuites;
 import jdk.graal.compiler.nodes.loop.LoopsDataProviderImpl;
@@ -56,17 +61,24 @@ import jdk.graal.compiler.nodes.spi.PlatformConfigurationProvider;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.BasePhase;
 import jdk.graal.compiler.phases.PhaseSuite;
+import jdk.graal.compiler.phases.common.CanonicalizerPhase;
+import jdk.graal.compiler.phases.common.LoweringPhase;
+import jdk.graal.compiler.phases.constantblinding.ConstantPreBlindingPhase;
+import jdk.graal.compiler.phases.schedule.SchedulePhase.FinalSchedulePhase;
 import jdk.graal.compiler.phases.tiers.HighTierContext;
+import jdk.graal.compiler.phases.tiers.LowTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.vector.lir.aarch64.AArch64VectorNodeMatchRules;
 import jdk.graal.compiler.vector.lir.amd64.AMD64VectorNodeMatchRules;
+import jdk.graal.compiler.vector.phases.LoopVectorizationPhase;
 import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.amd64.AMD64;
 import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.riscv64.RISCV64;
 
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 class HostedWrapper {
     GraalConfiguration config;
 
@@ -75,6 +87,7 @@ class HostedWrapper {
     }
 }
 
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public class GraalConfiguration {
 
     private static final String COMPILER_CONFIGURATION_NAME = CommunityCompilerConfigurationFactory.NAME;
@@ -113,19 +126,66 @@ public class GraalConfiguration {
     public LoweringProvider createLoweringProvider(MetaAccessProvider metaAccess, ForeignCallsProvider foreignCalls, PlatformConfigurationProvider platformConfig,
                     MetaAccessExtensionProvider metaAccessExtensionProvider) {
         return ImageSingletons.lookup(SubstrateLoweringProviderFactory.class).newLoweringProvider(metaAccess, foreignCalls, platformConfig, metaAccessExtensionProvider,
-                        ConfigurationValues.getTarget());
+                        SubstrateTarget.singleton());
     }
 
-    public Suites createSuites(OptionValues options, @SuppressWarnings("unused") boolean hosted, Architecture arch) {
-        return ImageSingletons.lookup(SubstrateSuitesCreatorProvider.class).getSuitesCreator().createSuites(options, arch);
+    public Suites createSuites(OptionValues options, boolean hosted, Architecture arch) {
+        Suites suites = ImageSingletons.lookup(SubstrateSuitesCreatorProvider.class).getSuitesCreator().createSuites(withSubstrateSuiteOptions(options), arch);
+        maybeUseHostedOptimisticAliasingAnalysis(hosted, suites);
+        maybeAddRuntimeConstantBlinding(options, hosted, suites);
+        return suites;
     }
 
-    public Suites createFirstTierSuites(OptionValues options, @SuppressWarnings("unused") boolean hosted, Architecture arch) {
-        return ImageSingletons.lookup(SubstrateSuitesCreatorProvider.class).getFirstTierSuitesCreator().createSuites(options, arch);
+    public Suites createFirstTierSuites(OptionValues options, boolean hosted, Architecture arch) {
+        Suites suites = ImageSingletons.lookup(SubstrateSuitesCreatorProvider.class).getFirstTierSuitesCreator().createSuites(withSubstrateSuiteOptions(options), arch);
+        maybeUseHostedOptimisticAliasingAnalysis(hosted, suites);
+        maybeAddRuntimeConstantBlinding(options, hosted, suites);
+        return suites;
     }
 
-    public Suites createFallbackSuites(OptionValues options, @SuppressWarnings("unused") boolean hosted, Architecture arch) {
-        return ImageSingletons.lookup(SubstrateSuitesCreatorProvider.class).getFallbackSuitesCreator().createSuites(options, arch);
+    public Suites createFallbackSuites(OptionValues options, boolean hosted, Architecture arch) {
+        Suites suites = ImageSingletons.lookup(SubstrateSuitesCreatorProvider.class).getFallbackSuitesCreator().createSuites(withSubstrateSuiteOptions(options), arch);
+        maybeUseHostedOptimisticAliasingAnalysis(hosted, suites);
+        maybeAddRuntimeConstantBlinding(options, hosted, suites);
+        return suites;
+    }
+
+    /// Uses guards that cannot deoptimize when optimistic aliasing runs during image generation.
+    protected static void maybeUseHostedOptimisticAliasingAnalysis(boolean hosted, Suites suites) {
+        if (hosted) {
+            CanonicalizerPhase canonicalizer = CanonicalizerPhase.create();
+            suites.getMidTier().replaceAllPhases(OptimisticAliasingAnalysisPhase.class, () -> new HostedOptimisticAliasingAnalysis(canonicalizer));
+        }
+    }
+
+    /**
+     * Disables optimizations that are incompatible with SubstrateVM deoptimization.
+     */
+    protected static OptionValues withSubstrateSuiteOptions(OptionValues options) {
+        return new OptionValues(options, LoopVectorizationPhase.Options.VectorizeDeopts, false);
+    }
+
+    protected static void maybeAddRuntimeConstantBlinding(@SuppressWarnings("unused") OptionValues options, boolean hosted, Suites suites) {
+        /*
+         * Constant blinding only makes sense for JIT compilation, not for native image builds.
+         * Runtime suites are cached before sandbox policy may enable BlindConstants, so install the
+         * phases eagerly and let their shouldApply checks decide whether they run for each graph.
+         */
+        if (!hosted) {
+            PhaseSuite<LowTierContext> lowTier = suites.getLowTier();
+            if (lowTier.findPhase(SubstrateRuntimeConstantBlindingPhase.class) == null) {
+                ListIterator<BasePhase<? super LowTierContext>> iterator = lowTier.findPhase(FinalSchedulePhase.class);
+                if (iterator.hasPrevious()) {
+                    iterator.previous();
+                }
+                iterator.add(new SubstrateRuntimeConstantBlindingPhase());
+            }
+            if (lowTier.findPhase(ConstantPreBlindingPhase.class) == null) {
+                ListIterator<BasePhase<? super LowTierContext>> iterator = lowTier.findPhase(LoweringPhase.class);
+                iterator.previous();
+                iterator.add(new ConstantPreBlindingPhase());
+            }
+        }
     }
 
     public LIRSuites createLIRSuites(OptionValues options) {
@@ -155,7 +215,7 @@ public class GraalConfiguration {
          * AMD64 machine). This ensures that Truffle runtime compilation can leverage vectorized
          * code on target machines that support it.
          */
-        final Architecture hostedArchitecture = ConfigurationValues.getTarget().arch;
+        final Architecture hostedArchitecture = SubstrateTarget.getArchitecture();
         if (hostedArchitecture instanceof AMD64) {
             populateMatchRuleRegistry(matchRuleRegistry, AMD64NodeMatchRules.class);
             populateMatchRuleRegistry(matchRuleRegistry, AMD64VectorNodeMatchRules.class);

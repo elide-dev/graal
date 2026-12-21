@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,15 +24,19 @@
  */
 package com.oracle.svm.interpreter;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.interpreter.metadata.Bytecodes;
 import com.oracle.svm.interpreter.metadata.MetadataUtil;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.VMError;
+
+import jdk.graal.compiler.api.directives.GraalDirectives;
 
 public class InterpreterUtil {
     private static final boolean assertionsEnabled;
@@ -42,21 +46,73 @@ public class InterpreterUtil {
         assertionsEnabled = status;
     }
 
+    /** Alternative to {@link VMError#guarantee(boolean)} that keeps the failure path outlined. */
+    public static void guarantee(boolean condition) {
+        if (GraalDirectives.injectBranchProbability(GraalDirectives.SLOWPATH_PROBABILITY, !condition)) {
+            throw shouldNotReachHereAtRuntime();
+        }
+    }
+
     /**
      * Alternative to {@link VMError#guarantee(boolean, String, Object)} that avoids
      * {@link String#format(String, Object...)} .
      */
     public static void guarantee(boolean condition, String simpleFormat, Object arg1) {
-        if (!condition) {
-            VMError.guarantee(condition, MetadataUtil.fmt(simpleFormat, arg1));
+        if (GraalDirectives.injectBranchProbability(GraalDirectives.SLOWPATH_PROBABILITY, !condition)) {
+            throw shouldNotReachHere(simpleFormat, arg1);
+        }
+    }
+
+    /**
+     * Alternative to {@link VMError#guarantee(boolean, String, Object, Object)} that avoids
+     * {@link String#format(String, Object...)} .
+     */
+    public static void guarantee(boolean condition, String simpleFormat, Object arg1, Object arg2) {
+        if (GraalDirectives.injectBranchProbability(GraalDirectives.SLOWPATH_PROBABILITY, !condition)) {
+            throw shouldNotReachHere(simpleFormat, arg1, arg2);
+        }
+    }
+
+    /**
+     * Alternative to {@link VMError#guarantee(boolean, String, Object, Object, Object)} that avoids
+     * {@link String#format(String, Object...)} .
+     */
+    public static void guarantee(boolean condition, String simpleFormat, Object arg1, Object arg2, Object arg3) {
+        if (GraalDirectives.injectBranchProbability(GraalDirectives.SLOWPATH_PROBABILITY, !condition)) {
+            throw shouldNotReachHere(simpleFormat, arg1, arg2, arg3);
         }
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static void assertion(boolean condition, String message) {
         if (assertionsEnabled && !condition) {
-            VMError.guarantee(condition, message);
+            throw VMError.shouldNotReachHere(message);
         }
+    }
+
+    @NeverInline("Keep guarantee failure formatting out of bytecode-handler stubs")
+    public static RuntimeException shouldNotReachHereAtRuntime() {
+        throw VMError.shouldNotReachHereAtRuntime();
+    }
+
+    @NeverInline("Keep guarantee failure formatting out of bytecode-handler stubs")
+    public static RuntimeException shouldNotReachHere(String simpleFormat, Object arg1) {
+        throw VMError.shouldNotReachHere(MetadataUtil.fmt(simpleFormat, arg1));
+    }
+
+    @NeverInline("Keep guarantee failure formatting out of bytecode-handler stubs")
+    public static RuntimeException shouldNotReachHere(String simpleFormat, Object arg1, Object arg2) {
+        throw VMError.shouldNotReachHere(MetadataUtil.fmt(simpleFormat, arg1, arg2));
+    }
+
+    @NeverInline("Keep guarantee failure formatting out of bytecode-handler stubs")
+    public static RuntimeException shouldNotReachHere(String simpleFormat, Object arg1, Object arg2, Object arg3) {
+        throw VMError.shouldNotReachHere(MetadataUtil.fmt(simpleFormat, arg1, arg2, arg3));
+    }
+
+    @NeverInline("Keep invalid opcode diagnostics out of the bytecode-handler stubs")
+    public static RuntimeException invalidOpcode(int opcode) {
+        throw VMError.shouldNotReachHere(Bytecodes.nameOf(opcode));
     }
 
     /**
@@ -109,6 +165,27 @@ public class InterpreterUtil {
         }
     }
 
+    /**
+     * Appends current interpreter log indent, then returns the interpreter log.
+     */
+    public static Log traceInterpreter() {
+        if (InterpreterOptions.InterpreterTraceSupport.getValue()) {
+            if (InterpreterOptions.InterpreterTrace.getValue()) {
+                return forceTraceInterpreter();
+            }
+        }
+        return Log.noopLog();
+    }
+
+    /** Appends the current interpreter log indent without checking whether tracing is enabled. */
+    @NeverInline("Keep trace formatting out of bytecode-handler stubs")
+    public static Log forceTraceInterpreter() {
+        return Log.log().string(" ".repeat(Interpreter.logIndent.get()));
+    }
+
+    /**
+     * Appends given message to the Interpreter log, then returns it.
+     */
     public static Log traceInterpreter(String msg) {
         if (InterpreterOptions.InterpreterTraceSupport.getValue()) {
             if (InterpreterOptions.InterpreterTrace.getValue()) {

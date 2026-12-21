@@ -1,5 +1,5 @@
 #
-# Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+# Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
 # DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
 #
 # The Universal Permissive License (UPL), Version 1.0
@@ -39,10 +39,10 @@
 # SOFTWARE.
 #
 suite = {
-  "mxversion": "7.68.2",
+  "mxversion": "7.87.0",
   "name" : "sdk",
-  "version" : "25.1.0",
-  "release" : False,
+  "version" : "25.7.0",
+  "release_from" : "tag:vm",
   "sourceinprojectwhitelist" : [],
   "url" : "https://github.com/oracle/graal",
   "groupId" : "org.graalvm.sdk",
@@ -127,76 +127,72 @@ suite = {
     },
     "JLINE_READER": {
       "moduleName": "org.jline.reader",
-      "digest": "sha512:dafd45af79a9874d7b41d146d37386da605e19ec2bf9c8989f121f9403902ce60ca9708fb016afed785186935d2dddd4b5b3304aca234c926b0e4368607b11ed",
-      "sourceDigest": "sha512:f8ec62508f3e83278156b7bd14d5daded72976b10da63adac53be2f7b1c5e6c69340fac5b2f10ffe7e92d86b27425beee73e5d5b3c775e72595b47158bfbed1b",
+      "digest": "sha512:9a98b725406d9aaf9f52feb9bb1d3f999d250c77e514aa9484cfae468e611a61fdf3a46ea9465b96acdd57da5d3e5b3fcf3b6ea2fd05cc88deb2661d95f2dd04",
+      "sourceDigest": "sha512:52fcf6a097f158c70e2041ead0459863161b499c7cbd2195610a0ae64e97e38213d6e47fc05227c795ea0c44013b4617c7bcb8fe63a34daa3845659a55c731eb",
       "maven": {
         "groupId": "org.jline",
         "artifactId": "jline-reader",
-        "version": "3.28.0",
+        "version": "4.3.1",
       },
     },
     "JLINE_TERMINAL": {
       "moduleName": "org.jline.terminal",
-      "digest": "sha512:abe0ad0303e5eb81b549301dfdcf34aace14495240816f14302d193296c7a8be31488e468d18a215976b8e4e8fa29f72d830e492eed7d4a6f9f04c81a6e36c3c",
-      "sourceDigest": "sha512:cb70ad2bee2f7713fa5358c16fc7c53974c862e33957d3ec809468abcbc0b20de8546ecb41955dcc2003e702e5469069fd856a1ce51b132e29d0286beec4fe7e",
+      "digest": "sha512:21b66ae1428cd4f17beb09ae91c6226abea83d61b232a16e5e5b86cff63249502405a70ba453d99892fc4e9049ecdf17c2d533704439f59adbd801f489dc0eee",
+      "sourceDigest": "sha512:e51da5ec3e2f083b1fd8c956343ea28f5f5e90fb37745b9392173a7e8473c8dc98d3e8708dd7d82366dce8500d7f13fbb0d36f283029e0fa40e5207ea0b640cb",
       "maven": {
         "groupId": "org.jline",
         "artifactId": "jline-terminal",
-        "version": "3.28.0",
+        "version": "4.3.1",
       },
     },
     "JLINE_BUILTINS": {
       "moduleName": "org.jline.builtins",
-      "digest": "sha512:189d893405170a3edc624a6b822a8a394a2f8b623c23aed9e015d4b018b232307408b6038322719155fc7da7e9c04a9bb0a76c8521f49dd86a5f84ea3880acb6",
-      "sourceDigest": "sha512:33f06d7e2bb232ce413d8cf7234bdb416c3a6770dcf18a5c17e3889887b287378ff5fc531758143383c3f50b56613e5bf802b5c49a2a09b748c804568e0565b8",
+      "digest": "sha512:89145014194b7d429609ba9d391decf50edd4efa77513ddafa79f8a997a93336051534bfb62d8fa655d2785af1cb1fbb7860ca67073baecbd1d0fe3b2d63baca",
+      "sourceDigest": "sha512:21cfb7f37d34e4000f95966e1fb0f6287877db655f70179bb2990c5da00a984982b4d31e896af03571c2805f57e0de35d03b176673dc7e5f3306775e43509d87",
       "maven": {
         "groupId": "org.jline",
         "artifactId": "jline-builtins",
-        "version": "3.28.0",
+        "version": "4.3.1",
       },
     },
     "JLINE_TERMINAL_FFM": {
       "moduleName": "org.jline.terminal.ffm",
-      "digest": "sha512:e5839b04a2fd6119a11c6bc16e05203af88512039d85551b19d6e87c358a325ed5eb7051022a225e2641357c99d9c4121817a4795c50cf79a13b6b9d537cee96",
-      "sourceDigest": "sha512:c651ae99fe1f453d9b3d22913e2fb003c11ff9c43621bedd7508fa322b49f15c3d93cf146c00f2e1f9dd939f3ca9009a52ee407b63fa3f3d4f5c997a1efba139",
+      "digest": "sha512:ea3261b69df06fa8e352f9d482a115afd586369849ac8290ccc6aa7a2ab0a69910252b557b9fe42b9dc56f2aa7165d7c9c1ddcb4283bf7296e7ecffe785e92cf",
+      "sourceDigest": "sha512:9b958e96e4a4b4dc7b56967e448373e88c48834abb31a6d3ce92aae28f295c0bf940c8d18919c6757ae1fdd3fab26b954beae8d7f229edb14d7f128e28cc541c",
       "maven": {
         "groupId": "org.jline",
         "artifactId": "jline-terminal-ffm",
-        "version": "3.28.0",
+        "version": "4.3.1",
       },
     },
     "LLVM_ORG" : {
-      "version" : "20.1.4-1-ga7183f5a17-bg217527b869",
-      "host" : "https://lafo.ssw.uni-linz.ac.at/pub/llvm-org",
+      "version" : "22.1.8-4-g1d96596a53-bg6891668b1e",
+      "host" : "https://lafo.ssw.uni-linz.ac.at/pub/llvm",
       "os_arch" : {
         "linux" : {
           "amd64" : {
-            "urls" : ["{host}/llvm-llvmorg-{version}-linux-amd64.tar.gz"],
-            "digest" : "sha512:7b01495c3af3f5cd6ce8835e56ca3c99f24c1ae91425c0d090018bdf1639a27c527b76dc93e9e940beacfaeb31b63729ec35c54972891b0aedc04006ab498a15",
+            "urls" : ["{host}/llvm-{version}-linux-amd64.tar.gz"],
+            "digest" : "sha512:a7c7db68d93d6d446ba0a8fb57c718f9fbed8c3027893a4201b980f368dc7a33fe45c9e979a1d7c9576ec15239b42de08a6d86e020941f1569e72128d9228f9a",
           },
           "aarch64" : {
-            "urls" : ["{host}/llvm-llvmorg-{version}-linux-aarch64.tar.gz"],
-            "digest" : "sha512:6c193bd952a3efbaa0b12875984d3898a2cce5d62b385e1b2adb78aac38d4a7df34b0bba55d9b705c970b7e1cc146c48c8cfdfdfc03c89c468a6ed4ecd522be4",
+            "urls" : ["{host}/llvm-{version}-linux-aarch64.tar.gz"],
+            "digest" : "sha512:9428707b32cab9fca85b756aea88daa0e7ea818a53d7e4a75b7e0ee6d7ba4ad82e738764d0464a072a1a4611432c59c478f0761130dabca5311fea3d01866e97",
           },
           "riscv64": {
-            "urls" : ["{host}/llvm-llvmorg-{version}-linux-riscv64.tar.gz"],
-            "digest" : "sha512:28a83428a925a3ce41c99e107df96b570131f4ae6e14ece29be0a038bb521e020f785645dd931f06110c292d4ca688d9272c67f97b426f16f8ff89c57a36f868",
+            "urls" : ["{host}/llvm-{version}-linux-riscv64.tar.gz"],
+            "digest" : "sha512:f9139c334c80fd198c6b4f24b8afedb756e9f484724f741ebe9188dd5a959d19fd6e2e3b097cac07ca8fa7c4a5655987b4fd5030a1066bcb0452dbf2c77a5e82",
           },
         },
         "darwin" : {
-          "amd64" : {
-            "urls" : ["{host}/llvm-llvmorg-{version}-darwin-amd64.tar.gz"],
-            "digest" : "sha512:88da0b36e7bdf03b7ec683b7f6c044e7a884b9e1575ae7a82c76eb073278df9fcfe7cac9f2e827cd7312468e9a337572fa93dfb5a16360a634e96154ba121dd4",
-          },
           "aarch64" : {
-            "urls" : ["{host}/llvm-llvmorg-{version}-darwin-aarch64.tar.gz"],
-            "digest" : "sha512:27ca7c82608e5fb379563ed3d39393e1a6c5c7300d42abb2ad9bdac232c5708511f287f562fa90ef15e069073f533f65ba73c8a9e5c95e7c0f04fdd15e84f65e",
+            "urls" : ["{host}/llvm-{version}-darwin-aarch64.tar.gz"],
+            "digest" : "sha512:6c061e61b94756085b8eb104920e2eb2b437d61d7e02e30e8ba3d1b50507b9f531778f729f0b1de254f9b9ef0d7ac052d085b54bb47af425987e29e46590faaa",
           }
         },
         "windows" : {
           "amd64" : {
-            "urls" : ["{host}/llvm-llvmorg-{version}-windows-amd64.tar.gz"],
-            "digest" : "sha512:87a0337c0e73bef91952295e5510f54bffbdc395877e612e7e14dc2ab0943b9d460e9dbaf47dd41f619362315fc2db80fa97927ec95230a90eb895e3c30fd12f",
+            "urls" : ["{host}/llvm-{version}-windows-amd64.tar.gz"],
+            "digest" : "sha512:f868d2e752fa984cf254707b781c2a4f8307de1c229c81a70b833d42c9620c995b741f9927235706a07a7a0f3af185690df8076ffb7c5ce04ec8744ee8997229",
           }
         },
         "<others>": {
@@ -208,19 +204,19 @@ suite = {
       "license" : "Apache-2.0-LLVM",
     },
     "LLVM_ORG_COMPILER_RT_LINUX" : {
-      "version" : "20.1.4-1-ga7183f5a17-bg217527b869",
-      "host" : "https://lafo.ssw.uni-linz.ac.at/pub/llvm-org",
+      "version" : "22.1.8-4-g1d96596a53-bg6891668b1e",
+      "host" : "https://lafo.ssw.uni-linz.ac.at/pub/llvm",
       # we really want linux-amd64, also on non-linux and non-amd64 platforms for cross-compilation
-      "urls" : ["{host}/compiler-rt-llvmorg-{version}-linux-amd64.tar.gz"],
-      "digest" : "sha512:70fb32a94e35b44a170737aa5ad188214b4c6d72a7aaae141b348f18c0d7815d99dfb117b6f5b0bd1b9d2821aa47d374496d58209c9219f11f0ad090a04ef40a",
+      "urls" : ["{host}/compiler-rt-{version}-linux-amd64.tar.gz"],
+      "digest" : "sha512:5fe9593455ec1f81d5361247ea465efa39c89c31ed5cad5d656dd190c484c75f1a886ce2caeb6be372c17b536f70ce027a905b5dbfecd6a4e4e30679cb31ba2f",
       "license" : "Apache-2.0-LLVM",
     },
     "LLVM_ORG_SRC" : {
-      "version" : "20.1.4-1-ga7183f5a17-bg217527b869",
-      "host" : "https://lafo.ssw.uni-linz.ac.at/pub/llvm-org",
+      "version" : "22.1.8-4-g1d96596a53-bg6891668b1e",
+      "host" : "https://lafo.ssw.uni-linz.ac.at/pub/llvm",
       "packedResource" : True,
-      "urls" : ["{host}/llvm-src-llvmorg-{version}.tar.gz"],
-      "digest" : "sha512:9c83d01eb6745a3e20e3426d8334728a977da11528819cdc835bb2d62925b4d15cd167a549e08c4f263d15461771be2bc92d1ea36c1fd99ab7888740733c534c",
+      "urls" : ["{host}/llvm-src-{version}.tar.gz"],
+      "digest" : "sha512:ae3645453304cbe6898eab416e5a3c5d5ce6bafb1ce39ef34ee4efa31a719a76309a7046af3b5991dd459ff6dfd2dd4724f305f8895afc8f6db5ab2942a80f6b",
       "license" : "Apache-2.0-LLVM",
     },
     "MUSL_GCC_TOOLCHAIN" : {
@@ -228,12 +224,12 @@ suite = {
       "os_arch": {
         "linux": {
           "amd64": {
-            "urls" : ["https://lafo.ssw.uni-linz.ac.at/pub/toolchain-gcc-musl/toolchain-gcc-10.3.0-zlib-1.2.13-musl-1.2.5.1-linux-amd64.tar.gz"],
-            "digest" : "sha512:a4be5d7f0a0857e30992079b39b0b7a00b80b4f255a0dddf8e4208d53c0a2a79ad26dbcb3e7b4018bfc1ef5751cf2bf7180c64d6b13dd4c80ed2dd0335945736",
+            "urls" : ["https://lafo.ssw.uni-linz.ac.at/pub/toolchain-gcc-musl/toolchain-gcc-10.3.0-zlib-1.2.13-musl-1.2.5.2-linux-amd64.tar.gz"],
+            "digest" : "sha512:1740d965ce08e581ef05b46748b562e05054bc4c267bfa1149ad6d80c305efa7368a2fd3f8a9b5d5ba95c86a011e7b494aa2b6fd8bc1ec50c89f5fd91b24a9c4",
           },
           "aarch64": {
-            "urls" : ["https://lafo.ssw.uni-linz.ac.at/pub/toolchain-gcc-musl/toolchain-gcc-10.3.0-zlib-1.2.13-musl-1.2.5.1-linux-aarch64.tar.gz"],
-            "digest" : "sha512:7f645bceaad864e6a0cf3289ca234e76819f7bfc06abf0c82b59e51e152191235b65c3b7f4e9baa2f2c2982459ffec2c284d99cc28bf7923eb9022eef03ad72d",
+            "urls" : ["https://lafo.ssw.uni-linz.ac.at/pub/toolchain-gcc-musl/toolchain-gcc-10.3.0-zlib-1.2.13-musl-1.2.5.2-linux-aarch64.tar.gz"],
+            "digest" : "sha512:08fcae53cff523db3e2383052231d6e64848f63c65e65434e14a1a99ee4939d8a026e8e96e932e0486244f2b6f7fbec0e06ed414b02bb3cfc0768a429999024d",
           },
           "<others>": {
             "optional": True,
@@ -347,6 +343,11 @@ suite = {
       "digest" : "sha512:82cc829636f3420622b9ce55fb0406230a2a90692f03f0e85bfe6d99f1bd58ee9ec173695bd1c597aeae149b19391231d0f7fe47ca290334b2dba7c7cd3ef64e",
     },
 
+    "RENAISSANCE_0.16.1" : {
+      "urls" : ["https://lafo.ssw.uni-linz.ac.at/pub/graal-external-deps/renaissance/renaissance-gpl-0.16.1.jar"],
+      "digest" : "sha512:54a95bd6dee83ff032603fbbf9b8b0a06800e657edd15b0a2795e5fcf6d685269e45058b235438c518746c8157b37744aa06f997a3834c21f6d7c0eaac1c702f",
+    },
+
     "UBENCH_AGENT_DIST" : {
       "urls" : ["https://lafo.ssw.uni-linz.ac.at/pub/graal-external-deps/java-ubench-agent-2e5becaf97afcf64fd8aef3ac84fc05a3157bff5.zip"],
       "digest" : "sha512:5ec1781aaceb3c1c6123e6db52a49967399f42ac9c81ef87e2abdf7b8d4a8cd0dac6b8e31e9a57ee0e890b15e1a9326a4a3e44e742f9aa1cba7836361c50b921",
@@ -387,9 +388,11 @@ suite = {
     "org.graalvm.options" : {
       "subDir" : "src",
       "sourceDirs" : ["src"],
-      "dependencies" : [],
+      "dependencies" : [
+        "sdk:NATIVEIMAGE",
+      ],
       "checkstyle" : "org.graalvm.word",
-      "javaCompliance" : "11+",
+      "javaCompliance" : "17+",
       "workingSets" : "API,SDK",
     },
     "org.graalvm.polyglot" : {
@@ -599,6 +602,9 @@ suite = {
       "dependencies" : [
           "NATIVEIMAGE",
       ],
+      "annotationProcessors" : [
+        "NATIVEBRIDGE_PROCESSOR",
+      ],
       "requires" : [
       ],
       "checkstyle" : "org.graalvm.word",
@@ -610,10 +616,13 @@ suite = {
       "dependencies" : [
         "JNIUTILS"
       ],
+      "annotationProcessors" : [
+        "NATIVEBRIDGE_PROCESSOR",
+      ],
       "requires" : [
       ],
       "checkstyle" : "org.graalvm.word",
-      "javaCompliance" : "17+",
+      "javaCompliance" : "22+",
     },
     "org.graalvm.nativebridge.processor" : {
       "subDir" : "src",
@@ -640,7 +649,7 @@ suite = {
         "NATIVEBRIDGE_PROCESSOR",
       ],
       "checkstyle" : "org.graalvm.word",
-      "javaCompliance" : "17+",
+      "javaCompliance" : "22+",
       "workingSets" : "Graal,Test",
       "jacoco" : "exclude",
       "testProject" : True,
@@ -656,7 +665,7 @@ suite = {
         "NATIVEBRIDGE_PROCESSOR",
       ],
       "checkstyle" : "org.graalvm.word",
-      "javaCompliance" : "17+",
+      "javaCompliance" : "22+",
       "workingSets" : "Graal,Test",
       "jacoco" : "exclude",
       "testProject" : True,
@@ -726,11 +735,29 @@ suite = {
         ],
         "exclude": [
           "META-INF/MANIFEST.MF",
+          # The source JARs contain module descriptors for the individual unshaded artifacts.
+          "module-info.java",
           # TTop.java would require java.lang.management (uses MXBean)
           "org/jline/builtins/TTop.java",
+          # Most of these optional JLine 4 features provide terminal graphics support. Their APIs
+          # expose BufferedImage and use AWT/ImageIO, which would add a java.desktop dependency to
+          # this CLI-focused reduced bundle. SwingTerminal likewise requires java.desktop,
+          # WebTerminal requires jdk.httpserver, and the command-group adapters require the
+          # separately packaged jline-shell module. None is needed for line editing or terminal
+          # provider support.
+          "org/jline/builtins/InteractiveCommandGroup.java",
+          "org/jline/builtins/PosixCommandGroup.java",
+          "org/jline/builtins/SwingTerminal.java",
+          "org/jline/builtins/WebTerminal.java",
+          "org/jline/terminal/impl/ITerm2Graphics.java",
+          "org/jline/terminal/impl/KittyGraphics.java",
+          "org/jline/terminal/impl/SixelGraphics.java",
+          "org/jline/terminal/impl/TerminalGraphics.java",
+          "org/jline/terminal/impl/TerminalGraphicsManager.java",
           # we patch the JLine's service loading mechanism with
           # hard-coded set of supported services, see one of the patches below
           "META-INF/services/**",
+          "META-INF/jline/**",
           "META-INF/maven/**",
           # We have our own native-image configuration
           "META-INF/native-image/**",
@@ -749,10 +776,20 @@ suite = {
                     String getDetectedCharset() { return null; }
                 }""",
           },
+          "org/jline/builtins/PosixCommands.java": {
+            # TTop is excluded because it requires java.lang.management.
+            "TTop.ttop\\(context.terminal\\(\\), context.out\\(\\), context.err\\(\\), argv\\);":
+              "throw new UnsupportedOperationException(\"ttop is not available\");",
+          },
           # Adds calls to initialize logging. This is a convenient way to enable JLine logging
           # in order to verify which terminal provider is used at runtime.
           "org/jline/terminal/TerminalBuilder.java": {
-            "private TerminalBuilder\\(\\) {}": "private TerminalBuilder() { org.graalvm.shadowed.org.jline.terminal.JLineLoggingSupport.init(); }"
+            "private TerminalBuilder\\(\\) {}": "private TerminalBuilder() { org.graalvm.shadowed.org.jline.terminal.JLineLoggingSupport.init(); }",
+            # Only the FFM and exec providers are included in this reduced bundle. Keep the JNI
+            # provider-selection API intact for compatibility, but do not probe its absent provider.
+            "public static final String PROP_PROVIDERS_DEFAULT =\\n            String.join\\(\",\", PROP_PROVIDER_FFM, PROP_PROVIDER_JNI, PROP_PROVIDER_EXEC\\);":
+              "public static final String PROP_PROVIDERS_DEFAULT =\n            String.join(\",\", PROP_PROVIDER_FFM, PROP_PROVIDER_EXEC);",
+            "checkProvider\\(provider, exception, providers, jni, PROP_JNI, PROP_PROVIDER_JNI\\);": "",
           },
           # Remove dependency on JLine's native library (would require shading and deployment of the library)
           # The native library is a fallback for functionality that is otherwise done via accessing
@@ -832,9 +869,12 @@ suite = {
         },
         "exclude": [
           "META-INF/MANIFEST.MF",
+          # The source JAR contains the descriptor of the unshaded artifact.
+          "module-info.java",
           # we patch the JLine's service loading mechanism with
           # hard-coded set of supported services, see one of the patches below
           "META-INF/services/**",
+          "META-INF/jline/**",
           "META-INF/maven/**",
           # We have our own native-image configuration (in the overlaid project)
           "META-INF/native-image/**",
@@ -872,6 +912,15 @@ suite = {
       "dependencies": [
         "sdk:POLYGLOT",
       ],
+      "graalCompilerSourceEdition": "ignore",
+    },
+
+    "jdk.graal.compiler.vmaccess.guest": {
+      "subDir": "src",
+      "sourceDirs": ["src"],
+      "dependencies": [],
+      "javaCompliance": "21+",
+      "checkstyle" : "org.graalvm.word",
       "graalCompilerSourceEdition": "ignore",
     },
   },
@@ -987,6 +1036,8 @@ suite = {
                                              org.graalvm.nativeimage.base,
                                              org.graalvm.nativeimage.builder,
                                              org.graalvm.nativeimage.configure,
+                                             org.graalvm.nativeimage.shared,
+                                             org.graalvm.nativeimage.guest.staging,
                                              com.oracle.svm.svm_enterprise,
                                              org.graalvm.extraimage.builder,
                                              org.graalvm.truffle.runtime.svm,
@@ -1091,7 +1142,7 @@ suite = {
           "org.graalvm.polyglot.management",
           "org.graalvm.polyglot",
           "org.graalvm.options",
-          "org.graalvm.polyglot.impl to org.graalvm.truffle, com.oracle.truffle.enterprise",
+          "org.graalvm.polyglot.impl to org.graalvm.truffle, org.graalvm.truffle.isolate, com.oracle.truffle.enterprise",
         ],
         "uses" : [
           "org.graalvm.polyglot.impl.AbstractPolyglotImpl"
@@ -1142,8 +1193,23 @@ suite = {
         "name" : "org.graalvm.word",
         "requires" : [],
         "exports" : [
+            # Export the word interface types and WordFactory publicly
             "org.graalvm.word",
-            "org.graalvm.word.impl to jdk.graal.compiler",
+
+            # Export the package containing Word to all modules
+            # co-developed in the same repository.
+            """org.graalvm.word.impl to
+                   jdk.graal.compiler,
+                   org.graalvm.truffle.runtime.svm,
+                   org.graalvm.nativeimage.builder,
+                   org.graalvm.nativeimage.foreign,
+                   org.graalvm.nativeimage.guest.staging,
+                   org.graalvm.nativeimage.shared,
+                   com.oracle.graal.graal_enterprise,
+                   com.oracle.svm.svm_enterprise,
+                   com.oracle.truffle.enterprise.svm,
+                   com.oracle.svm.enterprise.truffle,
+                   org.graalvm.extraimage.builder""",
         ],
         "uses" : [],
         "opens" : [],
@@ -1336,6 +1402,7 @@ suite = {
       "distDependencies" : ["JNIUTILS"],
       "description" : "API and utility classes for nativebridge.",
       "allowsJavadocWarnings": True,
+      "useModulePath": True,
       "maven": {
           "tag": ["default", "public"],
       },
@@ -1585,7 +1652,7 @@ CXX=xcrun <path:LLVM_TOOLCHAIN>/bin/clang++
 AR=xcrun <path:LLVM_TOOLCHAIN>/bin/llvm-ar
 CFLAGS=
 CXXFLAGS=
-LDFLAGS=-fuse-ld=lld
+LDFLAGS=
 '''
             },
           },
@@ -1734,6 +1801,27 @@ set(CMAKE_AR           <path:MUSL_GCC_TOOLCHAIN>/musl-toolchain/bin/aarch64-linu
         },
       },
       "maven" : False,
+      "graalCompilerSourceEdition": "ignore",
+    },
+
+    "VMACCESS_GUEST": {
+      "description" : "Provides classes used for VMAccess in the guest.",
+      "moduleInfo": {
+        "name": "jdk.graal.compiler.vmaccess.guest",
+        "exports": [
+          "jdk.graal.compiler.vmaccess.guest",
+        ],
+      },
+      "subDir": "src",
+      "dependencies": [
+        "jdk.graal.compiler.vmaccess.guest",
+      ],
+      "distDependencies": [],
+      "useModulePath": True,
+      "noMavenJavadoc": True,
+      "maven": {
+        "tag": ["default", "public"],
+      },
       "graalCompilerSourceEdition": "ignore",
     },
   },

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -47,6 +47,12 @@ import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
+/**
+ * Known types for Truffle guest compilation. Keep named lookups in sync with
+ * {@code OptimizedTruffleRuntime.initGuestLookupTypes()}. On HotSpot, scheduling the first guest
+ * compilation loads those types before compilation runs; the interpreter does not need them at
+ * runtime startup. Shared host types are included in the guest map.
+ */
 @SuppressWarnings("this-escape")
 public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
 
@@ -54,6 +60,7 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
 
     // java.base
     public final ResolvedJavaType Object_Array = lookupType(Object[].class);
+    public final ResolvedJavaType Int = lookupType(int.class);
     public final ResolvedJavaType java_lang_Object = lookupType(Object.class);
     public final ResolvedJavaType Objects = lookupType(Objects.class);
     public final ResolvedJavaType MethodHandle = lookupType(MethodHandle.class);
@@ -140,7 +147,8 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
 
     // truffle.api.object
     public final ResolvedJavaType Shape = lookupType("com.oracle.truffle.api.object.Shape");
-    public final ResolvedJavaType DynamicObject = lookupType("com.oracle.truffle.api.object.DynamicObject");
+    public final ResolvedJavaType DynamicObject = lookupTypeCached("com.oracle.truffle.api.object.DynamicObject");
+    public final ResolvedJavaField DynamicObject_shape = findField(DynamicObject, "shape");
     public final ResolvedJavaType UnsafeAccess = lookupType("com.oracle.truffle.api.object.UnsafeAccess");
 
     // truffle.api.string
@@ -174,9 +182,9 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
 
     public final ResolvedJavaType OptimizedCallTarget = lookupTypeCached("com.oracle.truffle.runtime.OptimizedCallTarget");
     public final ResolvedJavaMethod OptimizedCallTarget_call = findMethod(OptimizedCallTarget, "call", Object_Array);
-    public final ResolvedJavaMethod OptimizedCallTarget_callDirect = findMethod(OptimizedCallTarget, "callDirect", Node, Object_Array);
-    public final ResolvedJavaMethod OptimizedCallTarget_callInlined = findMethod(OptimizedCallTarget, "callInlined", Node, Object_Array);
-    public final ResolvedJavaMethod OptimizedCallTarget_callIndirect = findMethod(OptimizedCallTarget, "callIndirect", Node, Object_Array);
+    public final ResolvedJavaMethod OptimizedCallTarget_callDirect = findMethod(OptimizedCallTarget, "callDirect", Node, Int, Object_Array);
+    public final ResolvedJavaMethod OptimizedCallTarget_callInlined = findMethod(OptimizedCallTarget, "callInlined", Node, Int, Object_Array);
+    public final ResolvedJavaMethod OptimizedCallTarget_callIndirect = findMethod(OptimizedCallTarget, "callIndirect", Node, Int, Object_Array);
     public final ResolvedJavaMethod OptimizedCallTarget_callBoundary = findMethod(OptimizedCallTarget, "callBoundary", Object_Array);
     public final ResolvedJavaMethod OptimizedCallTarget_executeRootNode = findMethod(OptimizedCallTarget, "executeRootNode", VirtualFrame, CompilationState);
     public final ResolvedJavaMethod OptimizedCallTarget_profiledPERoot = findMethod(OptimizedCallTarget, "profiledPERoot", Object_Array);
@@ -186,7 +194,6 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
 
     public final ResolvedJavaType OptimizedDirectCallNode = lookupTypeCached("com.oracle.truffle.runtime.OptimizedDirectCallNode");
     public final ResolvedJavaField OptimizedDirectCallNode_inliningForced = findField(OptimizedDirectCallNode, "inliningForced");
-    public final ResolvedJavaField OptimizedDirectCallNode_callCount = findField(OptimizedDirectCallNode, "callCount");
 
     public final ResolvedJavaType OptimizedAssumption = lookupType("com.oracle.truffle.runtime.OptimizedAssumption");
     public final ResolvedJavaType[] skippedExceptionTypes = createSkippedExceptionTypes();
@@ -209,7 +216,7 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
     protected final ConstantReflectionProvider constantReflection;
 
     public KnownTruffleTypes(TruffleCompilerRuntime runtime, MetaAccessProvider metaAccess, ConstantReflectionProvider constantReflection) {
-        super(runtime, metaAccess);
+        super(runtime::resolveType, metaAccess);
         this.constantReflection = constantReflection;
 
         FrameSlotKind_tagIndexToJavaKind = createJavaKindByTagIndex(new ResolvedJavaField[]{

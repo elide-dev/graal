@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -42,9 +42,9 @@ import org.graalvm.nativeimage.c.type.CTypeConversion;
 import org.graalvm.word.PointerBase;
 
 import com.oracle.svm.core.OS;
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.c.function.CEntryPointOptions;
-import com.oracle.svm.core.headers.LibC;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
+import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.core.jdk.PlatformNativeLibrarySupport;
 import com.oracle.svm.core.jni.headers.JNIEnvironment;
 import com.oracle.svm.core.jni.headers.JNIEnvironmentPointer;
@@ -55,10 +55,10 @@ import com.oracle.svm.core.jni.headers.JNIJavaVMPointer;
 import com.oracle.svm.core.jni.headers.JNIMethodId;
 import com.oracle.svm.core.jni.headers.JNIObjectHandle;
 import com.oracle.svm.core.jni.headers.JNIVersion;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.threadlocal.FastThreadLocalFactory;
-import com.oracle.svm.core.threadlocal.FastThreadLocalWord;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalWord;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.interpreter.DebuggerSupport;
 import com.oracle.svm.interpreter.InterpreterOptions;
 import com.oracle.svm.interpreter.debug.DebuggerEvents;
@@ -74,10 +74,10 @@ import com.oracle.svm.jdwp.bridge.nativebridge.NativeObjectHandles;
 import com.oracle.svm.jdwp.resident.impl.ResidentJDWP;
 
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
-import jdk.graal.compiler.word.Word;
 import jdk.internal.misc.Signal;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import org.graalvm.word.impl.Word;
 
 public class DebuggingOnDemandHandler implements Signal.Handler {
 
@@ -205,9 +205,9 @@ public class DebuggingOnDemandHandler implements Signal.Handler {
                         CTypeConversion.CCharPointerHolder hsSignature = CTypeConversion.toCString("()Lcom/oracle/svm/jdwp/bridge/JDWPEventHandlerBridge;");
                         CTypeConversion.CCharPointerPointerHolder hsVMOptions = CTypeConversion.toCStrings(vmOptions.toArray(new String[0]))) {
 
-            ResidentJDWP.LOGGER.log("Loading libraryPath=" + libraryPath);
-            ResidentJDWP.LOGGER.log("jdwpOptions=" + jdwpOptions.jdwpOptions());
-            ResidentJDWP.LOGGER.log("additionalOptions=" + jdwpOptions.additionalOptions());
+            ResidentJDWP.LOGGER.log(() -> "Loading libraryPath=" + libraryPath);
+            ResidentJDWP.LOGGER.log(() -> "jdwpOptions=" + jdwpOptions.jdwpOptions());
+            ResidentJDWP.LOGGER.log(() -> "additionalOptions=" + jdwpOptions.additionalOptions());
 
             JNIJavaVMInitArgs args = StackValue.get(JNIJavaVMInitArgs.class);
 
@@ -239,7 +239,7 @@ public class DebuggingOnDemandHandler implements Signal.Handler {
 
             if (result != JNIErrors.JNI_OK()) {
                 Log.log().string("CreateJavaVM failed: ").signed(result).newline();
-                LibC.exit(LibC.EXIT_CODE_ABORT);
+                LibC.abort();
             }
 
             debuggerServerJavaVM = (JNI.JavaVM) jvmptr.read();
@@ -272,7 +272,7 @@ public class DebuggingOnDemandHandler implements Signal.Handler {
                         return;
                     }
                     long threadId = JDWPBridgeImpl.getIds().toId(thread);
-                    ResidentJDWP.LOGGER.log("[StartDeathSupport] threadStarted[" + threadId + "](" + thread.getName() + ")");
+                    ResidentJDWP.LOGGER.log(() -> "[StartDeathSupport] threadStarted[" + threadId + "](" + thread.getName() + ")");
                     try (JNIMethodScope _ = new JNIMethodScope("JDWPServer::onThreadStart", currentThreadJniEnv())) {
                         jdwpEventHandler.onThreadStart(threadId);
                     }
@@ -292,7 +292,7 @@ public class DebuggingOnDemandHandler implements Signal.Handler {
                         return;
                     }
                     long threadId = JDWPBridgeImpl.getIds().toId(thread);
-                    ResidentJDWP.LOGGER.log("[StartDeathSupport] threadDied[" + threadId + "](" + thread.getName() + ")");
+                    ResidentJDWP.LOGGER.log(() -> "[StartDeathSupport] threadDied[" + threadId + "](" + thread.getName() + ")");
                     try (JNIMethodScope _ = new JNIMethodScope("JDWPServer::onThreadDeath", currentThreadJniEnv())) {
                         jdwpEventHandler.onThreadDeath(threadId);
                     }
@@ -517,7 +517,7 @@ public class DebuggingOnDemandHandler implements Signal.Handler {
     private static void abortOnJNIException(JNIEnvironmentPointer dbgEnv) {
         if (dbgEnv.read().getFunctions().getExceptionCheck().invoke(dbgEnv.read())) {
             dbgEnv.read().getFunctions().getExceptionDescribe().invoke(dbgEnv.read());
-            LibC.exit(LibC.EXIT_CODE_ABORT);
+            LibC.abort();
         }
     }
 

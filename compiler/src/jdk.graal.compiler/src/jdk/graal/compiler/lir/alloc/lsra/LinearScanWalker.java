@@ -29,8 +29,13 @@ import static jdk.vm.ci.code.CodeUtil.isOdd;
 import static jdk.vm.ci.code.ValueUtil.asRegister;
 import static jdk.vm.ci.code.ValueUtil.isRegister;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+
+import org.graalvm.collections.EconomicMap;
+import org.graalvm.collections.Equivalence;
 
 import jdk.graal.compiler.core.common.alloc.RegisterAllocationConfig.AllocatableRegisters;
 import jdk.graal.compiler.core.common.cfg.BasicBlock;
@@ -58,7 +63,7 @@ class LinearScanWalker extends IntervalWalker {
     private static final CountingTimerKey spillCollectInactiveAny = countingTimer("spillCollectInactiveAny");
     private static final CountingTimerKey spillCollectActiveAny = countingTimer("spillCollectActiveAny");
     private static final CountingTimerKey spillExcludeActiveFixed = countingTimer("spillExcludeActiveFixed");
-    private static final CountingTimerKey spillExcludeThreadedBlock = countingTimer("spillExcludeThreadedBlock");
+    private static final CountingTimerKey spillExcludeFastPathBlock = countingTimer("spillExcludeFastPathBlock");
     private static final CountingTimerKey spillBlockInactiveFixed = countingTimer("spillBlockInactiveFixed");
     private static final CountingTimerKey freeCollectInactiveAny = countingTimer("freeCollectInactiveAny");
     private static final CountingTimerKey freeCollectInactiveFixed = countingTimer("freeCollectInactiveFixed");
@@ -75,6 +80,10 @@ class LinearScanWalker extends IntervalWalker {
      * can introduce moves between registers or between the stack and a register.
      */
     private static final CounterKey intervalSplits = DebugContext.counter("LinearScanWalker[intervalSplits]");
+    private static final CounterKey fastPathRecoverySplits = DebugContext.counter("LinearScanWalker[fastPathRecoverySplits]");
+    private static final CounterKey fastPathRecoverySplitLimitReached = DebugContext.counter("LinearScanWalker[fastPathRecoverySplitLimitReached]");
+    private static final CounterKey fastPathPredecessorRegisterHints = DebugContext.counter("LinearScanWalker[fastPathPredecessorRegisterHints]");
+
     /**
      * The number of intervals assigned to spill slots, after any splitting. For example, a parent
      * interval split into three child intervals, of which two are spilled, will add 2 to this
@@ -95,6 +104,10 @@ class LinearScanWalker extends IntervalWalker {
     private int minReg;
 
     private int maxReg;
+
+    private int fastPathRecoverySplitCount;
+    private boolean fastPathRecoverySplitLimitReported;
+    private EconomicMap<Interval, Register> fastPathRegisterHints;
 
     // accessors mapped to same functions in class LinearScan
     int blockCount() {
@@ -297,15 +310,15 @@ class LinearScanWalker extends IntervalWalker {
     }
 
     /*
-     * Excludes all active intervals defined or used in the current block marked as a threaded
-     * switch candidate. These intervals are already in registers, so excluding them prevents
-     * unnecessary spilling within the current block.
+     * Excludes active intervals defined or used in the current fast-path block from consideration
+     * as spill victims. These intervals are already in registers, so retaining them avoids memory
+     * traffic introduced solely by pressure from another path.
      */
     @SuppressWarnings("try")
-    void spillExcludeIntervalsDefinedOrUsedAtCurrentThreadedBlock() {
-        try (DebugCloseable t = allocator.start(spillExcludeThreadedBlock)) {
+    void spillExcludeIntervalsDefinedOrUsedAtCurrentFastPathBlock() {
+        try (DebugCloseable t = allocator.start(spillExcludeFastPathBlock)) {
             var block = allocator.blockForId(currentPosition);
-            if (block.mayEmitThreadedCode()) {
+            if (block.isFastPathBlock()) {
                 Interval interval = activeLists.get(RegisterBinding.Any);
                 while (!interval.isEndMarker()) {
                     if (allocator.blockForId(interval.from() - 1) == block) {
@@ -344,14 +357,76 @@ class LinearScanWalker extends IntervalWalker {
     @SuppressWarnings("try")
     void spillCollectActiveAny(RegisterPriority registerPriority) {
         try (DebugCloseable t = allocator.start(spillCollectActiveAny)) {
+            boolean preferStateOnlyVictim = registerPriority == RegisterPriority.LiveAtLoopEnd &&
+                            allocator.blockForId(currentPosition).isFastPathBlock();
             Interval interval = activeLists.get(RegisterBinding.Any);
             while (!interval.isEndMarker()) {
                 if (isActiveRegister(interval)) {
-                    setUsePos(interval, Math.min(interval.nextUsage(registerPriority, currentPosition), interval.to()), false);
+                    int nextUsage = interval.nextUsage(registerPriority, currentPosition);
+                    int usePosition;
+                    int nextRegisterUsage = preferStateOnlyVictim ? nextRegisterUsageInSplitFamily(interval, currentPosition) : Integer.MAX_VALUE;
+                    if (preferStateOnlyVictim && nextRegisterUsage == Integer.MAX_VALUE) {
+                        /*
+                         * A value with no future register-requiring use can remain in its spill
+                         * slot. Prefer it as the victim over a value that must later return to a
+                         * register. Inspect the entire split family because a later child may have
+                         * such a use even when the current child does not.
+                         */
+                        usePosition = Integer.MAX_VALUE;
+                    } else {
+                        usePosition = Math.min(nextUsage, interval.to());
+                        if (preferStateOnlyVictim && nextUsage == Integer.MAX_VALUE && LinearScan.Options.LIROptLSRACallClobberAwareSpilling.getValue(allocator.getOptions())) {
+                            usePosition = Math.min(nextRegisterUsage, nextCallClobberAfterSplit(interval));
+                        }
+                    }
+                    setUsePos(interval, usePosition, false);
                 }
                 interval = interval.next;
             }
         }
+    }
+
+    /**
+     * A split at a block boundary is a move-placement decision, not necessarily a register use.
+     * Look through the following child for a call clobber, without ranking past an intervening use
+     * or a hole. This only changes spill-victim ranking; the split position remains unchanged.
+     */
+    private int nextCallClobberAfterSplit(Interval interval) {
+        return allocator.isCallerSave(interval.location()) ? callClobberAfterSplit(interval) : interval.to();
+    }
+
+    private int callClobberAfterSplit(Interval interval) {
+        int splitPos = interval.to();
+        if (splitPos > allocator.maxOpId() || !allocator.isBlockBegin(splitPos)) {
+            return splitPos;
+        }
+        for (Interval child : interval.splitParent().getSplitChildren()) {
+            if (child.from() == splitPos) {
+                int blockEnd = allocator.getLastLirInstructionId(allocator.blockForId(splitPos));
+                for (int pos = splitPos; pos <= blockEnd && pos < child.to(); pos += 2) {
+                    if (allocator.hasCall(pos)) {
+                        if (!child.hasHoleBetween(splitPos, pos + 1)) {
+                            return Math.min(pos, child.nextUsage(RegisterPriority.LiveAtLoopEnd, splitPos));
+                        }
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        return splitPos;
+    }
+
+    private static int nextRegisterUsageInSplitFamily(Interval interval, int from) {
+        Interval splitParent = interval.splitParent();
+        if (splitParent.getSplitChildren().isEmpty()) {
+            return splitParent.nextUsage(RegisterPriority.ShouldHaveRegister, from);
+        }
+        int nextUsage = Integer.MAX_VALUE;
+        for (Interval splitChild : splitParent.getSplitChildren()) {
+            nextUsage = Math.min(nextUsage, splitChild.nextUsage(RegisterPriority.ShouldHaveRegister, from));
+        }
+        return nextUsage;
     }
 
     @SuppressWarnings("try")
@@ -543,12 +618,15 @@ class LinearScanWalker extends IntervalWalker {
         return optimalSplitPos;
     }
 
-    // split an interval at the optimal position between minSplitPos and
-    // maxSplitPos in two parts:
-    // 1) the left part has already a location assigned
-    // 2) the right part is sorted into to the unhandled-list
+    /**
+     * Splits an interval at the optimal position between {@code minSplitPos} and
+     * {@code maxSplitPos}. The left part retains its assigned location and the right part is added
+     * to the unhandled list.
+     *
+     * @return the right split part, or {@code null} when no split is necessary
+     */
     @SuppressWarnings("try")
-    void splitBeforeUsage(Interval interval, int minSplitPos, int maxSplitPos) {
+    Interval splitBeforeUsage(Interval interval, int minSplitPos, int maxSplitPos) {
         DebugContext debug = allocator.getDebug();
         try (Indent indent = debug.logAndIndent("splitting interval %s between %d and %d", interval, minSplitPos, maxSplitPos)) {
 
@@ -569,7 +647,7 @@ class LinearScanWalker extends IntervalWalker {
                 if (debug.isLogEnabled()) {
                     debug.log("no split necessary because optimal split position is at end of interval");
                 }
-                return;
+                return null;
             }
 
             // must calculate this before the actual split is performed and before split position is
@@ -599,6 +677,174 @@ class LinearScanWalker extends IntervalWalker {
             if (debug.isLogEnabled()) {
                 debug.log("left interval  %s: %s", moveNecessary ? "      " : "", interval.logString(allocator));
                 debug.log("right interval %s: %s", moveNecessary ? "(move)" : "", splitPart.logString(allocator));
+            }
+            return splitPart;
+        }
+    }
+
+    /**
+     * Returns whether every live predecessor of {@code block} carries {@code interval} in its
+     * current spill location. A predecessor whose interval child has not been allocated yet is
+     * conservatively treated as carrying the spill; during linear scan this is normally a
+     * backedge.
+     */
+    private boolean spillFlowsIntoBlock(Interval interval, BasicBlock<?> block) {
+        int operandNumber = interval.splitParent().operandNumber;
+        boolean hasLivePredecessor = false;
+        for (int i = 0; i < block.getPredecessorCount(); i++) {
+            BasicBlock<?> predecessor = block.getPredecessorAt(i);
+            if (!allocator.getBlockData(predecessor).liveOut.get(operandNumber)) {
+                continue;
+            }
+
+            hasLivePredecessor = true;
+            int predecessorEnd = allocator.getLastLirInstructionId(predecessor) + 1;
+            Interval incoming = allocator.splitChildAtOpId(interval.splitParent(), predecessorEnd, LIRInstruction.OperandMode.DEF);
+            if (incoming.location() == null) {
+                // Assume that the unknown backedge carries the spill.
+                continue;
+            }
+            if (!incoming.location().equals(interval.location())) {
+                return false;
+            }
+        }
+        assert hasLivePredecessor : "live interval enters block without a live predecessor";
+        return true;
+    }
+
+    /**
+     * If {@code interval} covers a fast-path block, returns the first live block after
+     * {@link #currentPosition} where the current spill location does not arrive from every live
+     * predecessor. Otherwise returns {@code -1}.
+     *
+     * <pre>
+     *                       B0 (v = register)
+     *                      /                 \
+     *      slow path: B1 (pressure spill)  B2 : fast path
+     *                      \                 /
+     *                               B3
+     *
+     *      linear-scan order: B0, B1, B2, B3
+     *                            [ v = stack ... ]
+     *                                ^
+     *                                split and recover v because B0 carries v in a register into
+     *                                B2, even though the spilled interval covers B2
+     * </pre>
+     */
+    private int findFastPathRecoveryPosition(Interval interval) {
+        int firstRecoveryBlock = allocator.blockForId(currentPosition).getLinearScanNumber() + 1;
+        int recoveryPos = -1;
+        boolean coversFastPathBlock = false;
+        for (BasicBlock<?> block : allocator.blocksForInterval(interval)) {
+            coversFastPathBlock |= block.isFastPathBlock();
+            if (recoveryPos == -1 && block.getLinearScanNumber() >= firstRecoveryBlock) {
+                int blockFrom = allocator.getFirstLirInstructionId(block);
+                if (!interval.hasHoleBetween(blockFrom, blockFrom + 1) && !spillFlowsIntoBlock(interval, block)) {
+                    recoveryPos = blockFrom;
+                }
+            }
+        }
+        return coversFastPathBlock ? recoveryPos : -1;
+    }
+
+    /**
+     * Makes allocation of the recovered child predecessor-sensitive. When a register-allocated
+     * predecessor is known, the register carrying the greatest combined predecessor frequency is
+     * preferred even though those predecessors are no longer active in linear-scan order. This
+     * remains a location hint, not a register requirement.
+     */
+    private void addFastPathRegisterHint(Interval recovered, int recoveryPos) {
+        BasicBlock<?> recoveryBlock = allocator.blockForId(recoveryPos);
+        int operandNumber = recovered.splitParent().operandNumber;
+        double[] registerFrequencies = new double[allocator.getRegisters().size()];
+        Register hint = null;
+        double hintFrequency = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < recoveryBlock.getPredecessorCount(); i++) {
+            BasicBlock<?> predecessor = recoveryBlock.getPredecessorAt(i);
+            if (!allocator.getBlockData(predecessor).liveOut.get(operandNumber)) {
+                continue;
+            }
+            int predecessorEnd = allocator.getLastLirInstructionId(predecessor) + 1;
+            Interval incoming = allocator.splitChildAtOpId(recovered.splitParent(), predecessorEnd, LIRInstruction.OperandMode.DEF);
+            if (incoming.location() != null && isRegister(incoming.location())) {
+                Register incomingRegister = asRegister(incoming.location());
+                double frequency = registerFrequencies[incomingRegister.number] + predecessor.getRelativeFrequency();
+                registerFrequencies[incomingRegister.number] = frequency;
+                if (frequency > hintFrequency) {
+                    hint = incomingRegister;
+                    hintFrequency = frequency;
+                }
+            }
+        }
+        if (hint != null) {
+            if (fastPathRegisterHints == null) {
+                fastPathRegisterHints = EconomicMap.create(Equivalence.IDENTITY);
+            }
+            fastPathRegisterHints.put(recovered, hint);
+            fastPathPredecessorRegisterHints.increment(allocator.getDebug());
+        }
+    }
+
+    /**
+     * Prevents a pressure spill from propagating into an unrelated marked fast path. A stack
+     * location belongs to an interval's split family, so linear-scan order can extend it across a
+     * block even when that location does not reach the block through the CFG.
+     * <p>
+     * For a non-materializable spilled child that covers a marked block, recovery starts at the
+     * first later live block where the stack location does not arrive from every live predecessor.
+     * The interval is split at that block start and the recovered child is allocated normally. A
+     * register carrying the greatest combined predecessor frequency is used as a location hint when
+     * available; no synthetic register use is added. If every live predecessor carries the stack
+     * location, no split is needed merely because the interval covers a marked block.
+     * <p>
+     * Recovery-created children increase allocation work and can themselves be split again, so the
+     * optimization is limited by
+     * {@link LinearScan.Options#LIROptLSRAMaxBlocksForFastPathRecovery} and
+     * {@link LinearScan.Options#LIROptLSRAMaxFastPathRecoverySplits}. Spill optimization is disabled
+     * for a recovered split family unless the value starts in memory, preventing later spill-store
+     * combining from hoisting the store back onto unaffected paths.
+     */
+    @SuppressWarnings("try")
+    private void splitPressureSpillBeforeFastPath(Interval interval) {
+        if (!allocator.hasFastPathBlocks()) {
+            return;
+        }
+        int maxRecoveryBlocks = LinearScan.Options.LIROptLSRAMaxBlocksForFastPathRecovery.getValue(allocator.getOptions());
+        if (maxRecoveryBlocks <= 0 || allocator.blockCount() > maxRecoveryBlocks) {
+            return;
+        }
+        int maxRecoverySplits = LinearScan.Options.LIROptLSRAMaxFastPathRecoverySplits.getValue(allocator.getOptions());
+        if (fastPathRecoverySplitCount >= maxRecoverySplits) {
+            if (maxRecoverySplits > 0 && !fastPathRecoverySplitLimitReported) {
+                fastPathRecoverySplitLimitReached.increment(allocator.getDebug());
+                fastPathRecoverySplitLimitReported = true;
+            }
+            return;
+        }
+        if (interval.canMaterialize()) {
+            return;
+        }
+        assert LIRValueUtil.isStackSlotValue(interval.location()) : "not a spilled interval: " + interval;
+
+        int splitPos = findFastPathRecoveryPosition(interval);
+        if (splitPos == -1) {
+            return;
+        }
+
+        DebugContext debug = allocator.getDebug();
+        try (Indent indent = debug.logAndIndent("splitting pressure spill %s before fast path at %d", interval, splitPos)) {
+            Interval recovered = splitBeforeUsage(interval, splitPos, splitPos);
+            assert recovered != null : "live interval must continue beyond recovery block";
+            fastPathRecoverySplitCount++;
+            fastPathRecoverySplits.increment(debug);
+            addFastPathRegisterHint(recovered, splitPos);
+            if (interval.spillState() != SpillState.StartInMemory) {
+                /*
+                 * Spill state is shared by all children of a split parent. Combining a later spill
+                 * of the recovered child with the current spill could hoist a store onto paths that
+                 * do not need a stack copy.
+                 */
+                interval.setSpillState(SpillState.NoOptimization);
             }
         }
     }
@@ -652,7 +898,8 @@ class LinearScanWalker extends IntervalWalker {
                         parent = parent.getSplitChildBeforeOpId(parent.from());
 
                         if (isRegister(parent.location())) {
-                            if (parent.firstUsage(RegisterPriority.ShouldHaveRegister) == Integer.MAX_VALUE) {
+                            if (parent.firstUsage(RegisterPriority.ShouldHaveRegister) == Integer.MAX_VALUE &&
+                                            !allocator.intervalCoversFastPathBlock(parent)) {
                                 // parent is never used, so kick it out of its assigned register
                                 if (debug.isLogEnabled()) {
                                     debug.log("kicking out interval %d out of its register because it is never used", parent.operandNumber);
@@ -661,12 +908,15 @@ class LinearScanWalker extends IntervalWalker {
                                 handleSpillSlot(parent);
                                 spillSlotsAssigned.increment(debug);
                             } else {
-                                // do not go further back because the register is actually used by
-                                // the interval
+                                /*
+                                 * Do not propagate the spill through a register child that is used
+                                 * or covers a marked fast-path block.
+                                 */
                                 parent = null;
                             }
                         }
                     }
+                    splitPressureSpillBeforeFastPath(interval);
                 }
 
             } else {
@@ -703,6 +953,7 @@ class LinearScanWalker extends IntervalWalker {
                     // the currentSplitChild is needed later when moves are inserted for reloading
                     assert spilledPart.currentSplitChild() == interval : "overwriting wrong currentSplitChild";
                     spilledPart.makeCurrentSplitChild();
+                    splitPressureSpillBeforeFastPath(spilledPart);
 
                     if (debug.isLogEnabled()) {
                         debug.log("left interval: %s", interval.logString(allocator));
@@ -728,6 +979,9 @@ class LinearScanWalker extends IntervalWalker {
                     if (LinearScan.Options.LIROptLSRAOptimizeSpillPosition.getValue(allocator.getOptions())) {
                         // find best spill position in dominator the tree
                         interval.setSpillState(SpillState.SpillInDominator);
+                    } else if (allocator.splitFamilyCoversFastPathBlock(interval)) {
+                        // Keep the spill store local instead of moving it to the definition.
+                        interval.setSpillState(SpillState.NoOptimization);
                     } else {
                         // store at definition of the interval
                         interval.setSpillState(SpillState.StoreAtDefinition);
@@ -750,6 +1004,9 @@ class LinearScanWalker extends IntervalWalker {
                     if (LinearScan.Options.LIROptLSRAOptimizeSpillPosition.getValue(allocator.getOptions())) {
                         // the interval is spilled more then once
                         interval.setSpillState(SpillState.SpillInDominator);
+                    } else if (allocator.splitFamilyCoversFastPathBlock(interval)) {
+                        // Keep the spill stores local instead of moving them to the definition.
+                        interval.setSpillState(SpillState.NoOptimization);
                     } else {
                         // It is better to store it to memory at the definition.
                         interval.setSpillState(SpillState.StoreAtDefinition);
@@ -911,12 +1168,18 @@ class LinearScanWalker extends IntervalWalker {
                 }
             }
 
-            Register hint = null;
-            Interval locationHint = interval.locationHint(true);
-            if (locationHint != null && locationHint.location() != null && isActiveRegister(locationHint)) {
-                hint = asRegister(locationHint.location());
+            Register hint = fastPathRegisterHints == null ? null : fastPathRegisterHints.removeKey(interval);
+            if (hint != null) {
                 if (debug.isLogEnabled()) {
-                    debug.log("hint register %d from interval %s", hint.number, locationHint);
+                    debug.log("fast-path predecessor hint register %d", hint.number);
+                }
+            } else {
+                Interval locationHint = interval.locationHint(true);
+                if (locationHint != null && locationHint.location() != null && isActiveRegister(locationHint)) {
+                    hint = asRegister(locationHint.location());
+                    if (debug.isLogEnabled()) {
+                        debug.log("hint register %d from interval %s", hint.number, locationHint);
+                    }
                 }
             }
             assert interval.location() == null : "register already assigned to interval";
@@ -953,6 +1216,9 @@ class LinearScanWalker extends IntervalWalker {
             }
 
             splitPos = usePos[reg.number];
+            if (keepSpilledUntilCall(interval, reg, splitPos)) {
+                return true;
+            }
             interval.assignLocation(reg.asValue(interval.kind()));
             if (debug.isLogEnabled()) {
                 debug.log("selected register %d", reg.number);
@@ -966,6 +1232,111 @@ class LinearScanWalker extends IntervalWalker {
             // only return true if interval is completely assigned
             return true;
         }
+    }
+
+    /**
+     * Check every path affected by keeping the unused prefix spilled. Allocation order can place
+     * sibling blocks next to each other, or separate a block from its successor. A register use
+     * reachable before a clobber must therefore be found through CFG edges, including backedges.
+     * Different paths may reach different clobbering calls; paths ending without a use need no
+     * reload either.
+     */
+    private boolean canKeepSpilledUntilCall(Interval interval, int spillEnd) {
+        ArrayDeque<Integer> pending = new ArrayDeque<>();
+        BitSet visited = new BitSet();
+        int firstBlock = allocator.blockForId(interval.from()).getLinearScanNumber();
+        int lastBlock = allocator.blockForId(spillEnd - 1).getLinearScanNumber();
+        pending.add(interval.from());
+        // Check each entry into the spill region, including independently entered siblings.
+        // Internal continuations must not restart the search after an already visited clobber.
+        for (int i = firstBlock + 1; i <= lastBlock; i++) {
+            BasicBlock<?> block = blockAt(i);
+            for (int j = 0; j < block.getPredecessorCount(); j++) {
+                int predecessor = block.getPredecessorAt(j).getLinearScanNumber();
+                if (predecessor < firstBlock || predecessor > lastBlock) {
+                    pending.add(allocator.getFirstLirInstructionId(block));
+                    break;
+                }
+            }
+        }
+        while (!pending.isEmpty()) {
+            int from = pending.removeFirst();
+            BasicBlock<?> block = allocator.blockForId(from);
+            if (visited.get(block.getLinearScanNumber())) {
+                continue;
+            }
+            // A backedge must also check the prefix preceding a mid-block interval start.
+            if (from == allocator.getFirstLirInstructionId(block)) {
+                visited.set(block.getLinearScanNumber());
+            }
+            int nextUse = nextRegisterUsageInSplitFamily(interval, from);
+            int end = allocator.getLastLirInstructionId(block);
+            boolean clobbered = false;
+            for (int pos = (from + 1) & ~1; pos <= end; pos += 2) {
+                if (nextUse <= pos) {
+                    return false;
+                }
+                if (allocator.hasCall(pos)) {
+                    clobbered = true;
+                    break;
+                }
+            }
+            if (!clobbered) {
+                for (int i = 0; i < block.getSuccessorCount(); i++) {
+                    pending.add(allocator.getFirstLirInstructionId(block.getSuccessorAt(i)));
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Avoid reloading a spilled child solely to spill it again at a call. */
+    private boolean keepSpilledUntilCall(Interval interval, Register reg, int splitPos) {
+        if (!LinearScan.Options.LIROptLSRACallClobberAwareSpilling.getValue(allocator.getOptions()) || !allocator.hasFastPathBlocks() ||
+                        !interval.isSplitChild() || !allocator.isCallerSave(reg.asValue(interval.kind())) ||
+                        (!LIRValueUtil.isStackSlotValue(interval.currentSplitChild().location()) &&
+                                        !(allocator.isBlockBegin(interval.from()) && allocator.blockForId(interval.from()).getPredecessorCount() > 1))) {
+            return false;
+        }
+        if (splitPos >= interval.to()) {
+            // A later range can belong to a cold path; do not force its spill onto an earlier
+            // disconnected live range merely because neither range needs a register.
+            if (interval.hasHoleBetween(interval.from(), interval.to())) {
+                return false;
+            }
+            int clobber = callClobberAfterSplit(interval);
+            if (clobber <= interval.to() || !allocator.hasCall(clobber) || nextRegisterUsageInSplitFamily(interval, interval.from()) <= clobber) {
+                return false;
+            }
+            if (!canKeepSpilledUntilCall(interval, interval.to())) {
+                return false;
+            }
+            // The call-boundary continuation is already split off. Do not recover an unused
+            // register child merely because the register is free up to that boundary.
+            splitForSpilling(interval);
+            return true;
+        }
+        if ((splitPos & 1) != 0 || !allocator.hasCall(splitPos) || interval.firstUsage(RegisterPriority.ShouldHaveRegister) <= splitPos) {
+            return false;
+        }
+        int nextUse = Math.min(interval.firstUsage(RegisterPriority.ShouldHaveRegister), interval.to());
+        int spillEnd = findOptimalSplitPos(interval, splitPos + 1, nextUse, true);
+        // The chosen spill prefix can include sibling blocks laid out after the call.
+        // Check that entire prefix and retain the checked endpoint when splitting below.
+        if (!canKeepSpilledUntilCall(interval, spillEnd)) {
+            return false;
+        }
+        /*
+         * A call-boundary child can have been queued before an earlier child was spilled under
+         * pressure. Normal allocation would give it a register even without a use before the
+         * clobber, introducing edge reloads followed immediately by another spill. Keep the stack
+         * location until after the call; do not move the next split back to the call block's entry.
+         * At a merge, the preceding child in allocation order need not be an incoming child. Let
+         * edge resolution preserve incoming stack locations or spill incoming registers once.
+         */
+        splitBeforeUsage(interval, spillEnd, spillEnd);
+        splitForSpilling(interval);
+        return true;
     }
 
     @SuppressWarnings("try")
@@ -1008,7 +1379,7 @@ class LinearScanWalker extends IntervalWalker {
                 if (registerPriority == RegisterPriority.LiveAtLoopEnd) {
                     // try to avoid registers used/defined in the current block in the first
                     // iteration
-                    spillExcludeIntervalsDefinedOrUsedAtCurrentThreadedBlock();
+                    spillExcludeIntervalsDefinedOrUsedAtCurrentFastPathBlock();
                 }
                 // spillBlockUnhandledFixed(cur);
                 assert unhandledLists.get(RegisterBinding.Fixed).isEndMarker() : "must not have unhandled fixed intervals because all fixed intervals have a use at position 0";

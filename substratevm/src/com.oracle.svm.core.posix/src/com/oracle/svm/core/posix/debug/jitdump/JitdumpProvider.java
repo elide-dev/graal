@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,6 +25,9 @@
 
 package com.oracle.svm.core.posix.debug.jitdump;
 
+import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.Immutable;
+import static com.oracle.svm.guest.staging.option.RuntimeOptionKey.RuntimeOptionKeyFlag.RelevantForCompilationIsolates;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -42,42 +45,55 @@ import org.graalvm.nativeimage.c.type.CTypeConversion;
 import org.graalvm.nativeimage.c.type.WordPointer;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.objectfile.debugentry.CompiledMethodEntry;
 import com.oracle.objectfile.debugentry.MethodEntry;
 import com.oracle.objectfile.debugentry.range.Range;
 import com.oracle.objectfile.elf.ELFMachine;
 import com.oracle.svm.core.OS;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.c.CGlobalData;
-import com.oracle.svm.core.c.CGlobalDataFactory;
+import com.oracle.svm.core.debug.SubstrateDebugInfoInstaller;
 import com.oracle.svm.core.debug.SubstrateDebugInfoProvider;
-import com.oracle.svm.core.jdk.RuntimeSupport;
-import com.oracle.svm.core.option.RuntimeOptionKey;
 import com.oracle.svm.core.os.RawFileOperationSupport;
 import com.oracle.svm.core.os.VirtualMemoryProvider;
-import com.oracle.svm.core.posix.PosixUtils;
-import com.oracle.svm.core.posix.headers.Time;
-import com.oracle.svm.core.posix.headers.linux.LinuxTime;
-import com.oracle.svm.core.util.TimeUtils;
-import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.guest.staging.core.posix.PosixUtils;
+import com.oracle.svm.guest.staging.core.posix.headers.Time;
+import com.oracle.svm.guest.staging.core.posix.headers.linux.LinuxTime;
+import com.oracle.svm.guest.staging.c.CGlobalData;
+import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
+import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.TimeUtils;
 
-import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.serviceprovider.GlobalAtomicLong;
-import jdk.graal.compiler.word.Word;
 
 public class JitdumpProvider {
     public static class Options {
+        @Option(help = "Enable writing jitdump metadata for run-time compilations. " +
+                        "Requires jitdump support to be built into the image with '-H:+RuntimeDebugInfo -H:RuntimeDebugInfoFormat=jitdump'.")//
+        public static final RuntimeOptionKey<Boolean> RuntimeJitdump = new RuntimeOptionKey<>(true, null, Options::validateRuntimeJitdump, Immutable, RelevantForCompilationIsolates);
+
         @Option(help = "Directory where jitdump related files will be placed for perf. Defaults to './jitdump'.")//
-        public static final RuntimeOptionKey<String> RuntimeJitdumpDir = new RuntimeOptionKey<>("jitdump", Options::validateRuntimeJitdumpDir,
-                        RuntimeOptionKey.RuntimeOptionKeyFlag.RelevantForCompilationIsolates);
+        public static final RuntimeOptionKey<String> RuntimeJitdumpDir = new RuntimeOptionKey<>("jitdump", null, Options::validateRuntimeJitdumpDir, Immutable, RelevantForCompilationIsolates);
+
+        private static void validateRuntimeJitdump(RuntimeOptionKey<Boolean> optionKey) {
+            if (optionKey.hasBeenSet() && optionKey.getValue() && !OS.LINUX.isCurrent()) {
+                throw RuntimeOptionValidation.invalidOptionValue(optionKey, optionKey.getValue(), "The option is only supported on Linux");
+            }
+            if (optionKey.hasBeenSet() && optionKey.getValue() && !SubstrateDebugInfoInstaller.Options.hasRuntimeDebugInfoFormatSupport(SubstrateDebugInfoInstaller.DEBUG_INFO_JITDUMP_NAME)) {
+                throw RuntimeOptionValidation.invalidOptionValue(optionKey, optionKey.getValue(),
+                                "The option requires jitdump support to be built into the image ('-H:+RuntimeDebugInfo -H:RuntimeDebugInfoFormat=jitdump')");
+            }
+        }
 
         private static void validateRuntimeJitdumpDir(RuntimeOptionKey<String> optionKey) {
             if (optionKey.hasBeenSet() && !OS.LINUX.isCurrent()) {
-                throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The option is only supported on Linux.");
+                throw RuntimeOptionValidation.invalidOptionValue(optionKey, optionKey.getValue(), "The option is only supported on Linux");
             }
         }
     }
@@ -111,15 +127,18 @@ public class JitdumpProvider {
      */
     private static final GlobalAtomicLong codeIndex = new GlobalAtomicLong("JITDUMP_CODE_INDEX", 0L);
 
-    @Fold
     static RawFileOperationSupport getFileSupport() {
         return RawFileOperationSupport.nativeByteOrder();
+    }
+
+    public static boolean canWriteRecords() {
+        return Options.RuntimeJitdump.getValue() && getFileSupport().isValid(fdPointer.get().read());
     }
 
     /**
      * The file name of a jitdump file is defined as {@literal jit-<pid>.dump}. The file will be
      * placed in the directory as specified by {@link Options#RuntimeJitdumpDir}.
-     * 
+     *
      * @return the full path of the jitdump file
      */
     public static Path getJitdumpPath() {
@@ -143,7 +162,7 @@ public class JitdumpProvider {
      */
     public static RuntimeSupport.Hook startupHook() {
         return isFirstIsolate -> {
-            if (!isFirstIsolate) {
+            if (!isFirstIsolate || !Options.RuntimeJitdump.getValue()) {
                 return;
             }
 
@@ -157,7 +176,7 @@ public class JitdumpProvider {
             }
 
             /* Create the jitdump file and get a raw file descriptor. */
-            RawFileOperationSupport.RawFileDescriptor fd = getFileSupport().create(jitdumpPath.toFile(), RawFileOperationSupport.FileCreationMode.CREATE_OR_REPLACE,
+            RawFileOperationSupport.RawFileDescriptor fd = getFileSupport().create(jitdumpPath.toString(), RawFileOperationSupport.FileCreationMode.CREATE_OR_REPLACE,
                             RawFileOperationSupport.FileAccessMode.READ_WRITE);
             if (!getFileSupport().isValid(fd)) {
                 LogUtils.warning("Failed to create the jitdump file " + jitdumpPath.toFile().getAbsolutePath());
@@ -197,7 +216,7 @@ public class JitdumpProvider {
      *
      * @return the shutdown hook that only runs for the first isolate
      */
-    public static RuntimeSupport.Hook shutdownHook() {
+    public static RuntimeSupport.Hook teardownHook() {
         return isFirstIsolate -> {
             if (!isFirstIsolate) {
                 return;
@@ -247,7 +266,7 @@ public class JitdumpProvider {
 
     /**
      * Create a {@link JitdumpEntry.FileHeader jitdump header} and writes it to the jitdump file.
-     * 
+     *
      * @param fd the file descriptor to write to.
      */
     private static void writeHeader(RawFileOperationSupport.RawFileDescriptor fd) {
@@ -272,7 +291,7 @@ public class JitdumpProvider {
      * <p>
      * A code close record only consists of a {@link JitdumpEntry.RecordHeader} with the record id
      * {@link JitdumpEntry.RecordType#JIT_CODE_CLOSE} and no record body.
-     * 
+     *
      * @param fd the file descriptor to write to.
      */
     private static void writeCloseRecord(RawFileOperationSupport.RawFileDescriptor fd) {
@@ -301,7 +320,12 @@ public class JitdumpProvider {
      * @param compiledMethodEntry the {@code CompiledMethodEntry} of the run-time compiled method
      */
     public static void writeRecords(SubstrateDebugInfoProvider debugInfoProvider, CompiledMethodEntry compiledMethodEntry) {
+        if (!canWriteRecords()) {
+            return;
+        }
+
         MethodEntry methodEntry = compiledMethodEntry.primary().getMethodEntry();
+        String symbolNameString = debugInfoProvider.getCodeLoadSymbolName();
 
         /* Calculate the total size for the record headers and ByteBuffer. */
         int deSize = SizeOf.get(JitdumpEntry.DebugEntry.class);
@@ -319,7 +343,7 @@ public class JitdumpProvider {
 
         /* Symbol name +1 for null-termination. */
         int symbolNameLen = 1;
-        try (CTypeConversion.CCharPointerHolder symbolName = CTypeConversion.toCString(methodEntry.getSymbolName())) {
+        try (CTypeConversion.CCharPointerHolder symbolName = CTypeConversion.toCString(symbolNameString)) {
             symbolNameLen += NumUtil.safeToInt(SubstrateUtil.strlen(symbolName.get()).rawValue());
         }
         int codeSize = debugInfoProvider.getCompilation().getTargetCodeSize();
@@ -394,7 +418,7 @@ public class JitdumpProvider {
         cl.setCodeIndex(codeIndex.getAndIncrement());
 
         content.put(CTypeConversion.asByteBuffer(cl, codeLoadRecordSize));
-        try (CTypeConversion.CCharPointerHolder symbolName = CTypeConversion.toCString(methodEntry.getSymbolName())) {
+        try (CTypeConversion.CCharPointerHolder symbolName = CTypeConversion.toCString(symbolNameString)) {
             /* Add symbol name and raw bytes of the compiled code. */
             content.put(CTypeConversion.asByteBuffer(symbolName.get(), symbolNameLen));
         }

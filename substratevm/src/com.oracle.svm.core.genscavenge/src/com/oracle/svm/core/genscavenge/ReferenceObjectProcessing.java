@@ -24,8 +24,8 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.core.heap.ReferenceInternals.getReferentFieldAddress;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
@@ -35,20 +35,21 @@ import java.lang.ref.SoftReference;
 
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.AlwaysInline;
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
-import com.oracle.svm.core.heap.ObjectReferenceVisitor;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.heap.ObjectReferenceVisitor;
 import com.oracle.svm.core.heap.ReferenceInternals;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
-import com.oracle.svm.core.util.UnsignedUtils;
-
-import jdk.graal.compiler.word.Word;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.SubstrateGCOptions;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.UnsignedUtils;
 
 /** Discovers and handles {@link Reference} objects during garbage collection. */
 final class ReferenceObjectProcessing {
@@ -110,8 +111,8 @@ final class ReferenceObjectProcessing {
              */
             return;
         }
-        if (Heap.getHeap().isInImageHeap(referentAddr)) {
-            // Referents in the image heap cannot be moved or reclaimed, no need to look closer.
+        if (isNeverReclaimed(referentAddr)) {
+            // Referents in memory spaces that are not reclaimed do not need to be processed.
             return;
         }
         if (maybeUpdateForwardedReference(dr, referentAddr)) {
@@ -123,7 +124,7 @@ final class ReferenceObjectProcessing {
         Object refObject = referentAddr.toObjectNonNull();
         if (willSurviveThisCollection(refObject)) {
             // Either an object that got promoted without being moved or an object in the old gen.
-            RememberedSet.get().dirtyCardIfNecessary(dr, refObject, getReferentFieldAddress(dr));
+            RememberedSet.get().updateCardIfNecessaryInGC(dr, refObject, getReferentFieldAddress(dr));
             return;
         }
         if (!areAllSoftReferencesWeak() && dr instanceof SoftReference) {
@@ -136,7 +137,7 @@ final class ReferenceObjectProcessing {
             if (elapsed.belowThan(maxSoftRefAccessIntervalMs)) {
                 // Important: we need to pass the reference object as holder so that the remembered
                 // set can be updated accordingly!
-                int referenceSize = ConfigurationValues.getObjectLayout().getReferenceSize();
+                int referenceSize = ObjectLayout.singleton().getReferenceSize();
                 refVisitor.visitObjectReferences(ReferenceInternals.getReferentFieldAddress(dr), true, referenceSize, dr, 1);
                 return; // referent will survive
             }
@@ -153,7 +154,7 @@ final class ReferenceObjectProcessing {
     }
 
     /**
-     * Updates remembered references according to the liveness of the referent, dirtying cards, and
+     * Updates remembered references according to the liveness of the referent, updating cards, and
      * clears the discovered status of non-pending references.
      *
      * @return a list of those references which are pending to be added to a {@link ReferenceQueue}.
@@ -185,10 +186,10 @@ final class ReferenceObjectProcessing {
         return pendingHead;
     }
 
-    static void afterCollection(UnsignedWord freeBytes) {
+    static void afterCollection(UnsignedWord headroomBytes) {
         assert rememberedRefsList == null;
-        UnsignedWord unused = freeBytes.unsignedDivide(1024 * 1024 /* MB */);
-        maxSoftRefAccessIntervalMs = unused.multiply(SerialGCOptions.SoftRefLRUPolicyMSPerMB.getValue());
+        UnsignedWord headroomMB = headroomBytes.unsignedDivide(1024 * 1024 /* MB */);
+        maxSoftRefAccessIntervalMs = headroomMB.multiply(SubstrateGCOptions.SoftRefLRUPolicyMSPerMB.getValue());
         ReferenceInternals.updateSoftReferenceClock();
         if (initialSoftRefClock == 0) {
             initialSoftRefClock = ReferenceInternals.getSoftReferenceClock();
@@ -196,15 +197,16 @@ final class ReferenceObjectProcessing {
     }
 
     /**
-     * Determine if the referent is live, updating the reference field, and dirtying cards.
+     * Determine if the referent is live, updating the reference field and its card state.
      *
      * @return true if the referent will survive the collection, false otherwise.
      */
     private static boolean processRememberedRef(Reference<?> dr) {
         Pointer refPointer = ReferenceInternals.getReferentPointer(dr);
-        assert !HeapImpl.getHeapImpl().isInImageHeap(refPointer) : "Image heap referent: should not have been discovered";
+        assert !isNeverReclaimed(refPointer) : "Never-reclaimed referent: should not have been discovered";
 
         if (SerialGCOptions.useCompactingOldGen() && GCImpl.getGCImpl().isCompleteCollection()) {
+            // References have already been fixed up or nulled if the referent did not survive.
             assert refPointer.isNull() || !ObjectHeaderImpl.isPointerToForwardedObject(refPointer);
             return refPointer.isNonNull();
         }
@@ -215,7 +217,7 @@ final class ReferenceObjectProcessing {
         }
         Object refObject = refPointer.toObjectNonNull();
         if (willSurviveThisCollection(refObject)) {
-            RememberedSet.get().dirtyCardIfNecessary(dr, refObject, getReferentFieldAddress(dr));
+            RememberedSet.get().updateCardIfNecessaryInGC(dr, refObject, getReferentFieldAddress(dr));
             return true;
         }
         /*
@@ -227,6 +229,11 @@ final class ReferenceObjectProcessing {
          */
         ReferenceInternals.setReferent(dr, null);
         return false;
+    }
+
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    private static boolean isNeverReclaimed(Pointer ptr) {
+        return Heap.getHeap().isInImageHeap(ptr) || (Metaspace.isSupported() && Metaspace.singleton().isInAddressSpace(ptr));
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -243,9 +250,13 @@ final class ReferenceObjectProcessing {
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     private static boolean willSurviveThisCollection(Object obj) {
+        if (ObjectHeaderImpl.isMarked(obj)) {
+            // Note that marking is also used in copying collections in chunks with pinned objects.
+            return true;
+        }
         if (SerialGCOptions.useCompactingOldGen() && GCImpl.getGCImpl().isCompleteCollection()) {
-            // Only for discovery, during processing for enqueuing mark status is already cleared
-            return ObjectHeaderImpl.isMarked(obj);
+            // Note that when processing for enqueuing, mark status of objects is already cleared.
+            return false;
         }
         HeapChunk.Header<?> chunk = HeapChunk.getEnclosingHeapChunk(obj);
         Space space = HeapChunk.getSpace(chunk);

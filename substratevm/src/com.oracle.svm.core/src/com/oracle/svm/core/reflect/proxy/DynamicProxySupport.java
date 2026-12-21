@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2018, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -35,31 +35,31 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
-import org.graalvm.nativeimage.hosted.RuntimeClassInitialization;
 import org.graalvm.nativeimage.impl.RuntimeReflectionSupport;
 import org.graalvm.nativeimage.impl.TypeReachabilityCondition;
 
 import com.oracle.svm.core.configure.ConditionalRuntimeValue;
-import com.oracle.svm.core.configure.RuntimeDynamicAccessMetadata;
-import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.proxy.DynamicProxyRegistry;
 import com.oracle.svm.core.metadata.MetadataTracer;
 import com.oracle.svm.core.reflect.MissingReflectionRegistrationUtils;
-import com.oracle.svm.core.traits.BuiltinTraits.AllAccess;
-import com.oracle.svm.core.traits.BuiltinTraits.Duplicable;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.ImageHeapMap;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.util.ClassUtil;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.configure.RuntimeDynamicAccessMetadata;
+import com.oracle.svm.guest.staging.util.ImageHeapMap;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 
 import jdk.graal.compiler.debug.GraalError;
 
-@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class, other = Duplicable.class)
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class)
 public class DynamicProxySupport implements DynamicProxyRegistry {
 
     public static final Pattern PROXY_CLASS_NAME_PATTERN = Pattern.compile(".*\\$Proxy[0-9]+");
@@ -107,10 +107,7 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
         }
     }
 
-    private final EconomicMap<ProxyCacheKey, ConditionalRuntimeValue<Object>> proxyCache = ImageHeapMap.create("proxyCache");
-
-    @Platforms(Platform.HOSTED_ONLY.class) //
-    private final EconomicMap<Class<?>, ClassLoader> proxyClassClassloaders = EconomicMap.create();
+    private final EconomicMap<ProxyCacheKey, Object> proxyCache = ImageHeapMap.create("proxyCache");
 
     @Platforms(Platform.HOSTED_ONLY.class) //
     private final Function<Class<?>, ClassLoader> loaderAccessor;
@@ -130,14 +127,16 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
          */
         Class<?>[] intfs = interfaces.clone();
         ProxyCacheKey key = new ProxyCacheKey(intfs);
-        ConditionalRuntimeValue<Object> conditionalValue = proxyCache.get(key);
+        Object conditionalValue = proxyCache.get(key);
         if (conditionalValue == null) {
-            conditionalValue = new ConditionalRuntimeValue<>(RuntimeDynamicAccessMetadata.emptySet(preserved), createProxyClass(intfs, preserved));
-            proxyCache.put(key, conditionalValue);
-        } else if (!preserved) {
-            conditionalValue.getDynamicAccessMetadata().setNotPreserved();
+            conditionalValue = ConditionalRuntimeValue.create(RuntimeDynamicAccessMetadata.createHosted(condition, preserved), createProxyClass(intfs, preserved));
+        } else {
+            RuntimeDynamicAccessMetadata currentMetadata = ConditionalRuntimeValue.getDynamicAccessMetadata(conditionalValue);
+            RuntimeDynamicAccessMetadata newMetadata = RuntimeDynamicAccessMetadata.addCondition(currentMetadata, condition, true)
+                            .withPreserved(preserved || currentMetadata.isPreserved());
+            conditionalValue = ConditionalRuntimeValue.create(newMetadata, ConditionalRuntimeValue.getValueUnconditionally(conditionalValue));
         }
-        conditionalValue.getDynamicAccessMetadata().addCondition(condition);
+        proxyCache.put(key, conditionalValue);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -154,7 +153,7 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
                  * runtime class loader hierarchy.
                  */
                 PredefinedClassesSupport.registerClass(clazz);
-                RuntimeClassInitialization.initializeAtRunTime(clazz);
+                JVMCIRuntimeClassInitializationSupport.singleton().initializeAtRunTime(GuestAccess.get().lookupType(clazz));
             }
 
             /*
@@ -165,52 +164,26 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
              * be allocated at run time.
              */
             RuntimeReflectionSupport reflectionSupport = ImageSingletons.lookup(RuntimeReflectionSupport.class);
-            reflectionSupport.register(AccessCondition.unconditional(), false, preserved, ReflectionUtil.lookupConstructor(clazz, InvocationHandler.class));
+            reflectionSupport.register(AccessCondition.unconditional(), preserved, ReflectionUtil.lookupConstructor(clazz, InvocationHandler.class));
 
             /*
              * The proxy class reflectively looks up the methods of the interfaces it implements to
              * pass a Method object to InvocationHandler.
              */
             for (Class<?> intf : interfaces) {
-                reflectionSupport.register(AccessCondition.unconditional(), false, preserved, intf.getMethods());
+                reflectionSupport.register(AccessCondition.unconditional(), preserved, intf.getMethods());
             }
 
             /*
-             * When the dynamic hubs for proxy classes are generated we have to make sure they get
-             * the correct runtime classloader. Remember which classloader is need for DynamicHub.
-             * See getProxyClassClassloader below.
+             * Validate the effective loaders during registration so any incompatibility is stored
+             * in the proxy cache in the same way as other proxy creation errors.
              */
-            ClassLoader proxyRuntimeLoader = getCommonClassLoaderOrFail(null, loaderAccessor, interfaces);
-            /* We only add entries for proxy classes where we need to adjust the loader value */
-            if (proxyRuntimeLoader != clazz.getClassLoader()) {
-                synchronized (proxyClassClassloaders) {
-                    proxyClassClassloaders.put(clazz, proxyRuntimeLoader);
-                }
-            }
+            getCommonClassLoaderOrFail(null, loaderAccessor, interfaces);
 
             return clazz;
         } catch (Throwable t) {
             return t;
         }
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public ClassLoader getProxyClassClassloader(Class<?> clazz, Function<Class<?>, ClassLoader> defaultSupplier) {
-        /*
-         * Using synchronized on proxyClassClassloaders, since it is very rare that it gets written
-         * to in createProxyClass.
-         */
-        synchronized (proxyClassClassloaders) {
-            if (proxyClassClassloaders.containsKey(clazz)) {
-                /*
-                 * If this is a proxy class we generated with createProxyClass, make sure it gets
-                 * the correct runtime-classloader (based on what runtime-classloader the interfaces
-                 * have that it was created for). Note that `null` is a valid classloader as well.
-                 */
-                return proxyClassClassloaders.get(clazz);
-            }
-        }
-        return defaultSupplier.apply(clazz);
     }
 
     @Override
@@ -240,21 +213,24 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
     }
 
     @Override
-    public Class<?> getProxyClass(ClassLoader loader, Class<?>... interfaces) {
-        if (MetadataTracer.enabled()) {
+    public Class<?> getProxyClass(ClassLoader loader, boolean nullIfMissing, Class<?>... interfaces) {
+        ProxyCacheKey key = new ProxyCacheKey(interfaces);
+        Object clazzOrError = proxyCache.get(key);
+        if (MetadataTracer.enabled() && MetadataTracer.shouldTraceMetadata(clazzOrError == null ? null : ConditionalRuntimeValue.getDynamicAccessMetadata(clazzOrError))) {
             MetadataTracer.singleton().traceProxyType(interfaces);
         }
 
-        ProxyCacheKey key = new ProxyCacheKey(interfaces);
-        ConditionalRuntimeValue<Object> clazzOrError = proxyCache.get(key);
-
-        if (clazzOrError == null || !clazzOrError.getDynamicAccessMetadata().satisfied()) {
+        if (clazzOrError == null || !ConditionalRuntimeValue.isSatisfied(clazzOrError)) {
+            if (nullIfMissing) {
+                return null;
+            }
             throw MissingReflectionRegistrationUtils.reportProxyAccess(interfaces);
         }
-        if (clazzOrError.getValue() instanceof Throwable) {
-            throw new GraalError((Throwable) clazzOrError.getValue());
+        Object value = ConditionalRuntimeValue.getValue(clazzOrError);
+        if (value instanceof Throwable) {
+            throw new GraalError((Throwable) value);
         }
-        Class<?> clazz = (Class<?>) clazzOrError.getValue();
+        Class<?> clazz = (Class<?>) value;
         if (!DynamicHub.fromClass(clazz).isLoaded()) {
             /*
              * NOTE: we might race with another thread in loading this proxy class.
@@ -280,10 +256,7 @@ public class DynamicProxySupport implements DynamicProxyRegistry {
 
     public boolean isProxyPreserved(Class<?>... interfaces) {
         ProxyCacheKey key = new ProxyCacheKey(interfaces);
-        if (proxyCache.get(key) instanceof ConditionalRuntimeValue<Object> entry) {
-            return entry.getDynamicAccessMetadata().isPreserved();
-        }
-        return false;
+        return ConditionalRuntimeValue.isPreserved(proxyCache.get(key));
     }
 
     private static RuntimeException incompatibleClassLoaders(ClassLoader provided, Class<?>[] interfaces) {

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -353,7 +353,7 @@ public abstract class TruffleLanguage<C> {
         /**
          * List of MIME types supported by this language which sources should be interpreted as
          * {@link Source#hasBytes() byte} based sources. Languages may use MIME types to
-         * differentiate supported source kinds. If a MIME type is declared as supported then the
+         * differentiate supported source kinds. If a MIME type is declared as supported, then the
          * language needs to be able to {@link TruffleLanguage#parse(ParsingRequest) parse} sources
          * of this kind. If only one supported MIME type was specified by a language then it will be
          * used as {@link #defaultMimeType() default} MIME type. If no supported character and byte
@@ -1643,36 +1643,6 @@ public abstract class TruffleLanguage<C> {
     }
 
     /**
-     * @since 0.27
-     * @deprecated in 21.3, use static final context references instead. See
-     *             {@link ContextReference} for the new intended usage.
-     */
-    @Deprecated(since = "21.3")
-    protected static <T extends TruffleLanguage<?>> T getCurrentLanguage(Class<T> languageClass) {
-        try {
-            return LanguageAccessor.engineAccess().getCurrentLanguage(languageClass);
-        } catch (Throwable t) {
-            CompilerDirectives.transferToInterpreter();
-            throw Env.engineToLanguageException(t);
-        }
-    }
-
-    /**
-     * @since 0.27
-     * @deprecated in 21.3, use static final context references instead. See
-     *             {@link LanguageReference} for the new intended usage.
-     */
-    @Deprecated(since = "21.3")
-    protected static <C, T extends TruffleLanguage<C>> C getCurrentContext(Class<T> languageClass) {
-        try {
-            return ENGINE.getCurrentContext(languageClass);
-        } catch (Throwable t) {
-            CompilerDirectives.transferToInterpreter();
-            throw Env.engineToLanguageException(t);
-        }
-    }
-
-    /**
      * Creates a new context local reference for this Truffle language.
      *
      * Starting with JDK 21, using this method leads to a this-escape warning. Use
@@ -1739,6 +1709,21 @@ public abstract class TruffleLanguage<C> {
     protected final int getAsynchronousStackDepth() {
         assert polyglotLanguageInstance != null : "getAsynchronousStackDepth not supported for host language";
         return LanguageAccessor.engineAccess().getAsynchronousStackDepth(polyglotLanguageInstance);
+    }
+
+    /**
+     * Returns the {@link SandboxPolicy} of the engine associated with this language instance. All
+     * contexts of an engine use the same sandbox policy.
+     * <p>
+     * If a preinitialized language context is {@link #patchContext(Object, Env) patched}, this
+     * method returns the updated engine sandbox policy.
+     *
+     * @return the engine's sandbox policy
+     * @since 25.7
+     */
+    public final SandboxPolicy getSandboxPolicy() {
+        assert polyglotLanguageInstance != null : "getSandboxPolicy not supported for host language";
+        return LanguageAccessor.engineAccess().getEngineSandboxPolicy(polyglotLanguageInstance);
     }
 
     /**
@@ -2051,22 +2036,6 @@ public abstract class TruffleLanguage<C> {
 
         /**
          * Returns a new context builder useful to create inner context instances.
-         *
-         * @see TruffleContext for details on language inner contexts.
-         * @since 0.27
-         *
-         * @deprecated use {@link #newInnerContextBuilder(String...)} instead. Note that the
-         *             replacement method configures the context differently by default. To restore
-         *             the old behavior: <code>newInnerContextBuilder()
-         *                   .initializeCreatorContext(true).inheritAllAccess(true).build() </code>
-         */
-        @Deprecated
-        public TruffleContext.Builder newContextBuilder() {
-            return newInnerContextBuilder().initializeCreatorContext(true).inheritAllAccess(true);
-        }
-
-        /**
-         * Returns a new context builder useful to create inner context instances.
          * <p>
          * By default the inner context inherits none of the access privileges. To inherit access
          * set {@link TruffleContext.Builder#inheritAllAccess(boolean)} to <code>true</code>.
@@ -2277,7 +2246,7 @@ public abstract class TruffleLanguage<C> {
         }
 
         /**
-         * Converts a existing Java host object to a guest language value. If the value is already
+         * Converts an existing Java host object to a guest language value. If the value is already
          * an interop value, then no conversion will be performed. Otherwise, the returned wraps the
          * host object and provides support for the interop contract to access the java members. The
          * interpretation of converted objects is described in {@link Context#asValue(Object)}.
@@ -2303,7 +2272,7 @@ public abstract class TruffleLanguage<C> {
 
         /**
          * Wraps primitive interop values in a TruffleObject exposing their methods as members. By
-         * default primitive host values are not wrapped in TruffleObjects to expose their members.
+         * default, primitive host values are not wrapped in TruffleObjects to expose their members.
          * This method is intended for compatibility with existing Java interop APIs that expect
          * such behavior. This method boxes the following primitive interop values: {@link Boolean},
          * {@link Byte}, {@link Short}, {@link Integer}, {@link Long}, {@link Float}, {@link Double}
@@ -2468,17 +2437,6 @@ public abstract class TruffleLanguage<C> {
             } catch (Throwable t) {
                 throw engineToLanguageException(t);
             }
-        }
-
-        /**
-         * Returns {@code true} if access to files is allowed, else {@code false}.
-         *
-         * @since 22.3
-         * @deprecated since 23.0; replaced by {@link #isFileIOAllowed()}.
-         */
-        @Deprecated(since = "23.0")
-        public boolean isIOAllowed() {
-            return isFileIOAllowed();
         }
 
         /**
@@ -2932,8 +2890,9 @@ public abstract class TruffleLanguage<C> {
 
         /**
          * Returns the default time zone of this environment. If the time-zone was not explicitly
-         * set by the embedder then the {@link ZoneId#systemDefault() system default} time-zone will
-         * be returned.
+         * set by the embedder, UTC is returned with {@link SandboxPolicy#CONSTRAINED} or stricter
+         * sandbox policies, and the {@link ZoneId#systemDefault() system default} time-zone is
+         * returned otherwise.
          *
          * @see ZoneId#systemDefault()
          * @since 19.2
@@ -3052,18 +3011,19 @@ public abstract class TruffleLanguage<C> {
         }
 
         /**
-         * Returns a {@link TruffleFile} for given path. This method allows to access files in the
-         * guest language home even if file system privileges might be limited or denied. If the
-         * path locates a file under the guest language home it is guaranteed that the returned
-         * {@link TruffleFile} has at least read access. Otherwise, the returned {@link TruffleFile}
-         * access depends on the file system used by the context and can vary from all access in
-         * case of allowed IO to no access in case of denied IO. The {@code getInternalTruffleFile}
-         * method should be used to read language standard libraries in a language home. This method
-         * is an equivalent to {@code getTruffleFileInternal(path, p -> true)}. For security reasons
-         * the language should check that the file is a language source file in language standard
-         * libraries folder before using this method for a file in a language home. For performance
-         * reasons consider to use {@link #getTruffleFileInternal(String, Predicate)} and perform
-         * the language standard libraries check using a predicate.
+         * Returns a {@link TruffleFile} for the given path. This method allows access to a
+         * language's internal resources even if file system privileges might be limited or denied.
+         * If the path locates a file under an internal resource root or under a guest language
+         * home, it is guaranteed that the returned {@link TruffleFile} has at least read access.
+         * Otherwise, the returned {@link TruffleFile} access depends on the file system used by
+         * the context and can vary from all access in case of allowed IO to no access in case of
+         * denied IO. This method should be used to read language-provided files, such as language
+         * standard libraries.
+         * <p>
+         * This method is equivalent to {@code getTruffleFileInternal(path, p -> true)}. If a
+         * language should only use a subset of the language's internal resources,
+         * consider using {@link #getTruffleFileInternal(String, Predicate)} and perform that
+         * language-specific restriction using a predicate.
          *
          * @param path the absolute or relative path to create {@link TruffleFile} for
          * @return {@link TruffleFile}
@@ -3073,6 +3033,7 @@ public abstract class TruffleLanguage<C> {
          *             {@link Path}
          * @see #getTruffleFileInternal(String, Predicate)
          * @see #getPublicTruffleFile(java.lang.String)
+         * @see #getInternalResource(String)
          * @since 19.3.0
          */
         @TruffleBoundary
@@ -3100,6 +3061,7 @@ public abstract class TruffleLanguage<C> {
          *             {@code uri}, does not exist and cannot be created automatically
          * @see #getTruffleFileInternal(URI, Predicate)
          * @see #getPublicTruffleFile(java.net.URI)
+         * @see #getInternalResource(String)
          * @since 19.3.0
          */
         @TruffleBoundary
@@ -3116,13 +3078,13 @@ public abstract class TruffleLanguage<C> {
         }
 
         /**
-         * Returns a {@link TruffleFile} for the given path. This method allows to access files in
-         * the guest language home even if file system privileges might be limited or denied. If the
-         * path locates a file under the guest language home and satisfies the given {@code filter},
-         * it is guaranteed that the returned {@link TruffleFile} has at least read access.
-         * Otherwise, the returned {@link TruffleFile} access depends on the file system used by the
-         * context and can vary from all access in case of allowed IO to no access in case of denied
-         * IO.
+         * Returns a {@link TruffleFile} for the given path. This method allows access to a
+         * language's internal resources even if file system privileges might be limited or denied.
+         * If the path locates a file under an internal resource root or under a guest language home, and the file
+         * satisfies the given {@code filter}, it is guaranteed that the returned
+         * {@link TruffleFile} has at least read access. Otherwise, the returned
+         * {@link TruffleFile} access depends on the file system used by the context and can vary
+         * from all access in case of allowed IO to no access in case of denied IO.
          * <p>
          * A common use case for this method is a filter granting read access to the language
          * standard libraries.
@@ -3131,8 +3093,8 @@ public abstract class TruffleLanguage<C> {
          * <ol>
          * <li>If the IO is enabled by the {@link Context} an accessible {@link TruffleFile} is
          * returned without any other checks.</li>
-         * <li>If the given path does not locate a file in a language home a {@link TruffleFile}
-         * with no access is returned.</li>
+         * <li>If the given path does not locate a file in an internal resource root or a guest
+         * language home, a {@link TruffleFile} with no access is returned.</li>
          * <li>If the given filter accepts the file a readable {@link TruffleFile} is returned.
          * Otherwise, a {@link TruffleFile} with no access is returned.</li>
          * </ol>
@@ -3476,30 +3438,6 @@ public abstract class TruffleLanguage<C> {
         }
 
         /**
-         * @since 20.3.0
-         * @deprecated since 22.1; replaced by {@link #createHostAdapter(Object[])}.
-         */
-        @Deprecated(since = "22.1")
-        @TruffleBoundary
-        public Object createHostAdapterClass(Class<?>[] types) {
-            Objects.requireNonNull(types, "types");
-            return createHostAdapterClassLegacyImpl(types, null);
-        }
-
-        /**
-         * @since 20.3.0
-         * @deprecated since 22.1; replaced by
-         *             {@link #createHostAdapterWithClassOverrides(Object[], Object)}.
-         */
-        @Deprecated(since = "22.1")
-        @TruffleBoundary
-        public Object createHostAdapterClassWithStaticOverrides(Class<?>[] types, Object classOverrides) {
-            Objects.requireNonNull(types, "types");
-            Objects.requireNonNull(classOverrides, "classOverrides");
-            return createHostAdapterClassLegacyImpl(types, classOverrides);
-        }
-
-        /**
          * Creates a Java host adapter class that can be
          * {@linkplain com.oracle.truffle.api.interop.InteropLibrary#instantiate instantiated} with
          * a guest object (as the last argument) in order to create adapter instances of the
@@ -3555,6 +3493,10 @@ public abstract class TruffleLanguage<C> {
          * object. Can be used to call super methods from guest method overrides.
          * <li>{@code this}: returns the original guest object.
          * </ul>
+         * Direct member operations on an adapter instance for members not provided by the generated
+         * host class are delegated to the original guest object. Java host fields and methods, and
+         * the special {@code super} and {@code this} members, take precedence over same-named guest
+         * object members.
          * <p>
          * Example:<br>
          *
@@ -3788,7 +3730,7 @@ public abstract class TruffleLanguage<C> {
          * {@link ThreadLocalAction#ThreadLocalAction(boolean, boolean, boolean) recurring} then the
          * action will automatically be rescheduled in the same configuration until it is
          * {@link Future#cancel(boolean) cancelled}. For recurring actions, an invocation of
-         * {@link Future#get()} will only wait for the first action to to be performed.
+         * {@link Future#get()} will only wait for the first action to be performed.
          * {@link Future#isDone()} will return <code>true</code> only if the action was canceled.
          * Canceling a recurring action will result in the current event being canceled and no
          * further events being submitted. Using recurring events should be preferred over
@@ -3843,8 +3785,10 @@ public abstract class TruffleLanguage<C> {
          *
          * @see SandboxPolicy
          * @see TruffleLanguage#createContext(Env)
+         * @deprecated Use {@link TruffleLanguage#getSandboxPolicy()} instead.
          * @since 23.0
          */
+        @Deprecated(since = "25.7")
         public SandboxPolicy getSandboxPolicy() {
             return LanguageAccessor.engineAccess().getContextSandboxPolicy(this.polyglotLanguageContext);
         }
@@ -3953,16 +3897,6 @@ public abstract class TruffleLanguage<C> {
             } catch (Throwable t) {
                 throw engineToLanguageException(t);
             }
-        }
-
-        private Object createHostAdapterClassLegacyImpl(Class<?>[] types, Object classOverrides) {
-            checkDisposed();
-            Object[] hostTypes = new Object[types.length];
-            for (int i = 0; i < types.length; i++) {
-                Class<?> type = types[i];
-                hostTypes[i] = asHostSymbol(type);
-            }
-            return createHostAdapterClassImpl(hostTypes, classOverrides);
         }
 
         private Object createHostAdapterClassImpl(Object[] types, Object classOverrides) {

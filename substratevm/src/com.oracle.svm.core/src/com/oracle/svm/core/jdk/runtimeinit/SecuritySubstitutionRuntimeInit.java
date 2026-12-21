@@ -35,9 +35,10 @@ import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.jdk.LayeredSecurityProvidersSupport;
+import com.oracle.svm.core.jdk.RuntimeSecurityProvidersSupport;
 import com.oracle.svm.core.jdk.SecurityProvidersInitializedAtRunTime;
-import com.oracle.svm.core.jdk.SecurityProvidersSupport;
-import com.oracle.svm.core.util.BasedOnJDKFile;
+import com.oracle.svm.shared.util.BasedOnJDKFile;
 
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
 
@@ -58,7 +59,7 @@ final class Target_java_security_Security_SecPropLoader {
      */
     @Substitute
     private static void loadMaster() {
-        Target_java_security_Security.props = SecurityProvidersSupport.singleton().getSavedInitialSecurityProperties();
+        Target_java_security_Security.props = RuntimeSecurityProvidersSupport.singleton().getSavedInitialSecurityProperties();
     }
 }
 
@@ -70,7 +71,7 @@ final class Target_java_security_Security_SecPropLoader {
  * support.
  */
 @TargetClass(className = "javax.crypto.JceSecurity", onlyWith = SecurityProvidersInitializedAtRunTime.class)
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-24+27/src/java.base/share/classes/javax/crypto/JceSecurity.java.template")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-24+27/src/java.base/share/classes/javax/crypto/JceSecurity.java.template")
 @SuppressWarnings({"unused"})
 final class Target_javax_crypto_JceSecurity {
 
@@ -94,7 +95,7 @@ final class Target_javax_crypto_JceSecurity {
     @Substitute
     static Exception getVerificationResult(Provider p) {
         /* The verification results map key is an identity wrapper object. */
-        Object o = SecurityProvidersSupport.singleton().getSecurityProviderVerificationResult(p.getName());
+        Object o = LayeredSecurityProvidersSupport.getSecurityProviderVerificationResult(p.getName());
         if (o == Boolean.TRUE) {
             return null;
         } else if (o != null) {
@@ -119,7 +120,7 @@ final class Target_javax_crypto_JceSecurity {
 final class Target_sun_security_jca_ProviderConfig {
 
     @Alias //
-    private String provName;
+    String provName;
 
     @Alias//
     private static sun.security.util.Debug debug;
@@ -158,8 +159,8 @@ final class Target_sun_security_jca_ProviderConfig {
                 return null;
             }
             // Create providers which are in java.base directly
-            if (SecurityProvidersSupport.isBuiltInProvider(provName)) {
-                provider = SecurityProvidersSupport.singleton().loadBuiltInProvider(provName, debug);
+            if (LayeredSecurityProvidersSupport.isBuiltInProvider(provName)) {
+                provider = RuntimeSecurityProvidersSupport.singleton().loadBuiltInProvider(provName, debug);
             } else {
                 if (isLoading) {
                     /*
@@ -167,7 +168,9 @@ final class Target_sun_security_jca_ProviderConfig {
                      */
                     if (debug != null) {
                         debug.println("Recursion loading provider: " + this);
-                        new Exception("Call trace").printStackTrace();
+                        // Checkstyle: allow System.err (for JDK compatibility)
+                        new Exception("Call trace").printStackTrace(System.err);
+                        // Checkstyle: disallow System.err
                     }
                     return null;
                 }
@@ -181,6 +184,41 @@ final class Target_sun_security_jca_ProviderConfig {
             }
         }
         return provider;
+    }
+}
+
+@TargetClass(className = "sun.security.jca.ProviderList", onlyWith = SecurityProvidersInitializedAtRunTime.class)
+@SuppressWarnings({"unused", "static-method"})
+final class Target_sun_security_jca_ProviderList {
+
+    @Alias //
+    private Target_sun_security_jca_ProviderConfig[] configs;
+
+    @Alias
+    private native Provider getProvider(int index);
+
+    @Alias
+    private native int getIndex(String name);
+
+    @Substitute
+    public Provider getProvider(String name) {
+        int index = getIndex(name);
+        if (index >= 0) {
+            return getProvider(index);
+        }
+        for (Target_sun_security_jca_ProviderConfig config : configs) {
+            String configuredProviderName = config.provName;
+            String providerName = LayeredSecurityProvidersSupport.getBuiltInProviderName(configuredProviderName);
+            String providerFQName = LayeredSecurityProvidersSupport.getBuiltInProviderClassName(configuredProviderName);
+            boolean matches = configuredProviderName.equals(name) || (providerName != null && providerName.equals(name)) || (providerFQName != null && providerFQName.equals(name));
+            if (matches) {
+                if (LayeredSecurityProvidersSupport.isMissingBuiltInProvider(configuredProviderName)) {
+                    throw LayeredSecurityProvidersSupport.missingBuiltInProvider(configuredProviderName);
+                }
+                return config.getProvider();
+            }
+        }
+        return null;
     }
 }
 

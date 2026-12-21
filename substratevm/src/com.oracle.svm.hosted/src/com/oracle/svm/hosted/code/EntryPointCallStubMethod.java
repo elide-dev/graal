@@ -24,11 +24,11 @@
  */
 package com.oracle.svm.hosted.code;
 
-import static com.oracle.svm.util.AnnotationUtil.newAnnotationValue;
+import static com.oracle.svm.util.GuestAnnotationAccess.newAnnotationValue;
 
 import java.util.List;
 
-import com.oracle.svm.core.Uninterruptible;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.vm.ci.meta.ConstantPool;
@@ -42,13 +42,13 @@ public abstract class EntryPointCallStubMethod extends NonBytecodeMethod {
     }
 
     /**
-     * Defines the {@link Uninterruptible} annotation returned for all call stub methods. The
+     * Defines the {@code Uninterruptible} annotation returned for all call stub methods. The
      * synthetic graphs set up the fixed registers used for safepoint and stack overflow checks, so
      * they must be uninterruptible. The method then called by the stub does not need to be
      * uninterruptible itself.
      */
     private static final List<AnnotationValue> INJECTED_ANNOTATIONS = List.of(
-                    newAnnotationValue(Uninterruptible.class,
+                    newAnnotationValue(GuestAccess.elements().Uninterruptible,
                                     "reason", "Entry point",
                                     "calleeMustBe", false));
 

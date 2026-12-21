@@ -55,7 +55,9 @@ The CONSTRAINED policy:
 * Disallows [system exit](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/Context.Builder.html#useSystemExit-boolean-), prohibiting the guest code from terminating the entire VM where this is supported by the language.
 * Requires redirection of the standard [output](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/Context.Builder.html#out-java.io.OutputStream-) and [error](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/Context.Builder.html#err-java.io.OutputStream-) streams. This is to mitigate risks where external components, such as log processing, may be confused by unexpected writes to output streams by guest code.
 * Disallows [host file](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/io/IOAccess.Builder.html#allowHostFileAccess-boolean-) or [socket](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/io/IOAccess.Builder.html#allowHostSocketAccess-boolean-) access. Only custom [polyglot file system](https://www.graalvm.org/sdk/javadoc/index.html?org/graalvm/polyglot/io/FileSystem.html) implementations are allowed.
+  GraalVM trusts custom file systems supplied by the embedder. The embedder must ensure that their implementations do not expose the host file system or other resources prohibited by the selected sandbox policy.
 * Disallows [environment access](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/Context.Builder.html#allowEnvironmentAccess-org.graalvm.polyglot.EnvironmentAccess-).
+* Defaults to the UTC time zone instead of the host default unless you explicitly set [`Context.Builder.timeZone`](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/Context.Builder.html#timeZone-java.time.ZoneId-).
 * Restricts host access:
   * Disallows [host class loading](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/Context.Builder.html#allowHostClassLoading-boolean-).
   * Disallows [access to all public host classes and methods by default](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/HostAccess.Builder.html#allowPublicAccess-boolean-).
@@ -114,6 +116,16 @@ Isolated versions of the languages can be downloaded from Maven using the follow
 </dependency>
 ```
 
+For GraalVM Community Edition 25.1 or later, use the corresponding `-isolate-community` artifact:
+```xml
+<dependency>
+    <groupId>org.graalvm.polyglot</groupId>
+    <artifactId>js-isolate-community</artifactId>
+    <version>${graalvm.polyglot.version}</version>
+    <type>pom</type>
+</dependency>
+```
+
 The [Embedding Languages guide](../reference-manual/embedding/embed-languages.md#polyglot-isolates) contains more details on using polyglot isolate dependencies.
 
 ### Untrusted Policy
@@ -141,7 +153,6 @@ try (Context context = Context.newBuilder("js")
                               .option("sandbox.MaxHeapMemory", "128MB")
                               .option("sandbox.MaxCPUTime","2s")
                               .option("sandbox.MaxStatements","50000")
-                              .option("sandbox.MaxStackFrames","2")
                               .option("sandbox.MaxThreads","1")
                               .option("sandbox.MaxASTDepth","10")
                               .option("sandbox.MaxOutputStreamSize","32B")
@@ -180,7 +191,7 @@ As an example, an antipattern would be to implement a third party interface and 
 
 ## Resource Limits
 
-The ISOLATED and UNTRUSTED sandbox policies require setting resource limits for a context.
+The ISOLATED and UNTRUSTED sandbox policies require setting certain resource limits for a context.
 Different configurations can be provided for each context.
 If a limit is exceeded, evaluation of the code fails and the context is cancelled with a [`PolyglotException`](https://www.graalvm.org/sdk/javadoc/org/graalvm/polyglot/PolyglotException.html) which returns `true` for `isResourceExhausted()`.
 At this point, no more guest code can be executed in the context
@@ -508,7 +519,7 @@ Under the hood, host and guest processes communicate via Unix Domain sockets, tr
 ## Sharing Execution Engines
 
 Guest code of different trust domains has to be separated at the Polyglot engine level, that is, only guest code of the same trust domain should share an engine.
-When multiple context share an engine, all of them must have the same sandbox policy (the engine's sandbox policy).
+When multiple contexts share an engine, all of them must have the same sandbox policy (the engine's sandbox policy).
 Application developers may choose to share execution engines among execution contexts for performance reasons.
 While the context holds the state of the executed code, the engine holds the code itself.
 Sharing of an execution engine among multiple contexts needs to be set up explicitly and can increase performance in scenarios where a number of contexts execute the same code. In scenarios where contexts that share an execution engine for common code also execute sensitive (private) code, the corresponding source objects can opt out from code sharing with:
@@ -518,7 +529,7 @@ Source.newBuilder(…).cached(false).build()
 
 ## Compatibility and Limitations
 
-Sandboxing is not available in GraalVM Community Edition.
+Sandboxing is available on Oracle GraalVM and, starting with GraalVM 25.1, on GraalVM Community Edition when using the corresponding isolate artifacts (for example, `js-isolate-community`).
 
 Depending on the sandboxing policy, only a subset of Truffle languages, instruments, and options are available.
 In particular, sandboxing is currently only supported for the runtime's [default version](https://github.com/oracle/graaljs/blob/master/docs/user/JavaScriptCompatibility.md) of ECMAScript (ECMAScript 2022).

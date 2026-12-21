@@ -41,11 +41,7 @@ Find more information on this topic in [Basic Usage of Profile-Guided Optimizati
 ### ML-Powered Profile Inference for Enhanced Performance
 
 Native Image supports machine learning-driven static profiling, as a built-in capability.
-By default, GraalVM runs at the `-O2` optimization level, which uses the simple and fast **Graal Static Profiler (GraalSP)** for profile inference.
-This model is optimized for a wide range of applications.
-
-As of GraalVM for JDK 24, the new **Graal Neural Network (GraalNN)** static profiler can be used for ML-powered profile inference, offering even better performance.
-Enable it by passing the `-O3` option to Native Image.
+The **Graal Neural Network (GraalNN)** static profiler uses a model tailored to the selected optimization level: `gnn-O2` with `-O2` and `gnn-O3` with `-O3`.
 
 > Note: Not available in GraalVM Community Edition.
 
@@ -53,18 +49,39 @@ Note that if the user provides a [PGO profile](#profile-guided-optimization-for-
 
 Key Points:
 
-* **GraalSP** (simple model) is used with `-O2` by default.
-* **GraalNN** (advanced model) is used with `-O3` by default.
+* The GraalNN `gnn-O2` model is used with `-O2` by default.
+* The GraalNN `gnn-O3` model is used with `-O3`.
 
 ### Optimizing for Specific Machines
 
 Native Image provides a `-march` option that works similarly to the ones in `gcc` and `clang`: it enables users to control the set of instructions that the Graal compiler can use when compiling code to native.
-By default, Native Image uses [`x86-64-v3` on x64](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels){:target="_blank"} and [`armv8-a` on AArch64](https://en.wikipedia.org/wiki/ARM_architecture_family#Cores){:target="_blank"}.
+By default, Native Image targets `haswell` on x64, `armv8.1-a+aes` on Linux AArch64, and `apple-m1` on macOS AArch64.
+If the build machine lacks any of the default target’s required CPU features, Native Image falls back to `-march=compatibility`.
 Use `-march=list` to list all available machine types.
 If the generated binary is built on the same or similar machine type that it is also deployed on, use `-march=native`.
 This option instructs the compiler to use all instructions that it finds available on the machine the binary is generated on.
 If the generated binary, on the other hand, is distributed to users with many different, and potentially very old machines, use `-march=compatibility`.
 This reduces the set of instructions used by the compiler to a minimum and thus improves the compatibility of the generated binary.
+
+### Position-Independent Code
+
+Native Image generally builds executables as position-independent executables (PIE).
+On most platforms, this is already the default for the system toolchain that Native Image uses.
+On Linux systems, Native Image also requests PIE explicitly.
+Shared library images (`-shared`) are always position-independent.
+The operating system can use address space layout randomization (ASLR) on position-independent code to make its location in memory less predictable, which improves security.
+
+Typically, position-independent code introduces many additional _relocations_ for pointers that must be adjusted at runtime based on where the code was loaded.
+The dynamic linker needs to process these relocations, which increases startup time, memory usage, and file size.
+
+Native Image substantially reduces this cost by using _relative code pointers_ by default.
+Instead of storing absolute code addresses that need adjustment, relative code pointers store offsets from the _code base_, the start of the code area.
+At runtime, Native Image keeps the code base address in a dedicated register and computes absolute code addresses by adding that base address to the stored offset.
+
+The overhead of relative code pointers is typically negligible.
+However, code with unusually many indirect calls or code that is especially sensitive to register pressure might see small slowdowns.
+To turn off relative code pointers, use `-H:-RelativeCodePointers`.
+To explicitly disable PIE on Linux systems (even if the system toolchain would otherwise produce PIE), use `-H:NativeLinkerOption=-no-pie`.
 
 ### Additional Features
 

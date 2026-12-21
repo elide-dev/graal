@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,15 +24,13 @@
  */
 package com.oracle.graal.pointsto.heap;
 
-import java.lang.reflect.Field;
-import java.util.Collection;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 import org.graalvm.collections.EconomicMap;
-import org.graalvm.collections.MapCursor;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.ObjectScanner;
@@ -45,6 +43,7 @@ import com.oracle.graal.pointsto.ObjectScanningObserver;
 import com.oracle.graal.pointsto.api.HostVM;
 import com.oracle.graal.pointsto.api.ImageLayerLoader;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
+import com.oracle.graal.pointsto.constraints.UnsupportedPlatformException;
 import com.oracle.graal.pointsto.heap.HeapSnapshotVerifier.ScanningObserver;
 import com.oracle.graal.pointsto.heap.value.ValueSupplier;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -54,18 +53,35 @@ import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.graal.pointsto.util.AnalysisFuture;
 import com.oracle.graal.pointsto.util.CompletionExecutor;
-import com.oracle.svm.util.GraalAccess;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestCollectionHelper;
+import com.oracle.svm.util.JVMCIReflectionUtil;
+import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
-import jdk.graal.compiler.core.common.SuppressFBWarnings;
 import jdk.graal.compiler.debug.GraalError;
+import jdk.graal.compiler.phases.util.Providers;
 import jdk.vm.ci.code.BytecodePosition;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
+ * Maintains shadow-heap snapshots and their semantic reachability. Creating or structurally
+ * traversing an {@link ImageHeapConstant} does not make it reachable; speculative compiler and
+ * cache entries may remain unreachable.
+ * <p>
+ * Every object retained by a final runtime-heap edge must pass through
+ * {@link #markReachable(JavaConstant, ObjectScanner.ScanReason)}. The first transition validates
+ * hosted objects, runs reachability callbacks, registers the object and its type, and recursively
+ * scans its contents.
+ * <p>
+ * Field-value availability is polled. An unavailable field is skipped without notification and
+ * must be revisited by a later scan, explicit rescan, or heap verification.
+ * <p>
  * Scanning is triggered when:
  * <ul>
  * <li>a static final field is marked as accessed, or</li>s
@@ -89,12 +105,19 @@ public abstract class ImageHeapScanner {
     protected final ConstantReflectionProvider hostedConstantReflection;
     protected final SnippetReflectionProvider hostedSnippetReflection;
 
+    private final AnalysisType stringType;
+    private final AnalysisType enumType;
+    private final ResolvedJavaMethod hashCodeMethod;
+
     protected ObjectScanningObserver scanningObserver;
 
     private boolean sealed;
 
     /** Reserved for constants that are only known late, e.g., like interned strings array. */
     public static final ScanReason LATE_SCAN = new OtherReason("Constant scanned manually after sealing the heap.");
+
+    /** Used when creating a constant for immutable-object registration. */
+    public static final ScanReason IMMUTABLE_REGISTRATION = new OtherReason("Constant created for immutable-object registration.");
 
     public ImageHeapScanner(BigBang bb, ImageHeap heap, AnalysisMetaAccess aMetaAccess, SnippetReflectionProvider aSnippetReflection,
                     ConstantReflectionProvider aConstantReflection, ObjectScanningObserver aScanningObserver, HostedValuesProvider aHostedValuesProvider) {
@@ -107,8 +130,12 @@ public abstract class ImageHeapScanner {
         constantReflection = aConstantReflection;
         hostedValuesProvider = aHostedValuesProvider;
         scanningObserver = aScanningObserver;
-        hostedConstantReflection = GraalAccess.getOriginalProviders().getConstantReflection();
-        hostedSnippetReflection = GraalAccess.getOriginalProviders().getSnippetReflection();
+        Providers providers = GuestAccess.get().getProviders();
+        hostedConstantReflection = providers.getConstantReflection();
+        hostedSnippetReflection = providers.getSnippetReflection();
+        stringType = metaAccess.lookupJavaType(String.class);
+        enumType = metaAccess.lookupJavaType(Enum.class);
+        hashCodeMethod = OriginalMethodProvider.getOriginalMethod(JVMCIReflectionUtil.getUniqueDeclaredMethod(metaAccess.lookupJavaType(Object.class), "hashCode"));
     }
 
     public ConstantReflectionProvider getConstantReflection() {
@@ -148,7 +175,7 @@ public abstract class ImageHeapScanner {
              *
              * GR-52421: the field state needs to be serialized from the base layer analysis
              */
-            field.injectDeclaredType();
+            field.injectConservativeFieldValues();
         } else if (isValueAvailable(field, null)) {
             JavaConstant fieldValue = readStaticFieldValue(field);
             if (fieldValue instanceof ImageHeapConstant imageHeapConstant && field.isFinal()) {
@@ -186,8 +213,9 @@ public abstract class ImageHeapScanner {
 
         /*
          * Snapshot all static fields. This reads the raw field value of all fields regardless of
-         * reachability status. The field value is processed when a field is marked as reachable, in
-         * onFieldValueReachable().
+         * reachability status. Executing a task creates a structural snapshot without marking an
+         * object value reachable. The field value is processed when a field is marked as reachable,
+         * in onFieldValueReachable().
          */
         ResolvedJavaField[] staticFields = type.getStaticFields();
         TypeData data = new TypeData(staticFields.length);
@@ -228,7 +256,11 @@ public abstract class ImageHeapScanner {
         return constant;
     }
 
-    /** Create an {@link ImageHeapConstant} from a raw hosted object. */
+    /**
+     * Creates or retrieves a structural snapshot for {@code object} without marking it reachable.
+     * Callers that retain it in the runtime heap must call
+     * {@link #markReachable(JavaConstant, ScanReason)}.
+     */
     public JavaConstant createImageHeapConstant(Object object, ScanReason reason) {
         /*
          * First, get the hosted constant representation and pre-process the object if necessary,
@@ -241,7 +273,7 @@ public abstract class ImageHeapScanner {
 
     /**
      * Create an {@link ImageHeapConstant} from a hosted constant, if that constant represents an
-     * object, otherwise return the input content.
+     * object, otherwise return the input content. This does not mark the snapshot reachable.
      */
     public JavaConstant createImageHeapConstant(JavaConstant constant, ScanReason reason) {
         if (isNonNullObjectConstant(constant)) {
@@ -260,25 +292,26 @@ public abstract class ImageHeapScanner {
         ScanReason nonNullReason = Objects.requireNonNull(reason);
         Object existingTask = imageHeap.getSnapshot(javaConstant);
         if (existingTask == null) {
-            AnalysisFuture<ImageHeapConstant> newTask;
             ImageLayerLoader imageLayerLoader = universe.getImageLayerLoader();
             if (hostVM.buildingExtensionLayer() && imageLayerLoader.hasValueForConstant(javaConstant)) {
                 ImageHeapConstant value = imageLayerLoader.getValueForConstant(javaConstant);
                 ensureFieldPositionsComputed(value, nonNullReason);
                 AnalysisError.guarantee(value.getHostedObject().equals(javaConstant));
-                newTask = new AnalysisFuture<>(() -> {
-                    imageHeap.setValue(javaConstant, value);
-                    return value;
-                });
-            } else {
-                checkSealed(reason, "Trying to create a new ImageHeapConstant for %s after the ImageHeapScanner is sealed.", javaConstant);
-                newTask = new AnalysisFuture<>(() -> {
-                    ImageHeapConstant imageHeapConstant = createImageHeapObject(javaConstant, nonNullReason);
-                    /* When the image heap object is created replace the future in the map. */
-                    imageHeap.setValue(javaConstant, imageHeapConstant);
-                    return imageHeapConstant;
-                });
+                /*
+                 * The layer loader already provides the canonical constant. Publish it directly:
+                 * a future would expose an unfinished task to concurrent heap verification even
+                 * though the value is already available.
+                 */
+                imageHeap.setValue(javaConstant, value);
+                return value;
             }
+            checkSealed(reason, "Trying to create a new ImageHeapConstant for %s after the ImageHeapScanner is sealed.", javaConstant);
+            AnalysisFuture<ImageHeapConstant> newTask = new AnalysisFuture<>(() -> {
+                ImageHeapConstant imageHeapConstant = createImageHeapObject(javaConstant, nonNullReason);
+                /* When the image heap object is created replace the future in the map. */
+                imageHeap.setValue(javaConstant, imageHeapConstant);
+                return imageHeapConstant;
+            });
             existingTask = imageHeap.setTask(javaConstant, newTask);
             if (existingTask == null) {
                 return newTask.ensureDone();
@@ -321,12 +354,21 @@ public abstract class ImageHeapScanner {
          * Access the constant type after the replacement. Some constants may have types that should
          * not be reachable at run time and thus are replaced.
          */
-        AnalysisType type = universe.lookup(GraalAccess.getOriginalProviders().getMetaAccess().lookupJavaType(constant));
+        AnalysisType type;
+        try {
+            type = universe.lookup(GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(constant));
+        } catch (UnsupportedPlatformException ex) {
+            StringBuilder backtrace = new StringBuilder();
+            ObjectScanner.buildObjectBacktrace(bb, reason, backtrace);
+            UnsupportedPlatformException diagnosticException = new UnsupportedPlatformException(ex.getMessage() + System.lineSeparator() + backtrace);
+            diagnosticException.initCause(ex);
+            throw diagnosticException;
+        }
 
         if (type.isArray()) {
             Integer length = hostedValuesProvider.readArrayLength(constant);
             if (type.getComponentType().isPrimitive()) {
-                return new ImageHeapPrimitiveArray(type, constant, snippetReflection.asObject(Object.class, constant), length);
+                return new ImageHeapPrimitiveArray(type, constant, constant, length);
             } else {
                 return createImageHeapObjectArray(constant, type, length, reason);
             }
@@ -342,7 +384,7 @@ public abstract class ImageHeapScanner {
             checkSealed(reason, "Trying to materialize an ImageHeapObjectArray for %s after the ImageHeapScanner is sealed.", constant);
             markTypeReachable(type, reason);
             ScanReason arrayReason = new ArrayScan(type, array, reason);
-            Object[] elementValues = new Object[length];
+            Object[] elementValues = ImageHeapObjectArray.createElementValues(length);
             for (int idx = 0; idx < length; idx++) {
                 final JavaConstant rawElementValue = hostedValuesProvider.readArrayElement(constant, idx);
                 int finalIdx = idx;
@@ -366,7 +408,7 @@ public abstract class ImageHeapScanner {
         AnalysisError.guarantee(hostedValue.isNonNull(), "A relinked constant cannot have a NULL_CONSTANT hosted value.");
         Object existingSnapshot = imageHeap.getSnapshot(hostedValue);
         if (existingSnapshot != null) {
-            AnalysisError.guarantee(existingSnapshot == constant || existingSnapshot instanceof AnalysisFuture<?> task && task.ensureDone() == constant,
+            AnalysisError.guarantee(existingSnapshot.equals(constant) || existingSnapshot instanceof AnalysisFuture<?> task && task.ensureDone().equals(constant),
                             "Found unexpected snapshot value for base layer value.%nExisting value: %s.%nNew value: %s.%nHosted value: %s.%nReason: %s.",
                             existingSnapshot, constant, hostedValue, reason);
         } else {
@@ -387,7 +429,7 @@ public abstract class ImageHeapScanner {
             /* We are about to query the type's fields, the type must be marked as reachable. */
             markTypeReachable(type, reason);
             ResolvedJavaField[] instanceFields = type.getInstanceFields(true);
-            Object[] hostedFieldValues = new Object[instanceFields.length];
+            Object[] hostedFieldValues = ImageHeapInstance.createFieldValues(instanceFields.length);
             for (ResolvedJavaField javaField : instanceFields) {
                 AnalysisField field = (AnalysisField) javaField;
                 ValueSupplier<JavaConstant> rawFieldValue;
@@ -419,21 +461,19 @@ public abstract class ImageHeapScanner {
         return instance;
     }
 
+    /**
+     * Applies registered object replacers to a scanned constant before it is added to the image
+     * heap.
+     */
     private Optional<JavaConstant> maybeReplace(JavaConstant constant, ScanReason reason) {
-        Object unwrapped = snippetReflection.asObject(Object.class, constant);
-        if (unwrapped == null) {
-            throw GraalError.shouldNotReachHere(formatReason("Could not unwrap constant", reason)); // ExcludeFromJacocoGeneratedReport
-        } else if (unwrapped instanceof ImageHeapConstant) {
-            throw GraalError.shouldNotReachHere(formatReason("Double wrapping of constant. Most likely, the reachability analysis code itself is seen as reachable.", reason)); // ExcludeFromJacocoGeneratedReport
-        }
-        maybeForceHashCodeComputation(unwrapped);
+        maybeForceHashCodeComputation(constant);
 
         /* Run all registered object replacers. */
         if (constant.getJavaKind() == JavaKind.Object) {
             try {
-                JavaConstant replaced = universe.replaceObjectWithConstant(unwrapped);
+                JavaConstant replaced = universe.replaceConstantWithAllReplacers(constant);
                 if (!replaced.equals(constant)) {
-                    return Optional.of(hostedValuesProvider.validateReplacedConstant(replaced));
+                    return Optional.of(replaced);
                 }
             } catch (UnsupportedFeatureException e) {
                 /* Enhance the unsupported feature message with the object trace and rethrow. */
@@ -446,17 +486,26 @@ public abstract class ImageHeapScanner {
         return Optional.empty();
     }
 
-    public static void maybeForceHashCodeComputation(Object constant) {
-        if (constant instanceof String stringConstant) {
-            forceHashCodeComputation(stringConstant);
-        } else if (constant instanceof Enum<?> enumConstant) {
+    public void maybeForceHashCodeComputation(JavaConstant constant) {
+        JavaConstant unwrapped = Objects.requireNonNull(constant, "The constant passed into maybeForceHashCodeComputation should never be null.");
+        if (constant instanceof ImageHeapConstant imageHeapConstant) {
+            unwrapped = Objects.requireNonNull(imageHeapConstant.getHostedObject(),
+                            () -> "ImageHeapConstant passed into maybeForceHashCodeComputation should always have an associated hosted object: " + imageHeapConstant);
+        }
+        var type = metaAccess.getWrapped().lookupJavaType(unwrapped);
+        if (type == null) {
+            return;
+        }
+        if (stringType.isAssignableFrom(type)) {
+            forceHashCodeComputation(unwrapped);
+        } else if (enumType.isAssignableFrom(type)) {
             /*
              * Starting with JDK 21, Enum caches the identity hash code in a separate hash field. We
              * want to allow Enum values to be manually marked as immutable objects, so we eagerly
              * initialize the hash field. This is safe because Enum.hashCode() is a final method,
              * i.e., cannot be overwritten by the user.
              */
-            forceHashCodeComputation(enumConstant);
+            forceHashCodeComputation(unwrapped);
         }
     }
 
@@ -464,9 +513,8 @@ public abstract class ImageHeapScanner {
      * For immutable Strings and other objects in the native image heap, force eager computation of
      * the hash field.
      */
-    @SuppressFBWarnings(value = "RV_RETURN_VALUE_IGNORED", justification = "eager hash field computation")
-    private static void forceHashCodeComputation(Object object) {
-        object.hashCode();
+    private void forceHashCodeComputation(JavaConstant constant) {
+        GuestAccess.get().invoke(hashCodeMethod, constant);
     }
 
     JavaConstant onFieldValueReachable(AnalysisField field, JavaConstant fieldValue, ScanReason reason, Consumer<ScanReason> onAnalysisModified) {
@@ -477,6 +525,7 @@ public abstract class ImageHeapScanner {
         return onFieldValueReachable(field, receiver, ValueSupplier.eagerValue(fieldValue), reason, onAnalysisModified);
     }
 
+    /** Snapshots a field value, marks it reachable, and reports the field edge to analysis. */
     JavaConstant onFieldValueReachable(AnalysisField field, ImageHeapInstance receiver, ValueSupplier<JavaConstant> rawValue, ScanReason reason, Consumer<ScanReason> onAnalysisModified) {
         // Static field can be read for constant folding before being marked as reachable.
         AnalysisError.guarantee(field.isStatic() || field.isReachable(), "Field value is only reachable when field is reachable: %s", field);
@@ -490,6 +539,9 @@ public abstract class ImageHeapScanner {
         return createFieldValue(field, null, rawValue, reason);
     }
 
+    /**
+     * Materializes a field-value snapshot without marking it reachable or notifying analysis.
+     */
     @SuppressWarnings("unused")
     protected JavaConstant createFieldValue(AnalysisField field, ImageHeapInstance receiver, ValueSupplier<JavaConstant> rawValue, ScanReason reason) {
         /*
@@ -506,7 +558,7 @@ public abstract class ImageHeapScanner {
     }
 
     private void notifyAnalysis(AnalysisField field, ImageHeapInstance receiver, JavaConstant fieldValue, ScanReason reason, Consumer<ScanReason> onAnalysisModified) {
-        if (!universe.sealed()) {
+        if (scanningObserver != null) {
             /* Notify the points-to analysis of the scan. */
             boolean analysisModified = doNotifyAnalysis(field, receiver, fieldValue, reason);
             if (analysisModified && onAnalysisModified != null) {
@@ -572,6 +624,10 @@ public abstract class ImageHeapScanner {
         return analysisModified;
     }
 
+    /**
+     * Marks an object constant reachable. The first transition retains {@code reason} and schedules
+     * validation, callbacks, type registration, and recursive scanning.
+     */
     public JavaConstant markReachable(JavaConstant constant, ScanReason reason) {
         return markReachable(constant, reason, null);
     }
@@ -591,26 +647,30 @@ public abstract class ImageHeapScanner {
         return imageHeapConstant;
     }
 
+    /**
+     * Validates a newly reachable hosted object, triggers any reachability callbacks, and then
+     * scans the object's contents into the image heap.
+     */
     protected void onObjectReachable(ImageHeapConstant imageHeapConstant, ScanReason reason, Consumer<ScanReason> onAnalysisModified) {
 
         AnalysisType objectType = imageHeapConstant.getType();
         if (imageHeapConstant.isBackedByHostedObject()) {
             /* Simulated constants don't have a backing object and don't need to be processed. */
             try {
-                Object object = bb.getSnippetReflectionProvider().asObject(Object.class, imageHeapConstant);
                 /*
                  * Before adding the object to ImageHeap.reachableObjects, where it could be read by
                  * other threads, run validation checks, e.g., verify that the object's type can be
-                 * initialized at build time. Also run the validation before exposing the object to
-                 * other reachability hooks to avoid propagating an invalid object.
+                 * initialized at build time.
                  */
-                hostVM.validateReachableObject(object);
-                /*
-                 * Note that reachability hooks can also reject objects based on specific validation
-                 * conditions, e.g., a started Thread should never be added to the image heap, but
-                 * the structure of the object is valid, as ensured by the validity check above.
-                 */
-                objectType.notifyObjectReachable(object, reason);
+                hostVM.validateReachableObject(bb, imageHeapConstant);
+                if (objectType.hasReachabilityCallbacks()) {
+                    /*
+                     * Reachability hooks can reject objects based on additional conditions, e.g., a
+                     * started Thread should never be added to the image heap, but the structure of
+                     * the object is valid, as ensured by the validation above.
+                     */
+                    objectType.notifyObjectReachable(imageHeapConstant.getHostedObject(), reason);
+                }
             } catch (UnsupportedFeatureException e) {
                 /* Enhance the unsupported feature message with the object trace and rethrow. */
                 StringBuilder backtrace = new StringBuilder();
@@ -653,6 +713,10 @@ public abstract class ImageHeapScanner {
         }
     }
 
+    /**
+     * Polls whether the field value may be read. Returning {@code false} does not schedule a retry.
+     */
+    // GR-79995: Replace polling with explicit availability-transition notifications.
     @SuppressWarnings("unused")
     public boolean isValueAvailable(AnalysisField field, JavaConstant receiver) {
         return true;
@@ -677,47 +741,62 @@ public abstract class ImageHeapScanner {
     /**
      * Trigger rescanning of a root field. If the value was not scanned before it will first be
      * scanned and added to the shadow heap, then it will be linked to the field. If the value is
-     * already in the shadow heap it will not be rescanned, i.e., it's fields will not be followed,
-     * with an exception: if the value is a known collection type ({@code Object[]},
-     * {{@link Collection}, {@link Map} or {@link EconomicMap}} then its elements will be rescanned
-     * too.
+     * already in the shadow heap it will not be rescanned, i.e., its fields will not be followed,
+     * with an exception: if the value is a supported guest collection type then its elements will
+     * be rescanned too.
+     * <p>
+     * The provided {@link ResolvedJavaField} must be the original field owned by
+     * {@link GuestAccess}, not an analysis wrapper. Use
+     * {@code OriginalFieldProvider.getOriginalField()} when adapting a field from another layer.
      */
-    public void rescanRoot(Field reflectionField, ScanReason rescanReason) {
+    public void rescanRoot(ResolvedJavaField field, ScanReason rescanReason) {
         maybeRunInExecutor(unused -> {
-            AnalysisType type = metaAccess.lookupJavaType(reflectionField.getDeclaringClass());
+            AnalysisType type = universe.lookup(field.getDeclaringClass());
             if (type.isReachable()) {
-                AnalysisField field = metaAccess.lookupJavaField(reflectionField);
-                JavaConstant fieldValue = readHostedFieldValue(field, null).get();
-                TypeData typeData = field.getDeclaringClass().getOrComputeData();
-                AnalysisFuture<JavaConstant> fieldTask = patchStaticField(typeData, field, fieldValue, rescanReason, null);
-                if (field.isRead() || field.isFolded()) {
-                    rescanCollectionElements(fieldTask.ensureDone(), new FieldScan(field, null, rescanReason));
-                }
+                rescanRootImpl(lookupAnalysisField(field), rescanReason);
             }
         });
     }
 
-    public void rescanField(Object receiver, Field reflectionField, ScanReason reason) {
-        rescanField(receiver, metaAccess.lookupJavaField(reflectionField), reason);
+    private void rescanRootImpl(AnalysisField field, ScanReason rescanReason) {
+        JavaConstant fieldValue = readHostedFieldValue(field, null).get();
+        TypeData typeData = field.getDeclaringClass().getOrComputeData();
+        AnalysisFuture<JavaConstant> fieldTask = patchStaticField(typeData, field, fieldValue, rescanReason, null);
+        if (field.isRead() || field.isFolded()) {
+            rescanCollectionElements(fieldTask.ensureDone(), new FieldScan(field, null, rescanReason));
+        }
     }
 
     /**
      * Trigger rescanning of an instance field. If the receiver value or field value were not
      * scanned before they will first be scanned and added to the shadow heap, then the value will
-     * be linked to the field. If the value is already in the shadow heap it will not be rescanned,
-     * i.e., it's fields will not be followed, with an exception: if the value is a known collection
-     * type ({@code Object[]}, {{@link Collection}, {@link Map} or {@link EconomicMap}} then its
-     * elements will be rescanned too.
+     * be linked to the field. If the value is already in the shadow heap and reachable it will not
+     * be rescanned, i.e., its fields will not be followed. An equal but unreachable
+     * {@link ImageHeapConstant} is processed through the normal field-reachability path. If the
+     * value is a supported guest collection type then its elements will be rescanned too.
+     * <p>
+     * The provided {@link ResolvedJavaField} must be the original field owned by
+     * {@link GuestAccess}, not an analysis wrapper. Use
+     * {@code OriginalFieldProvider.getOriginalField()} when adapting a field from another layer.
      */
-    public void rescanField(Object receiver, AnalysisField field, ScanReason reason) {
+    public void rescanField(Object receiver, ResolvedJavaField field, ScanReason reason) {
+        rescanField(field, () -> asConstant(receiver), reason);
+    }
+
+    protected void rescanFieldConstant(JavaConstant receiver, ResolvedJavaField field, ScanReason reason) {
+        rescanField(field, () -> receiver, reason);
+    }
+
+    private void rescanField(ResolvedJavaField field, Supplier<JavaConstant> receiverSupplier, ScanReason reason) {
         maybeRunInExecutor(unused -> {
-            AnalysisType type = field.getType();
+            AnalysisField analysisField = lookupAnalysisField(field);
+            AnalysisType type = analysisField.getType();
             if (type.isReachable()) {
-                assert !field.isStatic() : field;
-                if (!field.isReachable()) {
+                assert !analysisField.isStatic() : analysisField;
+                if (!analysisField.isReachable()) {
                     return;
                 }
-                JavaConstant receiverConstant = asConstant(receiver);
+                JavaConstant receiverConstant = receiverSupplier.get();
                 Optional<JavaConstant> replaced = maybeReplace(receiverConstant, reason);
                 if (replaced.isPresent()) {
                     if (replaced.get().isNull()) {
@@ -726,10 +805,10 @@ public abstract class ImageHeapScanner {
                     }
                     receiverConstant = replaced.get();
                 }
-                JavaConstant fieldValue = readHostedFieldValue(field, receiverConstant).get();
+                JavaConstant fieldValue = readHostedFieldValue(analysisField, receiverConstant).get();
                 if (fieldValue != null) {
                     ImageHeapInstance receiverObject = (ImageHeapInstance) toImageHeapObject(receiverConstant, reason);
-                    JavaConstant fieldSnapshot = receiverObject.readFieldValue(field);
+                    JavaConstant fieldSnapshot = receiverObject.readFieldValue(analysisField);
                     JavaConstant unwrappedSnapshot = ScanningObserver.maybeUnwrapSnapshot(fieldSnapshot, fieldValue instanceof ImageHeapConstant);
 
                     if (fieldSnapshot instanceof ImageHeapConstant ihc && ihc.isInSharedLayer() && ihc.getHostedObject() == null) {
@@ -742,19 +821,28 @@ public abstract class ImageHeapScanner {
                         return;
                     }
 
-                    if (!Objects.equals(unwrappedSnapshot, fieldValue)) {
-                        AnalysisFuture<JavaConstant> fieldTask = patchInstanceField(receiverObject, field, fieldValue, reason, null);
-                        if (field.isRead() || field.isFolded()) {
+                    boolean constantEqual = Objects.equals(unwrappedSnapshot, fieldValue);
+                    if (constantEqual) {
+                        ScanningObserver.patchPrimitiveArrayValue(bb, fieldSnapshot, fieldValue);
+                    }
+                    boolean unreachableHeapConstant = fieldSnapshot instanceof ImageHeapConstant imageHeapConstant && !imageHeapConstant.isReachable();
+                    if (!constantEqual || unreachableHeapConstant) {
+                        AnalysisFuture<JavaConstant> fieldTask = patchInstanceField(receiverObject, analysisField, fieldValue, reason, null);
+                        if (analysisField.isRead() || analysisField.isFolded()) {
                             JavaConstant constant = fieldTask.ensureDone();
                             ensureReaderInstalled(constant);
                             rescanCollectionElements(constant, reason);
                         }
-                    } else {
-                        ScanningObserver.patchPrimitiveArrayValue(bb, fieldSnapshot, fieldValue);
                     }
                 }
             }
         });
+    }
+
+    private AnalysisField lookupAnalysisField(ResolvedJavaField field) {
+        AnalysisError.guarantee(GuestAccess.get().owns(field),
+                        "The ResolvedJavaField %s must be the original field. Use OriginalFieldProvider.getOriginalField() to retrieve it.", field);
+        return universe.lookup(field);
     }
 
     /**
@@ -805,60 +893,92 @@ public abstract class ImageHeapScanner {
     }
 
     /**
-     * Returns true if the provided {@code object} was seen as reachable by the static analysis.
+     * Returns true if the provided {@code constant} has an {@link ImageHeapConstant}
+     * representation, meaning it is a candidate to be installed in the image heap.
      */
-    public boolean isObjectReachable(Object object) {
-        var javaConstant = asConstant(Objects.requireNonNull(object));
-        Object existingTask = imageHeap.getSnapshot(javaConstant);
+    public boolean hasImageHeapConstant(JavaConstant constant) {
+        return imageHeap.getSnapshot(Objects.requireNonNull(constant)) instanceof ImageHeapConstant;
+    }
+
+    /**
+     * Returns true if the object represented by {@code constant} was seen as reachable by the
+     * static analysis.
+     */
+    public boolean isObjectReachable(JavaConstant constant) {
+        return checkConstant(Objects.requireNonNull(constant), ImageHeapConstant::isReachable);
+    }
+
+    /**
+     * Returns whether the object represented by {@code constant} comes from a shared image layer.
+     */
+    public boolean isObjectInSharedLayer(JavaConstant constant) {
+        return checkConstant(Objects.requireNonNull(constant), ImageHeapConstant::isInSharedLayer);
+    }
+
+    private boolean checkConstant(JavaConstant constant, Predicate<ImageHeapConstant> predicate) {
+        Object existingTask = imageHeap.getSnapshot(constant);
         if (existingTask instanceof ImageHeapConstant imageHeapConstant) {
-            return imageHeapConstant.isReachable();
+            return predicate.test(imageHeapConstant);
         }
         return false;
     }
 
     /**
-     * Add the object to the image heap and, if the object is a collection, rescan its elements.
+     * Add the constant to the image heap and, if it unwraps to a supported guest collection,
+     * rescan its elements.
+     */
+    public void rescanConstant(JavaConstant constant, ScanReason reason) {
+        if (constant == null || constant.isNull()) {
+            return;
+        }
+
+        maybeRunInExecutor(unused -> {
+            doScan(constant, reason);
+            rescanCollectionElements(constant, reason);
+        });
+    }
+
+    /**
+     * Temporary helper to add the object to the image heap until all clients can be migrated to the
+     * Terminus constant-based API.
      */
     public void rescanObject(Object object, ScanReason reason) {
         if (object == null) {
             return;
         }
 
-        maybeRunInExecutor(unused -> {
-            doScan(asConstant(object), reason);
-            rescanCollectionElements(object, reason);
-        });
+        rescanConstant(asConstant(object), reason);
     }
 
     private void rescanCollectionElements(JavaConstant constant, ScanReason reason) {
-        if (isNonNullObjectConstant(constant)) {
-            rescanCollectionElements(snippetReflection.asObject(Object.class, constant), reason);
+        JavaConstant hostedConstant = constant instanceof ImageHeapConstant imageHeapConstant ? imageHeapConstant.getHostedObject() : constant;
+        if (hostedConstant == null || !isNonNullObjectConstant(hostedConstant)) {
+            return;
         }
-    }
-
-    private void rescanCollectionElements(Object object, ScanReason reason) {
-        if (object instanceof Object[] array) {
-            for (Object element : array) {
-                doScan(asConstant(element), reason);
+        GuestAccess access = GuestAccess.get();
+        ResolvedJavaType collectionType = access.getProviders().getMetaAccess().lookupJavaType(hostedConstant);
+        Consumer<JavaConstant> scanElement = element -> doScan(hostedValuesProvider.canonicalizeConstant(element), reason);
+        if (collectionType.isArray()) {
+            if (!collectionType.getComponentType().isPrimitive()) {
+                GuestCollectionHelper.forEachArrayElement(hostedConstant, scanElement);
             }
-        } else if (object instanceof Collection<?> collection) {
-            collection.forEach(e -> doScan(asConstant(e), reason));
-        } else if (object instanceof Map<?, ?> map) {
-            map.forEach((k, v) -> {
-                doScan(asConstant(k), reason);
-                doScan(asConstant(v), reason);
+        } else if (access.elements.java_util_Collection.isAssignableFrom(collectionType)) {
+            GuestCollectionHelper.forEachCollectionElement(hostedConstant, scanElement);
+        } else if (access.elements.java_util_Map.isAssignableFrom(collectionType)) {
+            GuestCollectionHelper.forEachMapEntry(hostedConstant, (key, value) -> {
+                scanElement.accept(key);
+                scanElement.accept(value);
             });
-        } else if (object instanceof EconomicMap) {
-            rescanEconomicMap((EconomicMap<?, ?>) object, reason);
+        } else if (access.lookupType(EconomicMap.class).isAssignableFrom(collectionType)) {
+            rescanEconomicMap(hostedConstant, reason);
         }
     }
 
-    protected void rescanEconomicMap(EconomicMap<?, ?> object, ScanReason reason) {
-        MapCursor<?, ?> cursor = object.getEntries();
-        while (cursor.advance()) {
-            doScan(asConstant(cursor.getKey()), reason);
-            doScan(asConstant(cursor.getValue()), reason);
-        }
+    protected void rescanEconomicMap(JavaConstant map, ScanReason reason) {
+        GuestCollectionHelper.forEachEconomicMapEntry(map, (key, value) -> {
+            doScan(hostedValuesProvider.canonicalizeConstant(key), reason);
+            doScan(hostedValuesProvider.canonicalizeConstant(value), reason);
+        });
     }
 
     public void doScan(JavaConstant constant, ScanReason reason) {

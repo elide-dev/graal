@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -48,14 +48,19 @@ import com.oracle.truffle.api.bytecode.BytecodeConfig;
 import com.oracle.truffle.api.bytecode.BytecodeParser;
 import com.oracle.truffle.api.bytecode.BytecodeRootNode;
 import com.oracle.truffle.api.bytecode.BytecodeTier;
+import com.oracle.truffle.api.bytecode.BytecodeVersion;
 import com.oracle.truffle.api.bytecode.GenerateBytecode;
 import com.oracle.truffle.api.bytecode.Instrumentation;
 import com.oracle.truffle.api.bytecode.Operation;
 import com.oracle.truffle.api.bytecode.OperationProxy;
+import com.oracle.truffle.api.dsl.Cached;
+import com.oracle.truffle.api.dsl.GenerateCached;
+import com.oracle.truffle.api.dsl.GenerateInline;
 import com.oracle.truffle.api.dsl.Specialization;
 import com.oracle.truffle.api.frame.FrameDescriptor;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RootNode;
+import com.oracle.truffle.api.profiles.InlinedConditionProfile;
 
 public class ForceCachedTest {
     @Test
@@ -141,7 +146,19 @@ public class ForceCachedTest {
         return ForceCachedRootNodeGen.create(null, BytecodeConfig.DEFAULT, builder).getNode(0);
     }
 
-    @GenerateBytecode(boxingEliminationTypes = {long.class}, languageClass = BytecodeDSLTestLanguage.class, enableUncachedInterpreter = true)
+    @GenerateInline
+    @GenerateCached(false)
+    public abstract static class CustomInlineNode extends Node {
+        public abstract boolean execute(Node inliningTarget, int arg);
+
+        @Specialization
+        static boolean doIt(Node inliningTarget, int a,
+                        @Cached InlinedConditionProfile profile) {
+            return profile.profile(inliningTarget, a == 0);
+        }
+    }
+
+    @GenerateBytecode(version = BytecodeVersion.LATEST, boxingEliminationTypes = {long.class}, languageClass = BytecodeDSLTestLanguage.class, enableUncachedInterpreter = true)
     @OperationProxy(AddProxy.class)
     @OperationProxy(value = AddProxyForceCached.class, forceCached = true)
     public abstract static class ForceCachedRootNode extends RootNode implements BytecodeRootNode {
@@ -163,6 +180,16 @@ public class ForceCachedTest {
         static final class AddForceCached {
             @Specialization
             public static int doInts(int a, int b) {
+                return a + b;
+            }
+        }
+
+        @Operation(forceCached = true)
+        @SuppressWarnings("unused")
+        static final class ForceCachedWithCache {
+            @Specialization
+            public static int doInts(int a, int b,
+                            @Cached CustomInlineNode inlinedNode) {
                 return a + b;
             }
         }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,10 +27,10 @@ package com.oracle.graal.pointsto.phases;
 import static com.oracle.graal.pointsto.phases.InlineBeforeAnalysisGraphDecoder.InlineBeforeAnalysisMethodScope.recordInlined;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
-
-import org.graalvm.collections.EconomicSet;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
@@ -38,7 +38,6 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.graal.pointsto.phases.InlineBeforeAnalysisPolicy.AbstractPolicyScope;
 
-import jdk.graal.compiler.bytecode.BytecodeProvider;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeSourcePosition;
@@ -64,24 +63,29 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
 
+    private record InlinedGraph(EncodedGraph encodedGraph, ResolvedJavaMethod method) {
+    }
+
     public class InlineBeforeAnalysisMethodScope extends PEMethodScope {
 
         public final AbstractPolicyScope policyScope;
 
+        private final AnalysisMethod rootMethod;
         private boolean inliningAborted;
 
         /*
-         * We temporarily track all graphs actually encoded (i.e., not aborted) so that all
-         * recording can be performed afterwards.
+         * Keep every committed inline occurrence, including repeats. These are discarded together
+         * if this scope is later aborted.
          */
-        private final EconomicSet<EncodedGraph> encodedGraphs;
+        private final List<InlinedGraph> inlinedGraphs;
 
-        InlineBeforeAnalysisMethodScope(StructuredGraph targetGraph, PEMethodScope caller, LoopScope callerLoopScope, EncodedGraph encodedGraph, AnalysisMethod method,
+        InlineBeforeAnalysisMethodScope(StructuredGraph targetGraph, PEMethodScope caller, EncodedGraph encodedGraph, AnalysisMethod method,
                         InvokeData invokeData, int inliningDepth, ValueNode[] arguments) {
-            super(targetGraph, caller, callerLoopScope, encodedGraph, method, invokeData, inliningDepth, arguments);
+            super(targetGraph, caller, encodedGraph, method, invokeData, inliningDepth, arguments);
 
             if (caller == null) {
                 /* The root method that we are decoding, i.e., inlining into. */
+                rootMethod = method;
                 policyScope = policy.createRootScope();
                 if (graph.getDebug().isLogEnabled()) {
                     graph.getDebug().logv("  ".repeat(inliningDepth) + "createRootScope for " + method.format("%H.%n(%p)") + ": " + policyScope);
@@ -91,21 +95,19 @@ public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
                 for (int i = 0; i < arguments.length; i++) {
                     constArgsWithReceiver[i] = arguments[i].isConstant();
                 }
-                policyScope = policy.openCalleeScope(cast(caller).policyScope, (AnalysisMethod) caller.method, method);
+                InlineBeforeAnalysisMethodScope callerScope = cast(caller);
+                rootMethod = callerScope.rootMethod;
+                policyScope = policy.openCalleeScope(callerScope.policyScope, (AnalysisMethod) caller.method, method);
                 if (graph.getDebug().isLogEnabled()) {
                     graph.getDebug().logv("  ".repeat(inliningDepth) + "openCalleeScope for " + method.format("%H.%n(%p)") + ": " + policyScope);
                 }
             }
-            encodedGraphs = EconomicSet.create();
+            inlinedGraphs = new ArrayList<>();
         }
 
         static void recordInlined(InlineBeforeAnalysisMethodScope callerScope, InlineBeforeAnalysisMethodScope calleeScope) {
-            /*
-             * Update caller's encoded graphs
-             */
-            var callerEncodedGraphs = callerScope.encodedGraphs;
-            callerEncodedGraphs.addAll(calleeScope.encodedGraphs);
-            callerEncodedGraphs.add(calleeScope.encodedGraph);
+            callerScope.inlinedGraphs.add(new InlinedGraph(calleeScope.encodedGraph, calleeScope.method));
+            callerScope.inlinedGraphs.addAll(calleeScope.inlinedGraphs);
         }
     }
 
@@ -121,8 +123,9 @@ public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
         public InlineInfo shouldInlineInvoke(GraphBuilderContext b, ResolvedJavaMethod m, ValueNode[] args) {
             AnalysisMethod method = (AnalysisMethod) m;
 
-            AbstractPolicyScope policyScope = cast(((PENonAppendGraphBuilderContext) b).methodScope).policyScope;
-            if (policy.shouldInlineInvoke(b, policyScope, method, args)) {
+            InlineBeforeAnalysisMethodScope methodScope = cast(((PENonAppendGraphBuilderContext) b).methodScope);
+            AbstractPolicyScope policyScope = methodScope.policyScope;
+            if (policy.shouldInlineInvoke(b, policyScope, methodScope.rootMethod, method, args)) {
                 return policy.createInvokeInfo(method);
             } else {
                 return InlineInfo.DO_NOT_INLINE_WITH_EXCEPTION;
@@ -137,7 +140,7 @@ public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
         super(AnalysisParsedGraph.HOST_ARCHITECTURE, graph, providers, loopExplosionPlugin,
                         providers.getGraphBuilderPlugins().getInvocationPlugins(),
                         new InlineInvokePlugin[]{new InlineBeforeAnalysisInlineInvokePlugin(policy)},
-                        null, policy.nodePlugins, null, null,
+                        null, policy.nodePlugins, null,
                         new ConcurrentHashMap<>(), new ConcurrentHashMap<>(), policy.needsExplicitExceptions(), false);
         this.bb = bb;
         this.policy = policy;
@@ -145,6 +148,11 @@ public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
         if (graph.getDebug().isLogEnabled()) {
             graph.getDebug().logv("InlineBeforeAnalysis: decoding " + graph.method().format("%H.%n(%p)"));
         }
+    }
+
+    @Override
+    protected boolean supportsOOMEExceptionEdgeRepair(ResolvedJavaMethod method, PEMethodScope caller, InvokeData invokeData) {
+        return policy.needsExplicitExceptions();
     }
 
     @Override
@@ -161,20 +169,20 @@ public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
 
         // at the very end we record all inlining
         InlineBeforeAnalysisMethodScope methodScope = cast(ms);
-        methodScope.encodedGraphs.add(methodScope.encodedGraph);
-        for (var encodedGraph : methodScope.encodedGraphs) {
-            super.recordGraphElements(encodedGraph);
+        super.recordGraphElements(methodScope.encodedGraph, null);
+        for (var inlinedGraph : methodScope.inlinedGraphs) {
+            super.recordGraphElements(inlinedGraph.encodedGraph(), inlinedGraph.method());
         }
     }
 
     @Override
-    protected PEMethodScope createMethodScope(StructuredGraph targetGraph, PEMethodScope caller, LoopScope callerLoopScope, EncodedGraph encodedGraph, ResolvedJavaMethod method, InvokeData invokeData,
+    protected PEMethodScope createMethodScope(StructuredGraph targetGraph, PEMethodScope caller, EncodedGraph encodedGraph, ResolvedJavaMethod method, InvokeData invokeData,
                     int inliningDepth, ValueNode[] arguments) {
-        return new InlineBeforeAnalysisMethodScope(targetGraph, caller, callerLoopScope, encodedGraph, (AnalysisMethod) method, invokeData, inliningDepth, arguments);
+        return new InlineBeforeAnalysisMethodScope(targetGraph, caller, encodedGraph, (AnalysisMethod) method, invokeData, inliningDepth, arguments);
     }
 
     @Override
-    protected EncodedGraph lookupEncodedGraph(ResolvedJavaMethod method, BytecodeProvider intrinsicBytecodeProvider) {
+    protected EncodedGraph lookupEncodedGraph(ResolvedJavaMethod method) {
         AnalysisMethod aMethod = (AnalysisMethod) method;
         return aMethod.ensureGraphParsed(bb).getEncodedGraph();
     }
@@ -291,7 +299,7 @@ public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
     }
 
     @Override
-    protected void recordGraphElements(EncodedGraph encodedGraph) {
+    protected void recordGraphElements(EncodedGraph encodedGraph, ResolvedJavaMethod inlinedMethod) {
         /*
          * We temporarily delay recording graph elements, as at this point it is possible inlining
          * will be aborted.
@@ -302,7 +310,7 @@ public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
     protected void finishInlining(MethodScope is) {
         InlineBeforeAnalysisMethodScope inlineScope = cast(is);
         InlineBeforeAnalysisMethodScope callerScope = cast(inlineScope.caller);
-        LoopScope callerLoopScope = inlineScope.callerLoopScope;
+        LoopScope callerLoopScope = inlineScope.caller.currentLoopScope;
         InvokeData invokeData = inlineScope.invokeData;
 
         if (inlineScope.inliningAborted) {
@@ -323,7 +331,7 @@ public class InlineBeforeAnalysisGraphDecoder extends PEGraphDecoder {
                 assert lookupNode(callerLoopScope, invokeData.exceptionOrderId) == inlineScope.exceptionPlaceholderNode : inlineScope;
                 registerNode(callerLoopScope, invokeData.exceptionOrderId, null, true, true);
                 ValueNode exceptionReplacement = makeStubNode(callerScope, callerLoopScope, invokeData.exceptionOrderId);
-                inlineScope.exceptionPlaceholderNode.replaceAtUsagesAndDelete(exceptionReplacement);
+                inlineScope.exceptionPlaceholderNode.replaceAtUsagesAndDeleteWithoutCheckingInvariants(exceptionReplacement);
             }
 
             handleNonInlinedInvoke(callerScope, callerLoopScope, invokeData);

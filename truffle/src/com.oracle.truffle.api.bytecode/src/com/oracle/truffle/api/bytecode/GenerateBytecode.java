@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -40,16 +40,21 @@
  */
 package com.oracle.truffle.api.bytecode;
 
+import java.io.DataInput;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.function.Supplier;
 
 import com.oracle.truffle.api.CompilerAsserts;
 import com.oracle.truffle.api.HostCompilerDirectives;
+import com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterHandlerConfig;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.TruffleStackTraceElement;
 import com.oracle.truffle.api.bytecode.debug.BytecodeDebugListener;
+import com.oracle.truffle.api.bytecode.serialization.BytecodeDeserializer;
+import com.oracle.truffle.api.bytecode.serialization.BytecodeSerializer;
 import com.oracle.truffle.api.frame.Frame;
 import com.oracle.truffle.api.frame.FrameSlotTypeException;
 import com.oracle.truffle.api.instrumentation.ProbeNode;
@@ -57,8 +62,10 @@ import com.oracle.truffle.api.instrumentation.ProvidedTags;
 import com.oracle.truffle.api.instrumentation.StandardTags.RootBodyTag;
 import com.oracle.truffle.api.instrumentation.StandardTags.RootTag;
 import com.oracle.truffle.api.interop.NodeLibrary;
+import com.oracle.truffle.api.nodes.ControlFlowException;
 import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RootNode;
+import com.oracle.truffle.api.source.Source;
 
 /**
  * Generates a bytecode interpreter using the Bytecode DSL. The Bytecode DSL automatically produces
@@ -111,6 +118,52 @@ public @interface GenerateBytecode {
     Class<? extends TruffleLanguage<?>> languageClass();
 
     /**
+     * Selects the Bytecode DSL behaviour version. Versions distinguish breaking behaviour changes
+     * that require migration of language implementations. They do not identify Truffle releases
+     * or version internal implementation details, optimizations, or performance changes. Breaking
+     * changes are rare and avoided whenever possible. For details, refer to
+     * {@link BytecodeVersion}.
+     * <p>
+     * This field allows you to pin the version so that updating Truffle does not automatically
+     * adopt breaking changes. Instead, when new breaking changes are introduced, the compiler will
+     * emit a warning referring to the {@link BytecodeVersion} Javadoc for migration instructions.
+     * It is recommended to always migrate to the newest version, since old versions are deprecated
+     * and will eventually be unsupported in future releases.
+     * <p>
+     * You can specify {@link BytecodeVersion#LATEST} to always opt in to the newest behaviour.
+     * Your interpreter will be recompiled with the latest behaviour every time Truffle is updated.
+     * This option should not be used in production language implementations; select an explicit
+     * version instead.
+     * <p>
+     * For compatibility, this field defaults to version 1, with a compiler warning to explicitly
+     * specify it. An explicit version will be required in subsequent releases.
+     *
+     * @see BytecodeVersion
+     * @since 25.7
+     */
+    BytecodeVersion version() default BytecodeVersion.V1;
+
+    /**
+     * Specifies exception types that unwind the bytecode interpreter through guest {@code finally}
+     * handlers.
+     * <p>
+     * An exception that is an instance of one of the specified types bypasses exception
+     * interception hooks, guest exception handlers, and {@link EpilogExceptional}. Instrumentation
+     * is still notified, and {@code finally} handlers are executed before the original exception
+     * instance is rethrown. If a {@code finally} handler yields, the continuation preserves the
+     * pending exception and continues unwinding after the handler resumes. A return or exception
+     * from a {@code finally} handler supersedes the pending exception.
+     * <p>
+     * It is recommended to use {@link ControlFlowException} subtypes
+     * for unwind exceptions, but any {@link Throwable} subtype is permitted. {@link ThreadDeath}
+     * and its subtypes are reserved for instrumentation unwinds and cannot be specified explicitly.
+     * They retain their existing behavior even when a configured supertype would match them.
+     *
+     * @since 25.5
+     */
+    Class<? extends Throwable>[] unwindExceptions() default {};
+
+    /**
      * Whether to generate an uncached interpreter.
      * <p>
      * The uncached interpreter improves start-up performance by executing
@@ -128,15 +181,15 @@ public @interface GenerateBytecode {
     boolean enableUncachedInterpreter() default false;
 
     /**
-     * Sets the default number of times an uncached interpreter must be invoked/resumed or branch
-     * backwards before transitioning to cached.
+     * Sets the default number of invocations/resumptions or backward branches for which the
+     * interpreter executes uncached before transitioning to cached on the next such event.
      * <p>
      * The default uncached threshold expression supports a subset of Java (see the
      * {@link com.oracle.truffle.api.dsl.Cached Cached} documentation). It should evaluate to an
      * int. It should be a positive value, {@code 0}, or {@code Integer.MIN_VALUE}. A threshold of
-     * {@code 0} will cause each bytecode node to immediately transition to cached on first
-     * invocation. A threshold of {@code Integer.MIN_VALUE} forces a bytecode node to stay uncached
-     * (i.e., it will not transition to cached).
+     * {@code 0} will cause each bytecode node to immediately transition to cached on the first
+     * invocation/resume. A threshold of {@code Integer.MIN_VALUE} forces a bytecode node to stay
+     * uncached (i.e., it will not transition to cached).
      * <p>
      * The default local value expression can be a constant literal (e.g., {@code "42"}), in which
      * case the value will be validated at build time. However, the expression can also refer to
@@ -175,22 +228,29 @@ public @interface GenerateBytecode {
      * and from a serialized byte array representation. The code effectively serializes the node's
      * execution data (bytecode, constants, etc.) and all of its non-transient fields.
      * <p>
-     * The serialization logic is defined in static {@code serialize} and {@code deserialize}
-     * methods of the generated root class. The generated {@link BytecodeRootNodes} class also
-     * overrides {@link BytecodeRootNodes#serialize}.
+     * The serialization logic is available through
+     * {@link BytecodeDescriptor#serializeBuilderBytecode},
+     * {@link BytecodeDescriptor#serializeExecutionBytecode},
+     * {@link BytecodeDescriptor#deserializeBuilderBytecode}, and
+     * {@link BytecodeDescriptor#deserializeExecutionBytecode}. Equivalent static methods are also
+     * generated on the root class. The generated {@link BytecodeRootNodes} class overrides
+     * {@link BytecodeRootNodes#serializeBuilderBytecode} and
+     * {@link BytecodeRootNodes#serializeExecutionBytecode}.
      * <p>
-     * This feature can be used to avoid the overhead of parsing source code on start up. Note that
-     * serialization still incurs some overhead, as it does not trivially copy bytecode directly: in
-     * order to validate the bytecode (balanced stack pointers, valid branches, etc.), serialization
-     * encodes builder method calls and deserialization replays those calls.
+     * This feature can be used to avoid the overhead of parsing source code on start up. Builder
+     * bytecode encodes builder method calls, which are replayed and validated during deserialization
+     * (balanced stack pointers, valid branches, etc.). When the serialized bytes are trusted,
+     * execution bytecode can be loaded directly to avoid builder replay for a particular
+     * configuration.
      * <p>
-     * Note that the generated {@code deserialize} method takes a {@link java.util.function.Supplier
-     * Supplier<DataInput>} rather than a {@link java.io.DataInput} directly. The supplier should
-     * produce a fresh {@link java.io.DataInput} each time because the input may be processed
-     * multiple times (due to {@link BytecodeRootNodes#update(BytecodeConfig) reparsing}).
+     * The deserialization methods take {@link Supplier}s of {@link DataInput} rather than inputs
+     * directly. The builder bytecode supplier should produce a fresh {@link DataInput} each time
+     * because the input may be processed multiple times (due to
+     * {@link BytecodeRootNodes#update(BytecodeConfig) reparsing}). The execution bytecode supplier
+     * is invoked at most once during initial deserialization.
      *
-     * @see com.oracle.truffle.api.bytecode.serialization.BytecodeSerializer
-     * @see com.oracle.truffle.api.bytecode.serialization.BytecodeDeserializer
+     * @see BytecodeSerializer
+     * @see BytecodeDeserializer
      * @see <a href=
      *      "https://github.com/oracle/graal/blob/master/truffle/src/com.oracle.truffle.api.bytecode.test/src/com/oracle/truffle/api/bytecode/test/examples/SerializationTutorial.java">Serialization
      *      tutorial</a>
@@ -331,11 +391,11 @@ public @interface GenerateBytecode {
      * materialized access's local is in scope at the static location of the access, but since root
      * nodes can be called at any time, it is still possible to execute the root node (and thus
      * perform the access) when the local is out of scope, leading to unexpected behaviour (e.g.,
-     * reading an incorrect local value). When the bytecode index is
-     * {@link #storeBytecodeIndexInFrame() stored in the frame}, the interpreter will dynamically
-     * validate each materialized access, throwing a runtime exception when the local is not in
-     * scope. Thus, to diagnose issues with invalid materialized accesses, it is recommended to
-     * enable storing the bytecode index in the frame.
+     * reading an incorrect local value). When {@link #bytecodeIndexMode()} is
+     * {@link BytecodeIndexMode#FRAME}, the interpreter will dynamically validate each materialized
+     * access, throwing a runtime exception when the local is not in scope. Thus, to diagnose issues
+     * with invalid materialized accesses, it is recommended to use
+     * {@link BytecodeIndexMode#FRAME}.
      *
      * @since 24.2
      */
@@ -401,22 +461,27 @@ public @interface GenerateBytecode {
     boolean enableQuickening() default true;
 
     /**
-     * Whether the generated interpreter should store the bytecode index (bci) in the frame.
+     * Configures how the generated interpreter makes its current bytecode index available for
+     * stack walking and frame introspection.
      * <p>
-     * By default, methods that compute location-dependent information (like
-     * {@link BytecodeNode#getBytecodeLocation(com.oracle.truffle.api.frame.Frame, Node)}) must
-     * follow {@link Node#getParent() Node parent} pointers and scan the bytecode to compute the
-     * current bci, which is not suitable for the fast path. When this feature is enabled, an
-     * implementation can use
-     * {@link BytecodeNode#getBytecodeIndex(com.oracle.truffle.api.frame.Frame)} to obtain the bci
-     * efficiently on the fast path and use it for location-dependent computations (e.g.,
-     * {@link BytecodeNode#getBytecodeLocation(int)}).
+     * Operations can always bind {@code @Bind("$bytecodeIndex") int bci} for explicit propagation.
+     *
+     * @return the lookup mode; defaults to {@link BytecodeIndexMode#CACHED_NODE}
+     * @since 25.6
+     */
+    BytecodeIndexMode bytecodeIndexMode() default BytecodeIndexMode.CACHED_NODE;
+
+    /**
+     * Whether the generated interpreter should automatically store the bytecode index in the frame
+     * in all interpreter tiers.
      * <p>
-     * Note that operations always have fast-path access to the bci using a bind parameter (e.g.,
-     * {@code @Bind("$bytecodeIndex") int bci}); this feature should only be enabled for fast-path
-     * bci access outside of the current operation (e.g., for closures or frame introspection).
-     * Storing the bci in the frame increases frame size and requires additional frame writes, so it
-     * can negatively affect performance.
+     * Setting this attribute to {@code true} is equivalent to setting
+     * {@link #bytecodeIndexMode()} to {@link BytecodeIndexMode#FRAME}. It cannot be combined with a
+     * non-default bytecode index mode. Setting it to {@code false} does not override
+     * {@link #bytecodeIndexMode()}.
+     * <p>
+     * For new interpreters, prefer {@link #bytecodeIndexMode()} with
+     * {@link BytecodeIndexMode#FRAME}.
      *
      * @since 24.2
      */
@@ -507,9 +572,12 @@ public @interface GenerateBytecode {
     boolean enableSpecializationIntrospection() default false;
 
     /**
-     * Sets the default value that {@link BytecodeLocal locals} return when they are read without
-     * ever being written. Unless a default local value is specified, loading from a
-     * {@link BytecodeLocal local} that was never stored into throws a
+     * Specifies the default value produced when attempting to load a cleared {@link BytecodeLocal
+     * local} (i.e., a local that has not been written to).
+     * <p>
+     * This attribute is mutually exclusive with {@link #illegalLocalException()}: the interpreter
+     * can either produce a default value or throw a user-provided exception when loading a cleared
+     * local. If neither is explicitly specified, the interpreter defaults to throwing a
      * {@link FrameSlotTypeException}.
      * <p>
      * It is recommended for the default local value expression to refer to a static and final
@@ -533,6 +601,78 @@ public @interface GenerateBytecode {
      * @since 24.2
      */
     String defaultLocalValue() default "";
+
+    /**
+     * Specifies the exception to throw when attempting to load a cleared {@link BytecodeLocal
+     * local} (i.e., a local that has not been written to).
+     * <p>
+     * This attribute is mutually exclusive with {@link #defaultLocalValue()}: the interpreter can
+     * either produce a default value or throw a user-provided exception when loading a cleared
+     * local. If neither is explicitly specified, the interpreter defaults to throwing a
+     * {@link FrameSlotTypeException}.
+     * <p>
+     * When an illegal local exception is specified, the interpreter checks if a local is cleared
+     * before each load; if the local is cleared, the interpreter creates and throws an instance of
+     * the exception using the factory method. The interpreter will attempt to
+     * {@link #enableQuickening() quicken} away the clear check when possible.
+     * <p>
+     * Below is an example:
+     *
+     * <pre>
+     * &#64;GenerateBytecode(..., illegalLocalException = MyIllegalLocalException.class)
+     * abstract class MyBytecodeRootNode extends RootNode implements BytecodeRootNode {
+     *     // ...
+     * }
+     *
+     * class MyIllegalLocalException extends AbstractTruffleException {
+     *     public static MyIllegalLocalException create(Node location, BytecodeNode bytecode, BytecodeLocation bytecodeLocation, LocalVariable variable) {
+     *         // ...
+     *     }
+     * }
+     * </pre>
+     *
+     * The provided exception class must declare a static factory method for instantiating
+     * exceptions. By default, this method is named {@code create}, but this can be overridden using
+     * {@link #illegalLocalExceptionFactory()}.
+     * <p>
+     * The factory method should return an instance of the exception class. It may take zero or more
+     * parameters of the following types (in any order):
+     * <ul>
+     * <li>{@link Node}: the current location (equivalent to {@code @Bind("$node")})</li>
+     * <li>{@link BytecodeNode}: the current bytecode node</li>
+     * <li>{@link BytecodeLocation}: the current bytecode location</li>
+     * <li>{@code int}: the current bytecode index, or {@code -1} when the index is unavailable</li>
+     * <li>{@link LocalVariable}: an introspection object modeling the local's metadata (name, info,
+     * etc.)</li>
+     * </ul>
+     *
+     * <p>
+     * If the provided exception class is a Truffle exception (i.e., it extends
+     * {@link com.oracle.truffle.api.exception.AbstractTruffleException}), the exception can be
+     * thrown from runtime compiled code without deoptimization; otherwise, it is considered an
+     * internal error and throwing the exception will always trigger deoptimization.
+     * <p>
+     * Note: due to current limitations of the Bytecode DSL implementation, illegal local exceptions
+     * are not yet fully supported with local accessors:
+     * <ul>
+     * <li>If an operation uses a {@link LocalAccessor} or {@link LocalRangeAccessor}, the factory
+     * method cannot declare a {@link BytecodeLocation} parameter.</li>
+     * <li>If an operation uses a {@link MaterializedLocalAccessor}, illegal local exceptions cannot
+     * be used.</li>
+     * </ul>
+     *
+     * @since 25.1
+     */
+    Class<? extends RuntimeException> illegalLocalException() default FrameSlotTypeException.class;
+
+    /**
+     * Specifies the name of the static factory method used to instantiate illegal local exceptions.
+     * This attribute is only applicable if an {@link #illegalLocalException()} class is specified.
+     *
+     * @see #illegalLocalException()
+     * @since 25.1
+     */
+    String illegalLocalExceptionFactory() default "create";
 
     /**
      * Whether the {@link BytecodeDebugListener} methods should be notified by generated code. By
@@ -616,4 +756,146 @@ public @interface GenerateBytecode {
      */
     boolean enableInstructionRewriting() default true;
 
+    /**
+     * Enables tail call handlers for the generated bytecode interpreter.
+     * <p>
+     * For more details, see the <a href=
+     * "https://github.com/oracle/graal/blob/master/truffle/docs/OneCompilationPerBytecodeHandler.md">
+     * One Compilation per Bytecode Handler documentation</a>.
+     *
+     * @see BytecodeInterpreterHandlerConfig
+     * @since 25.1
+     */
+    boolean enableTailCallHandlers() default false;
+
+    /**
+     * Specifies the name of a supplier method used to convert a {@link Source} without content into
+     * one with content (i.e., one which has {@link Source#hasCharacters characters} or
+     * {@link Source#hasBytes() bytes}). Currently, only character-based sources are supported.
+     * <p>
+     * Bytecode DSL interpreters reparse source information lazily to reduce memory footprint. By
+     * default, a root node can have either no source information or full source information:
+     *
+     * <pre>
+     * [No Source Information] --ensureSourceInformation()--> [Full Source Information]
+     * </pre>
+     *
+     * The following example demonstrates the default behavior:
+     *
+     * <pre>
+     * CharSequence content = ...;
+     * Source source = Source.newBuilder(MyLanguage.ID, content, ...).build();
+     * var nodes = MyBytecodeRootNodeGen.create(myLanguage, BytecodeConfig.DEFAULT, b -> {
+     *     b.beginSource(source);
+     *     b.beginSourceSection(0, 10);
+     *     b.beginRoot();
+     *     ...
+     *     b.endRoot();
+     *     b.endSourceSection();
+     *     b.endSource();
+     * });
+     *
+     * nodes.getNode(0).getSourceSection();                   // == null
+     * nodes.ensureSourceInformation();                       // materializes sources by reparsing
+     * nodes.getNode(0).getSourceSection();                   // == source.createSection(0, 10)
+     * nodes.getNode(0).getSourceSection().getCharacters();   // == content
+     * </pre>
+     *
+     * Some interpreters may use basic source information (e.g., line numbers) frequently, but
+     * rarely need full source content. Declaring a source content supplier allows a root node to
+     * load source information without content and later load source content only if needed:
+     *
+     * <pre>
+     * [No Source Information] ---ensureSourceInformationWithContent()---> [Full Source Information]
+     *           |                                                                    ^
+     *           | ensureSourceInformation()     ensureSourceInformationWithContent() |
+     *           v                                                                    |
+     *           +----------------> [Source Information (No Content)] ----------------+
+     * </pre>
+     *
+     * The following example demonstrates how to add a supplier method:
+     *
+     * <pre>
+     * &#64;GenerateBytecode(sourceContentSupplier = "loadSourceContent", ...)
+     * public abstract class MyBytecodeRootNode extends RootNode implements BytecodeRootNode {
+     *
+     *     public static Source loadSourceContent(MyLanguage language, Source sourceWithoutContent) {
+     *         CharSequence characters = loadCharactersFromFile(sourceWithoutContent.getURI());
+     *         return Source.newBuilder(sourceWithoutContent).content(characters).build();
+     *     }
+     * }
+     * </pre>
+     *
+     * The supplier should use the source argument's attributes (e.g., {@link Source#getURI}) to
+     * load content and then return a new source object.
+     * <p>
+     * With a source content supplier, the previous example can be modified to avoid materializing
+     * source content until it is needed:
+     *
+     * <pre>
+     * Source source = Source.newBuilder(MyLanguage.ID, "", ...)
+     *                 .content(Source.CONTENT_NONE)
+     *                 .build();
+     * var nodes = MyBytecodeRootNodeGen.create(myLanguage, BytecodeConfig.DEFAULT, b -> {
+     *     b.beginSource(source);
+     *     b.beginSourceSection(0, 10);
+     *     b.beginRoot();
+     *     ...
+     *     b.endRoot();
+     *     b.endSourceSection();
+     *     b.endSource();
+     * });
+     *
+     * nodes.getNode(0).getSourceSection();                   // == null
+     * nodes.ensureSourceInformation();                       // materializes sources without content
+     * nodes.getNode(0).getSourceSection();                   // == source.createSection(0, 10)
+     * nodes.getNode(0).getSourceSection().hasCharacters();   // == false
+     * nodes.ensureSourceInformationWithContent();            // materializes source content
+     * nodes.getNode(0).getSourceSection().getCharacters();   // == content supplied by loadSourceContent
+     * </pre>
+     *
+     * The supplier may be called multiple times for a given source, so it is recommended to cache
+     * the loaded sources on the language instance, for example using a map:
+     *
+     * <pre>
+     * class MyLanguage extends TruffleLanguage&lt;MyLanguageContext&gt; {
+     *     Map&lt;Source, Source&gt; sourceContentCache = ...;
+     * }
+     *
+     * public static Source loadSourceContent(MyLanguage language, Source sourceWithoutContent) {
+     *     return language.sourceContentCache.computeIfAbsent(sourceWithoutContent, unused -> {
+     *         CharSequence characters = loadCharactersFromFile(sourceWithoutContent.getURI());
+     *         return Source.newBuilder(sourceWithoutContent).content(characters).build();
+     *     });
+     * }
+     * </pre>
+     *
+     * The supplier method must:
+     * <ul>
+     * <li>be a {@code static} method defined on the root node.</li>
+     * <li>declare two parameters: the {@link #languageClass() language} instance and a
+     * {@link Source} instance that does not have content.</li>
+     * <li>return a {@link Source} instance with content. If loading the content can fail (e.g., a
+     * source file was deleted), the result can be a source without content (such as the original
+     * source argument), but in such a scenario the interpreter should not assume that sources will
+     * always have content after content is supplied.</li>
+     * </ul>
+     *
+     * @since 25.1
+     */
+    String sourceContentSupplier() default "";
+
+    /**
+     * Enables compression of source information tables.
+     * <p>
+     * Source information can require a large amount of memory, and so this option makes source tables rely
+     * on a compressed encoding.
+     * This significantly reduces source table footprint, at the cost of making accessing source information
+     * less efficient because of the additional decoding step.
+     * It is set to `true` as a default, as the assumption is that the language is likely to only access source
+     * information infrequently, e.g. to get debugging information.
+     *
+     * @since 25.4
+     */
+    boolean enableCompressedSources() default true;
 }

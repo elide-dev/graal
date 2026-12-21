@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,9 +25,14 @@
 
 package com.oracle.graal.pointsto.meta;
 
+import java.lang.annotation.Annotation;
+
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.TypedConstant;
-import com.oracle.svm.util.GraalAccess;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.core.common.spi.MetaAccessExtensionProvider;
 import jdk.graal.compiler.debug.GraalError;
@@ -39,6 +44,9 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 public class AnalysisMetaAccessExtensionProvider implements MetaAccessExtensionProvider {
+    @SuppressWarnings("unchecked") //
+    private static final Class<? extends Annotation> LAMBDA_FORM_COMPILED = (Class<? extends Annotation>) ReflectionUtil.lookupClass("java.lang.invoke.LambdaForm$Compiled");
+
     private final AnalysisUniverse aUniverse;
 
     public AnalysisMetaAccessExtensionProvider(AnalysisUniverse aUniverse) {
@@ -63,8 +71,43 @@ public class AnalysisMetaAccessExtensionProvider implements MetaAccessExtensionP
     }
 
     @Override
+    public boolean canConstantFoldClass(ResolvedJavaType type) {
+        /*
+         * Before sealing, scanning a folded constant can make the type reachable. Graph
+         * strengthening also uses this provider after sealing, when the shared rule applies.
+         */
+        return !aUniverse.sealed() || canConstantFoldClassAfterAnalysis((AnalysisType) type);
+    }
+
+    public static boolean canConstantFoldClassAfterAnalysis(AnalysisType type) {
+        /*
+         * Closed-world strengthening removes impossible receiver types, so it can fold without a
+         * reachability check. An open-world compilation requires the type to be reachable already.
+         * This query leaves reachability unchanged.
+         */
+        return type.getUniverse().hostVM().isClosedTypeWorld() || type.isReachable();
+    }
+
+    @Override
     public boolean isGuaranteedSafepoint(ResolvedJavaMethod method, boolean isDirect) {
         throw GraalError.unimplementedOverride(); // ExcludeFromJacocoGeneratedReport
+    }
+
+    @Override
+    public boolean isLambdaFormCompiled(ResolvedJavaMethod method) {
+        return isLambdaFormCompiledMethod(method);
+    }
+
+    public static boolean isLambdaFormCompiledMethod(ResolvedJavaMethod method) {
+        ResolvedJavaMethod original = OriginalMethodProvider.getOriginalMethod(method);
+        if (original instanceof BaseLayerMethod) {
+            /*
+             * Base layer methods are not from GuestAccess' host JVMCI provider, but their persisted
+             * annotations are available.
+             */
+            return GuestAnnotationAccess.isAnnotationPresent(original, LAMBDA_FORM_COMPILED);
+        }
+        return original != null && GuestAccess.get().getProviders().getMetaAccessExtensionProvider().isLambdaFormCompiled(original);
     }
 
     @Override
@@ -92,7 +135,7 @@ public class AnalysisMetaAccessExtensionProvider implements MetaAccessExtensionP
         } else {
             return null;
         }
-        MetaAccessExtensionProvider original = GraalAccess.getOriginalProviders().getMetaAccessExtensionProvider();
+        MetaAccessExtensionProvider original = GuestAccess.get().getProviders().getMetaAccessExtensionProvider();
         return aUniverse.lookup(original.getStaticFieldForAccess(hostedObject, offset, accessKind));
     }
 }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,39 +25,33 @@
 package com.oracle.svm.hosted.imagelayer;
 
 import static com.oracle.graal.pointsto.util.AnalysisError.guarantee;
-import static com.oracle.svm.core.classinitialization.ClassInitializationInfo.InitState.FullyInitialized;
-import static com.oracle.svm.core.classinitialization.ClassInitializationInfo.InitState.InitializationError;
+import static com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo.InitState.FullyInitialized;
+import static com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo.InitState.InitializationError;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.CLASS_INIT_NAME;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.CONSTRUCTOR_NAME;
 import static com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil.PERSISTED;
 import static com.oracle.svm.hosted.lambda.LambdaParser.createMethodGraph;
-import static com.oracle.svm.hosted.lambda.LambdaParser.getLambdaClassFromConstantNode;
 
-import java.io.IOException;
-import java.lang.annotation.Annotation;
-import java.lang.reflect.Array;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
-import java.lang.reflect.Executable;
-import java.lang.reflect.Field;
-import java.lang.reflect.Proxy;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
+import java.lang.reflect.Modifier;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.IntFunction;
-import java.util.function.Supplier;
 import java.util.stream.IntStream;
+import java.util.stream.StreamSupport;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
-import org.graalvm.nativeimage.impl.CEntryPointLiteralCodePointer;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
@@ -65,13 +59,10 @@ import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.api.ImageLayerLoader;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
+import com.oracle.graal.pointsto.flow.AnalysisParsedGraph.GraphMetadata;
 import com.oracle.graal.pointsto.heap.HostedValuesProvider;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapInstance;
-import com.oracle.graal.pointsto.heap.ImageHeapObjectArray;
-import com.oracle.graal.pointsto.heap.ImageHeapPrimitiveArray;
-import com.oracle.graal.pointsto.heap.ImageHeapRelocatableConstant;
-import com.oracle.graal.pointsto.heap.value.ValueSupplier;
 import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
@@ -82,141 +73,130 @@ import com.oracle.graal.pointsto.meta.BaseLayerField;
 import com.oracle.graal.pointsto.meta.BaseLayerMethod;
 import com.oracle.graal.pointsto.meta.BaseLayerType;
 import com.oracle.graal.pointsto.util.AnalysisError;
-import com.oracle.graal.pointsto.util.AnalysisFuture;
 import com.oracle.graal.pointsto.util.CompletionExecutor.DebugContextRunnable;
-import com.oracle.svm.core.annotate.Delete;
-import com.oracle.svm.core.classinitialization.ClassInitializationInfo;
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
-import com.oracle.svm.core.meta.MethodOffset;
-import com.oracle.svm.core.meta.MethodPointer;
-import com.oracle.svm.core.meta.MethodRef;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.core.reflect.proxy.DynamicProxySupport;
 import com.oracle.svm.core.reflect.serialize.SerializationSupport;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
 import com.oracle.svm.hosted.code.CEntryPointData;
 import com.oracle.svm.hosted.code.FactoryMethodSupport;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.CEntryPointLiteralReference;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.ConstantReference;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.DynamicHubInfo;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnalysisField;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnalysisMethod;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnalysisMethod.WrappedMethod;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnalysisMethod.WrappedMethod.WrappedMember;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnalysisType;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnalysisType.Reader;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnalysisType.WrappedType;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnalysisType.WrappedType.SerializationGenerated;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnnotationElement;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedConstant;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedConstant.Object.Relinking;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedConstant.Object.Relinking.EnumConstant;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PersistedConstant.Object.Relinking.StringConstant;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.PrimitiveValue;
-import com.oracle.svm.hosted.imagelayer.SharedLayerSnapshotCapnProtoSchemaHolder.SharedLayerSnapshot;
+import com.oracle.svm.hosted.imagelayer.BaseLayerMethodResolver.BaseLayerProvider;
+import com.oracle.svm.hosted.imagelayer.BaseLayerMethodResolver.PersistedMethod;
 import com.oracle.svm.hosted.jni.JNIAccessFeature;
 import com.oracle.svm.hosted.lambda.LambdaParser;
+import com.oracle.svm.hosted.methodhandles.BoundMethodHandleSpeciesSupport;
+import com.oracle.svm.hosted.meta.HostedField;
+import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
-import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.hosted.reflect.ReflectionFeature;
 import com.oracle.svm.hosted.reflect.serialize.SerializationFeature;
-import com.oracle.svm.hosted.substitute.SubstitutionMethod;
+import com.oracle.svm.hosted.sboutlining.OutlinedSBMethodSupport;
+import com.oracle.svm.hosted.snapshot.c.CGlobalDataInfoData;
+import com.oracle.svm.hosted.snapshot.constant.ConstantReferenceData;
+import com.oracle.svm.hosted.snapshot.dynamichub.DynamicHubInfoData;
+import com.oracle.svm.hosted.snapshot.dynamichub.ObjectLayoutData;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisFieldData;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData.WrappedMethod;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData.WrappedMethod.WrappedMember;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisTypeData;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisTypeData.WrappedType;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisTypeData.WrappedType.SerializationGenerated;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnnotationData;
+import com.oracle.svm.hosted.snapshot.elements.PersistedHostedMethodData;
+import com.oracle.svm.hosted.snapshot.layer.SharedLayerSnapshotData;
+import com.oracle.svm.hosted.snapshot.util.SnapshotAdapters;
+import com.oracle.svm.hosted.snapshot.util.SnapshotPrimitiveList;
+import com.oracle.svm.hosted.snapshot.util.SnapshotStructList;
 import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
-import com.oracle.svm.shaded.org.capnproto.PrimitiveList;
-import com.oracle.svm.shaded.org.capnproto.StructList;
-import com.oracle.svm.shaded.org.capnproto.Text;
-import com.oracle.svm.util.AnnotationUtil;
-import com.oracle.svm.util.GraalAccess;
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.util.ReflectionUtil;
 
+import jdk.graal.compiler.annotation.AnnotationValue;
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
-import jdk.graal.compiler.core.common.NumUtil;
-import jdk.graal.compiler.core.common.SuppressFBWarnings;
-import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeClass;
-import jdk.graal.compiler.graph.iterators.NodeIterable;
 import jdk.graal.compiler.java.BytecodeParser;
-import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.EncodedGraph;
 import jdk.graal.compiler.nodes.NodeClassMap;
 import jdk.graal.compiler.nodes.StructuredGraph;
-import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.replacements.nodes.MethodHandleNode;
 import jdk.graal.compiler.util.ObjectCopier;
 import jdk.internal.reflect.ReflectionFactory;
-import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaMethodProfile;
+import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.MethodHandleAccessProvider.IntrinsicMethod;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
-import sun.reflect.annotation.AnnotationParser;
 
-public class SVMImageLayerLoader extends ImageLayerLoader {
-    private final Field dynamicHubCompanionField;
+public class SVMImageLayerLoader extends ImageLayerLoader implements AutoCloseable {
     private final boolean useSharedLayerGraphs;
+    private final boolean useSharedLayerStrengthenedGraphs;
     private final SVMImageLayerSnapshotUtil imageLayerSnapshotUtil;
     private final HostedImageLayerBuildingSupport imageLayerBuildingSupport;
-    private final SharedLayerSnapshot.Reader snapshot;
-    private final FileChannel graphsChannel;
+    private final SharedLayerSnapshotData.Loader snapshot;
+    private final ImageLayerGraphStore graphStore;
     private final ClassInitializationSupport classInitializationSupport;
     private final boolean buildingApplicationLayer;
 
     private HostedUniverse hostedUniverse;
+    private ImageLayerConstantLoader constantLoader;
 
     /** Maps from the previous layer element id to the linked elements in this layer. */
-    protected final Map<Integer, AnalysisType> types = new ConcurrentHashMap<>();
-    protected final Map<Integer, AnalysisMethod> methods = new ConcurrentHashMap<>();
-    protected final Map<Integer, AnalysisField> fields = new ConcurrentHashMap<>();
-    protected final Map<Integer, ImageHeapConstant> constants = new ConcurrentHashMap<>();
+    private final Map<Integer, AnalysisType> types = new ConcurrentHashMap<>();
+    private final Map<Integer, AnalysisMethod> methods = new ConcurrentHashMap<>();
+    private final Map<Integer, AnalysisField> fields = new ConcurrentHashMap<>();
 
     private final Map<Integer, BaseLayerType> baseLayerTypes = new ConcurrentHashMap<>();
     private final Map<Integer, Integer> typeToHubIdentityHashCode = new ConcurrentHashMap<>();
     private final Map<Integer, BaseLayerMethod> baseLayerMethods = new ConcurrentHashMap<>();
     private final Map<Integer, BaseLayerField> baseLayerFields = new ConcurrentHashMap<>();
 
-    protected final Set<DebugContextRunnable> futureBigbangTasks = ConcurrentHashMap.newKeySet();
-    protected final Map<Integer, Integer> typeToConstant = new ConcurrentHashMap<>();
-    protected final Map<String, Integer> stringToConstant = new ConcurrentHashMap<>();
-    protected final Map<Enum<?>, Integer> enumToConstant = new ConcurrentHashMap<>();
-    protected final Map<Integer, Long> objectOffsets = new ConcurrentHashMap<>();
-    private final Map<Class<?>, Boolean> capturingClasses = new ConcurrentHashMap<>();
+    private final Set<DebugContextRunnable> futureBigbangTasks = ConcurrentHashMap.newKeySet();
     private final Map<ResolvedJavaMethod, Boolean> methodHandleCallers = new ConcurrentHashMap<>();
 
     /** Map from {@link SVMImageLayerSnapshotUtil#getTypeDescriptor} to base layer type ids. */
     private EconomicMap<String, Integer> typeDescriptorToBaseLayerId;
     /** Map from {@link SVMImageLayerSnapshotUtil#getMethodDescriptor} to base layer method ids. */
     private EconomicMap<String, Integer> methodDescriptorToBaseLayerId;
-
-    protected AnalysisUniverse universe;
-    protected AnalysisMetaAccess metaAccess;
-    protected HostedValuesProvider hostedValuesProvider;
+    /** Map from base layer type ids to base layer method ids. */
+    private EconomicMap<Integer, List<Integer>> declaringTypeIdToMethodIds;
+    AnalysisUniverse universe;
+    AnalysisMetaAccess metaAccess;
+    HostedValuesProvider hostedValuesProvider;
     private final LayeredStaticFieldSupport layeredStaticFieldSupport = LayeredStaticFieldSupport.singleton();
 
     /**
      * Used to decode {@link NodeClass} ids in {@link #getEncodedGraph}.
      */
     private NodeClassMap nodeClassMap;
+    private final BaseLayerMethodResolver baseLayerMethodResolver = new BaseLayerMethodResolver(new LoaderBaseLayerProvider());
 
-    public SVMImageLayerLoader(SVMImageLayerSnapshotUtil imageLayerSnapshotUtil, HostedImageLayerBuildingSupport imageLayerBuildingSupport, SharedLayerSnapshot.Reader snapshot,
-                    FileChannel graphChannel, boolean useSharedLayerGraphs) {
-        this.dynamicHubCompanionField = ReflectionUtil.lookupField(DynamicHub.class, "companion");
+    public SVMImageLayerLoader(SVMImageLayerSnapshotUtil imageLayerSnapshotUtil, HostedImageLayerBuildingSupport imageLayerBuildingSupport, SharedLayerSnapshotData.Loader snapshot,
+                    Path graphPath, boolean useSharedLayerGraphs, boolean useSharedLayerStrengthenedGraphs) {
         this.imageLayerSnapshotUtil = imageLayerSnapshotUtil;
         this.imageLayerBuildingSupport = imageLayerBuildingSupport;
         this.snapshot = snapshot;
-        this.graphsChannel = graphChannel;
         this.useSharedLayerGraphs = useSharedLayerGraphs;
+        this.useSharedLayerStrengthenedGraphs = useSharedLayerStrengthenedGraphs;
         classInitializationSupport = ClassInitializationSupport.singleton();
         buildingApplicationLayer = ImageLayerBuildingSupport.buildingApplicationLayer();
+        this.graphStore = graphPath == null ? null : ImageLayerGraphStore.openForReading(graphPath);
     }
 
     public AnalysisUniverse getUniverse() {
@@ -237,8 +217,8 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
 
     public void initNodeClassMap() {
         assert nodeClassMap == null : "cannot re-initialize the nodeClassMap";
-        byte[] encodedGlobalNodeClassMap = readEncodedObject(snapshot.getNodeClassMapLocation().toString());
-        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(this, null, universe.getSnippetReflection(), null);
+        byte[] encodedGlobalNodeClassMap = graphStore.read(snapshot.getNodeClassMapLocation());
+        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(null, universe.getSnippetReflection(), null);
         nodeClassMap = (NodeClassMap) ObjectCopier.decode(decoder, encodedGlobalNodeClassMap);
     }
 
@@ -268,21 +248,25 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         universe.setStartFieldId(snapshot.getNextFieldId());
         ImageHeapConstant.setCurrentId(snapshot.getNextConstantId());
 
-        StructList.Reader<PersistedAnalysisType.Reader> typesReader = snapshot.getTypes();
+        SnapshotStructList.Loader<PersistedAnalysisTypeData.Loader> typesReader = snapshot.getTypes();
         typeDescriptorToBaseLayerId = EconomicMap.create(typesReader.size());
-        for (PersistedAnalysisType.Reader typeData : typesReader) {
-            String descriptor = typeData.getDescriptor().toString();
+        for (PersistedAnalysisTypeData.Loader typeData : typesReader) {
+            String descriptor = typeData.getDescriptor();
             typeDescriptorToBaseLayerId.put(descriptor, typeData.getId());
         }
 
-        StructList.Reader<PersistedAnalysisMethod.Reader> methodsReader = snapshot.getMethods();
+        SnapshotStructList.Loader<PersistedAnalysisMethodData.Loader> methodsReader = snapshot.getMethods();
         methodDescriptorToBaseLayerId = EconomicMap.create(methodsReader.size());
-        for (PersistedAnalysisMethod.Reader methodData : methodsReader) {
-            String descriptor = methodData.getDescriptor().toString();
+        declaringTypeIdToMethodIds = EconomicMap.create();
+        for (PersistedAnalysisMethodData.Loader methodData : methodsReader) {
+            String descriptor = methodData.getDescriptor();
             methodDescriptorToBaseLayerId.put(descriptor, methodData.getId());
+            List<Integer> methodIds = declaringTypeIdToMethodIds.computeIfAbsent(methodData.getDeclaringTypeId(), _ -> new ArrayList<>());
+            methodIds.add(methodData.getId());
         }
 
-        CapnProtoAdapters.forEach(snapshot.getConstantsToRelink(), id -> prepareConstantRelinking(findConstant(id)));
+        constantLoader = new ImageLayerConstantLoader(this, imageLayerSnapshotUtil, imageLayerBuildingSupport, snapshot);
+        constantLoader.prepareConstantRelinking();
     }
 
     /**
@@ -290,80 +274,24 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
      * very early.
      */
     public void relinkNonTransformedStaticFinalFieldValues() {
-        relinkStaticFinalFieldValues(false);
+        constantLoader.relinkStaticFinalFieldValues(false);
     }
 
     /**
      * The transformed field values need to be prepared after all the transformer are installed.
      */
     public void relinkTransformedStaticFinalFieldValues() {
-        relinkStaticFinalFieldValues(true);
-    }
-
-    /**
-     * Load each constant with a known static final {@code AnalysisField origin} in the base layer,
-     * create the corresponding {@code ImageHeapConstant baseLayerConstant}, and find its
-     * corresponding {@code JavaConstant hostedValue} reachable from the same field in the current
-     * hosted heap. Finally, register the {@code hostedValue->baseLayerConstant} mapping in the
-     * shadow heap. This registration ensures that any future lookup of {@code hostedValue} in the
-     * shadow heap will yield the same reconstructed constant. Relinking constants with known origin
-     * eagerly is necessary to ensure that the {@code hostedValue} always maps to the same
-     * reconstructed {@code baseLayerConstant}, even if the {@code hostedValue} is first reachable
-     * from other fields than the one saved as its {@code origin} in the base layer, or if it is
-     * reachable transitively from other constants.
-     */
-    private void relinkStaticFinalFieldValues(boolean isLateLoading) {
-        IntStream.range(0, snapshot.getConstants().size()).parallel().forEach(i -> {
-            var constantData = snapshot.getConstants().get(i);
-            var relinking = constantData.getObject().getRelinking();
-            if (relinking.isFieldConstant() && relinking.getFieldConstant().getRequiresLateLoading() == isLateLoading) {
-                ImageHeapConstant constant = getOrCreateConstant(constantData.getId());
-                /*
-                 * If the field value cannot be read, the hosted object will not be relinked. If
-                 * there's already an ImageHeapConstant registered for the same hosted value, the
-                 * registration will fail. That could mean that we try to register too late.
-                 */
-                if (constant.getHostedObject() != null) {
-                    universe.getHeapScanner().registerBaseLayerValue(constant, PERSISTED);
-                }
-            }
-        });
-    }
-
-    private PersistedConstant.Reader findConstant(int id) {
-        return CapnProtoAdapters.binarySearchUnique(id, snapshot.getConstants(), PersistedConstant.Reader::getId);
-    }
-
-    private void prepareConstantRelinking(PersistedConstant.Reader constantData) {
-        if (!constantData.isObject()) {
-            return;
-        }
-        int id = constantData.getId();
-        int identityHashCode = constantData.getIdentityHashCode();
-
-        Relinking.Reader relinking = constantData.getObject().getRelinking();
-        if (relinking.isClassConstant()) {
-            int typeId = relinking.getClassConstant().getTypeId();
-            typeToConstant.put(typeId, id);
-        } else if (relinking.isStringConstant()) {
-            String value = relinking.getStringConstant().getValue().toString();
-            injectIdentityHashCode(value.intern(), identityHashCode);
-            stringToConstant.put(value, id);
-        } else if (relinking.isEnumConstant()) {
-            EnumConstant.Reader enumConstant = relinking.getEnumConstant();
-            Enum<?> enumValue = getEnumValue(enumConstant.getEnumClass(), enumConstant.getEnumName());
-            injectIdentityHashCode(enumValue, identityHashCode);
-            enumToConstant.put(enumValue, id);
-        }
+        constantLoader.relinkStaticFinalFieldValues(true);
     }
 
     public void cleanupAfterCompilation() {
-        if (graphsChannel != null) {
-            try {
-                graphsChannel.close();
-            } catch (IOException e) {
-                throw AnalysisError.shouldNotReachHere(e);
-            }
+        close();
+    }
+
+    @Override
+    public void close() {
+        if (graphStore != null) {
+            graphStore.close();
         }
     }
 
@@ -379,14 +307,15 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         return universe.lookup(types.get(tid).getWrapped());
     }
 
-    private PersistedAnalysisType.Reader findType(int tid) {
-        return CapnProtoAdapters.binarySearchUnique(tid, snapshot.getTypes(), PersistedAnalysisType.Reader::getId);
+    private PersistedAnalysisTypeData.Loader findType(int tid) {
+        return SnapshotAdapters.binarySearchUnique(tid, snapshot.getTypes(), PersistedAnalysisTypeData.Loader::getId);
     }
 
     /**
      * Load the host VM type corresponding to the serialized type data.
      * <p>
-     * First, find the corresponding host VM {@link Class} object by name using
+     * First, recreate generated types and arrays through their persisted metadata, or find the
+     * corresponding host VM {@link Class} object by name using
      * {@link #lookupBaseLayerTypeInHostVM(String)}.
      * <p>
      * Then, lookup the hosted {@link Class} in the {@link AnalysisMetaAccess} which will trigger
@@ -397,21 +326,33 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
      * {@link AnalysisType} object takes the same {@code id} as the corresponding base layer type
      * and this mapping is also registered in the {@link #types} map.
      */
-    private void loadType(PersistedAnalysisType.Reader typeData) {
+    private void loadType(PersistedAnalysisTypeData.Loader typeData) {
         int tid = typeData.getId();
 
-        if (delegateLoadType(typeData)) {
+        if (loadWrappedType(typeData)) {
             return;
         }
 
-        Class<?> clazz = lookupBaseLayerTypeInHostVM(typeData.getClassJavaName().toString());
+        ResolvedJavaType clazz;
+        if (typeData.getComponentTypeId() != 0) {
+            /*
+             * Recreate arrays through their persisted component type. In particular, generated
+             * component types may have a different name in this VM and cannot be looked up by
+             * their saved name. Falling back to an incomplete array type in that case would
+             * create a second array type for the same component when its real array is reached.
+             */
+            ResolvedJavaType componentType = getResolvedJavaTypeForBaseLayerId(typeData.getComponentTypeId());
+            clazz = componentType instanceof BaseLayerType ? null : componentType.getArrayClass();
+        } else {
+            clazz = lookupBaseLayerTypeInHostVM(typeData.getClassJavaName());
+        }
 
         ResolvedJavaType superClass = getResolvedJavaTypeForBaseLayerId(typeData.getSuperClassTypeId());
-        ResolvedJavaType[] interfaces = CapnProtoAdapters.toArray(typeData.getInterfaces(), this::getResolvedJavaTypeForBaseLayerId, ResolvedJavaType[]::new);
+        ResolvedJavaType[] interfaces = SnapshotAdapters.toArray(typeData.getInterfaces(), this::getResolvedJavaTypeForBaseLayerId, ResolvedJavaType[]::new);
 
         if (clazz != null) {
             /* Lookup the host VM type and create the analysis type. */
-            metaAccess.lookupJavaType(clazz);
+            universe.lookup(clazz);
         }
 
         if (!types.containsKey(tid)) {
@@ -421,90 +362,71 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
              */
             BaseLayerType baseLayerType = getBaseLayerType(typeData, tid, superClass, interfaces);
 
-            baseLayerType.setInstanceFields(CapnProtoAdapters.toArray(typeData.getInstanceFieldIds(), this::getBaseLayerField, ResolvedJavaField[]::new));
-            baseLayerType.setInstanceFieldsWithSuper(CapnProtoAdapters.toArray(typeData.getInstanceFieldIdsWithSuper(), this::getBaseLayerField, ResolvedJavaField[]::new));
+            baseLayerType.setInstanceFields(SnapshotAdapters.toArray(typeData.getInstanceFieldIds(), this::getBaseLayerField, ResolvedJavaField[]::new));
+            baseLayerType.setInstanceFieldsWithSuper(SnapshotAdapters.toArray(typeData.getInstanceFieldIdsWithSuper(), this::getBaseLayerField, ResolvedJavaField[]::new));
 
             AnalysisType type = universe.lookup(baseLayerType);
             guarantee(getBaseLayerTypeId(type) == tid, "The base layer type %s is not correctly matched to the id %d", type, tid);
         }
     }
 
-    @SuppressWarnings("deprecation")
-    protected boolean delegateLoadType(PersistedAnalysisType.Reader typeData) {
-        WrappedType.Reader wrappedType = typeData.getWrappedType();
+    private boolean loadWrappedType(PersistedAnalysisTypeData.Loader typeData) {
+        WrappedType.Loader wrappedType = typeData.getWrappedType();
         if (wrappedType.isNone()) {
             return false;
         }
         if (wrappedType.isSerializationGenerated()) {
-            SerializationGenerated.Reader sg = wrappedType.getSerializationGenerated();
-            String rawDeclaringClassName = sg.getRawDeclaringClass().toString();
-            String rawTargetConstructorClassName = sg.getRawTargetConstructor().toString();
-            Class<?> rawDeclaringClass = imageLayerBuildingSupport.lookupClass(false, rawDeclaringClassName);
-            Class<?> rawTargetConstructorClass = imageLayerBuildingSupport.lookupClass(false, rawTargetConstructorClassName);
+            SerializationGenerated.Loader sg = wrappedType.getSerializationGenerated();
+            int rawDeclaringClassId = sg.getRawDeclaringClassId();
+            int rawTargetConstructorClassId = sg.getRawTargetConstructorId();
+            AnalysisType rawDeclaringType = getAnalysisTypeForBaseLayerId(rawDeclaringClassId);
+            AnalysisType rawTargetConstructorType = getAnalysisTypeForBaseLayerId(rawTargetConstructorClassId);
+            Class<?> rawDeclaringClass = OriginalClassProvider.getJavaClass(rawDeclaringType);
+            Class<?> rawTargetConstructorClass = OriginalClassProvider.getJavaClass(rawTargetConstructorType);
             Constructor<?> rawTargetConstructor = ReflectionUtil.lookupConstructor(rawTargetConstructorClass);
             Constructor<?> constructor = ReflectionFactory.getReflectionFactory().newConstructorForSerialization(rawDeclaringClass, rawTargetConstructor);
-            SerializationSupport.currentLayer().addConstructorAccessor(rawDeclaringClass, rawTargetConstructorClass, SerializationFeature.getConstructorAccessor(constructor));
-            Class<?> constructorAccessor = SerializationSupport.getSerializationConstructorAccessor(rawDeclaringClass, rawTargetConstructorClass).getClass();
-            metaAccess.lookupJavaType(constructorAccessor);
+            DynamicHub rawDeclaringHub = typeToHub(rawDeclaringType);
+            DynamicHub rawTargetConstructorHub = typeToHub(rawTargetConstructorType);
+            SerializationSupport.currentLayer().addConstructorAccessor(rawDeclaringHub, rawTargetConstructorHub, SerializationFeature.getConstructorAccessor(constructor));
+            Class<?> constructorAccessor = SerializationSupport.getHostedSerializationConstructorAccessor(rawDeclaringHub, rawTargetConstructorHub).getClass();
+            verifyClassIdentityHashCodeAndLookupType(constructorAccessor, typeData);
             return true;
         } else if (wrappedType.isLambda()) {
-            String capturingClassName = wrappedType.getLambda().getCapturingClass().toString();
+            WrappedType.Lambda.Loader lambda = wrappedType.getLambda();
+            String captureSite = lambda.getCaptureSite();
+            if (captureSite.isEmpty()) {
+                /* A lambda without a discoverable capture site cannot be recreated here. */
+                return false;
+            }
+            String capturingClassName = lambda.getCapturingClass();
             Class<?> capturingClass = imageLayerBuildingSupport.lookupClass(false, capturingClassName);
-            loadLambdaTypes(capturingClass);
+            Class<?> lambdaClass = LambdaParser.findLambdaClassForCaptureSite(capturingClass, captureSite);
+            if (lambdaClass == null) {
+                return false;
+            }
+            verifyClassIdentityHashCodeAndLookupType(lambdaClass, typeData);
             return types.containsKey(typeData.getId());
         } else if (wrappedType.isProxyType()) {
-            Class<?>[] interfaces = CapnProtoAdapters.toArray(typeData.getInterfaces(), tid -> getAnalysisTypeForBaseLayerId(tid).getJavaClass(), Class[]::new);
-            /* GR-59854: The deprecation warning comes from this call to Proxy.getProxyClass. */
-            Class<?> proxy = Proxy.getProxyClass(interfaces[0].getClassLoader(), interfaces);
-            metaAccess.lookupJavaType(proxy);
+            Class<?>[] interfaces = SnapshotAdapters.toArray(typeData.getInterfaces(), tid -> OriginalClassProvider.getJavaClass(getAnalysisTypeForBaseLayerId(tid)), Class[]::new);
+            Class<?> proxy = DynamicProxySupport.singleton().getProxyClassHosted(interfaces);
+            verifyClassIdentityHashCodeAndLookupType(proxy, typeData);
             return true;
+        } else if (wrappedType.isBoundMethodHandleSpecies()) {
+            Class<?> speciesClass = BoundMethodHandleSpeciesSupport.recreateSpecies(wrappedType.getBoundMethodHandleSpecies());
+            verifyClassIdentityHashCodeAndLookupType(speciesClass, typeData);
+            return types.containsKey(typeData.getId());
         }
         return false;
     }
 
-    /**
-     * The {@link SubstitutionMethod} contains less information than the original
-     * {@link ResolvedJavaMethod} and trying to access it can result in an exception.
-     */
-    private static ResolvedJavaMethod getOriginalWrapped(AnalysisMethod method) {
-        ResolvedJavaMethod wrapped = method.getWrapped();
-        if (wrapped instanceof SubstitutionMethod subst) {
-            return subst.getAnnotated();
+    private void verifyClassIdentityHashCodeAndLookupType(Class<?> clazz, PersistedAnalysisTypeData.Loader typeData) {
+        Integer identityHashCode = constantLoader.getClassIdentityHashCode(typeData.getId());
+        /* A type tracked through analysis need not have a persisted Class constant. */
+        if (identityHashCode != null) {
+            int actualHashCode = clazz.hashCode();
+            VMError.guarantee(actualHashCode == identityHashCode, "The identity hash code of generated class %s was already set to %d instead of %d", clazz, actualHashCode, identityHashCode);
         }
-        return wrapped;
-    }
-
-    /**
-     * Load all lambda types of the given capturing class. Each method of the capturing class is
-     * parsed (see {@link LambdaParser#createMethodGraph(ResolvedJavaMethod, OptionValues)}). The
-     * lambda types can then be found in the constant nodes of the graphs.
-     */
-    private void loadLambdaTypes(Class<?> capturingClass) {
-        capturingClasses.computeIfAbsent(capturingClass, _ -> {
-            /*
-             * Getting the original wrapped method is important to avoid getting exceptions that
-             * would be ignored otherwise.
-             */
-            LambdaParser.allExecutablesDeclaredInClass(universe.getBigbang().getMetaAccess().lookupJavaType(capturingClass))
-                            .filter(m -> m.getCode() != null)
-                            .forEach(m -> loadLambdaTypes(getOriginalWrapped((AnalysisMethod) m), universe.getBigbang()));
-            return true;
-        });
-    }
-
-    private static void loadLambdaTypes(ResolvedJavaMethod m, BigBang bigBang) {
-        StructuredGraph graph = getMethodGraph(m, bigBang);
-        if (graph != null) {
-            NodeIterable<ConstantNode> constantNodes = ConstantNode.getConstantNodes(graph);
-
-            for (ConstantNode cNode : constantNodes) {
-                Class<?> lambdaClass = getLambdaClassFromConstantNode(cNode);
-
-                if (lambdaClass != null) {
-                    bigBang.getMetaAccess().lookupJavaType(lambdaClass);
-                }
-            }
-        }
+        metaAccess.lookupJavaType(clazz);
     }
 
     private void loadMethodHandleTargets(ResolvedJavaMethod m, BigBang bigBang) {
@@ -543,7 +465,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
      * Tries to look up the base layer type in the current VM. Some types cannot be looked up by
      * name (for example $$Lambda types), so this method can return null.
      */
-    protected Class<?> lookupBaseLayerTypeInHostVM(String type) {
+    ResolvedJavaType lookupBaseLayerTypeInHostVM(String type) {
         int arrayType = 0;
         String componentType = type;
         /*
@@ -554,22 +476,22 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
             componentType = componentType.substring(0, componentType.length() - 2);
             arrayType++;
         }
-        Class<?> clazz = lookupPrimitiveClass(componentType);
+        ResolvedJavaType clazz = lookupPrimitiveClass(componentType);
         if (clazz == null) {
-            clazz = imageLayerBuildingSupport.lookupClass(true, componentType);
+            clazz = imageLayerBuildingSupport.lookupType(true, componentType);
         }
         if (clazz == null) {
             return null;
         }
         while (arrayType > 0) {
-            clazz = clazz.arrayType();
+            clazz = clazz.getArrayClass();
             arrayType--;
         }
         return clazz;
     }
 
-    private static Class<?> lookupPrimitiveClass(String type) {
-        return switch (type) {
+    private static ResolvedJavaType lookupPrimitiveClass(String typeName) {
+        Class<?> type = switch (typeName) {
             case "boolean" -> boolean.class;
             case "byte" -> byte.class;
             case "short" -> short.class;
@@ -581,80 +503,60 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
             case "void" -> void.class;
             default -> null;
         };
+        return type == null ? null : GuestAccess.get().lookupType(type);
     }
 
     private BaseLayerType getBaseLayerType(int tid) {
-        PersistedAnalysisType.Reader typeData = findType(tid);
+        PersistedAnalysisTypeData.Loader typeData = findType(tid);
         ResolvedJavaType superClass = getResolvedJavaTypeForBaseLayerId(typeData.getSuperClassTypeId());
 
-        ResolvedJavaType[] interfaces = CapnProtoAdapters.toArray(typeData.getInterfaces(), this::getResolvedJavaTypeForBaseLayerId, ResolvedJavaType[]::new);
+        ResolvedJavaType[] interfaces = SnapshotAdapters.toArray(typeData.getInterfaces(), this::getResolvedJavaTypeForBaseLayerId, ResolvedJavaType[]::new);
         return getBaseLayerType(typeData, tid, superClass, interfaces);
     }
 
-    private BaseLayerType getBaseLayerType(PersistedAnalysisType.Reader td, int tid, ResolvedJavaType superClass, ResolvedJavaType[] interfaces) {
+    private BaseLayerType getBaseLayerType(PersistedAnalysisTypeData.Loader td, int tid, ResolvedJavaType superClass, ResolvedJavaType[] interfaces) {
         return baseLayerTypes.computeIfAbsent(tid, _ -> {
-            String className = td.getClassName().toString();
-            String sourceFileName = td.hasSourceFileName() ? td.getSourceFileName().toString() : null;
+            String className = td.getClassName();
+            String sourceFileName = td.hasSourceFileName() ? td.getSourceFileName() : null;
             ResolvedJavaType enclosingType = getResolvedJavaTypeForBaseLayerId(td.getEnclosingTypeId());
             ResolvedJavaType componentType = getResolvedJavaTypeForBaseLayerId(td.getComponentTypeId());
-            ResolvedJavaType objectType = universe.getOriginalMetaAccess().lookupJavaType(Object.class);
-            Annotation[] annotations = getAnnotations(td.getAnnotationList());
+            ResolvedJavaType objectType = GuestAccess.get().elements.java_lang_Object;
+            AnnotationValue[] annotations = getAnnotations(td.getAnnotationList());
 
             return new BaseLayerType(className, tid, td.getModifiers(), td.getIsInterface(), td.getIsEnum(), td.getIsRecord(), td.getIsInitialized(), td.getIsLinked(), sourceFileName,
-                            enclosingType, componentType, superClass, interfaces, objectType, annotations);
+                            enclosingType, componentType, superClass, interfaces, objectType, annotations, baseLayerMethodResolver);
         });
     }
 
-    private Annotation[] getAnnotations(StructList.Reader<SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnnotation.Reader> reader) {
-        return CapnProtoAdapters.toArray(reader, this::getAnnotation, Annotation[]::new);
-    }
-
-    private Annotation getAnnotation(SharedLayerSnapshotCapnProtoSchemaHolder.PersistedAnnotation.Reader a) {
-        String typeName = a.getTypeName().toString();
-        Class<? extends Annotation> annotationType = lookupBaseLayerTypeInHostVM(typeName).asSubclass(Annotation.class);
-        Map<String, Object> annotationValuesMap = new HashMap<>();
-        a.getValues().forEach(v -> {
-            Object value = getAnnotationValue(v);
-            annotationValuesMap.put(v.getName().toString(), value);
-        });
-        return AnnotationParser.annotationForMap(annotationType, annotationValuesMap);
-    }
-
-    private Object getAnnotationValue(PersistedAnnotationElement.Reader v) {
-        return switch (v.which()) {
-            case STRING -> v.getString().toString();
-            case ENUM -> getEnumValue(v.getEnum().getClassName(), v.getEnum().getName());
-            case PRIMITIVE -> {
-                var p = v.getPrimitive();
-                long rawValue = p.getRawValue();
-                char typeChar = (char) p.getTypeChar();
-                yield switch (JavaKind.fromPrimitiveOrVoidTypeChar(typeChar)) {
-                    case Boolean -> rawValue != 0;
-                    case Byte -> (byte) rawValue;
-                    case Char -> (char) rawValue;
-                    case Short -> (short) rawValue;
-                    case Int -> (int) rawValue;
-                    case Long -> rawValue;
-                    case Float -> Float.intBitsToFloat((int) rawValue);
-                    case Double -> Double.longBitsToDouble(rawValue);
-                    default -> throw AnalysisError.shouldNotReachHere("Unknown annotation value type: " + typeChar);
-                };
+    private final class LoaderBaseLayerProvider implements BaseLayerProvider {
+        @Override
+        public List<PersistedMethod> getDeclaredMethods(BaseLayerType declaringType) {
+            List<Integer> methodIds = declaringTypeIdToMethodIds.get(declaringType.getBaseLayerId());
+            if (methodIds == null) {
+                return List.of();
             }
-            case PRIMITIVE_ARRAY -> CapnProtoAdapters.toArray(v.getPrimitiveArray());
-            case CLASS_NAME -> imageLayerBuildingSupport.lookupClass(false, v.getClassName().toString());
-            case ANNOTATION -> getAnnotation(v.getAnnotation());
-            case MEMBERS -> {
-                var m = v.getMembers();
-                var mv = m.getMemberValues();
-                Class<?> membersClass = imageLayerBuildingSupport.lookupClass(false, m.getClassName().toString());
-                var array = Array.newInstance(membersClass, mv.size());
-                for (int i = 0; i < mv.size(); ++i) {
-                    Array.set(array, i, getAnnotationValue(mv.get(i)));
+
+            List<PersistedMethod> typeMethods = new ArrayList<>(methodIds.size());
+            for (int methodId : methodIds) {
+                PersistedAnalysisMethodData.Loader methodData = findMethod(methodId);
+                int[] argumentTypeIds = new int[methodData.getArgumentTypeIds().size()];
+                for (int i = 0; i < argumentTypeIds.length; i++) {
+                    argumentTypeIds[i] = methodData.getArgumentTypeIds().get(i);
                 }
-                yield array;
+                typeMethods.add(new PersistedMethod(methodData.getName(), methodData.getModifiers(), methodData.getReturnTypeId(), argumentTypeIds,
+                                () -> getAnalysisMethodForBaseLayerId(methodId).getWrapped()));
             }
-            case _NOT_IN_SCHEMA -> throw AnalysisError.shouldNotReachHere("Unknown annotation value kind: " + v.which());
-        };
+            return typeMethods;
+        }
+
+        @Override
+        public int getBaseLayerTypeId(JavaType type) {
+            return SVMImageLayerLoader.getBaseLayerTypeId(universe.lookup(type));
+        }
+    }
+
+    private AnnotationValue[] getAnnotations(SnapshotStructList.Loader<PersistedAnnotationData.Loader> reader) {
+        return AnnotationSnapshotCodec.readAnnotations(reader, this::lookupBaseLayerTypeInHostVM, name -> imageLayerBuildingSupport.lookupClass(false, name));
     }
 
     @Override
@@ -691,7 +593,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
      * {@link AnalysisUniverse}. The side effects of this method are visible to other threads that
      * are consuming the {@link AnalysisType} object.
      */
-    private void initializeBaseLayerTypeBeforePublishing(AnalysisType type, PersistedAnalysisType.Reader typeData) {
+    private void initializeBaseLayerTypeBeforePublishing(AnalysisType type, PersistedAnalysisTypeData.Loader typeData) {
         assert !(type.getWrapped() instanceof BaseLayerType);
         VMError.guarantee(type.isLinked() == typeData.getIsLinked());
         /*
@@ -707,9 +609,8 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
          * should also be OK, because package-level specification is only a suggestion and the
          * base-layer will always win as it is going over user classes.
          */
-        Class<?> clazz = OriginalClassProvider.getJavaClass(type);
         if (typeData.getIsInitialized()) {
-            classInitializationSupport.withUnsealedConfiguration(() -> classInitializationSupport.initializeAtBuildTime(clazz, "computed in a previous layer"));
+            classInitializationSupport.withUnsealedConfiguration(() -> classInitializationSupport.initializeAtBuildTime(type, "computed in a previous layer"));
         } else if (typeData.getIsFailedInitialization()) {
             /*
              * In the previous layer this class was configured with --initialize-at-build-time but
@@ -718,8 +619,8 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
              * configured again in this layer with --initialize-at-build-time, either before or
              * after this step.
              */
-            classInitializationSupport.withUnsealedConfiguration(() -> classInitializationSupport.initializeAtBuildTime(clazz, "computed in a previous layer"));
-            VMError.guarantee(classInitializationSupport.isFailedInitialization(clazz), "Expected the initialization to fail for %s, as it has failed in a previous layer.", clazz);
+            classInitializationSupport.withUnsealedConfiguration(() -> classInitializationSupport.initializeAtBuildTime(type, "computed in a previous layer"));
+            VMError.guarantee(classInitializationSupport.isFailedInitialization(type), "Expected the initialization to fail for %s, as it has failed in a previous layer.", type);
         } else if (typeData.getIsSuccessfulSimulation() || typeData.getIsFailedSimulation()) {
             /*
              * Simulation for this type was tried in a previous layer, and regardless whether it
@@ -728,7 +629,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
              * there is no API to modify simulation state, unlike for initialization.
              */
         } else {
-            classInitializationSupport.withUnsealedConfiguration(() -> classInitializationSupport.initializeAtRunTime(clazz, "computed in a previous layer"));
+            classInitializationSupport.withUnsealedConfiguration(() -> classInitializationSupport.initializeAtRunTime(type, "computed in a previous layer"));
         }
 
         /* Extract and record the base layer identity hashcode for this type. */
@@ -743,7 +644,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
     @Override
     public void initializeBaseLayerType(AnalysisType type) {
         VMError.guarantee(type.isInSharedLayer());
-        PersistedAnalysisType.Reader td = findType(getBaseLayerTypeId(type));
+        PersistedAnalysisTypeData.Loader td = findType(getBaseLayerTypeId(type));
         postTask(td.getIsInstantiated(), _ -> type.registerAsInstantiated(PERSISTED));
         postTask(td.getIsUnsafeAllocated(), _ -> type.registerAsUnsafeAllocated(PERSISTED));
         postTask(td.getIsReachable(), _ -> type.registerAsReachable(PERSISTED));
@@ -777,7 +678,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
 
     public AnalysisMethod getAnalysisMethodForBaseLayerId(int mid) {
         if (!methods.containsKey(mid)) {
-            PersistedAnalysisMethod.Reader methodData = findMethod(mid);
+            PersistedAnalysisMethodData.Loader methodData = findMethod(mid);
             loadMethod(methodData);
         }
 
@@ -786,21 +687,21 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         return analysisMethod;
     }
 
-    private PersistedAnalysisMethod.Reader findMethod(int mid) {
-        return CapnProtoAdapters.binarySearchUnique(mid, snapshot.getMethods(), PersistedAnalysisMethod.Reader::getId);
+    private PersistedAnalysisMethodData.Loader findMethod(int mid) {
+        return SnapshotAdapters.binarySearchUnique(mid, snapshot.getMethods(), PersistedAnalysisMethodData.Loader::getId);
     }
 
-    private void loadMethod(PersistedAnalysisMethod.Reader methodData) {
+    private void loadMethod(PersistedAnalysisMethodData.Loader methodData) {
         int mid = methodData.getId();
 
-        if (delegateLoadMethod(methodData)) {
+        if (loadWrappedMethod(methodData)) {
             return;
         }
 
         int tid = methodData.getDeclaringTypeId();
         AnalysisType type = getAnalysisTypeForBaseLayerId(tid);
 
-        AnalysisType[] parameterTypes = CapnProtoAdapters.toArray(methodData.getArgumentTypeIds(), this::getAnalysisTypeForBaseLayerId, AnalysisType[]::new);
+        AnalysisType[] parameterTypes = SnapshotAdapters.toArray(methodData.getArgumentTypeIds(), this::getAnalysisTypeForBaseLayerId, AnalysisType[]::new);
 
         AnalysisType returnType = getAnalysisTypeForBaseLayerId(methodData.getReturnTypeId());
 
@@ -811,12 +712,12 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
          * we must use the Class<?> values of the substitution class (i.e. class with
          * the @TargetClass) and not the target of the substitution itself.
          */
-        String name = methodData.getName().toString();
+        String name = methodData.getName();
         boolean maybeReachableViaReflection = methodData.getIsConstructor() || methodData.getIsDeclared();
         if (maybeReachableViaReflection) {
-            Class<?> clazz = null;
+            ResolvedJavaType clazz = null;
             if (methodData.hasClassName()) {
-                String className = methodData.getClassName().toString();
+                String className = methodData.getClassName();
                 clazz = lookupBaseLayerTypeInHostVM(className);
             }
             if (clazz == null && !(type.getWrapped() instanceof BaseLayerType)) {
@@ -824,19 +725,19 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
                  * BaseLayerTypes will always return java.lang.Object, which is not correct for
                  * reflective lookup.
                  */
-                clazz = type.getJavaClass();
+                clazz = OriginalClassProvider.getOriginalType(type);
             }
             if (clazz != null) {
-                Class<?>[] argumentClasses;
+                ResolvedJavaType[] argumentClasses;
                 if (methodData.hasArgumentClassNames()) {
-                    argumentClasses = CapnProtoAdapters.toArray(methodData.getArgumentClassNames(), this::lookupBaseLayerTypeInHostVM, Class[]::new);
+                    argumentClasses = SnapshotAdapters.toArray(methodData.getArgumentClassNames(), this::lookupBaseLayerTypeInHostVM, ResolvedJavaType[]::new);
                 } else {
-                    argumentClasses = Arrays.stream(parameterTypes).map(AnalysisType::getJavaClass).toArray(Class[]::new);
+                    argumentClasses = Arrays.stream(parameterTypes).map(AnalysisType::getWrapped).toArray(ResolvedJavaType[]::new);
                 }
                 if (Arrays.stream(argumentClasses).noneMatch(Objects::isNull)) {
-                    var result = lookupMethodByReflection(name, clazz, argumentClasses);
+                    var result = lookupMethodByJVMCIReflection(name, clazz, argumentClasses);
                     if (result != null) {
-                        metaAccess.lookupJavaMethod(result);
+                        universe.lookup(result);
                         /*
                          * Note even if we found a method via reflection, it is not guaranteed it is
                          * the matching method. This is because, in a given class, reflection will
@@ -848,8 +749,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
                         }
                     }
                 } else if (LayeredImageOptions.LayeredImageDiagnosticOptions.LogLoadingFailures.getValue()) {
-                    LogUtils.warning("Arguments reflectively loading %s. %s could not be found: %s", methodData.getClassName().toString(), methodData.getName().toString(),
-                                    Arrays.toString(parameterTypes));
+                    LogUtils.warning("Arguments reflectively loading %s. %s could not be found: %s", methodData.getClassName(), methodData.getName(), Arrays.toString(parameterTypes));
                 }
             }
         }
@@ -912,13 +812,13 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         }
     }
 
-    protected boolean delegateLoadMethod(PersistedAnalysisMethod.Reader methodData) {
-        WrappedMethod.Reader wrappedMethod = methodData.getWrappedMethod();
+    private boolean loadWrappedMethod(PersistedAnalysisMethodData.Loader methodData) {
+        WrappedMethod.Loader wrappedMethod = methodData.getWrappedMethod();
         if (wrappedMethod.isNone()) {
             return false;
         }
         if (wrappedMethod.isFactoryMethod()) {
-            WrappedMethod.FactoryMethod.Reader fm = wrappedMethod.getFactoryMethod();
+            WrappedMethod.FactoryMethod.Loader fm = wrappedMethod.getFactoryMethod();
             AnalysisMethod analysisMethod = getAnalysisMethodForBaseLayerId(fm.getTargetConstructorId());
             if (analysisMethod.wrapped instanceof BaseLayerMethod) {
                 return false;
@@ -926,8 +826,16 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
             AnalysisType instantiatedType = getAnalysisTypeForBaseLayerId(fm.getInstantiatedTypeId());
             FactoryMethodSupport.singleton().lookup(metaAccess, analysisMethod, instantiatedType, fm.getThrowAllocatedObject());
             return true;
+        } else if (wrappedMethod.isOutlinedSB()) {
+            WrappedMethod.OutlinedSB.Loader r = wrappedMethod.getOutlinedSB();
+            Class<?> returnType = OriginalClassProvider.getJavaClass(lookupBaseLayerTypeInHostVM(r.getMethodTypeReturn()));
+            Class<?>[] parameterTypes = StreamSupport.stream(r.getMethodTypeParameters().spliterator(), false)
+                            .map(a -> OriginalClassProvider.getJavaClass(lookupBaseLayerTypeInHostVM(a))).toArray(Class[]::new);
+            MethodType methodType = MethodType.methodType(returnType, parameterTypes);
+            OutlinedSBMethodSupport.singleton().lookup(metaAccess, methodType);
+            return true;
         } else if (wrappedMethod.isCEntryPointCallStub()) {
-            WrappedMethod.CEntryPointCallStub.Reader stub = wrappedMethod.getCEntryPointCallStub();
+            WrappedMethod.CEntryPointCallStub.Loader stub = wrappedMethod.getCEntryPointCallStub();
             boolean asNotPublished = stub.getNotPublished();
             AnalysisMethod originalMethod = getAnalysisMethodForBaseLayerId(stub.getOriginalMethodId());
             CEntryPointCallStubSupport.singleton().registerStubForMethod(originalMethod, () -> {
@@ -939,20 +847,21 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
             });
             return true;
         } else if (wrappedMethod.isWrappedMember()) {
-            WrappedMember.Reader wm = wrappedMethod.getWrappedMember();
-            Executable member = getWrappedMember(wm);
+            WrappedMember.Loader wm = wrappedMethod.getWrappedMember();
+            ResolvedJavaMethod member = getWrappedMember(wm);
             if (member == null) {
                 return false;
             }
+            AnalysisMethod analysisMethod = universe.lookup(member);
             if (wm.isReflectionExpandSignature()) {
-                ImageSingletons.lookup(ReflectionFeature.class).getOrCreateAccessor(member);
+                ImageSingletons.lookup(ReflectionFeature.class).getOrCreateAccessor(analysisMethod);
             } else if (wm.isJavaCallVariantWrapper()) {
-                JNIAccessFeature.singleton().addMethod(member, false, (FeatureImpl.DuringAnalysisAccessImpl) universe.getConcurrentAnalysisAccess());
+                JNIAccessFeature.singleton().addMethod(analysisMethod.getJavaMethod(), false, (FeatureImpl.DuringAnalysisAccessImpl) universe.getConcurrentAnalysisAccess());
             }
             return true;
         } else if (wrappedMethod.isPolymorphicSignature()) {
             int id = methodData.getId();
-            WrappedMethod.PolymorphicSignature.Reader ps = wrappedMethod.getPolymorphicSignature();
+            WrappedMethod.PolymorphicSignature.Loader ps = wrappedMethod.getPolymorphicSignature();
             var callers = ps.getCallers();
             for (int i = 0; i < callers.size(); ++i) {
                 loadMethodHandleTargets(getAnalysisMethodForBaseLayerId(callers.get(i)).wrapped, universe.getBigbang());
@@ -961,31 +870,31 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
                 }
             }
             if (LayeredImageOptions.LayeredImageDiagnosticOptions.LogLoadingFailures.getValue()) {
-                LogUtils.warning("The PolymorphicSignature method %s.%s could not get loaded", methodData.getClassName().toString(), methodData.getName().toString());
+                LogUtils.warning("The PolymorphicSignature method %s.%s could not get loaded", methodData.getClassName(), methodData.getName());
             }
             return false;
         }
         return false;
     }
 
-    private Executable getWrappedMember(WrappedMethod.WrappedMember.Reader memberData) {
-        String className = memberData.getDeclaringClassName().toString();
-        Class<?> declaringClass = imageLayerBuildingSupport.lookupClass(true, className);
+    private ResolvedJavaMethod getWrappedMember(WrappedMethod.WrappedMember.Loader memberData) {
+        String className = memberData.getDeclaringClassName();
+        ResolvedJavaType declaringClass = imageLayerBuildingSupport.lookupType(true, className);
         if (declaringClass == null) {
             return null;
         }
-        String name = memberData.getName().toString();
-        Class<?>[] parameters = CapnProtoAdapters.toArray(memberData.getArgumentTypeNames(), c -> imageLayerBuildingSupport.lookupClass(false, c), Class<?>[]::new);
-        return lookupMethodByReflection(name, declaringClass, parameters);
+        String name = memberData.getName();
+        ResolvedJavaType[] parameters = SnapshotAdapters.toArray(memberData.getArgumentTypeNames(), c -> imageLayerBuildingSupport.lookupType(false, c), ResolvedJavaType[]::new);
+        return lookupMethodByJVMCIReflection(name, declaringClass, parameters);
     }
 
-    private static Executable lookupMethodByReflection(String name, Class<?> clazz, Class<?>[] argumentClasses) {
+    private static ResolvedJavaMethod lookupMethodByJVMCIReflection(String name, ResolvedJavaType declaringClass, ResolvedJavaType[] argumentClasses) {
         try {
-            Executable method;
+            ResolvedJavaMethod method;
             if (name.equals(CONSTRUCTOR_NAME)) {
-                method = ReflectionUtil.lookupConstructor(true, clazz, argumentClasses);
+                method = JVMCIReflectionUtil.getDeclaredConstructor(true, declaringClass, argumentClasses);
             } else {
-                method = ReflectionUtil.lookupMethod(true, clazz, name, argumentClasses);
+                method = JVMCIReflectionUtil.getUniqueDeclaredMethod(true, declaringClass, name, argumentClasses);
             }
             return method;
         } catch (NoClassDefFoundError e) {
@@ -993,13 +902,13 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         }
     }
 
-    private void createBaseLayerMethod(PersistedAnalysisMethod.Reader md, int mid, String name, AnalysisType[] parameterTypes, AnalysisType returnType) {
+    private void createBaseLayerMethod(PersistedAnalysisMethodData.Loader md, int mid, String name, AnalysisType[] parameterTypes, AnalysisType returnType) {
         AnalysisType type = getAnalysisTypeForBaseLayerId(md.getDeclaringTypeId());
         ResolvedSignature<AnalysisType> signature = ResolvedSignature.fromArray(parameterTypes, returnType);
-        byte[] code = md.hasBytecode() ? md.getBytecode().toArray() : null;
+        byte[] code = md.hasBytecode() ? md.getBytecode() : null;
         IntrinsicMethod methodHandleIntrinsic = !md.hasMethodHandleIntrinsicName() ? null
-                        : IntrinsicMethod.valueOf(md.getMethodHandleIntrinsicName().toString());
-        Annotation[] annotations = getAnnotations(md.getAnnotationList());
+                        : IntrinsicMethod.valueOf(md.getMethodHandleIntrinsicName());
+        AnnotationValue[] annotations = getAnnotations(md.getAnnotationList());
 
         baseLayerMethods.computeIfAbsent(mid,
                         _ -> new BaseLayerMethod(mid, type, name, md.getIsVarArgs(), md.getIsBridge(), signature, md.getCanBeStaticallyBound(), md.getIsConstructor(),
@@ -1021,7 +930,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         if (methods.containsKey(analysisMethod.getId())) {
             return -1;
         }
-        PersistedAnalysisMethod.Reader methodData = getMethodData(analysisMethod);
+        PersistedAnalysisMethodData.Loader methodData = getMethodData(analysisMethod);
         if (methodData == null) {
             /* The method was not reachable in the base image */
             return -1;
@@ -1033,7 +942,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
     public void addBaseLayerMethod(AnalysisMethod analysisMethod) {
         methods.putIfAbsent(analysisMethod.getId(), analysisMethod);
 
-        PersistedAnalysisMethod.Reader md = getMethodData(analysisMethod);
+        PersistedAnalysisMethodData.Loader md = getMethodData(analysisMethod);
         postTask(md.getIsVirtualRootMethod(), _ -> analysisMethod.registerAsVirtualRootMethod(PERSISTED));
         postTask(md.getIsDirectRootMethod(), _ -> analysisMethod.registerAsDirectRootMethod(PERSISTED));
         postTask(md.getIsInvoked(), _ -> analysisMethod.registerAsInvoked(PERSISTED));
@@ -1044,40 +953,82 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         analysisMethod.setCompilationBehavior(compilationBehavior);
     }
 
-    private PersistedAnalysisMethod.Reader getMethodData(AnalysisMethod analysisMethod) {
-        if (analysisMethod.getWrapped() instanceof BaseLayerMethod m) {
-            return findMethod(m.getBaseLayerId());
-        }
-        String descriptor = imageLayerSnapshotUtil.getMethodDescriptor(analysisMethod);
-        Integer id = methodDescriptorToBaseLayerId.get(descriptor);
-        return (id != null) ? findMethod(id) : null;
-    }
-
-    public StructList.Reader<SharedLayerSnapshotCapnProtoSchemaHolder.DynamicHubInfo.Reader> getDynamicHubInfos() {
+    public SnapshotStructList.Loader<DynamicHubInfoData.Loader> getDynamicHubInfos() {
         return snapshot.getDynamicHubInfos();
     }
 
-    public StructList.Reader<SharedLayerSnapshotCapnProtoSchemaHolder.CGlobalDataInfo.Reader> getCGlobals() {
+    public SnapshotStructList.Loader<CGlobalDataInfoData.Loader> getCGlobals() {
         return snapshot.getCGlobals();
     }
 
-    public DynamicHubInfo.Reader getDynamicHubInfo(AnalysisType aType) {
-        DynamicHubInfo.Reader result = CapnProtoAdapters.binarySearchUnique(getBaseLayerTypeId(aType), snapshot.getDynamicHubInfos(), DynamicHubInfo.Reader::getTypeId);
+    public DynamicHubInfoData.Loader getDynamicHubInfo(AnalysisType aType) {
+        DynamicHubInfoData.Loader result = SnapshotAdapters.binarySearchUnique(getBaseLayerTypeId(aType), snapshot.getDynamicHubInfos(), DynamicHubInfoData.Loader::getTypeId);
         assert result != null : aType;
         return result;
     }
 
-    public StructList.Reader<SharedLayerSnapshotCapnProtoSchemaHolder.PersistedHostedMethod.Reader> getHostedMethods() {
+    /** Returns the layout fixed by a previous layer's installed hub, if any. */
+    private ObjectLayoutData.Loader getPersistedObjectLayout(AnalysisType type) {
+        if (!type.isInSharedLayer()) {
+            return null;
+        }
+        var typeData = findType(getBaseLayerTypeId(type));
+        guarantee(typeData.hasObjectLayout(), "Missing object layout metadata for %s. Rebuild the shared layer with this version of Native Image.", type);
+        var layout = typeData.getObjectLayout();
+        return layout.getInstalled() ? layout : null;
+    }
+
+    public void verifyObjectLayoutCompatibility(HostedType type) {
+        if (type.getWrapped().getWrapped() instanceof BaseLayerType) {
+            /*
+             * BaseLayerType represents a shared-layer type that could not be resolved in the
+             * application-layer builder. Its recomputed layout can omit fields that were not
+             * loaded during application analysis, so it may differ from the actual shared-layer layout.
+             */
+            return;
+        }
+
+        var layout = getPersistedObjectLayout(type.getWrapped());
+        if (layout == null) {
+            /* No hub was installed in a shared layer, so there is no layout to preserve. */
+            return;
+        }
+
+        DynamicHub hub = type.getHub();
+        verifyLayoutProperty(type, "layoutEncoding", layout.getLayoutEncoding(), hub.getLayoutEncoding());
+        verifyLayoutProperty(type, "monitorOffset", layout.getMonitorOffset(), hub.getMonitorOffset());
+        verifyLayoutProperty(type, "identityHashOffset", layout.getIdentityHashOffset(), hub.getIdentityHashOffsetOrZero());
+
+        for (HostedField field : type.getInstanceFields(true)) {
+            if (field.hasLocation()) {
+                var fieldData = getFieldData(field.getWrapped());
+                guarantee(fieldData != null, "Instance field %s is missing from the shared layer layout of %s.", field, type);
+                if (fieldData.getLocation() != field.getLocation()) {
+                    verifyLayoutProperty(type, field.format("%H.%n"), fieldData.getLocation(), field.getLocation());
+                }
+            }
+        }
+    }
+
+    private static void verifyLayoutProperty(HostedType type, String property, int baseValue, int currentValue) {
+        if (baseValue != currentValue) {
+            String message = String.format("Object layout differs across image layers for %s: %s is %d in the shared layer but %d in the current layer.",
+                            type.toJavaName(), property, baseValue, currentValue);
+            throw AnalysisError.shouldNotReachHere(message);
+        }
+    }
+
+    public SnapshotStructList.Loader<PersistedHostedMethodData.Loader> getHostedMethods() {
         return snapshot.getHostedMethods();
     }
 
-    public SharedLayerSnapshotCapnProtoSchemaHolder.PersistedHostedMethod.Reader getHostedMethodData(int hMethodIndex) {
+    public PersistedHostedMethodData.Loader getHostedMethodData(int hMethodIndex) {
         var reader = snapshot.getHostedMethods().get(hMethodIndex);
         assert reader.getIndex() == hMethodIndex;
         return reader;
     }
 
-    public SharedLayerSnapshotCapnProtoSchemaHolder.PersistedHostedMethod.Reader getHostedMethodData(AnalysisMethod aMethod) {
+    public PersistedHostedMethodData.Loader getHostedMethodData(AnalysisMethod aMethod) {
         var aMethodData = getMethodData(aMethod);
         return getHostedMethodData(aMethodData.getHostedMethodIndex());
     }
@@ -1092,27 +1043,34 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         if (!useSharedLayerGraphs) {
             return false;
         }
-        return hasGraph(analysisMethod, PersistedAnalysisMethod.Reader::hasAnalysisGraphLocation);
+        return hasGraph(analysisMethod, PersistedAnalysisMethodData.Loader::hasAnalysisGraphLocation);
     }
 
     @Override
     public AnalysisParsedGraph getAnalysisParsedGraph(AnalysisMethod analysisMethod) {
-        PersistedAnalysisMethod.Reader methodData = getMethodData(analysisMethod);
+        PersistedAnalysisMethodData.Loader methodData = getMethodData(analysisMethod);
+        /* Reused graphs bypass the after-parsing hook, even when only inlined in the prior layer. */
+        List<AnalysisField> closedFieldWrites = StreamSupport.stream(methodData.getClosedFieldWrites().spliterator(), false)
+                        .map(this::getAnalysisFieldForBaseLayerId).toList();
+        ((SVMHost) universe.hostVM()).checkClosedFieldWrites(analysisMethod, closedFieldWrites);
         boolean intrinsic = methodData.getAnalysisGraphIsIntrinsic();
         EncodedGraph analyzedGraph = getEncodedGraph(analysisMethod, methodData.getAnalysisGraphLocation());
-        return new AnalysisParsedGraph(analyzedGraph, intrinsic);
+        return new AnalysisParsedGraph(analyzedGraph, intrinsic, new GraphMetadata(closedFieldWrites));
     }
 
     public boolean hasStrengthenedGraph(AnalysisMethod analysisMethod) {
-        return hasGraph(analysisMethod, PersistedAnalysisMethod.Reader::hasStrengthenedGraphLocation);
+        if (!useSharedLayerStrengthenedGraphs) {
+            return false;
+        }
+        return hasGraph(analysisMethod, PersistedAnalysisMethodData.Loader::hasStrengthenedGraphLocation);
     }
 
     public EncodedGraph getStrengthenedGraph(AnalysisMethod analysisMethod) {
-        PersistedAnalysisMethod.Reader methodData = getMethodData(analysisMethod);
+        PersistedAnalysisMethodData.Loader methodData = getMethodData(analysisMethod);
         return getEncodedGraph(analysisMethod, methodData.getStrengthenedGraphLocation());
     }
 
-    private boolean hasGraph(AnalysisMethod analysisMethod, Function<PersistedAnalysisMethod.Reader, Boolean> hasGraphFunction) {
+    private boolean hasGraph(AnalysisMethod analysisMethod, Function<PersistedAnalysisMethodData.Loader, Boolean> hasGraphFunction) {
         var methodData = getMethodData(analysisMethod);
         if (methodData == null) {
             return false;
@@ -1120,38 +1078,16 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         return hasGraphFunction.apply(methodData);
     }
 
-    private EncodedGraph getEncodedGraph(AnalysisMethod analysisMethod, Text.Reader location) {
-        byte[] encodedAnalyzedGraph = readEncodedObject(location.toString());
-        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(this, analysisMethod, universe.getSnippetReflection(), nodeClassMap);
+    private EncodedGraph getEncodedGraph(AnalysisMethod analysisMethod, String location) {
+        byte[] encodedAnalyzedGraph = graphStore.read(location);
+        SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphDecoder(analysisMethod, universe.getSnippetReflection(), nodeClassMap);
         EncodedGraph encodedGraph = (EncodedGraph) ObjectCopier.decode(decoder, encodedAnalyzedGraph);
         for (int i = 0; i < encodedGraph.getNumObjects(); ++i) {
-            if (buildingApplicationLayer && encodedGraph.getObject(i) instanceof LoadImageSingletonDataImpl data) {
+            if (buildingApplicationLayer && encodedGraph.getObject(i) instanceof ImageSingletonDataImpl data) {
                 data.setApplicationLayerConstant();
             }
         }
         return encodedGraph;
-    }
-
-    private byte[] readEncodedObject(String location) {
-        int closingBracketAt = location.length() - 1;
-        AnalysisError.guarantee(location.charAt(0) == '@' && location.charAt(closingBracketAt) == ']', "Location must start with '@' and end with ']': %s", location);
-        int openingBracketAt = location.indexOf('[', 1, closingBracketAt);
-        AnalysisError.guarantee(openingBracketAt < closingBracketAt, "Location does not contain '[' at expected location: %s", location);
-        long offset;
-        long nbytes;
-        try {
-            offset = Long.parseUnsignedLong(location.substring(1, openingBracketAt));
-            nbytes = Long.parseUnsignedLong(location.substring(openingBracketAt + 1, closingBracketAt));
-        } catch (NumberFormatException e) {
-            throw AnalysisError.shouldNotReachHere("Location contains invalid positive integer(s): " + location);
-        }
-        ByteBuffer bb = ByteBuffer.allocate(NumUtil.safeToInt(nbytes));
-        try {
-            graphsChannel.read(bb, offset);
-        } catch (IOException e) {
-            throw AnalysisError.shouldNotReachHere("Failed reading a graph from location: " + location, e);
-        }
-        return bb.array();
     }
 
     /**
@@ -1162,10 +1098,10 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
     @Override
     public void loadPriorStrengthenedGraphAnalysisElements(AnalysisMethod analysisMethod) {
         if (hasStrengthenedGraph(analysisMethod)) {
-            PersistedAnalysisMethod.Reader methodData = getMethodData(analysisMethod);
-            byte[] encodedAnalyzedGraph = readEncodedObject(methodData.getStrengthenedGraphLocation().toString());
+            PersistedAnalysisMethodData.Loader methodData = getMethodData(analysisMethod);
+            byte[] encodedAnalyzedGraph = graphStore.read(methodData.getStrengthenedGraphLocation());
             SnippetReflectionProvider snippetReflection = universe.getSnippetReflection();
-            SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphHostedToAnalysisElementsDecoder(this, analysisMethod, snippetReflection, nodeClassMap);
+            SVMImageLayerSnapshotUtil.AbstractSVMGraphDecoder decoder = imageLayerSnapshotUtil.getGraphHostedToAnalysisElementsDecoder(analysisMethod, snippetReflection, nodeClassMap);
             EncodedGraph graph = (EncodedGraph) ObjectCopier.decode(decoder,
                             encodedAnalyzedGraph);
             for (Object o : graph.getObjects()) {
@@ -1178,41 +1114,8 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
                         }
                     }
                 } else if (o instanceof ImageHeapConstant constant) {
-                    loadMaterializedChildren(constant);
+                    constantLoader.loadMaterializedChildren(constant);
                 }
-            }
-        }
-    }
-
-    private void loadMaterializedChildren(ImageHeapConstant constant) {
-        if (constant instanceof ImageHeapInstance imageHeapInstance) {
-            loadMaterializedChildren(constant, imageHeapInstance::getFieldValue, imageHeapInstance.getFieldValuesSize());
-        } else if (constant instanceof ImageHeapObjectArray imageHeapObjectArray) {
-            loadMaterializedChildren(constant, imageHeapObjectArray::getElement, imageHeapObjectArray.getLength());
-        }
-    }
-
-    private void loadMaterializedChildren(ImageHeapConstant constant, IntFunction<Object> valuesFunction, int size) {
-        PersistedConstant.Reader baseLayerConstant = findConstant(ImageHeapConstant.getConstantID(constant));
-        if (baseLayerConstant != null) {
-            StructList.Reader<ConstantReference.Reader> data = baseLayerConstant.getObject().getData();
-            assert size == data.size() : "The size of the constant in the base layer does not match the size in the application: %d != %d".formatted(data.size(), size);
-            for (int i = 0; i < data.size(); ++i) {
-                ConstantReference.Reader childConstant = data.get(i);
-                if (childConstant.isObjectConstant()) {
-                    if (childConstant.isNotMaterialized()) {
-                        continue;
-                    }
-                    loadMaterializedChild(valuesFunction.apply(i));
-                }
-            }
-        }
-    }
-
-    private void loadMaterializedChild(Object child) {
-        if (child instanceof AnalysisFuture<?> analysisFuture) {
-            if (analysisFuture.ensureDone() instanceof ImageHeapConstant imageHeapConstant) {
-                loadMaterializedChildren(imageHeapConstant);
             }
         }
     }
@@ -1227,23 +1130,23 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         return analysisField;
     }
 
-    private PersistedAnalysisField.Reader findField(int fid) {
-        return CapnProtoAdapters.binarySearchUnique(fid, snapshot.getFields(), PersistedAnalysisField.Reader::getId);
+    PersistedAnalysisFieldData.Loader findField(int fid) {
+        return SnapshotAdapters.binarySearchUnique(fid, snapshot.getFields(), PersistedAnalysisFieldData.Loader::getId);
     }
 
-    private void loadField(PersistedAnalysisField.Reader fieldData) {
+    private void loadField(PersistedAnalysisFieldData.Loader fieldData) {
         AnalysisType declaringClass = getAnalysisTypeForBaseLayerId(fieldData.getDeclaringTypeId());
-        String className = fieldData.hasClassName() ? fieldData.getClassName().toString() : null;
+        String className = fieldData.hasClassName() ? fieldData.getClassName() : null;
         int id = fieldData.getId();
 
-        Class<?> clazz = className != null ? lookupBaseLayerTypeInHostVM(className) : declaringClass.getJavaClass();
+        ResolvedJavaType clazz = className != null ? lookupBaseLayerTypeInHostVM(className) : declaringClass.getWrapped();
         if (clazz == null) {
-            clazz = declaringClass.getJavaClass();
+            clazz = declaringClass.getWrapped();
         }
 
-        Field field;
+        ResolvedJavaField field;
         try {
-            field = ReflectionUtil.lookupField(true, clazz, fieldData.getName().toString());
+            field = JVMCIReflectionUtil.getUniqueDeclaredField(true, clazz, fieldData.getName());
         } catch (Throwable e) {
             field = null;
         }
@@ -1265,12 +1168,12 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
             BaseLayerField baseLayerField = getBaseLayerField(fieldData, id, declaringClass.getWrapped(), type.getWrapped());
             universe.lookup(baseLayerField);
         } else {
-            metaAccess.lookupJavaField(field);
+            universe.lookup(field);
         }
     }
 
     private BaseLayerField getBaseLayerField(int id) {
-        PersistedAnalysisField.Reader fieldData = findField(id);
+        PersistedAnalysisFieldData.Loader fieldData = findField(id);
 
         BaseLayerType declaringClass = getBaseLayerType(fieldData.getDeclaringTypeId());
         ResolvedJavaType type = getResolvedJavaTypeForBaseLayerId(fieldData.getTypeId());
@@ -1278,9 +1181,9 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         return getBaseLayerField(fieldData, id, declaringClass, type);
     }
 
-    private BaseLayerField getBaseLayerField(PersistedAnalysisField.Reader fd, int id, ResolvedJavaType declaringClass, ResolvedJavaType type) {
+    private BaseLayerField getBaseLayerField(PersistedAnalysisFieldData.Loader fd, int id, ResolvedJavaType declaringClass, ResolvedJavaType type) {
         return baseLayerFields.computeIfAbsent(id,
-                        _ -> new BaseLayerField(id, fd.getName().toString(), declaringClass, type, fd.getIsInternal(),
+                        _ -> new BaseLayerField(id, fd.getName(), declaringClass, type, fd.getIsInternal(),
                                         fd.getIsSynthetic(), fd.getModifiers(), getAnnotations(fd.getAnnotationList())));
     }
 
@@ -1290,10 +1193,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
     }
 
     private int getBaseLayerFieldId(AnalysisField analysisField) {
-        if (analysisField.wrapped instanceof BaseLayerField baseLayerField) {
-            return baseLayerField.getBaseLayerId();
-        }
-        PersistedAnalysisField.Reader fieldData = getFieldData(analysisField);
+        PersistedAnalysisFieldData.Loader fieldData = getFieldData(analysisField);
         if (fieldData == null) {
             /* The field was not reachable in the base image */
             return -1;
@@ -1305,7 +1205,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
     public void addBaseLayerField(AnalysisField analysisField) {
         fields.putIfAbsent(analysisField.getId(), analysisField);
         if (analysisField.isStatic()) {
-            PersistedAnalysisField.Reader fieldData = getFieldData(analysisField);
+            PersistedAnalysisFieldData.Loader fieldData = getFieldData(analysisField);
             assert fieldData != null : "The field should be in the base layer";
             layeredStaticFieldSupport.ensureInitializedFromFieldData(analysisField, fieldData);
         }
@@ -1313,7 +1213,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
 
     @Override
     public void initializeBaseLayerField(AnalysisField analysisField) {
-        PersistedAnalysisField.Reader fieldData = getFieldData(analysisField);
+        PersistedAnalysisFieldData.Loader fieldData = getFieldData(analysisField);
         assert fieldData != null : "The field should be in the base layer";
 
         boolean isAccessed = fieldData.getIsAccessed();
@@ -1322,12 +1222,12 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
             analysisField.getDeclaringClass().getInstanceFields(true);
         }
         postTask(isAccessed, _ -> {
-            analysisField.injectDeclaredType();
+            analysisField.injectConservativeFieldValues();
             analysisField.registerAsAccessed(PERSISTED);
         });
         postTask(isRead, _ -> analysisField.registerAsRead(PERSISTED));
         postTask(fieldData.getIsWritten(), _ -> {
-            analysisField.injectDeclaredType();
+            analysisField.injectConservativeFieldValues();
             analysisField.registerAsWritten(PERSISTED);
         });
         postTask(fieldData.getIsFolded(), _ -> analysisField.registerAsFolded(PERSISTED));
@@ -1340,31 +1240,6 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         analysisField.setPosition(fieldData.getPosition());
     }
 
-    private PersistedAnalysisField.Reader getFieldData(AnalysisField analysisField) {
-        if (analysisField.wrapped instanceof BaseLayerField baseLayerField) {
-            return findField(baseLayerField.getBaseLayerId());
-        }
-        String declTypeDescriptor = imageLayerSnapshotUtil.getTypeDescriptor(analysisField.getDeclaringClass());
-        Integer declTypeId = typeDescriptorToBaseLayerId.get(declTypeDescriptor);
-        if (declTypeId == null) {
-            return null;
-        }
-        PersistedAnalysisType.Reader typeData = findType(declTypeId);
-        PrimitiveList.Int.Reader fieldIds;
-        if (analysisField.isStatic()) {
-            fieldIds = typeData.getStaticFieldIds();
-        } else {
-            fieldIds = typeData.getInstanceFieldIds();
-        }
-        for (int i = 0; i < fieldIds.size(); i++) {
-            PersistedAnalysisField.Reader fieldData = findField(fieldIds.get(i));
-            if (fieldData != null && analysisField.getName().equals(fieldData.getName().toString())) {
-                return fieldData;
-            }
-        }
-        return null;
-    }
-
     public void postFutureBigbangTasks() {
         BigBang bigbang = universe.getBigbang();
         guarantee(bigbang != null, "Those tasks should only be executed when the bigbang is not null.");
@@ -1375,430 +1250,55 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
 
     @Override
     public boolean hasValueForConstant(JavaConstant javaConstant) {
-        Object object = hostedValuesProvider.asObject(Object.class, javaConstant);
-        return hasValueForObject(object);
-    }
-
-    @SuppressFBWarnings(value = "ES", justification = "Reference equality check needed to detect intern status")
-    private boolean hasValueForObject(Object object) {
-        return switch (object) {
-            case DynamicHub dynamicHub -> typeToConstant.containsKey(((SVMHost) universe.hostVM()).lookupType(dynamicHub).getId());
-            case String string -> stringToConstant.containsKey(string) && string.intern() == string;
-            case Enum<?> e -> enumToConstant.containsKey(e);
-            default -> false;
-        };
+        return constantLoader.hasValueForConstant(javaConstant);
     }
 
     @Override
     public ImageHeapConstant getValueForConstant(JavaConstant javaConstant) {
-        Object object = hostedValuesProvider.asObject(Object.class, javaConstant);
-        return getValueForObject(object);
+        return constantLoader.getValueForConstant(javaConstant);
     }
 
-    private ImageHeapConstant getValueForObject(Object object) {
-        return switch (object) {
-            case DynamicHub dynamicHub ->
-                getOrCreateConstant(typeToConstant.get(((SVMHost) universe.hostVM()).lookupType(dynamicHub).getId()));
-            case String string -> getOrCreateConstant(stringToConstant.get(string));
-            case Enum<?> e -> getOrCreateConstant(enumToConstant.get(e));
-            default -> throw AnalysisError.shouldNotReachHere("The constant was not in the persisted heap.");
-        };
+    private DynamicHub typeToHub(AnalysisType type) {
+        return ((SVMHost) universe.hostVM()).dynamicHub(type);
     }
 
     @Override
     public Set<Integer> getRelinkedFields(AnalysisType type) {
-        return imageLayerSnapshotUtil.getRelinkedFields(type, metaAccess);
+        return imageLayerSnapshotUtil.getRelinkedFields(type, universe);
     }
 
     public ImageHeapConstant getOrCreateConstant(int id) {
-        return getOrCreateConstant(id, null);
+        return constantLoader.getOrCreateConstant(id);
+    }
+
+    public void forEachPersistedProxyName(BiConsumer<String, String> consumer) {
+        for (var type : snapshot.getTypes()) {
+            if (type.getWrappedType().isProxyType()) {
+                consumer.accept(type.getDescriptor(), type.getClassName());
+            }
+        }
+    }
+
+    /** Visits the relinked hosted objects for all persisted base-layer MethodTypes. */
+    public void forEachPersistedMethodType(Consumer<MethodType> consumer) {
+        constantLoader.forEachPersistedMethodType(consumer);
     }
 
     /* Retrieves the given constant iff it has already been relinked. */
     public ImageHeapConstant getConstant(int id) {
-        return constants.get(id);
-    }
-
-    /**
-     * Get the {@link ImageHeapConstant} representation for a specific base layer constant id. If
-     * known, the parentReachableHostedObject will point to the corresponding constant in the
-     * underlying host VM, found by querying the parent object that made this constant reachable
-     * (see {@link SVMImageLayerLoader#getReachableHostedValue(ImageHeapConstant, int)}).
-     */
-    private ImageHeapConstant getOrCreateConstant(int id, JavaConstant parentReachableHostedObjectCandidate) {
-        if (constants.containsKey(id)) {
-            return constants.get(id);
-        }
-        PersistedConstant.Reader baseLayerConstant = findConstant(id);
-        if (baseLayerConstant == null) {
-            throw GraalError.shouldNotReachHere("The constant was not reachable in the base image");
-        }
-
-        /*
-         * Important: If this is a constant originating from a static final field ensure that the
-         * field declaring type is initialized before the field type is accessed below. This is to
-         * avoid issue with class initialization execution order in class initialization cycles.
-         */
-        if (baseLayerConstant.isObject() && !baseLayerConstant.getIsSimulated()) {
-            Relinking.Reader relinking = baseLayerConstant.getObject().getRelinking();
-            if (relinking.isFieldConstant()) {
-                AnalysisField analysisField = getAnalysisFieldForBaseLayerId(relinking.getFieldConstant().getOriginFieldId());
-                VMError.guarantee(analysisField.getDeclaringClass().isInitialized());
-            }
-        }
-
-        AnalysisType type = getAnalysisTypeForBaseLayerId(baseLayerConstant.getTypeId());
-
-        long objectOffset = baseLayerConstant.getObjectOffset();
-        int identityHashCode = baseLayerConstant.getIdentityHashCode();
-
-        JavaConstant parentReachableHostedObject;
-        if (parentReachableHostedObjectCandidate == null) {
-            int parentConstantId = baseLayerConstant.getParentConstantId();
-            if (parentConstantId != 0) {
-                ImageHeapConstant parentConstant = getOrCreateConstant(parentConstantId);
-                int index = baseLayerConstant.getParentIndex();
-                parentReachableHostedObject = getReachableHostedValue(parentConstant, index);
-            } else {
-                parentReachableHostedObject = null;
-            }
-        } else {
-            parentReachableHostedObject = parentReachableHostedObjectCandidate;
-        }
-
-        if (parentReachableHostedObject != null && !type.getJavaClass().equals(Class.class)) {
-            /*
-             * The hash codes of DynamicHubs need to be injected before they are used in a map,
-             * which happens right after their creation. The injection of their hash codes can be
-             * found in SVMHost#registerType.
-             *
-             * Also, for DynamicHub constants, the identity hash code persisted is the hash code of
-             * the Class object, which we do not want to inject in the DynamicHub.
-             */
-            injectIdentityHashCode(hostedValuesProvider.asObject(Object.class, parentReachableHostedObject), identityHashCode);
-        }
-        switch (baseLayerConstant.which()) {
-            case OBJECT -> {
-                switch (baseLayerConstant.getObject().which()) {
-                    case INSTANCE -> {
-                        StructList.Reader<ConstantReference.Reader> instanceData = baseLayerConstant.getObject().getData();
-                        JavaConstant foundHostedObject = lookupHostedObject(baseLayerConstant, type);
-                        if (foundHostedObject != null && parentReachableHostedObject != null) {
-                            Object foundObject = hostedValuesProvider.asObject(Object.class, foundHostedObject);
-                            Object reachableObject = hostedValuesProvider.asObject(Object.class, parentReachableHostedObject);
-                            guarantee(foundObject == reachableObject, "Found discrepancy between recipe-found hosted value %s and parent-reachable hosted value %s.", foundObject,
-                                            reachableObject);
-                        }
-
-                        addBaseLayerObject(id, objectOffset, () -> {
-                            ImageHeapInstance imageHeapInstance = new ImageHeapInstance(type, foundHostedObject == null ? parentReachableHostedObject : foundHostedObject, identityHashCode, id);
-                            if (instanceData != null) {
-                                Object[] fieldValues = getReferencedValues(imageHeapInstance, instanceData, imageLayerSnapshotUtil.getRelinkedFields(type, metaAccess));
-                                imageHeapInstance.setFieldValues(fieldValues);
-                            }
-                            return imageHeapInstance;
-                        });
-                    }
-                    case OBJECT_ARRAY -> {
-                        StructList.Reader<ConstantReference.Reader> arrayData = baseLayerConstant.getObject().getData();
-                        addBaseLayerObject(id, objectOffset, () -> {
-                            ImageHeapObjectArray imageHeapObjectArray = new ImageHeapObjectArray(type, null, arrayData.size(), identityHashCode, id);
-                            Object[] elementsValues = getReferencedValues(imageHeapObjectArray, arrayData, Set.of());
-                            imageHeapObjectArray.setElementValues(elementsValues);
-                            return imageHeapObjectArray;
-                        });
-                    }
-                    default -> throw GraalError.shouldNotReachHere("Unknown object  type: " + baseLayerConstant.getObject().which());
-                }
-            }
-            case PRIMITIVE_DATA -> {
-                Object array = CapnProtoAdapters.toArray(baseLayerConstant.getPrimitiveData());
-                addBaseLayerObject(id, objectOffset, () -> new ImageHeapPrimitiveArray(type, null, array, Array.getLength(array), identityHashCode, id));
-            }
-            case RELOCATABLE -> {
-                String key = baseLayerConstant.getRelocatable().getKey().toString();
-                addBaseLayerObject(id, objectOffset, () -> ImageHeapRelocatableConstant.create(type, key, id));
-            }
-            default -> throw GraalError.shouldNotReachHere("Unknown constant type: " + baseLayerConstant.which());
-        }
-
-        return constants.get(id);
-    }
-
-    private Object[] getReferencedValues(ImageHeapConstant parentConstant, StructList.Reader<ConstantReference.Reader> data, Set<Integer> positionsToRelink) {
-        Object[] values = new Object[data.size()];
-        for (int position = 0; position < data.size(); ++position) {
-            ConstantReference.Reader constantData = data.get(position);
-            if (delegateProcessing(constantData, values, position)) {
-                continue;
-            }
-            int finalPosition = position;
-            values[position] = switch (constantData.which()) {
-                case OBJECT_CONSTANT -> {
-                    int constantId = constantData.getObjectConstant().getConstantId();
-                    boolean relink = positionsToRelink.contains(position);
-                    yield new AnalysisFuture<>(() -> {
-                        ensureHubInitialized(parentConstant);
-
-                        JavaConstant hostedConstant = relink ? getReachableHostedValue(parentConstant, finalPosition) : null;
-                        ImageHeapConstant baseLayerConstant = getOrCreateConstant(constantId, hostedConstant);
-                        ensureHubInitialized(baseLayerConstant);
-
-                        if (hostedConstant != null) {
-                            addBaseLayerValueToImageHeap(baseLayerConstant, parentConstant, finalPosition);
-                        }
-
-                        /*
-                         * The value needs to be published after the constant is added to the image
-                         * heap, as a non-base layer constant could then be created.
-                         */
-                        values[finalPosition] = baseLayerConstant;
-                        return baseLayerConstant;
-                    });
-                }
-                case NULL_POINTER -> JavaConstant.NULL_POINTER;
-                case NOT_MATERIALIZED ->
-                    unsupportedReferencedConstant("Reading the value of a base layer constant which was not materialized in the base image", parentConstant, finalPosition);
-                case PRIMITIVE_VALUE -> {
-                    PrimitiveValue.Reader pv = constantData.getPrimitiveValue();
-                    yield JavaConstant.forPrimitive((char) pv.getTypeChar(), pv.getRawValue());
-                }
-                default -> throw GraalError.shouldNotReachHere("Unexpected constant reference: " + constantData.which());
-            };
-        }
-        return values;
-    }
-
-    private static AnalysisFuture<?> unsupportedReferencedConstant(String message, ImageHeapConstant parentConstant, int finalPosition) {
-        return new AnalysisFuture<>(() -> {
-            String errorMessage = message + ": ";
-            if (parentConstant instanceof ImageHeapInstance instance) {
-                AnalysisField field = getFieldFromIndex(instance, finalPosition);
-                errorMessage += "reachable by reading field " + field + " of parent object constant: " + parentConstant;
-            } else {
-                errorMessage += "reachable by indexing at position " + finalPosition + " into parent array constant: " + parentConstant;
-            }
-            throw AnalysisError.shouldNotReachHere(errorMessage);
-        });
-    }
-
-    private boolean delegateProcessing(ConstantReference.Reader constantRef, Object[] values, int i) {
-        if (constantRef.isMethodPointer() || constantRef.isMethodOffset()) {
-            AnalysisFuture<JavaConstant> task = new AnalysisFuture<>(() -> {
-                MethodRef ref;
-                if (constantRef.isMethodPointer()) {
-                    int mid = constantRef.getMethodPointer().getMethodId();
-                    ref = new MethodPointer(getAnalysisMethodForBaseLayerId(mid));
-                } else {
-                    int mid = constantRef.getMethodOffset().getMethodId();
-                    ref = new MethodOffset(getAnalysisMethodForBaseLayerId(mid));
-                }
-                AnalysisType refType = metaAccess.lookupJavaType(ref.getClass());
-                PatchedWordConstant constant = new PatchedWordConstant(ref, refType);
-                values[i] = constant;
-                return constant;
-            });
-            values[i] = task;
-            return true;
-        } else if (constantRef.isCEntryPointLiteralCodePointer()) {
-            AnalysisType cEntryPointerLiteralPointerType = metaAccess.lookupJavaType(CEntryPointLiteralCodePointer.class);
-            CEntryPointLiteralReference.Reader ref = constantRef.getCEntryPointLiteralCodePointer();
-            String methodName = ref.getMethodName().toString();
-            Class<?> definingClass = lookupBaseLayerTypeInHostVM(ref.getDefiningClass().toString());
-            Class<?>[] parameterTypes = CapnProtoAdapters.toArray(ref.getParameterNames(), this::lookupBaseLayerTypeInHostVM, Class[]::new);
-            values[i] = new PatchedWordConstant(new CEntryPointLiteralCodePointer(definingClass, methodName, parameterTypes), cEntryPointerLiteralPointerType);
-            return true;
-        } else if (constantRef.isCGlobalDataBasePointer()) {
-            values[i] = new AnalysisFuture<>(() -> {
-                throw AnalysisError.shouldNotReachHere("Reading the CGlobalData base address of the base image is not implemented.");
-            });
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * For a parent constant return the referenced field-position or array-element-index value
-     * corresponding to <code>index</code>.
-     */
-    private JavaConstant getReachableHostedValue(ImageHeapConstant parentConstant, int index) {
-        if (parentConstant instanceof ImageHeapObjectArray array) {
-            return getHostedElementValue(array, index);
-        } else if (parentConstant instanceof ImageHeapInstance instance) {
-            AnalysisField field = getFieldFromIndex(instance, index);
-            return getHostedFieldValue(instance, field);
-        } else {
-            throw AnalysisError.shouldNotReachHere("unexpected constant: " + parentConstant);
-        }
-    }
-
-    private JavaConstant getHostedElementValue(ImageHeapObjectArray array, int idx) {
-        JavaConstant hostedArray = array.getHostedObject();
-        JavaConstant rawElementValue = null;
-        if (hostedArray != null) {
-            rawElementValue = hostedValuesProvider.readArrayElement(hostedArray, idx);
-        }
-        return rawElementValue;
-    }
-
-    private JavaConstant getHostedFieldValue(ImageHeapInstance instance, AnalysisField field) {
-        ValueSupplier<JavaConstant> rawFieldValue;
-        try {
-            JavaConstant hostedInstance = instance.getHostedObject();
-            AnalysisError.guarantee(hostedInstance != null);
-            rawFieldValue = hostedValuesProvider.readFieldValue(field, hostedInstance);
-        } catch (InternalError | TypeNotPresentException | LinkageError e) {
-            /* Ignore missing type errors. */
-            return null;
-        }
-        return rawFieldValue.get();
-    }
-
-    private static AnalysisField getFieldFromIndex(ImageHeapInstance instance, int i) {
-        return (AnalysisField) instance.getType().getInstanceFields(true)[i];
-    }
-
-    private void addBaseLayerObject(int id, long objectOffset, Supplier<ImageHeapConstant> imageHeapConstantSupplier) {
-        constants.computeIfAbsent(id, _ -> {
-            ImageHeapConstant heapObj = imageHeapConstantSupplier.get();
-            heapObj.markInSharedLayer();
-            /*
-             * Packages are normally rescanned when the DynamicHub is initialized. However, since
-             * they are not relinked, the packages from the base layer will never be marked as
-             * reachable without doing so manually.
-             */
-            if (heapObj.getType().getJavaClass().equals(Package.class)) {
-                ScanReason reason = new OtherReason("Object loaded from base layer");
-                universe.getHeapScanner().doScan(heapObj, reason);
-            }
-            if (objectOffset != -1) {
-                objectOffsets.put(ImageHeapConstant.getConstantID(heapObj), objectOffset);
-                heapObj.markWrittenInPreviousLayer();
-            }
-            return heapObj;
-        });
-    }
-
-    /**
-     * Look up an object in current hosted VM based on the recipe serialized from the base layer.
-     */
-    private JavaConstant lookupHostedObject(PersistedConstant.Reader baseLayerConstant, AnalysisType analysisType) {
-        if (!baseLayerConstant.getIsSimulated()) {
-            Class<?> clazz = analysisType.getJavaClass();
-            return lookupHostedObject(baseLayerConstant, clazz);
-        }
-        return null;
-    }
-
-    private JavaConstant lookupHostedObject(PersistedConstant.Reader baseLayerConstant, Class<?> clazz) {
-        if (!baseLayerConstant.isObject()) {
-            return null;
-        }
-        Relinking.Reader relinking = baseLayerConstant.getObject().getRelinking();
-        if (relinking.isNotRelinked()) {
-            return null;
-        } else if (relinking.isFieldConstant()) {
-            var fieldConstant = relinking.getFieldConstant();
-            AnalysisField analysisField = getAnalysisFieldForBaseLayerId(fieldConstant.getOriginFieldId());
-            if (shouldRelinkField(analysisField)) {
-                VMError.guarantee(!baseLayerConstant.getIsSimulated(), "Cannot relink simulated constants.");
-                /*
-                 * The declaring type of relinked fields was already initialized in the previous
-                 * layer (see SVMImageLayerWriter#shouldRelinkField).
-                 */
-                VMError.guarantee(analysisField.getDeclaringClass().isInitialized());
-                /* Read fields through the hostedValueProvider and apply object replacement. */
-                JavaConstant javaConstant = hostedValuesProvider.readFieldValueWithReplacement(analysisField, null);
-                VMError.guarantee(javaConstant.isNonNull(), "Found NULL_CONSTANT when reading the hosted value of relinked field %s. " +
-                                "Since relinked fields should have a concrete non-null value there may be a class initialization mismatch.", analysisField);
-                return javaConstant;
-            }
-        } else if (clazz.equals(Class.class)) {
-            /* DynamicHub corresponding to $$TypeSwitch classes are not relinked */
-            if (baseLayerConstant.isObject() && relinking.isClassConstant()) {
-                int typeId = relinking.getClassConstant().getTypeId();
-                return getDynamicHub(typeId);
-            }
-        } else if (clazz.equals(String.class)) {
-            assert relinking.isStringConstant();
-            StringConstant.Reader stringConstant = relinking.getStringConstant();
-            if (stringConstant.hasValue()) {
-                String value = stringConstant.getValue().toString();
-                Object object = value.intern();
-                return hostedValuesProvider.forObject(object);
-            }
-        } else if (Enum.class.isAssignableFrom(clazz)) {
-            assert relinking.isEnumConstant();
-            EnumConstant.Reader enumConstant = relinking.getEnumConstant();
-            Enum<?> enumValue = getEnumValue(enumConstant.getEnumClass(), enumConstant.getEnumName());
-            return hostedValuesProvider.forObject(enumValue);
-        }
-        return null;
-    }
-
-    private static boolean shouldRelinkField(AnalysisField field) {
-        VMError.guarantee(field.isInSharedLayer());
-        return !(field.getWrapped() instanceof BaseLayerField) && !AnnotationUtil.isAnnotationPresent(field, Delete.class);
-    }
-
-    @SuppressWarnings("unchecked")
-    private Enum<?> getEnumValue(Text.Reader className, Text.Reader name) {
-        Class<?> enumClass = imageLayerBuildingSupport.lookupClass(false, className.toString());
-        /* asSubclass produces an "unchecked" warning */
-        return Enum.valueOf(enumClass.asSubclass(Enum.class), name.toString());
-    }
-
-    private void addBaseLayerValueToImageHeap(ImageHeapConstant constant, ImageHeapConstant parentConstant, int i) {
-        if (parentConstant instanceof ImageHeapInstance imageHeapInstance) {
-            universe.getHeapScanner().registerBaseLayerValue(constant, getFieldFromIndex(imageHeapInstance, i));
-        } else if (parentConstant instanceof ImageHeapObjectArray) {
-            universe.getHeapScanner().registerBaseLayerValue(constant, i);
-        } else if (parentConstant instanceof ImageHeapRelocatableConstant) {
-            // skip - nothing to do
-        } else {
-            throw AnalysisError.shouldNotReachHere("unexpected constant: " + constant);
-        }
-    }
-
-    private void ensureHubInitialized(ImageHeapConstant constant) {
-        if (constant instanceof ImageHeapRelocatableConstant) {
-            // not a hub
-            return;
-        }
-
-        if (constant.getType().getJavaClass().equals(Class.class)) {
-            DynamicHub hub = universe.getHostedValuesProvider().asObject(DynamicHub.class, constant.getHostedObject());
-            AnalysisType type = ((SVMHost) universe.hostVM()).lookupType(hub);
-            ensureHubInitialized(type);
-            /*
-             * If the persisted hub has a non-null arrayHub, the corresponding DynamicHub must be
-             * created and the initializeMetaDataTask needs to be executed to ensure the hosted
-             * object matches the persisted constant.
-             */
-            PersistedAnalysisType.Reader typeData = findType(getBaseLayerTypeId(type));
-            if (typeData != null && typeData.getHasArrayType()) {
-                AnalysisType arrayClass = type.getArrayClass();
-                ensureHubInitialized(arrayClass);
-            }
-        }
-    }
-
-    private static void ensureHubInitialized(AnalysisType type) {
-        type.registerAsReachable(PERSISTED);
-        type.getInitializeMetaDataTask().ensureDone();
+        return constantLoader.getConstant(id);
     }
 
     public Long getObjectOffset(JavaConstant javaConstant) {
-        ImageHeapConstant imageHeapConstant = (ImageHeapConstant) javaConstant;
-        return objectOffsets.get(ImageHeapConstant.getConstantID(imageHeapConstant));
+        return constantLoader.getObjectOffset(javaConstant);
     }
 
     public ImageHeapConstant getBaseLayerStaticPrimitiveFields() {
-        return getOrCreateConstant(snapshot.getStaticPrimitiveFieldsConstantId());
+        return constantLoader.getBaseLayerStaticPrimitiveFields();
     }
 
     public ImageHeapConstant getBaseLayerStaticObjectFields() {
-        return getOrCreateConstant(snapshot.getStaticObjectFieldsConstantId());
+        return constantLoader.getBaseLayerStaticObjectFields();
     }
 
     public int getMaxTypeId() {
@@ -1819,94 +1319,120 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         return typeToHubIdentityHashCode.get(tid);
     }
 
-    private JavaConstant getDynamicHub(int tid) {
-        AnalysisType type = getAnalysisTypeForBaseLayerId(tid);
-        DynamicHub hub = ((SVMHost) universe.hostVM()).dynamicHub(type);
-        return hostedValuesProvider.forObject(hub);
-    }
-
-    private static void injectIdentityHashCode(Object object, Integer identityHashCode) {
-        if (object == null || identityHashCode == null) {
-            return;
-        }
-
-        ConstantReflectionProvider constantReflection = GraalAccess.getOriginalProviders().getConstantReflection();
-        JavaConstant constant = GraalAccess.getOriginalSnippetReflection().forObject(object);
-        int actualHashCode = constantReflection.makeIdentityHashCode(constant, identityHashCode);
-        if (actualHashCode != identityHashCode) {
-            if (LayeredImageOptions.LayeredImageDiagnosticOptions.LogHashCodeInjectionFailure.getValue()) {
-                LogUtils.warning("Object of %s already has identity hash code %d when trying to set it to %d: %s",
-                                object.getClass(), actualHashCode, identityHashCode, object);
-            }
-        }
-    }
-
     public void rescanHub(AnalysisType type, DynamicHub hub) {
-        if (hasValueForObject(hub)) {
+        if (constantLoader.hasValueForHub(hub)) {
             ScanReason reason = new OtherReason("Manual hub rescan for " + hub.getName() + " triggered from " + SVMImageLayerLoader.class);
             universe.getHeapScanner().rescanObject(hub, reason);
             scanCompanionField(hub);
-            universe.getHeapScanner().rescanField(hub.getCompanion(), SVMImageLayerSnapshotUtil.classInitializationInfo, reason);
+            universe.getHeapScanner().rescanField(hub.getCompanion(), SVMImageLayerSnapshotUtil.CLASS_INITIALIZATION_INFO, reason);
             if (type.getJavaKind() == JavaKind.Object) {
                 if (type.isArray()) {
                     DynamicHub componentHub = hub.getComponentHub();
                     scanCompanionField(componentHub);
-                    universe.getHeapScanner().rescanField(componentHub.getCompanion(), SVMImageLayerSnapshotUtil.arrayHub, reason);
+                    universe.getHeapScanner().rescanField(componentHub.getCompanion(), SVMImageLayerSnapshotUtil.ARRAY_HUB, reason);
                 }
-                universe.getHeapScanner().rescanField(hub.getCompanion(), SVMImageLayerSnapshotUtil.interfacesEncoding, reason);
+                universe.getHeapScanner().rescanField(hub.getCompanion(), SVMImageLayerSnapshotUtil.INTERFACES_ENCODING, reason);
                 if (type.isEnum()) {
-                    universe.getHeapScanner().rescanField(hub.getCompanion(), SVMImageLayerSnapshotUtil.enumConstantsReference, reason);
+                    universe.getHeapScanner().rescanField(hub.getCompanion(), SVMImageLayerSnapshotUtil.ENUM_CONSTANTS_REFERENCE, reason);
                 }
             }
         }
     }
 
     private void scanCompanionField(DynamicHub hub) {
-        var instance = (ImageHeapInstance) getValueForObject(hub);
-        instance.readFieldValue(metaAccess.lookupJavaField(dynamicHubCompanionField));
+        var instance = (ImageHeapInstance) constantLoader.getValueForHub(hub);
+        instance.readFieldValue(universe.lookup(SVMImageLayerSnapshotUtil.COMPANION));
     }
 
-    public boolean isReachableInPreviousLayer(AnalysisType type) {
-        return getPropertyInPreviousLayer(type, Reader::getIsReachable);
+    /** Queries persisted reachability without importing the type into the analysis universe. */
+    public boolean isReachableInPreviousLayer(ResolvedJavaType type) {
+        var data = getTypeData(type);
+        return data != null && data.getIsReachable();
     }
 
-    public boolean isInstantiatedInPreviousLayer(AnalysisType type) {
-        return getPropertyInPreviousLayer(type, Reader::getIsInstantiated);
+    public boolean isInstantiatedInPreviousLayer(ResolvedJavaType type) {
+        var data = getTypeData(type);
+        return data != null && data.getIsInstantiated();
     }
 
-    private boolean getPropertyInPreviousLayer(AnalysisType type, Function<PersistedAnalysisType.Reader, Boolean> propertyGetter) {
-        Integer typeId;
-        if (type.getWrapped() instanceof BaseLayerType baseLayerType) {
-            typeId = baseLayerType.getBaseLayerId();
-        } else {
-            /*
-             * Types that cannot be loaded manually can be duplicated and can get a new type id even
-             * if they were in a shared layer. In this case, using the type identifier can still
-             * retrieve the id from the shared layer.
-             */
-            String typeDescriptor = imageLayerSnapshotUtil.getTypeDescriptor(type);
-            typeId = typeDescriptorToBaseLayerId.get(typeDescriptor);
+    public boolean isReachableInPreviousLayer(ResolvedJavaMethod method) {
+        var data = getMethodData(method);
+        return data != null && (data.getIsInlined() || (!Modifier.isAbstract(data.getModifiers()) && (data.getIsImplementationInvoked() || data.getIsIntrinsicMethod())));
+    }
+
+    public boolean isReachableInPreviousLayer(ResolvedJavaField field) {
+        var data = getFieldData(field);
+        return data != null && (data.getIsAccessed() || data.getIsRead() || (data.getIsWritten() && (Modifier.isVolatile(data.getModifiers()) || data.getStorageKind() == JavaKind.Object)));
+    }
+
+    private PersistedAnalysisTypeData.Loader getTypeData(ResolvedJavaType type) {
+        ResolvedJavaType wrappedType = type instanceof AnalysisType analysisType ? analysisType.getWrapped() : universe.getSubstitutions().lookup(type);
+        if (wrappedType instanceof BaseLayerType baseLayerType) {
+            return findType(baseLayerType.getBaseLayerId());
         }
-        if (typeId != null) {
-            var typeInfo = findType(typeId);
-            if (typeInfo != null) {
-                return propertyGetter.apply(typeInfo);
+        /*
+         * Types that cannot be loaded manually can be duplicated and can get a new type id even
+         * if they were in a shared layer. In this case, using the type identifier can still
+         * retrieve the id from the shared layer.
+         */
+        String typeDescriptor = imageLayerSnapshotUtil.getTypeDescriptor(type, universe.getSubstitutions());
+        Integer typeId = typeDescriptorToBaseLayerId.get(typeDescriptor);
+        return typeId == null ? null : findType(typeId);
+    }
+
+    private PersistedAnalysisMethodData.Loader getMethodData(ResolvedJavaMethod method) {
+        ResolvedJavaMethod substitutedMethod = method instanceof AnalysisMethod ? method : universe.getSubstitutions().lookup(method);
+        ResolvedJavaMethod wrapped = substitutedMethod instanceof AnalysisMethod aMethod ? aMethod.getWrapped() : substitutedMethod;
+        if (wrapped instanceof BaseLayerMethod m) {
+            return findMethod(m.getBaseLayerId());
+        }
+        String descriptor = substitutedMethod instanceof AnalysisMethod analysisMethod ? imageLayerSnapshotUtil.getMethodDescriptor(analysisMethod)
+                        : imageLayerSnapshotUtil.getMethodDescriptor(substitutedMethod, universe, this::lookupSnapshotTypeId);
+        Integer id = methodDescriptorToBaseLayerId.get(descriptor);
+        return (id != null) ? findMethod(id) : null;
+    }
+
+    private int lookupSnapshotTypeId(ResolvedJavaType type) {
+        var data = getTypeData(type);
+        return data == null ? -1 : data.getId();
+    }
+
+    private PersistedAnalysisFieldData.Loader getFieldData(ResolvedJavaField field) {
+        ResolvedJavaField substitutedField = field instanceof AnalysisField ? field : universe.getSubstitutions().lookup(field);
+        ResolvedJavaField wrapped = substitutedField instanceof AnalysisField aField ? aField.wrapped : substitutedField;
+        if (wrapped instanceof BaseLayerField baseLayerField) {
+            return findField(baseLayerField.getBaseLayerId());
+        }
+        PersistedAnalysisTypeData.Loader typeData = getTypeData(substitutedField.getDeclaringClass());
+        if (typeData == null) {
+            return null;
+        }
+        SnapshotPrimitiveList.Int.Loader fieldIds;
+        if (substitutedField.isStatic()) {
+            fieldIds = typeData.getStaticFieldIds();
+        } else {
+            fieldIds = typeData.getInstanceFieldIds();
+        }
+        for (int i = 0; i < fieldIds.size(); i++) {
+            PersistedAnalysisFieldData.Loader fieldData = findField(fieldIds.get(i));
+            if (fieldData != null && substitutedField.getName().equals(fieldData.getName())) {
+                return fieldData;
             }
         }
-        return false;
+        return null;
     }
 
     public record LayeredSimulationResult(boolean successful, EconomicMap<AnalysisField, JavaConstant> staticFieldValues) {
     }
 
     public LayeredSimulationResult getSimulationResult(AnalysisType type) {
-        PersistedAnalysisType.Reader typeData = findType(getBaseLayerTypeId(type));
+        PersistedAnalysisTypeData.Loader typeData = findType(getBaseLayerTypeId(type));
 
         if (typeData.getIsSuccessfulSimulation()) {
             EconomicMap<AnalysisField, JavaConstant> staticFieldValues = EconomicMap.create();
             for (ResolvedJavaField field : type.getStaticFields()) {
                 AnalysisField aField = (AnalysisField) field;
-                PersistedAnalysisField.Reader fieldData = getFieldData(aField);
+                PersistedAnalysisFieldData.Loader fieldData = getFieldData(aField);
                 if (fieldData.hasSimulatedFieldValue()) {
                     JavaConstant simulatedFieldValue = readConstant(fieldData.getSimulatedFieldValue());
                     staticFieldValues.put(aField, simulatedFieldValue);
@@ -1920,7 +1446,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
     }
 
     public ClassInitializationInfo getClassInitializationInfo(AnalysisType aType) {
-        PersistedAnalysisType.Reader typeData = findType(getBaseLayerTypeId(aType));
+        PersistedAnalysisTypeData.Loader typeData = findType(getBaseLayerTypeId(aType));
         if (!typeData.getHasClassInitInfo()) {
             /* Type metadata was not initialized in base layer. */
             return null;
@@ -1932,7 +1458,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         } else {
             assert initInfo.getIsLinked() : "Invalid state";
             int classInitializerId = initInfo.getInitializerMethodId();
-            MethodPointer classInitializer = (classInitializerId == 0) ? null : new MethodPointer(getAnalysisMethodForBaseLayerId(classInitializerId));
+            MethodPointer classInitializer = (classInitializerId == 0) ? null : MethodRefSupport.createMethodPointer(getAnalysisMethodForBaseLayerId(classInitializerId));
             return ClassInitializationInfo.forRuntimeTimeInitializedClass(classInitializer, initInfo.getIsTracked());
         }
     }
@@ -1966,26 +1492,14 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
         return true;
     }
 
-    private JavaConstant readConstant(ConstantReference.Reader constantReference) {
-        return switch (constantReference.which()) {
-            case OBJECT_CONSTANT -> {
-                int id = constantReference.getObjectConstant().getConstantId();
-                yield id == 0 ? null : getOrCreateConstant(id);
-            }
-            case NULL_POINTER -> JavaConstant.NULL_POINTER;
-            case PRIMITIVE_VALUE -> {
-                PrimitiveValue.Reader pv = constantReference.getPrimitiveValue();
-                yield JavaConstant.forPrimitive((char) pv.getTypeChar(), pv.getRawValue());
-            }
-            default ->
-                throw GraalError.shouldNotReachHere("Unexpected constant reference: " + constantReference.which());
-        };
+    private JavaConstant readConstant(ConstantReferenceData.Loader constantReference) {
+        return constantLoader.readConstant(constantReference);
     }
 
     public static class JavaConstantSupplier {
-        private final ConstantReference.Reader constantReference;
+        private final ConstantReferenceData.Loader constantReference;
 
-        JavaConstantSupplier(ConstantReference.Reader constantReference) {
+        JavaConstantSupplier(ConstantReferenceData.Loader constantReference) {
             this.constantReference = constantReference;
         }
 
@@ -1995,7 +1509,7 @@ public class SVMImageLayerLoader extends ImageLayerLoader {
 
     }
 
-    public static JavaConstantSupplier getConstant(ConstantReference.Reader constantReference) {
+    public static JavaConstantSupplier getConstant(ConstantReferenceData.Loader constantReference) {
         return new JavaConstantSupplier(constantReference);
     }
 

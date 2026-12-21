@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -48,22 +48,24 @@ import static org.graalvm.wasm.constants.Sizes.MEMORY_PAGE_SIZE;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.Arrays;
+import java.nio.ByteBuffer;
+import java.util.Objects;
 
-import org.graalvm.wasm.api.Vector128;
-import org.graalvm.wasm.api.Vector128Ops;
 import org.graalvm.wasm.exception.Failure;
 import org.graalvm.wasm.exception.WasmException;
+import org.graalvm.wasm.vector.Vector128;
+import org.graalvm.wasm.vector.Vector128Ops;
 
 import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
+import com.oracle.truffle.api.dsl.Specialization;
 import com.oracle.truffle.api.library.ExportLibrary;
 import com.oracle.truffle.api.library.ExportMessage;
 import com.oracle.truffle.api.memory.ByteArraySupport;
 import com.oracle.truffle.api.nodes.Node;
 
 @ExportLibrary(WasmMemoryLibrary.class)
-final class ByteArrayWasmMemory extends WasmMemory {
+public final class ByteArrayWasmMemory extends WasmMemory {
     private byte[] dynamicBuffer;
 
     public static final long MAX_ALLOWED_SIZE = Integer.MAX_VALUE / MEMORY_PAGE_SIZE;
@@ -76,10 +78,10 @@ final class ByteArrayWasmMemory extends WasmMemory {
 
     @TruffleBoundary
     ByteArrayWasmMemory(long declaredMinSize, long declaredMaxSize, boolean indexType64) {
-        this(declaredMinSize, declaredMaxSize, declaredMinSize, Math.min(declaredMaxSize, MAX_ALLOWED_SIZE), indexType64);
+        this(declaredMinSize, declaredMaxSize, declaredMinSize, Math.min(effectiveDeclaredMaxSize(declaredMaxSize, indexType64), MAX_ALLOWED_SIZE), indexType64);
     }
 
-    private byte[] buffer() {
+    byte[] buffer() {
         return dynamicBuffer;
     }
 
@@ -132,7 +134,7 @@ final class ByteArrayWasmMemory extends WasmMemory {
         currentMinSize = declaredMinSize;
     }
 
-    private void validateAddress(Node node, long address, long length) {
+    void validateAddress(Node node, long address, long length) {
         validateAddress(node, address, length, byteSize());
     }
 
@@ -268,13 +270,25 @@ final class ByteArrayWasmMemory extends WasmMemory {
         }
     }
 
+    private int validateVector128Address(Node node, long address, int length) {
+        int index = (int) address;
+        if (Integer.toUnsignedLong(index) == address) {
+            try {
+                // Match the exact Vector API range check.
+                // See VectorIntrinsics.checkFromIndexSize.
+                return Objects.checkIndex(index, length - (Vector128.BYTES - 1));
+            } catch (IndexOutOfBoundsException e) {
+                // fall through to the trap
+            }
+        }
+        throw trapOutOfBounds(node, address, Vector128.BYTES);
+    }
+
     @ExportMessage
     public Object load_i128(Node node, long address) {
-        if (ByteArraySupport.littleEndian().inBounds(buffer(), address, Vector128.BYTES)) {
-            return Vector128Ops.SINGLETON_IMPLEMENTATION.fromArray(buffer(), (int) address);
-        } else {
-            throw trapOutOfBounds(node, address, 16);
-        }
+        byte[] bytes = buffer();
+        int index = validateVector128Address(node, address, bytes.length);
+        return Vector128Ops.SINGLETON_IMPLEMENTATION.fromArray(bytes, index);
     }
 
     @ExportMessage
@@ -361,11 +375,9 @@ final class ByteArrayWasmMemory extends WasmMemory {
 
     @ExportMessage
     public void store_i128(Node node, long address, Object value) {
-        if (ByteArraySupport.littleEndian().inBounds(buffer(), address, 16)) {
-            Vector128Ops.SINGLETON_IMPLEMENTATION.intoArray(Vector128Ops.cast(value), buffer(), (int) address);
-        } else {
-            throw trapOutOfBounds(node, address, 16);
-        }
+        byte[] bytes = buffer();
+        int index = validateVector128Address(node, address, bytes.length);
+        Vector128Ops.SINGLETON_IMPLEMENTATION.intoArray(Vector128Ops.cast(value), bytes, index);
     }
 
     @ExportMessage
@@ -1044,21 +1056,37 @@ final class ByteArrayWasmMemory extends WasmMemory {
     }
 
     @ExportMessage
-    @TruffleBoundary
     public void fill(Node node, long offset, long length, byte value) {
         validateLength(node, length);
         validateAddress(node, offset, length);
-        Arrays.fill(buffer(), (int) offset, (int) (offset + length), value);
+        ByteArrayMemorySupport.fill(buffer(), (int) offset, (int) length, value);
     }
 
     @ExportMessage
-    public void copyFrom(Node node, WasmMemory source, long sourceOffset, long destinationOffset, long length) {
-        assert source instanceof ByteArrayWasmMemory;
-        ByteArrayWasmMemory s = (ByteArrayWasmMemory) source;
-        validateLength(node, length);
-        s.validateAddress(node, sourceOffset, length);
-        validateAddress(node, destinationOffset, length);
-        System.arraycopy(s.buffer(), (int) sourceOffset, buffer(), (int) destinationOffset, (int) length);
+    static final class CopyFrom {
+        @Specialization
+        static void doByteArray(ByteArrayWasmMemory memory, Node node, ByteArrayWasmMemory source, long sourceOffset, long destinationOffset, long length) {
+            validateLength(node, length);
+            source.validateAddress(node, sourceOffset, length);
+            memory.validateAddress(node, destinationOffset, length);
+            System.arraycopy(source.buffer(), (int) sourceOffset, memory.buffer(), (int) destinationOffset, (int) length);
+        }
+
+        @Specialization
+        static void doUnsafe(ByteArrayWasmMemory memory, Node node, UnsafeWasmMemory source, long sourceOffset, long destinationOffset, long length) {
+            validateLength(node, length);
+            source.validateAddress(node, sourceOffset, length);
+            memory.validateAddress(node, destinationOffset, length);
+            source.copyToBuffer(node, memory.buffer(), sourceOffset, (int) destinationOffset, (int) length);
+        }
+
+        @Specialization
+        static void doNative(ByteArrayWasmMemory memory, Node node, NativeWasmMemory source, long sourceOffset, long destinationOffset, long length) {
+            validateLength(node, length);
+            source.validateAddress(node, sourceOffset, length);
+            memory.validateAddress(node, destinationOffset, length);
+            source.copyToBuffer(node, memory.buffer(), sourceOffset, (int) destinationOffset, (int) length);
+        }
     }
 
     @ExportMessage
@@ -1071,6 +1099,12 @@ final class ByteArrayWasmMemory extends WasmMemory {
     @ExportMessage
     public void close() {
         dynamicBuffer = null;
+    }
+
+    @ExportMessage
+    @TruffleBoundary
+    public ByteBuffer asByteBuffer() {
+        return ByteBuffer.wrap(dynamicBuffer, 0, (int) byteSize());
     }
 
     @ExportMessage

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -41,17 +41,22 @@
 package com.oracle.truffle.dsl.processor.bytecode.model;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import javax.lang.model.type.TypeMirror;
 
 import com.oracle.truffle.dsl.processor.ProcessorContext;
+import com.oracle.truffle.dsl.processor.bytecode.model.OperationModel.OperationArgument;
 import com.oracle.truffle.dsl.processor.bytecode.model.OperationModel.OperationKind;
-import com.oracle.truffle.dsl.processor.bytecode.parser.SpecializationSignatureParser.SpecializationSignature;
+import com.oracle.truffle.dsl.processor.bytecode.model.Signature.Operand;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
+import com.oracle.truffle.dsl.processor.java.model.CodeTree;
 import com.oracle.truffle.dsl.processor.java.model.CodeTypeElement;
 import com.oracle.truffle.dsl.processor.model.CacheExpression;
 import com.oracle.truffle.dsl.processor.model.InlineFieldData;
@@ -61,6 +66,7 @@ import com.oracle.truffle.dsl.processor.model.SpecializationData;
 
 public final class InstructionModel implements PrettyPrintable {
     public static final int OPCODE_WIDTH = 2; // short
+    public static final int INSTRUCTION_ALIGNMENT = 2;
 
     /*
      * Sort by how commonly they are used.
@@ -68,9 +74,11 @@ public final class InstructionModel implements PrettyPrintable {
     public enum InstructionKind {
         LOAD_ARGUMENT,
         LOAD_CONSTANT,
+        LOAD_STACKVALUE,
         LOAD_LOCAL,
         CLEAR_LOCAL,
         STORE_LOCAL,
+        STORE_STACKVALUE,
         BRANCH,
         BRANCH_BACKWARD,
         BRANCH_FALSE,
@@ -130,9 +138,11 @@ public final class InstructionModel implements PrettyPrintable {
             }
             return false;
         }
+
     }
 
     public enum ImmediateWidth {
+        NONE(0),
         BYTE(1),
         SHORT(2),
         INT(4),
@@ -146,6 +156,7 @@ public final class InstructionModel implements PrettyPrintable {
 
         public TypeMirror toType(ProcessorContext context) {
             return switch (this) {
+                case NONE -> throw new AssertionError("Non-encoded immediates do not have a Java storage type.");
                 case BYTE -> context.getType(byte.class);
                 case SHORT -> context.getType(short.class);
                 case INT -> context.getType(int.class);
@@ -158,6 +169,7 @@ public final class InstructionModel implements PrettyPrintable {
          */
         public String toEncodedName() {
             return switch (this) {
+                case NONE -> "";
                 case BYTE -> "B";
                 case SHORT -> "S";
                 case INT -> "I";
@@ -188,7 +200,7 @@ public final class InstructionModel implements PrettyPrintable {
          * Index into BytecodeRootNodes.nodes. Necessary for boxing elimination of materialized
          * local accesses.
          */
-        LOCAL_ROOT("local_root", ImmediateWidth.SHORT),
+        LOCAL_ROOT("local_root", ImmediateWidth.INT),
         STATE_PROFILE("state", ImmediateWidth.SHORT),
         SHORT("short", ImmediateWidth.SHORT),
         INTEGER("int", ImmediateWidth.INT),
@@ -205,7 +217,8 @@ public final class InstructionModel implements PrettyPrintable {
         CONSTANT_BOOL("const_bool", ImmediateWidth.SHORT),
         NODE_PROFILE("node", ImmediateWidth.INT),
         TAG_NODE("tag", ImmediateWidth.INT),
-        BRANCH_PROFILE("branch_profile", ImmediateWidth.INT);
+        BRANCH_PROFILE("branch_profile", ImmediateWidth.INT),
+        RELATIVE_BYTECODE_INDEX("relative_bci", ImmediateWidth.BYTE);
 
         public final String shortName;
         public final ImmediateWidth width;
@@ -215,22 +228,62 @@ public final class InstructionModel implements PrettyPrintable {
             this.width = width;
         }
 
-        public TypeMirror toType(ProcessorContext context) {
+        public boolean isUnsigned() {
+            return this == FRAME_INDEX || this == LOCAL_INDEX;
+        }
+
+        public TypeMirror toDeclaredType(ProcessorContext context) {
+            if (isUnsigned()) {
+                return context.getType(int.class);
+            }
             return width.toType(context);
         }
     }
 
-    public record InstructionImmediate(ImmediateKind kind, String name, InstructionImmediateEncoding encoding, boolean dynamic, Optional<ConstantOperandModel> constantOperand) {
+    /**
+     * Models the value and {@link CodeTree} of a fixed immediate.
+     */
+    public record FixedImmediateValue(Object value, CodeTree tree) {
+    }
+
+    /**
+     * Models an immediate of an instruction.
+     *
+     * @param kind the kind of the immediate
+     * @param name the unique name of the immediate
+     * @param encoding how the immediate is encoded
+     * @param dynamic whether the immediate's value is initialized during execution instead of at parse time (e.g., profiles)
+     * @param operandIndex the operand index this immediate corresponds to, if any
+     * @param fixedValue the fixed value this immediate takes on, if any; if an immediate has a fixed value, it must not be {@link #isEncoded()} encoded}
+     */
+    public record InstructionImmediate(ImmediateKind kind, String name, InstructionImmediateEncoding encoding, boolean dynamic, OptionalInt operandIndex, Optional<FixedImmediateValue> fixedValue) {
+
+        public InstructionImmediate {
+            if (fixedValue.isPresent() && encoding.width() != ImmediateWidth.NONE) {
+                throw new IllegalArgumentException("Fixed immediates must not be encoded.");
+            }
+        }
+
+        /**
+         * Returns a fresh copy of the immediate for quickened/variant instructions.
+         */
+        public InstructionImmediate copy() {
+            return new InstructionImmediate(kind, name, encoding.copy(), dynamic, operandIndex, fixedValue);
+        }
 
         public int offset() {
             return encoding.offset();
+        }
+
+        public boolean isEncoded() {
+            return encoding.width() != ImmediateWidth.NONE;
         }
     }
 
     public record InstructionEncoding(List<InstructionImmediateEncoding> immediates, int length) implements Comparable<InstructionEncoding> {
 
         InstructionEncoding(InstructionModel instruction) {
-            this(instruction.immediates.stream().map((i) -> i.encoding()).toList(),
+            this(instruction.getEncodedImmediates().stream().map(InstructionImmediate::encoding).toList(),
                             instruction.getInstructionLength());
         }
 
@@ -264,16 +317,65 @@ public final class InstructionModel implements PrettyPrintable {
         }
     }
 
-    public record InstructionImmediateEncoding(int offset, ImmediateWidth width) {
+    public static final class InstructionImmediateEncoding {
+        private int offset;
+        private final ImmediateWidth width;
 
-        public static final InstructionImmediateEncoding NONE = new InstructionImmediateEncoding(0, null);
+        public InstructionImmediateEncoding(ImmediateWidth width) {
+            this.offset = -1;
+            this.width = width;
+        }
 
+        /**
+         * Returns a fresh copy of the current encoding with unassigned offset.
+         */
+        private InstructionImmediateEncoding copy() {
+            return new InstructionImmediateEncoding(this.width);
+        }
+
+        public int offset() {
+            if (this.offset == -1) {
+                throw new AssertionError("Attempting to read an immediate offset prior to it being set");
+            }
+            return offset;
+        }
+
+        public void setOffset(int offset) {
+            if (this.offset != -1) {
+                throw new AssertionError("Attempting to set an immediate offset twice");
+            }
+            this.offset = offset;
+        }
+
+        public ImmediateWidth width() {
+            return width;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof InstructionImmediateEncoding other)) {
+                return false;
+            }
+            return offset == other.offset && width == other.width;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(offset, width);
+        }
+
+        @Override
+        public String toString() {
+            return "InstructionImmediateEncoding[offset=" + offset + ", width=" + width + "]";
+        }
     }
 
     private int byteLength = OPCODE_WIDTH;
     public final InstructionKind kind;
-    public final String name;
-    public final String quickeningName;
+    private final InstructionName instructionName;
     public final Signature signature;
     public CodeTypeElement nodeType;
     public NodeData nodeData;
@@ -290,26 +392,60 @@ public final class InstructionModel implements PrettyPrintable {
     public List<InstructionModel> subInstructions;
     public final List<InstructionModel> quickenedInstructions = new ArrayList<>();
 
-    public List<SpecializationData> filteredSpecializations;
+    private List<SpecializationData> filteredSpecializations;
 
-    public InstructionModel quickeningBase;
-    // operation this instruction stems from. null if none
-    public OperationModel operation;
+    public final InstructionModel quickeningBase;
+
+    public enum QuickeningKind {
+        /**
+         * Not a quickening.
+         */
+        BASE,
+        /**
+         * Implements a specialized version of the base instruction. Typically this is a type
+         * specialization but it need not be.
+         */
+        SPECIALIZED,
+        /**
+         * Like {@link #SPECIALIZED}, but produces an unboxed result (for {@code StoreLocal},
+         * consumes an unboxed operand).
+         */
+        SPECIALIZED_UNBOXED,
+        /**
+         * Implements a generic version of the base instruction. This instruction acts as a sink to
+         * prevent the base instruction from re-quickening to a specialized case.
+         */
+        GENERIC;
+
+        public boolean isSpecialized() {
+            switch (this) {
+                case SPECIALIZED:
+                case SPECIALIZED_UNBOXED:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    public final QuickeningKind quickeningKind;
 
     /*
-     * Used for return type boxing elimination quickenings.
+     * Whether the instruction checks for invalid operands. Currently only used by local load
+     * instructions.
      */
-    public boolean returnTypeQuickening;
-
-    public boolean generic;
-
-    public boolean nonNull;
+    public final boolean checked;
 
     /*
      * Alternative argument specialization type for builtin quickenings. E.g. for loadLocal
      * parameter types.
      */
-    public TypeMirror specializedType;
+    public final TypeMirror specializedType;
+
+    // operation this instruction stems from. null if none
+    public OperationModel operation;
+
+    public boolean nonNull;
 
     public ShortCircuitInstructionModel shortCircuitModel;
 
@@ -318,34 +454,95 @@ public final class InstructionModel implements PrettyPrintable {
      */
     public final List<InstructionModel> shortCircuitInstructions = new ArrayList<>();
 
+    private Signature customSpecializationSignature;
+    private boolean finalized;
+
     /*
      * Main constructor for instructions.
      */
     public InstructionModel(InstructionKind kind, String name, Signature signature) {
         this.kind = kind;
-        this.name = name;
+        this.instructionName = InstructionName.create(kind, name);
         this.signature = signature;
-        this.quickeningName = null;
+        this.quickeningBase = null;
+        this.quickeningKind = QuickeningKind.BASE;
+        this.specializedType = null;
+        this.checked = false;
     }
 
     /*
      * Quickening constructor.
      */
-    public InstructionModel(InstructionModel base, String quickeningName, Signature signature) {
+    public InstructionModel(InstructionModel base, String quickeningName, Signature signature, QuickeningKind quickeningKind, TypeMirror specializedType, boolean checked) {
         this.kind = base.kind;
-        this.name = base.name + "$" + quickeningName;
+        this.instructionName = base.instructionName.withQuickening(quickeningName);
         this.signature = signature;
-        this.quickeningName = quickeningName;
+        this.quickeningBase = base;
+        this.quickeningKind = quickeningKind;
+        this.specializedType = specializedType;
+        this.checked = checked;
         this.filteredSpecializations = base.filteredSpecializations;
         this.nodeData = base.nodeData;
         this.nodeType = base.nodeType;
-        this.quickeningBase = base;
         this.operation = base.operation;
         this.shortCircuitModel = base.shortCircuitModel;
         for (InstructionImmediate imm : base.immediates) {
-            addImmediate(imm);
+            addImmediate(imm.copy());
         }
         base.quickenedInstructions.add(this);
+    }
+
+    /*
+     * Instruction variant constructor. Copies instruction metadata and applies a variant name.
+     */
+    public InstructionModel(InstructionModel base, String variantName) {
+        this.kind = base.kind;
+        this.instructionName = base.instructionName.withVariant(variantName);
+        this.signature = base.signature;
+        this.quickeningBase = null;
+        this.quickeningKind = base.quickeningKind;
+        this.specializedType = base.specializedType;
+        this.checked = base.checked;
+        this.filteredSpecializations = base.filteredSpecializations;
+        this.nodeData = base.nodeData;
+        this.nodeType = base.nodeType;
+        this.operation = base.operation;
+        this.nonNull = base.nonNull;
+        this.shortCircuitModel = base.shortCircuitModel;
+        this.subInstructions = base.subInstructions;
+        for (InstructionImmediate imm : base.immediates) {
+            addImmediate(imm.copy());
+        }
+    }
+
+    public void finalizeModel() {
+        if (nodeData != null) {
+            this.customSpecializationSignature = operation.getSpecializationSignature(getSpecializations());
+        }
+        this.finalized = true;
+    }
+
+    public void setFilteredSpecializations(List<SpecializationData> specializations) {
+        if (finalized) {
+            throw new IllegalStateException("Specializations cannot be set after parsing.");
+        }
+        this.filteredSpecializations = specializations;
+    }
+
+    public List<SpecializationData> getFilteredSpecializations() {
+        return filteredSpecializations;
+    }
+
+    public boolean isYield() {
+        if (operation == null) {
+            return false;
+        }
+        switch (operation.kind) {
+            case YIELD:
+            case CUSTOM_YIELD:
+                return true;
+        }
+        return false;
     }
 
     public boolean isShortCircuitConverter() {
@@ -360,11 +557,29 @@ public final class InstructionModel implements PrettyPrintable {
         if (epilogReturn == null) {
             return false;
         }
-        return epilogReturn.operation.instruction == this;
+        return epilogReturn.operation == operation;
     }
 
-    public SpecializationSignature getSpecializationSignature() {
-        return operation.getSpecializationSignature(filteredSpecializations);
+    public boolean hasBoxingOverloadForType(TypeMirror type) {
+        for (SpecializationData s : getSpecializations()) {
+            for (SpecializationData overload : s.getBoxingOverloads()) {
+                if (ElementUtils.typeEquals(overload.getReturnType().getType(), type)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public List<SpecializationData> getSpecializations() {
+        return getFilteredSpecializations() == null ? nodeData.getReachableSpecializations() : getFilteredSpecializations();
+    }
+
+    public Signature getCustomSpecializationSignature() {
+        if (customSpecializationSignature == null) {
+            throw new UnsupportedOperationException("Specialization signature only exists for custom operations atm.");
+        }
+        return customSpecializationSignature;
     }
 
     public boolean isEpilogExceptional() {
@@ -375,7 +590,7 @@ public final class InstructionModel implements PrettyPrintable {
         if (epilogExceptional == null) {
             return false;
         }
-        return epilogExceptional.operation.instruction == this;
+        return epilogExceptional.operation.instruction() == this;
     }
 
     public List<InstructionModel> getFlattenedQuickenedInstructions() {
@@ -391,7 +606,7 @@ public final class InstructionModel implements PrettyPrintable {
     }
 
     public String getQuickeningName() {
-        return quickeningName;
+        return instructionName.quickeningName;
     }
 
     public InstructionModel getQuickeningRoot() {
@@ -401,29 +616,13 @@ public final class InstructionModel implements PrettyPrintable {
         return this;
     }
 
-    public String getQualifiedQuickeningName() {
-        InstructionModel current = this;
-        List<String> quickeningNames = new ArrayList<>();
-        while (current != null) {
-            if (current.quickeningName != null) {
-                quickeningNames.add(0, current.quickeningName.replace('#', '_'));
-            }
-            current = current.quickeningBase;
-        }
-        return String.join("$", quickeningNames);
-    }
-
     public boolean hasQuickenings() {
         return !quickenedInstructions.isEmpty();
     }
 
-    public boolean isSpecializedQuickening() {
-        return quickeningBase != null && !returnTypeQuickening && !generic;
-    }
-
     public boolean hasSpecializedQuickenings() {
         for (InstructionModel instr : quickenedInstructions) {
-            if (instr.isSpecializedQuickening()) {
+            if (instr.quickeningKind == QuickeningKind.SPECIALIZED) {
                 return true;
             }
         }
@@ -435,12 +634,12 @@ public final class InstructionModel implements PrettyPrintable {
     }
 
     public boolean isReturnTypeQuickening() {
-        return returnTypeQuickening;
+        return quickeningKind == QuickeningKind.SPECIALIZED_UNBOXED && kind != InstructionKind.STORE_LOCAL && kind != InstructionKind.STORE_LOCAL_MATERIALIZED;
     }
 
     @Override
     public void pp(PrettyPrinter printer) {
-        printer.print("Instruction %s", name);
+        printer.print("Instruction %s", getName());
         printer.field("kind", kind);
         printer.field("byteLength", byteLength);
         printer.field("encoding", prettyPrintEncoding());
@@ -453,22 +652,14 @@ public final class InstructionModel implements PrettyPrintable {
 
         if (getQuickeningRoot().hasQuickenings()) {
             String quickenKind;
-            if (quickeningBase == null) {
-                quickenKind = "base";
-            } else {
-                if (isReturnTypeQuickening()) {
-                    quickenKind = "return-type";
-                } else {
-                    if (generic) {
-                        quickenKind = "generic";
-                    } else {
-                        quickenKind = "specialized";
-                    }
-                }
-            }
+            quickenKind = switch (quickeningKind) {
+                case BASE -> "base";
+                case GENERIC -> "generic";
+                case SPECIALIZED -> "specialized";
+                case SPECIALIZED_UNBOXED -> "return-type";
+            };
             printer.field("quicken-kind", quickenKind);
         }
-
     }
 
     public boolean isTagInstrumentation() {
@@ -501,19 +692,28 @@ public final class InstructionModel implements PrettyPrintable {
         }
     }
 
-    public boolean isControlFlow() {
+    /**
+     * Returns <code>true</code> if this instruction has no stack effects. This is different to
+     * having {@link InstructionModel#getStackEffect()} being zero in that the return value is not
+     * popped and pushed from the stack. Void instructions with zero operands are automatically
+     * transparent.
+     */
+    public boolean isTransparent() {
+        if (signature.isVoid() && signature.dynamicOperandCount() == 0) {
+            return true;
+        }
         switch (kind) {
             case BRANCH:
             case BRANCH_BACKWARD:
-            case BRANCH_FALSE:
-            case RETURN:
-            case YIELD:
-            case THROW:
-            case CUSTOM_SHORT_CIRCUIT:
+            case TAG_ENTER:
+            case TAG_LEAVE:
+            case TAG_LEAVE_VOID:
+            case TAG_YIELD:
+            case TAG_YIELD_NULL:
+            case TAG_RESUME:
+            case TRACE_INSTRUCTION:
             case INVALIDATE:
                 return true;
-            case CUSTOM:
-                return operation.kind == OperationKind.CUSTOM_YIELD;
             default:
                 return false;
         }
@@ -533,24 +733,74 @@ public final class InstructionModel implements PrettyPrintable {
     }
 
     public InstructionModel addImmediate(ImmediateKind immediateKind, String immediateName, boolean dynamic) {
-        addImmediate(new InstructionImmediate(immediateKind, immediateName, new InstructionImmediateEncoding(byteLength, immediateKind.width), dynamic, Optional.empty()));
+        addImmediate(new InstructionImmediate(immediateKind, immediateName, new InstructionImmediateEncoding(immediateKind.width), dynamic, OptionalInt.empty(), Optional.empty()));
         return this;
     }
 
-    public InstructionModel addConstantOperandImmediate(ConstantOperandModel constantOperand, String immediateName) {
-        addImmediate(new InstructionImmediate(constantOperand.kind(), immediateName, new InstructionImmediateEncoding(byteLength, constantOperand.kind().width), false, Optional.of(constantOperand)));
+    public InstructionModel addFixedImmediate(ImmediateKind immediateKind, String immediateName, Object fixedValue, CodeTree fixedTree) {
+        addImmediate(new InstructionImmediate(immediateKind, immediateName, new InstructionImmediateEncoding(ImmediateWidth.NONE), false, OptionalInt.empty(), Optional.of(new FixedImmediateValue(
+                        fixedValue,
+                        fixedTree))));
         return this;
     }
 
-    private void addImmediate(InstructionImmediate immediate) {
-        if (immediate.offset() != byteLength) {
-            throw new AssertionError("Immediate has offset " + immediate.offset() + " but the instruction is currently only " + byteLength + " bytes long.");
+    public InstructionModel addConstantOperandImmediate(Operand operand, String immediateName) {
+        if (!operand.isConstant()) {
+            throw new IllegalArgumentException("Operand must be constant: " + operand);
         }
+        ConstantOperandModel constantOperand = operand.constant();
+        addImmediate(new InstructionImmediate(constantOperand.kind(), immediateName, new InstructionImmediateEncoding(constantOperand.kind().width), false,
+                        OptionalInt.of(operand.index()), Optional.empty()));
+        return this;
+    }
+
+    public InstructionModel addChildBciImmediate(Operand operand) {
+        if (!operand.isDynamic()) {
+            throw new IllegalArgumentException("Operand must be dynamic: " + operand);
+        }
+        addImmediate(new InstructionImmediate(ImmediateKind.RELATIVE_BYTECODE_INDEX, "child" + operand.dynamicIndex(), new InstructionImmediateEncoding(ImmediateKind.RELATIVE_BYTECODE_INDEX.width),
+                        false, OptionalInt.of(operand.index()), Optional.empty()));
+        return this;
+    }
+
+    public void addImmediate(InstructionImmediate immediate) {
+        byteLength += immediate.encoding.width.byteSize;
         immediates.add(immediate);
-        if (immediate.constantOperand.isPresent()) {
-            constantOperandImmediates.put(immediate.constantOperand.get(), immediate);
+        resolveConstantOperand(immediate).ifPresent(constantOperand -> constantOperandImmediates.put(constantOperand, immediate));
+    }
+
+    public Optional<Operand> resolveOperand(InstructionImmediate immediate) {
+        if (immediate.operandIndex().isEmpty()) {
+            return Optional.empty();
         }
-        byteLength += immediate.kind.width.byteSize;
+        return Optional.of(signature.operands().get(immediate.operandIndex().getAsInt()));
+    }
+
+    public OptionalInt resolveDynamicOperandIndex(InstructionImmediate immediate) {
+        Optional<Operand> operand = resolveOperand(immediate);
+        if (operand.isPresent() && operand.get().isDynamic()) {
+            return OptionalInt.of(operand.get().dynamicIndex());
+        }
+        return OptionalInt.empty();
+    }
+
+    public boolean isChildBciImmediate(InstructionImmediate immediate) {
+        return immediate.kind == ImmediateKind.RELATIVE_BYTECODE_INDEX && resolveDynamicOperandIndex(immediate).isPresent();
+    }
+
+    public boolean hasChildBciImmediates() {
+        return immediates.stream().anyMatch(this::isChildBciImmediate);
+    }
+
+    public Optional<ConstantOperandModel> resolveConstantOperand(InstructionImmediate immediate) {
+        return resolveOperand(immediate).filter(Operand::isConstant).map(Operand::constant);
+    }
+
+    public Optional<OperationArgument> resolveOperationArgument(InstructionImmediate immediate) {
+        if (operation == null) {
+            return Optional.empty();
+        }
+        return resolveConstantOperand(immediate).flatMap(operation::resolveOperationArgument);
     }
 
     public InstructionImmediate findImmediate(ImmediateKind immediateKind, String immediateName) {
@@ -562,16 +812,25 @@ public final class InstructionModel implements PrettyPrintable {
         return null;
     }
 
+    public InstructionImmediate findChildBciImmediate(int dynamicOperandIndex) {
+        for (InstructionImmediate immediate : immediates) {
+            if (isChildBciImmediate(immediate) && resolveDynamicOperandIndex(immediate).orElseThrow() == dynamicOperandIndex) {
+                return immediate;
+            }
+        }
+        return null;
+    }
+
     public List<InstructionImmediate> getImmediates() {
         return immediates;
     }
 
-    public List<InstructionImmediate> getImmediates(ImmediateKind immediateKind) {
-        return immediates.stream().filter(imm -> imm.kind == immediateKind).toList();
+    public List<InstructionImmediate> getEncodedImmediates() {
+        return immediates.stream().filter(InstructionImmediate::isEncoded).toList();
     }
 
-    public boolean hasImmediate(ImmediateKind immediateKind) {
-        return !getImmediates(immediateKind).isEmpty();
+    public List<InstructionImmediate> getImmediates(ImmediateKind immediateKind) {
+        return immediates.stream().filter(imm -> imm.kind == immediateKind).toList();
     }
 
     public InstructionImmediate getImmediate(ImmediateKind immediateKind) {
@@ -597,51 +856,21 @@ public final class InstructionModel implements PrettyPrintable {
     }
 
     public String getName() {
-        return name;
+        return instructionName.instructionName;
     }
 
     public String getInternalName() {
-        String operationName = switch (kind) {
-            case CUSTOM -> {
-                if (!name.startsWith("c.")) {
-                    throw new AssertionError("Unexpected custom operation name: " + name);
-                }
-                yield name.substring(2) + "_";
-            }
-            case CUSTOM_SHORT_CIRCUIT -> {
-                if (!name.startsWith("sc.")) {
-                    throw new AssertionError("Unexpected short-circuit custom operation name: " + name);
-                }
-                yield name.substring(3) + "_";
-            }
-            default -> name;
-        };
-        StringBuilder b = new StringBuilder(operationName);
-        for (int i = 0; i < b.length(); i++) {
-            char c = b.charAt(i);
-            switch (c) {
-                case '.':
-                    if (i + 1 < b.length()) {
-                        b.setCharAt(i + 1, Character.toUpperCase(b.charAt(i + 1)));
-                    }
-                    b.deleteCharAt(i);
-                    break;
-                case '#':
-                    b.setCharAt(i, '$');
-                    break;
-            }
-        }
-        return b.toString();
+        return instructionName.internalName;
     }
 
     public String getConstantName() {
-        return ElementUtils.createConstantName(getInternalName());
+        return instructionName.constantName;
     }
 
     public SpecializationData resolveSingleSpecialization() {
         List<SpecializationData> specializations = null;
-        if (this.filteredSpecializations != null) {
-            specializations = this.filteredSpecializations;
+        if (this.getFilteredSpecializations() != null) {
+            specializations = this.getFilteredSpecializations();
         } else if (this.nodeData != null) {
             specializations = this.nodeData.getReachableSpecializations();
         }
@@ -653,13 +882,13 @@ public final class InstructionModel implements PrettyPrintable {
 
     @Override
     public String toString() {
-        return String.format("Instruction(%s)", name);
+        return String.format("Instruction(%s)", getName());
     }
 
     public String prettyPrintEncoding() {
         StringBuilder b = new StringBuilder("[");
         b.append("opcode : short");
-        for (InstructionImmediate imm : immediates) {
+        for (InstructionImmediate imm : getEncodedImmediates()) {
             b.append(", ");
             b.append(imm.name);
             if (!imm.name.equals(imm.kind.shortName)) {
@@ -669,6 +898,9 @@ public final class InstructionModel implements PrettyPrintable {
             }
             b.append(" : ");
             b.append(imm.kind.width);
+        }
+        if (immediates.stream().filter((imm) -> imm.encoding.width() == ImmediateWidth.BYTE).count() % INSTRUCTION_ALIGNMENT == 1) {
+            b.append(", padding : byte");
         }
         b.append("]");
         return b.toString();
@@ -693,13 +925,11 @@ public final class InstructionModel implements PrettyPrintable {
             }
 
             /*
-             * When storeBciInFrame is disabled, $node may be used to identify the bytecode
-             * location, so if $node is bound we cannot use a node singleton. We can still use a
-             * node singleton when storeBciInFrame is true: we just bind the bytecode node to $node
-             * instead of the singleton. The bytecode node and the bytecode index is enough to
-             * identify the stack trace.
+             * Only CACHED_NODE mode needs $node to identify the current operation for implicit
+             * bytecode index lookup. Other modes use a frame-stored or explicitly passed index,
+             * so binding the bytecode node does not prevent using a singleton.
              */
-            if (!operation.parent.storeBciInFrame && specialization.isNodeReceiverBoundInAnyExpression()) {
+            if (operation.parent.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.CACHED_NODE && specialization.isNodeReceiverBoundInAnyExpression()) {
                 return false;
             }
         }
@@ -710,40 +940,56 @@ public final class InstructionModel implements PrettyPrintable {
      * Whether the instruction or any of its quickenings needs a child bci immediate in order to
      * perform boxing elimination of the given operand.
      */
-    public boolean needsChildBciForBoxingElimination(BytecodeDSLModel model, int valueIndex) {
+    public boolean needsChildBciForBoxingElimination(BytecodeDSLModel model, Operand signatureOperand) {
+        if (!signatureOperand.isDynamic()) {
+            return false;
+        }
         if (!model.usesBoxingElimination()) {
             return false;
         }
-        if (signature.isVariadicParameter(valueIndex)) {
+        if (signature.isVariadicOperand(signatureOperand)) {
             return false;
         }
-        if (model.isBoxingEliminated(signature.getDynamicOperandType(valueIndex))) {
+        if (model.isBoxingEliminated(signatureOperand.type())) {
             return true;
         }
         for (InstructionModel quickenedInstruction : quickenedInstructions) {
-            if (quickenedInstruction.needsChildBciForBoxingElimination(model, valueIndex)) {
+            if (quickenedInstruction.needsChildBciForBoxingElimination(model, quickenedInstruction.signature.operands().get(signatureOperand.index()))) {
                 return true;
             }
         }
         return false;
     }
 
-    public InstructionModel findSpecializedInstruction(TypeMirror type) {
-        for (InstructionModel specialization : quickenedInstructions) {
-            if (!specialization.generic && ElementUtils.typeEquals(type, specialization.specializedType)) {
-                return specialization;
+    @SuppressWarnings("hiding")
+    public InstructionModel findQuickening(QuickeningKind quickeningKind, TypeMirror specializedType, boolean checked) {
+        InstructionModel result = null;
+        for (InstructionModel quickening : quickenedInstructions) {
+            if (quickening.quickeningKind == quickeningKind && ElementUtils.typeEquals(quickening.specializedType, specializedType) && quickening.checked == checked) {
+                if (result != null) {
+                    String specializedTypeString = (specializedType == null) ? null : ElementUtils.getSimpleName(specializedType);
+                    throw new AssertionError("Multiple quickenings found with kind %s and specialized type %s: %s, %s".formatted(quickeningKind, specializedTypeString, result, quickening));
+                }
+                result = quickening;
             }
         }
-        return null;
+        return result;
     }
 
-    public InstructionModel findGenericInstruction() {
-        for (InstructionModel specialization : quickenedInstructions) {
-            if (specialization.generic) {
-                return specialization;
-            }
+    /**
+     * Order immediates from biggest to smallest.
+     * This helps keep immediates short-aligned, by ensuring potential byte-sized immediates are at the end of the instruction.
+     * Otherwise, we would need to emit padding in the middle of the instruction to ensure short-alignment.
+     */
+    public void orderImmediates() {
+        immediates.sort(Comparator.comparingInt((InstructionImmediate imm) -> imm.encoding().width().byteSize).reversed());
+
+        byteLength = OPCODE_WIDTH;
+        for (InstructionImmediate immediate : immediates) {
+            immediate.encoding().setOffset(byteLength);
+            byteLength += immediate.encoding().width().byteSize;
         }
-        return null;
+        byteLength += byteLength % INSTRUCTION_ALIGNMENT;
     }
 
     public void validateAlignment() {
@@ -759,15 +1005,15 @@ public final class InstructionModel implements PrettyPrintable {
          * special PE-able methods for int reads that split unaligned reads into multiple aligned
          * reads in compiled code. Since immediates are never modified, atomicity is not important.
          */
-        if (getInstructionLength() % 2 != 0) {
+        if (getInstructionLength() % INSTRUCTION_ALIGNMENT != 0) {
             throw new AssertionError(String.format("All instructions should be short-aligned, but instruction %s has length %s.",
-                            name, getInstructionLength()));
+                            getName(), getInstructionLength()));
         }
 
         for (InstructionImmediate immediate : immediates) {
-            if (immediate.kind == ImmediateKind.SHORT && immediate.offset() % 2 != 0) {
+            if (immediate.encoding.width() == ImmediateWidth.SHORT && immediate.offset() % INSTRUCTION_ALIGNMENT != 0) {
                 throw new AssertionError(String.format("Immediate %s of instruction %s should be short-aligned, but it appears at offset %s.",
-                                immediate.name, name, immediate.offset()));
+                                immediate.name, getName(), immediate.offset()));
             }
         }
     }
@@ -804,11 +1050,55 @@ public final class InstructionModel implements PrettyPrintable {
         return true;
     }
 
-    public int getStackEffect() {
+    public boolean hasVariableStackEffect() {
         return switch (kind) {
-            case LOAD_VARIADIC, CREATE_VARIADIC -> throw new IllegalArgumentException("Variadic instruction " + this + " does not have a fixed stack effect.");
-            default -> (signature.isVoid ? 0 : 1) - signature.dynamicOperandCount;
+            case LOAD_VARIADIC, CREATE_VARIADIC -> true;
+            default -> false;
         };
+    }
+
+    public int getStackEffect() {
+        if (hasVariableStackEffect()) {
+            throw new IllegalArgumentException("Variadic instruction " + this + " does not have a fixed stack effect.");
+        }
+        if (operation != null && operation.kind == OperationKind.CUSTOM_RETURN) {
+            // The specializations are non-void, but the instruction itself is void (it doesn't push a result).
+            return -signature.dynamicOperandCount();
+        }
+        return (signature.isVoid() ? 0 : 1) - signature.dynamicOperandCount();
+    }
+
+    public boolean isQuickeningRoot() {
+        return hasQuickenings() && quickeningBase == null;
+    }
+
+    public boolean isInliningCutoff() {
+        switch (this.kind) {
+            case TAG_ENTER:
+            case TAG_LEAVE:
+            case TAG_LEAVE_VOID:
+            case TAG_YIELD:
+            case TAG_YIELD_NULL:
+            case TAG_RESUME:
+            case TRACE_INSTRUCTION:
+                return true;
+
+        }
+        return false;
+    }
+
+    public boolean hasStackEffects() {
+        if (!signature.isVoid()) {
+            return true;
+        }
+        if (signature.dynamicOperands().size() != 0) {
+            return true;
+        }
+        return false;
+    }
+
+    public boolean isDispatched() {
+        return !isEpilogExceptional();
     }
 
 }

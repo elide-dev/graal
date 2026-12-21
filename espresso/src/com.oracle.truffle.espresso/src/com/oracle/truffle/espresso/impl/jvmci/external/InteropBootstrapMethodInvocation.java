@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -45,6 +45,28 @@ import com.oracle.truffle.espresso.impl.Method;
 import com.oracle.truffle.espresso.impl.jvmci.JVMCIConstantPoolUtils.BootstrapMethodInvocationBuilder;
 import com.oracle.truffle.espresso.runtime.staticobject.StaticObject;
 
+/**
+ * Interop object used to build {@code BootstrapMethodInvocation} objects in
+ * {@code EspressoExternalConstantPool}.
+ * <p>
+ * Bootstrap static arguments are encoded into the {@linkplain InteropLibrary#hasArrayElements array
+ * trait} of this object. Other implementations may signal an unresolved entry by producing a raw
+ * {@link Integer} corresponding to the unresolved entry's constant pool index. Since it is
+ * difficult to distinguish a host {@link Integer} from a guest {@link Integer} over the interop
+ * boundary, we need another way to distinguish an unresolved entry from a resolved {@code Integer}
+ * entry. The following scheme is used:
+ * <ul>
+ * <li>If static argument {@code i} is resolved, it will be available as array element {@code 2 * i}
+ * and array element {@code 2 * i + 1} will be {@linkplain InteropLibrary#isNull null}.</li>
+ * <li>Otherwise the constant pool index of that static argument will be available as array element
+ * {@code 2 * i + 1} and array element {@code 2 * i} will be {@linkplain InteropLibrary#isNull
+ * null}.</li>
+ * </ul>
+ * Note that {@linkplain InteropLibrary#isNull null} might be a valid, resolved, static argument
+ * value (e.g., as a constant-dynamic result). As a result the only safe way to distinguish a
+ * resolved and an unresolved case is to check whether {@code 2 * i + 1} is
+ * {@linkplain InteropLibrary#isNull null}.
+ */
 @ExportLibrary(InteropLibrary.class)
 public final class InteropBootstrapMethodInvocation implements TruffleObject, BootstrapMethodInvocationBuilder {
     private static final KeysArray<String> ALL_MEMBERS;
@@ -56,37 +78,49 @@ public final class InteropBootstrapMethodInvocation implements TruffleObject, Bo
                         ReadMember.IS_INDY,
                         ReadMember.NAME,
                         ReadMember.BOOTSTRAP_METHOD,
+                        ReadMember.CPI,
+                        ReadMember.METHOD_HANDLE_INDEX,
+                        ReadMember.STATIC_ARGUMENT_INDICES,
         };
         ALL_MEMBERS = new KeysArray<>(members);
         ALL_MEMBERS_SET = Set.of(members);
     }
 
+    private final int entryCpi;
+    private int methodHandleIndex;
+    private int[] staticArgumentIndices;
     private Object[] staticArguments;
     private boolean isIndy;
     private Method bootstrapMethod;
     private Symbol<Name> name;
     private StaticObject type;
 
+    InteropBootstrapMethodInvocation(int entryCpi) {
+        this.entryCpi = entryCpi;
+    }
+
     @Override
     public void setupStaticArguments(int length) {
         assert staticArguments == null;
-        staticArguments = new Object[length];
+        staticArguments = new Object[length * 2];
     }
 
     @Override
     public void staticArgument(int i, StaticObject value) {
-        assert staticArguments[i] == null;
-        staticArguments[i] = value;
+        assert staticArguments[i * 2] == null && staticArguments[i * 2 + 1] == null : "staticArguments@%d = [%s, %s]".formatted(i * 2, staticArguments[i * 2], staticArguments[i * 2 + 1]);
+        staticArguments[i * 2] = value;
+        staticArguments[i * 2 + 1] = StaticObject.NULL;
     }
 
     @Override
     public void staticArgumentUnresolvedDynamic(int i, int cpi) {
-        assert staticArguments[i] == null;
-        staticArguments[i] = i;
+        assert staticArguments[i * 2] == null && staticArguments[i * 2 + 1] == null : "staticArguments@%d = [%s, %s]".formatted(i * 2, staticArguments[i * 2], staticArguments[i * 2 + 1]);
+        staticArguments[i * 2] = StaticObject.NULL;
+        staticArguments[i * 2 + 1] = cpi;
     }
 
     @Override
-    public void finalize(boolean finalIsIndy, Method finalBootstrapMethod, Symbol<Name> finalName, StaticObject finalType) {
+    public void finalize(boolean finalIsIndy, Method finalBootstrapMethod, Symbol<Name> finalName, StaticObject finalType, int finalMethodHandleIndex, int[] finalStaticArgumentIndices) {
         assert !this.isIndy;
         assert this.bootstrapMethod == null;
         assert this.name == null;
@@ -95,10 +129,12 @@ public final class InteropBootstrapMethodInvocation implements TruffleObject, Bo
         this.bootstrapMethod = finalBootstrapMethod;
         this.name = finalName;
         this.type = finalType;
+        this.methodHandleIndex = finalMethodHandleIndex;
+        this.staticArgumentIndices = finalStaticArgumentIndices;
     }
 
     boolean isInitialised() {
-        return this.bootstrapMethod != null;
+        return this.staticArgumentIndices != null;
     }
 
     @ExportMessage
@@ -107,6 +143,21 @@ public final class InteropBootstrapMethodInvocation implements TruffleObject, Bo
         static final String IS_INDY = "isIndy";
         static final String NAME = "name";
         static final String BOOTSTRAP_METHOD = "bootstrapMethod";
+        static final String CPI = "cpi";
+        static final String METHOD_HANDLE_INDEX = "methodHandleIndex";
+        static final String STATIC_ARGUMENT_INDICES = "staticArgumentIndices";
+
+        @Specialization(guards = "METHOD_HANDLE_INDEX.equals(member)")
+        static int methodHandleIndex(InteropBootstrapMethodInvocation receiver, @SuppressWarnings("unused") String member) {
+            assert EspressoLanguage.get(null).isExternalJVMCIEnabled();
+            return receiver.methodHandleIndex;
+        }
+
+        @Specialization(guards = "STATIC_ARGUMENT_INDICES.equals(member)")
+        static Object staticArgumentIndices(InteropBootstrapMethodInvocation receiver, @SuppressWarnings("unused") String member) {
+            assert EspressoLanguage.get(null).isExternalJVMCIEnabled();
+            return new StaticArgumentIndices(receiver.staticArgumentIndices);
+        }
 
         @Specialization(guards = "TYPE.equals(member)")
         static StaticObject type(InteropBootstrapMethodInvocation receiver, @SuppressWarnings("unused") String member) {
@@ -127,9 +178,15 @@ public final class InteropBootstrapMethodInvocation implements TruffleObject, Bo
         }
 
         @Specialization(guards = "BOOTSTRAP_METHOD.equals(member)")
-        static Method bootstrapMethod(InteropBootstrapMethodInvocation receiver, @SuppressWarnings("unused") String member) {
+        static Object bootstrapMethod(InteropBootstrapMethodInvocation receiver, @SuppressWarnings("unused") String member) {
             assert EspressoLanguage.get(null).isExternalJVMCIEnabled();
-            return receiver.bootstrapMethod;
+            return receiver.bootstrapMethod == null ? StaticObject.NULL : receiver.bootstrapMethod;
+        }
+
+        @Specialization(guards = "CPI.equals(member)")
+        static int cpi(InteropBootstrapMethodInvocation receiver, @SuppressWarnings("unused") String member) {
+            assert EspressoLanguage.get(null).isExternalJVMCIEnabled();
+            return receiver.entryCpi;
         }
 
         @Fallback
@@ -138,9 +195,42 @@ public final class InteropBootstrapMethodInvocation implements TruffleObject, Bo
         }
     }
 
+    @ExportLibrary(InteropLibrary.class)
+    static final class StaticArgumentIndices implements TruffleObject {
+        private final int[] indices;
+
+        StaticArgumentIndices(int[] indices) {
+            this.indices = indices;
+        }
+
+        @ExportMessage
+        @SuppressWarnings("static-method")
+        boolean hasArrayElements() {
+            return true;
+        }
+
+        @ExportMessage
+        long getArraySize() {
+            return indices.length;
+        }
+
+        @ExportMessage
+        boolean isArrayElementReadable(long index) {
+            return 0 <= index && index < indices.length;
+        }
+
+        @ExportMessage
+        int readArrayElement(long index) throws InvalidArrayIndexException {
+            if (!isArrayElementReadable(index)) {
+                throw InvalidArrayIndexException.create(index);
+            }
+            return indices[(int) index];
+        }
+    }
+
     @ExportMessage
     long getArraySize() {
-        return staticArguments.length;
+        return staticArguments == null ? 0 : staticArguments.length;
     }
 
     @ExportMessage
@@ -160,9 +250,8 @@ public final class InteropBootstrapMethodInvocation implements TruffleObject, Bo
     }
 
     @ExportMessage
-    @SuppressWarnings("static-method")
     public boolean hasArrayElements() {
-        return true;
+        return staticArguments != null;
     }
 
     @ExportMessage

@@ -24,6 +24,9 @@
  */
 package com.oracle.svm.interpreter.metadata.serialization;
 
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -35,18 +38,21 @@ import java.util.function.ToLongFunction;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.FunctionPointerHolder;
-import com.oracle.svm.core.graal.code.PreparedArgumentType;
+import com.oracle.svm.core.MethodRefHolder;
 import com.oracle.svm.core.graal.code.PreparedSignature;
+import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.registry.SymbolsSupport;
-import com.oracle.svm.core.layeredimagesingleton.MultiLayeredImageSingleton;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.espresso.classfile.ParserConstantPool;
+import com.oracle.svm.espresso.classfile.descriptors.ByteSequence;
 import com.oracle.svm.espresso.classfile.descriptors.ModifiedUTF8;
+import com.oracle.svm.espresso.classfile.descriptors.Name;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.interpreter.metadata.InterpreterConstantPool;
+import com.oracle.svm.interpreter.metadata.InterpreterConstantPoolPrimitiveEntry;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
@@ -54,8 +60,9 @@ import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedPrimitiveType;
 import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
 import com.oracle.svm.interpreter.metadata.ReferenceConstant;
+import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
+import com.oracle.svm.shared.util.VMError;
 
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.meta.ExceptionHandler;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -519,6 +526,13 @@ public final class Serializers {
                         out.writeLong(value.getRawValue());
                     });
 
+    static final ValueSerializer<InterpreterConstantPoolPrimitiveEntry> PRIMITIVE_ENTRY = createSerializer(
+                    (_, in) -> new InterpreterConstantPoolPrimitiveEntry(in.readInt(), in.readLong()),
+                    (_, out, value) -> {
+                        out.writeInt(value.tag());
+                        out.writeLong(value.primitiveValue());
+                    });
+
     // Register this serializer for JavaConstant.NULL_POINTER.getClass().
     static final ValueSerializer<? extends JavaConstant> NULL_CONSTANT = createSerializer(
                     (_, _) -> {
@@ -592,10 +606,16 @@ public final class Serializers {
                         ReferenceConstant<Class<?>> clazzConstant = context.readReference(in);
                         boolean isWordType = in.readBoolean();
                         String sourceFileName = context.readReference(in);
+                        Symbol<Name>[] permittedSubclassNames = readSymbolicNames(in);
                         if (clazzConstant.isOpaque()) {
-                            return InterpreterResolvedObjectType.createWithOpaqueClass(name, modifiers, componentType, superclass, interfaces, constantPool, clazzConstant, isWordType, sourceFileName);
+                            return InterpreterResolvedObjectType.createWithOpaqueClass(name, modifiers, componentType, superclass, interfaces, constantPool, clazzConstant, isWordType, sourceFileName,
+                                            permittedSubclassNames);
                         } else {
-                            return InterpreterResolvedObjectType.createForInterpreter(name, modifiers, componentType, superclass, interfaces, constantPool, clazzConstant.getReferent(), isWordType);
+                            Class<?> clazz = clazzConstant.getReferent();
+                            InterpreterResolvedObjectType forInterpreter = InterpreterResolvedObjectType.createForInterpreter(name, modifiers, componentType, superclass, interfaces, constantPool,
+                                            clazz, isWordType, permittedSubclassNames);
+                            DynamicHubUtils.setInterpreterType(DynamicHub.fromClass(clazz), forInterpreter);
+                            return forInterpreter;
                         }
                     },
                     (context, out, value) -> {
@@ -624,42 +644,59 @@ public final class Serializers {
                         context.writeReference(out, clazzConstant);
                         out.writeBoolean(value.isWordType());
                         context.writeReference(out, value.getSourceFileName());
+                        writeSymbolicNames(out, value.getPermittedSubclassNames());
                     });
+
+    private static Symbol<Name>[] readSymbolicNames(DataInput in) throws IOException {
+        int length = LEB128.readSignedInt(in);
+        if (length < 0) {
+            return null;
+        }
+        @SuppressWarnings("unchecked")
+        Symbol<Name>[] result = (Symbol<Name>[]) new Symbol<?>[length];
+        for (int i = 0; i < length; i++) {
+            result[i] = SymbolsSupport.getNames().getOrCreate(ByteSequence.create(STRING.getReader().read(null, in)));
+        }
+        return result;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static void writeSymbolicNames(DataOutput out, Symbol<Name>[] names) throws IOException {
+        if (names == null) {
+            LEB128.writeSignedInt(out, -1);
+            return;
+        }
+        LEB128.writeSignedInt(out, names.length);
+        for (Symbol<Name> name : names) {
+            STRING.getWriter().write(null, out, name.toString());
+        }
+    }
 
     static final ValueSerializer<InterpreterResolvedObjectType.VTableHolder> VTABLE_HOLDER = createSerializer(
                     (context, in) -> {
                         InterpreterResolvedObjectType holder = context.readReference(in);
                         InterpreterResolvedJavaMethod[] vtable = context.readerFor(InterpreterResolvedJavaMethod[].class).read(context, in);
-                        return new InterpreterResolvedObjectType.VTableHolder(holder, vtable);
+                        int classVtableLength = LEB128.readUnsignedInt(in);
+                        int mirandaMethodsStart = LEB128.readUnsignedInt(in);
+                        return new InterpreterResolvedObjectType.VTableHolder(holder, vtable, classVtableLength, mirandaMethodsStart);
                     },
                     (context, out, value) -> {
                         context.writeReference(out, value.holder);
                         context.writerFor(InterpreterResolvedJavaMethod[].class).write(context, out, value.vtable);
-                    });
-
-    static final ValueSerializer<PreparedArgumentType> PREPARED_ARGUMENT_TYPE = createSerializer(
-                    (context, in) -> {
-                        JavaKind kind = context.readReference(in);
-                        int value = LEB128.readUnsignedInt(in);
-                        boolean isRegister = in.readBoolean();
-                        return new PreparedArgumentType(kind, value, isRegister);
-                    },
-                    (context, out, value) -> {
-                        context.writeReference(out, value.getKind());
-                        LEB128.writeUnsignedInt(out, value.getOffsetForSerialization());
-                        out.writeBoolean(value.isRegister());
+                        LEB128.writeUnsignedInt(out, value.classVtableLength);
+                        LEB128.writeUnsignedInt(out, value.mirandaMethodsStart);
                     });
 
     static final ValueSerializer<PreparedSignature> PREPARED_SIGNATURE = createSerializer(
                     (context, in) -> {
                         JavaKind returnKind = context.readReference(in);
-                        PreparedArgumentType[] preparedArgumentTypes = context.readerFor(PreparedArgumentType[].class).read(context, in);
+                        int[] preparedArgumentTypes = context.readReference(in);
                         int stackSize = in.readInt();
                         return new PreparedSignature(returnKind, preparedArgumentTypes, stackSize);
                     },
                     (context, out, value) -> {
                         context.writeReference(out, value.getReturnKind());
-                        context.writerFor(PreparedArgumentType[].class).write(context, out, value.getPreparedArgumentTypes());
+                        context.writeReference(out, value.getArgumentTypes());
                         out.writeInt(value.getStackSize());
                     });
 
@@ -677,7 +714,7 @@ public final class Serializers {
                         LineNumberTable lineNumberTable = context.readReference(in);
                         LocalVariableTable localVariableTable = context.readReference(in);
 
-                        ReferenceConstant<FunctionPointerHolder> nativeEntryPoint = context.readReference(in);
+                        ReferenceConstant<MethodRefHolder> nativeEntryPoint = context.readReference(in);
                         int vtableIndex = LEB128.readUnsignedInt(in);
                         int gotOffset = LEB128.readUnsignedInt(in);
                         int enterStubOffset = LEB128.readUnsignedInt(in);
@@ -704,9 +741,9 @@ public final class Serializers {
                          * reference cycle
                          */
 
-                        ReferenceConstant<FunctionPointerHolder> nativeEntryPointHolder = value.getNativeEntryPointHolderConstant();
+                        ReferenceConstant<MethodRefHolder> nativeEntryPointHolder = value.getNativeEntryPointHolderConstant();
                         int vtableIndex = value.getVTableIndex();
-                        int gotOffset = value.getGotOffset();
+                        int gotOffset = value.getGOTOffset();
                         int enterStubOffset = value.getEnterStubOffset();
                         int methodId = value.getMethodId();
 
@@ -753,6 +790,7 @@ public final class Serializers {
 
     public static final List<Class<?>> UNIVERSE_KNOWN_CLASSES = List.of(
                     byte[].class,
+                    int[].class,
                     String.class,
                     JavaKind.class,
                     UnresolvedJavaType.class,
@@ -766,6 +804,7 @@ public final class Serializers {
                     ExceptionHandler.class,
                     ExceptionHandler[].class,
                     PrimitiveConstant.class,
+                    InterpreterConstantPoolPrimitiveEntry.class,
                     JavaConstant.NULL_POINTER.getClass(),
                     MethodType.class,
                     InterpreterConstantPool.class,
@@ -777,10 +816,8 @@ public final class Serializers {
                     InterpreterResolvedObjectType.class,
                     InterpreterResolvedObjectType.VTableHolder.class,
                     PreparedSignature.class,
-                    PreparedArgumentType.class,
-                    PreparedArgumentType[].class,
                     InterpreterResolvedJavaField.class,
-                    FunctionPointerHolder.class,
+                    MethodRefHolder.class,
                     InterpreterResolvedJavaMethod.class,
                     InterpreterResolvedJavaMethod.InlinedBy.class);
 
@@ -792,6 +829,7 @@ public final class Serializers {
                         .setKnownClasses(UNIVERSE_KNOWN_CLASSES)
                         // Only UNIVERSE_KNOWN_CLASSES can be (de-)serialized.
                         .registerSerializer(byte[].class, BYTE_ARRAY)
+                        .registerSerializer(int[].class, INT_ARRAY)
                         .registerSerializer(String.class, STRING)
                         .registerSerializer(JavaKind.class, JAVA_KIND)
                         .registerSerializer(UnresolvedJavaType.class, UNRESOLVED_TYPE)
@@ -805,6 +843,7 @@ public final class Serializers {
                         .registerSerializer(ExceptionHandler.class, EXCEPTION_HANDLER)
                         .registerSerializer(ExceptionHandler[].class, ofReferenceArray(ExceptionHandler[]::new))
                         .registerSerializer(PrimitiveConstant.class, PRIMITIVE_CONSTANT)
+                        .registerSerializer(InterpreterConstantPoolPrimitiveEntry.class, PRIMITIVE_ENTRY)
                         .registerSerializer(nullConstantClass, NULL_CONSTANT)
                         .registerSerializer(MethodType.class, METHOD_TYPE)
                         .registerSerializer(InterpreterConstantPool.class, CONSTANT_POOL)
@@ -815,10 +854,8 @@ public final class Serializers {
                         .registerSerializer(InterpreterResolvedObjectType.class, OBJECT_TYPE)
                         .registerSerializer(InterpreterResolvedObjectType.VTableHolder.class, VTABLE_HOLDER)
                         .registerSerializer(PreparedSignature.class, PREPARED_SIGNATURE)
-                        .registerSerializer(PreparedArgumentType[].class, ofReferenceArray(PreparedArgumentType[]::new))
-                        .registerSerializer(PreparedArgumentType.class, PREPARED_ARGUMENT_TYPE)
                         .registerSerializer(InterpreterResolvedJavaField.class, RESOLVED_FIELD)
-                        .registerSerializer(FunctionPointerHolder.class, asReferenceConstant())
+                        .registerSerializer(MethodRefHolder.class, asReferenceConstant())
                         .registerSerializer(InterpreterResolvedJavaMethod.class, RESOLVED_METHOD)
                         .registerSerializer(InterpreterResolvedJavaMethod.InlinedBy.class, INLINED_BY)
                         .registerReader(ReferenceConstant.class, REFERENCE_CONSTANT_READER)
@@ -827,4 +864,5 @@ public final class Serializers {
                             throw VMError.shouldNotReachHereAtRuntime();
                         });
     }
+
 }

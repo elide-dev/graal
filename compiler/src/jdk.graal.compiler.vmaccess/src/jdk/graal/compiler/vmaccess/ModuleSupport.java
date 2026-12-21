@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,6 +24,8 @@
  */
 package jdk.graal.compiler.vmaccess;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 
 import jdk.internal.module.Modules;
@@ -42,7 +44,9 @@ public final class ModuleSupport {
                         "jdk.vm.ci.meta.annotation",
                         "jdk.vm.ci.code");
         ModuleSupport.addExports(VMAccess.class, "jdk.graal.compiler",
+                        "jdk.graal.compiler.annotation",
                         "jdk.graal.compiler.phases.util");
+        ModuleSupport.addExports(VMAccess.class, "java.base", "sun.reflect.annotation");
     }
 
     private ModuleSupport() {
@@ -75,7 +79,9 @@ public final class ModuleSupport {
     }
 
     public static void addOpens(Module accessingModule, Module targetModule, String... packageNames) {
-        for (String packageName : packageNames) {
+        // sort Module.getPackages() to ensure stable iteration order
+        List<String> packages = packageNames.length > 0 ? Arrays.asList(packageNames) : targetModule.getPackages().stream().sorted().toList();
+        for (String packageName : packages) {
             Modules.addOpens(targetModule, packageName, accessingModule);
         }
     }

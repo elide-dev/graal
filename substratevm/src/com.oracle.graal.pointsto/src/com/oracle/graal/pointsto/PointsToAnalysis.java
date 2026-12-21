@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -49,10 +49,10 @@ import com.oracle.graal.pointsto.flow.FormalParamTypeFlow;
 import com.oracle.graal.pointsto.flow.InvokeTypeFlow;
 import com.oracle.graal.pointsto.flow.MethodFlowsGraph;
 import com.oracle.graal.pointsto.flow.MethodFlowsGraphInfo;
-import com.oracle.graal.pointsto.flow.MethodTypeFlow;
 import com.oracle.graal.pointsto.flow.MethodTypeFlowBuilder;
 import com.oracle.graal.pointsto.flow.OffsetLoadTypeFlow.UnsafeLoadTypeFlow;
 import com.oracle.graal.pointsto.flow.OffsetStoreTypeFlow.UnsafeStoreTypeFlow;
+import com.oracle.graal.pointsto.flow.PreSaturatedTypeFlow;
 import com.oracle.graal.pointsto.flow.TypeFlow;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
@@ -71,25 +71,29 @@ import com.oracle.graal.pointsto.util.CompletionExecutor.DebugContextRunnable;
 import com.oracle.graal.pointsto.util.Timer;
 import com.oracle.graal.pointsto.util.Timer.StopTimer;
 import com.oracle.graal.pointsto.util.TimerCollection;
-import com.oracle.svm.common.meta.MultiMethod;
-import com.oracle.svm.util.AnnotationUtil;
-import com.oracle.svm.util.ClassUtil;
+import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.Indent;
+import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.nodes.java.NewInstanceNode;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.word.WordTypes;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
     /** The type of {@link Object}. */
     private final AnalysisType objectType;
+    private final ExtensionPolicy extensionPolicy;
     /**
      * Enables propagating primitive values interproceduraly using the typeflow graph. Only simple
      * constants are propagated. Arithmetic operations and merges of different constants result in a
@@ -107,6 +111,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
     private final boolean usePredicates;
     private AnyPrimitiveSourceTypeFlow anyPrimitiveSourceTypeFlow;
     private AlwaysEnabledPredicateFlow alwaysEnabledPredicateFlow;
+    private PreSaturatedTypeFlow preSaturatedSourceTypeFlow;
 
     protected final boolean trackTypeFlowInputs;
     protected final boolean reportAnalysisStatistics;
@@ -125,13 +130,25 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
                     ConstantReflectionProvider constantReflectionProvider, WordTypes wordTypes, UnsupportedFeatures unsupportedFeatures, DebugContext debugContext, TimerCollection timerCollection,
                     ClassInclusionPolicy classInclusionPolicy) {
         super(options, universe, hostVM, metaAccess, snippetReflectionProvider, constantReflectionProvider, wordTypes, unsupportedFeatures, debugContext, timerCollection, classInclusionPolicy);
+        if (!hostVM.isClosedTypeWorld() && !analysisPolicy.removeSaturatedTypeFlows()) {
+            throw AnalysisError.userError("Open-world points-to analysis requires -H:+" + PointstoOptions.RemoveSaturatedTypeFlows.getName() + " to represent unknown runtime types.");
+        }
+        AnalysisError.guarantee(!analysisPolicy.removeSaturatedTypeFlows() || analysisPolicy.aliasArrayTypeFlows(),
+                        "RemoveSaturatedTypeFlows requires AliasArrayTypeFlows.");
+        AnalysisError.guarantee(!analysisPolicy.useConservativeUnsafeAccess() || analysisPolicy.removeSaturatedTypeFlows(),
+                        "Conservative unsafe access requires RemoveSaturatedTypeFlows.");
+        boolean trackPrimitives = PointstoOptions.TrackPrimitiveValues.getValue(options);
+        boolean predicates = PointstoOptions.UsePredicates.getValue(options);
+        /* GR-58495: temporary, until context-sensitive analysis supports these options. */
+        checkPredicatesSupported(trackPrimitives, predicates);
+        this.trackPrimitiveValues = trackPrimitives;
+        this.usePredicates = predicates;
+        this.extensionPolicy = createExtensionPolicy(hostVM);
         this.typeFlowTimer = timerCollection.createTimer("(typeflow)");
 
         this.objectType = metaAccess.lookupJavaType(Object.class);
         this.longType = metaAccess.lookupJavaType(long.class);
 
-        this.trackPrimitiveValues = PointstoOptions.TrackPrimitiveValues.getValue(options);
-        this.usePredicates = PointstoOptions.UsePredicates.getValue(options);
         this.anyPrimitiveSourceTypeFlow = new AnyPrimitiveSourceTypeFlow(null, longType);
         this.anyPrimitiveSourceTypeFlow.enableFlow(null);
         this.alwaysEnabledPredicateFlow = new AlwaysEnabledPredicateFlow();
@@ -154,54 +171,66 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
         timing = PointstoOptions.ProfileAnalysisOperations.getValue(options) ? new AnalysisTiming() : null;
         executor.init(timing);
-    }
 
-    /**
-     * Returns true if the type's hierarchy is complete in the observable universe.
-     * <ul>
-     * <li>In <b>open type world</b> this means that all the subtypes of this type are known and
-     * this type cannot be extended outside the observable universe.</li>
-     * <li>In <b>closed type world</b> all types are considered closed.</li>
-     * </ul>
-     *
-     * This method is conservative, it returns false in cases where we are not sure, and further
-     * refining when a type is closed will improve analysis. For example GR-59311 will also define
-     * when a sealed type can be treated as a closed type.
-     */
-    public boolean isClosed(AnalysisType type) {
-        if (hostVM.isClosedTypeWorld()) {
-            /* In a closed type world all subtypes known. */
-            return true;
+        if (analysisPolicy.removeSaturatedTypeFlows()) {
+            preSaturatedSourceTypeFlow = new PreSaturatedTypeFlow(null);
+            preSaturatedSourceTypeFlow.enableFlow(this);
         }
-        /*
-         * Array and leaf types are by definition closed. Core types are considered as closed to
-         * allow optimizations to be applied on them.
-         */
-        return type.isArray() || type.isLeaf() || hostVM.isCoreType(type);
     }
 
     /**
-     * Determine if the field is by default closed in an open-world analysis. A field is considered
-     * closed if it cannot be written *directly* from the open world. This applies for example to
-     * core VM fields whose writes should only come from code included in the base image.
+     * Rejects primitive-value tracking and predicates under a context-sensitive policy, which does
+     * not support them yet. The check uses the final option values, so it holds whatever the order
+     * of the options and whichever option selected the policy.
      * <p>
-     * Note that flows of closed fields can still contain values coming from the open world. For
-     * example the field could be the target of a field-store that is reached directly from a
-     * parameter of an entry point method. Similarly, the field could be unsafe accessed.
+     * The diagnostic names the mode in effect. A positive {@code MaxCallingContextDepth} makes the
+     * analysis calling-context-sensitive. Otherwise, as with {@code allocsens} or
+     * {@code AllocationSiteSensitiveHeap} alone, calling contexts stay insensitive and only the heap
+     * is allocation-site-sensitive.
      */
-    public boolean isClosed(ResolvedJavaField field) {
-        if (hostVM.isClosedTypeWorld()) {
-            /* In a closed type world all fields are closed. */
-            return true;
+    private void checkPredicatesSupported(boolean trackPrimitives, boolean predicates) {
+        if (!analysisPolicy.isContextSensitiveAnalysis() || !(trackPrimitives || predicates)) {
+            return;
         }
-        if (hostVM.isAlwaysClosedField(field)) {
-            return true;
+        String policy = PointstoOptions.AnalysisContextSensitivity.getValue(options);
+        String insens = PointstoOptions.ContextSensitivity.insens.value();
+        /* AllocationSiteSensitiveHeap alone also selects a context-sensitive policy. */
+        boolean selectedByPolicy = !policy.equalsIgnoreCase(insens);
+        int callingContextDepth = PointstoOptions.MaxCallingContextDepth.getValue(options);
+        boolean callingContextSensitive = callingContextDepth > 0;
+        String sensitivityName = PointstoOptions.AnalysisContextSensitivity.getName();
+        String heapName = PointstoOptions.AllocationSiteSensitiveHeap.getName();
+        String depthName = PointstoOptions.MaxCallingContextDepth.getName();
+        String trackName = PointstoOptions.TrackPrimitiveValues.getName();
+        String predicatesName = PointstoOptions.UsePredicates.getName();
+
+        String selector;
+        String insensitive;
+        if (selectedByPolicy) {
+            selector = "-H:" + sensitivityName + "=" + policy;
+            insensitive = "-H:" + sensitivityName + "=" + insens;
+        } else {
+            selector = "-H:+" + heapName + (callingContextSensitive ? " -H:" + depthName + "=" + callingContextDepth : "");
+            insensitive = "-H:-" + heapName;
         }
-        if (hostVM.isCoreType(field.getDeclaringClass())) {
-            /* All the other svm.core fields are by default closed. */
-            return true;
-        }
-        return false;
+        String mode = callingContextSensitive ? "Calling-context-sensitive analysis" : "Context-insensitive analysis with an allocation-site-sensitive heap";
+        String remedy = callingContextSensitive ? "select context-insensitive analysis" : "turn off the allocation-site-sensitive heap";
+        String enabled = trackPrimitives && predicates ? "-H:+" + trackName + " and -H:+" + predicatesName : "-H:+" + (trackPrimitives ? trackName : predicatesName);
+        throw AnalysisError.userError(String.format("%s (%s) does not support %s yet. Pass -H:-%s -H:-%s, or %s with %s.",
+                        mode, selector, enabled, trackName, predicatesName, remedy, insensitive));
+    }
+
+    private static ExtensionPolicy createExtensionPolicy(HostVM hostVM) {
+        return hostVM.isClosedTypeWorld() ? new ClosedWorldExtensionPolicy() : new PartiallyOpenWorldExtensionPolicy(hostVM);
+    }
+
+    /**
+     * Returns the extension policy selected at construction from {@link HostVM#isClosedTypeWorld()}.
+     * The policy remains fixed for this analysis. Its queries supply extension assumptions to flow
+     * construction, propagation, and graph strengthening.
+     */
+    public ExtensionPolicy getExtensionPolicy() {
+        return extensionPolicy;
     }
 
     @Override
@@ -289,7 +318,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     @Override
     public void registerAsJNIAccessed(AnalysisField field, boolean writable) {
-        field.injectDeclaredType();
+        field.injectConservativeFieldValues();
     }
 
     /**
@@ -306,6 +335,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         super.cleanupAfterAnalysis();
         anyPrimitiveSourceTypeFlow = null;
         alwaysEnabledPredicateFlow = null;
+        preSaturatedSourceTypeFlow = null;
         unsafeLoads = null;
         unsafeStores = null;
 
@@ -342,6 +372,16 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         return anyPrimitiveSourceTypeFlow;
     }
 
+    /**
+     * Returns the shared, unconditionally enabled saturation source for this analysis. Requires
+     * saturation to be enabled. Flows whose saturation depends on an operation's predicate must use
+     * a separate source.
+     */
+    public PreSaturatedTypeFlow getPreSaturatedSourceTypeFlow() {
+        assert preSaturatedSourceTypeFlow != null : "Saturation source is unavailable when saturation is disabled.";
+        return preSaturatedSourceTypeFlow;
+    }
+
     public AlwaysEnabledPredicateFlow getAlwaysEnabledPredicateFlow() {
         return alwaysEnabledPredicateFlow;
     }
@@ -352,39 +392,40 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
     }
 
     @Override
-    public AnalysisMethod addRootMethod(Executable method, boolean invokeSpecial, Object reason, MultiMethod.MultiMethodKey... otherRoots) {
+    public AnalysisMethod addRootMethod(Executable method, boolean invokeSpecial, Object reason, MethodVariant.MethodVariantKey... otherRoots) {
         return addRootMethod(metaAccess.lookupJavaMethod(method), invokeSpecial, reason, otherRoots);
     }
 
     @Override
-    public AnalysisMethod forcedAddRootMethod(AnalysisMethod method, boolean invokeSpecial, Object reason, MultiMethod.MultiMethodKey... otherRoots) {
-        AnalysisError.guarantee(isBaseLayerAnalysisEnabled() || hostVM.buildingImageLayer());
-        registerDefaultMethod(method, reason);
+    public AnalysisMethod forcedAddRootMethod(AnalysisMethod method, boolean invokeSpecial, Object reason, MethodVariant.MethodVariantKey... otherRoots) {
+        registerConcreteMethodInAbstractType(method, reason);
         PointsToAnalysisMethod analysisMethod = assertPointsToAnalysisMethod(method);
-        postTask(ignore -> {
-            MethodTypeFlow typeFlow = analysisMethod.getTypeFlow();
-            /*
-             * Calling MethodTypeFlow#ensureFlowsGraphCreated ensures that the method is not
-             * optimized away by the analysis.
-             */
-            typeFlow.ensureFlowsGraphCreated(this, null);
-        });
-        return addRootMethod(analysisMethod, invokeSpecial, reason, otherRoots);
+        /* Trigger method analysis when the analysis engine starts. */
+        postTask(ignore -> analysisPolicy.getOrCreateMethodGraph(this, analysisMethod));
+        return addRootMethod(method, invokeSpecial, reason, otherRoots);
     }
 
     /**
-     * Non-abstract methods from an abstract class or default methods from an interface are not
-     * registered as implementation invoked by the analysis because their declaring class cannot be
-     * marked as instantiated and {@link AnalysisType#getTypeFlow(BigBang, boolean)} only includes
-     * instantiated types (see {@link TypeFlow#addObserver(PointsToAnalysis, TypeFlow)}). To ensure
-     * these methods are included in the image they are manually registered as implementation
-     * invoked.
+     * Ensure that concrete methods from abstract classes and default methods from interfaces are
+     * included in the image by manually registering them as implementation-invoked. They are not
+     * normally seen as implementation-invoked by the analysis because the analysis logic
+     * ({@link AnalysisType#getTypeFlow}) relies on instantiated types, and abstract types are never
+     * directly instantiated.
      */
-    private static void registerDefaultMethod(AnalysisMethod method, Object reason) {
-        if (!method.isAbstract() && (method.getDeclaringClass().isInterface() || method.getDeclaringClass().isAbstract())) {
+    private static void registerConcreteMethodInAbstractType(AnalysisMethod method, Object reason) {
+        if (isConcreteMethodInAbstractType(method)) {
             method.registerAsDirectRootMethod(reason);
             method.registerAsImplementationInvoked(reason);
         }
+    }
+
+    /**
+     * Returns true if the method is a concrete implementation residing within an abstract type
+     * (abstract class or interface). Note that according to the JLS (Section 9.1.1), interfaces are
+     * implicitly abstract.
+     */
+    public static boolean isConcreteMethodInAbstractType(ResolvedJavaMethod method) {
+        return method.getDeclaringClass().isAbstract() && !method.isAbstract() || method.getDeclaringClass().isInterface() && method.isDefault();
     }
 
     protected void validateRootMethodRegistration(AnalysisMethod aMethod, boolean invokeSpecial) {
@@ -395,22 +436,22 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     @Override
     @SuppressWarnings("try")
-    public AnalysisMethod addRootMethod(AnalysisMethod aMethod, boolean invokeSpecial, Object reason, MultiMethod.MultiMethodKey... otherRoots) {
+    public AnalysisMethod addRootMethod(AnalysisMethod aMethod, boolean invokeSpecial, Object reason, MethodVariant.MethodVariantKey... otherRoots) {
         assert !universe.sealed() : "Cannot register root methods after analysis universe is sealed.";
         validateRootMethodRegistration(aMethod, invokeSpecial);
         AnalysisError.guarantee(aMethod.isOriginalMethod());
-        AnalysisError.guarantee(!AnnotationUtil.isAnnotationPresent(aMethod, Fold.class), "@Fold annotated method cannot be a root method.");
+        AnalysisError.guarantee(!GuestAnnotationAccess.isAnnotationPresent(aMethod, Fold.class), "@Fold annotated method cannot be a root method.");
         boolean isStatic = aMethod.isStatic();
         int paramCount = aMethod.getSignature().getParameterCount(!isStatic);
         PointsToAnalysisMethod originalPTAMethod = assertPointsToAnalysisMethod(aMethod);
 
         if (isStatic) {
             /*
-             * For static methods trigger analysis in the empty context. This will trigger parsing
-             * and return the method flows graph. Then the method parameter type flows are
-             * initialized with the corresponding parameter declared type.
+             * If the target method is static trigger parsing and type flow graph creation. Then
+             * initialize the method parameter type flows with the corresponding parameter declared
+             * type to simulate linking the method at call sites.
              */
-            Consumer<PointsToAnalysisMethod> triggerStaticMethodFlow = (pointsToMethod) -> {
+            Consumer<PointsToAnalysisMethod> triggerAnalysis = (pointsToMethod) -> {
                 /*
                  * Make sure that the method is registered as root immediately, so that a potential
                  * subsequent registration as native entrypoint does not fail.
@@ -418,7 +459,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
                 pointsToMethod.registerAsDirectRootMethod(reason);
                 postTask(() -> {
                     pointsToMethod.registerAsImplementationInvoked(reason.toString());
-                    MethodFlowsGraphInfo flowInfo = analysisPolicy.staticRootMethodGraph(this, pointsToMethod);
+                    MethodFlowsGraphInfo flowInfo = analysisPolicy.getOrCreateMethodGraph(this, pointsToMethod);
                     for (int idx = 0; idx < paramCount; idx++) {
                         AnalysisType declaredParamType = aMethod.getSignature().getParameterType(idx);
                         FormalParamTypeFlow parameter = flowInfo.getParameter(idx);
@@ -426,11 +467,11 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
                     }
                 });
             };
-            triggerStaticMethodFlow.accept(originalPTAMethod);
-            for (MultiMethod.MultiMethodKey key : otherRoots) {
-                assert key != MultiMethod.ORIGINAL_METHOD : key;
-                PointsToAnalysisMethod ptaMethod = assertPointsToAnalysisMethod(originalPTAMethod.getMultiMethod(key));
-                triggerStaticMethodFlow.accept(ptaMethod);
+            triggerAnalysis.accept(originalPTAMethod);
+            for (MethodVariant.MethodVariantKey key : otherRoots) {
+                assert key != MethodVariant.ORIGINAL_METHOD : key;
+                PointsToAnalysisMethod ptaMethod = assertPointsToAnalysisMethod(originalPTAMethod.getMethodVariant(key));
+                triggerAnalysis.accept(ptaMethod);
             }
         } else {
             /*
@@ -464,15 +505,12 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
                 } else {
                     originalPTAMethod.registerAsVirtualRootMethod(reason);
                 }
-                InvokeTypeFlow invoke = originalPTAMethod.initAndGetContextInsensitiveInvoke(PointsToAnalysis.this, null, overrideInvokeSpecial, MultiMethod.ORIGINAL_METHOD);
+                InvokeTypeFlow invoke = originalPTAMethod.initAndGetContextInsensitiveInvoke(PointsToAnalysis.this, null, overrideInvokeSpecial, MethodVariant.ORIGINAL_METHOD);
                 /*
                  * Initialize the type flow of the invoke's actual parameters with the corresponding
                  * parameter declared type. Thus, when the invoke links callees it will propagate
-                 * the parameter types too.
-                 *
-                 * The parameter iteration skips the primitive parameters, as these are not modeled.
-                 * The type flow of the receiver is set to the receiver type already when the invoke
-                 * is created.
+                 * the parameter types too. The type flow of the receiver is set to the receiver
+                 * type already when the invoke is created.
                  */
                 for (int idx = 1; idx < paramCount; idx++) {
                     /*
@@ -522,7 +560,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
             if (addFields) {
                 field.registerAsAccessed("field of root class");
             }
-            field.injectDeclaredType();
+            field.injectConservativeFieldValues();
         }
         if (type.getSuperclass() != null) {
             addRootClass(type.getSuperclass(), addFields, addArrayClass);
@@ -543,7 +581,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
     @Override
     public AnalysisType addRootField(AnalysisField field) {
         field.registerAsAccessed((field.isStatic() ? "static" : "instance") + " root field");
-        field.injectDeclaredType();
+        field.injectConservativeFieldValues();
         return field.getType();
     }
 
@@ -553,7 +591,8 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     @Override
     public boolean isSupportedJavaKind(JavaKind javaKind) {
-        return javaKind == JavaKind.Object || (trackPrimitiveValues && javaKind.isPrimitive() && !javaKind.isNumericFloat());
+        /* Void is considered primitive, but void return flows are only tracked with predicates. */
+        return javaKind == JavaKind.Object || (trackPrimitiveValues && javaKind.isPrimitive() && !javaKind.isNumericFloat() && javaKind != JavaKind.Void);
     }
 
     @Override
@@ -563,6 +602,23 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     public boolean usePredicates() {
         return usePredicates;
+    }
+
+    public void registerUsedElements(StructuredGraph graph) {
+        registerUsedElements(graph, !usePredicates);
+    }
+
+    public void registerUsedElements(StructuredGraph graph, boolean registerNewInstanceNodes) {
+        AnalysisGraphScanner.registerUsedElements(this, graph, node -> {
+            if (registerNewInstanceNodes && node instanceof NewInstanceNode allocation) {
+                AnalysisType type = (AnalysisType) allocation.instanceClass();
+                type.registerAsInstantiated(AbstractAnalysisEngine.sourcePosition(allocation));
+                for (var f : type.getInstanceFields(true)) {
+                    PointsToAnalysisField field = (PointsToAnalysisField) f;
+                    field.getInitialFlow().addState(this, TypeState.defaultValueForKind(this, field.getStorageKind()));
+                }
+            }
+        });
     }
 
     public interface TypeFlowRunnable extends DebugContextRunnable {
@@ -670,53 +726,6 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
             t.instantiatedTypes.addState(this, typeState);
             t.instantiatedTypesNonNull.addState(this, typeStateNonNull);
         });
-    }
-
-    /**
-     * Inject custom types in the analysis field type state. This utility is used for:
-     * <ul>
-     * <li>root fields - whose state is forced to be that of the declared type</li>
-     * <li>unsafe accessed fields - whose state is conservatively also the declared type</li>
-     * <li>lazily computed fields - for which writes are not visible during analysis</li>
-     * <ul/>
-     */
-    @Override
-    public void injectFieldTypes(AnalysisField aField, List<AnalysisType> customTypes, boolean canBeNull) {
-        assert aField.getStorageKind().isObject();
-        var ptaField = (PointsToAnalysisField) aField;
-
-        /* Link the field with all declared types. */
-        for (AnalysisType type : customTypes) {
-            if (type.isPrimitive() || type.isWordType()) {
-                continue;
-            }
-            type.getTypeFlow(this, canBeNull).addUse(this, ptaField.getInitialFlow());
-
-            if (type.isArray()) {
-                AnalysisType fieldComponentType = type.getComponentType();
-                ptaField.getInitialFlow().addUse(this, ptaField.getSinkFlow());
-                if (!(fieldComponentType.isPrimitive() || fieldComponentType.isWordType())) {
-                    /*
-                     * Write the component type abstract object into the field array elements type
-                     * flow, i.e., the array elements type flow of the abstract object of the field
-                     * declared type.
-                     *
-                     * This is required so that the index loads from this array return all the
-                     * possible objects that can be stored in the array.
-                     */
-                    TypeFlow<?> elementsFlow = type.getContextInsensitiveAnalysisObject().getArrayElementsFlow(this, true);
-                    fieldComponentType.getTypeFlow(this, false).addUse(this, elementsFlow);
-
-                    /*
-                     * In the current implementation it is not necessary to do it recursively for
-                     * multidimensional arrays since we don't model individual array elements, so
-                     * from the point of view of the static analysis the field's array elements
-                     * value is non-null (in the case of an n-dimensional array that value is
-                     * another array, n-1 dimensional).
-                     */
-                }
-            }
-        }
     }
 
     public static class ConstantObjectsProfiler {

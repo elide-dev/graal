@@ -28,7 +28,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.Feature;
 
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.genscavenge.ChunkedImageHeapLayouter;
 import com.oracle.svm.core.genscavenge.ImageHeapInfo;
@@ -36,11 +36,17 @@ import com.oracle.svm.core.genscavenge.remset.NoRememberedSet;
 import com.oracle.svm.core.genscavenge.remset.RememberedSet;
 import com.oracle.svm.core.graal.snippets.GCAllocationSupport;
 import com.oracle.svm.core.heap.BarrierSetProvider;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.image.ImageHeapLayouter;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 import com.oracle.svm.webimage.platform.WebImageJSPlatform;
 
+import jdk.graal.compiler.nodes.gc.BarrierSet;
 import jdk.graal.compiler.nodes.gc.NoBarrierSet;
+import jdk.vm.ci.meta.MetaAccessProvider;
 
 /**
  * Replacement for HeapFeature of SVM. The HeapFeature of SVM adds singletons for the Heap and GC
@@ -59,7 +65,7 @@ public class JSHeapFeature implements InternalFeature {
 
     @Override
     public void afterRegistration(Feature.AfterRegistrationAccess access) {
-        ImageSingletons.add(BarrierSetProvider.class, metaAccess -> new NoBarrierSet());
+        ImageSingletons.add(BarrierSetProvider.class, new WebImageJSBarrierSetProvider());
         ImageSingletons.add(Heap.class, new WebImageJSHeap());
         ImageSingletons.add(RememberedSet.class, new NoRememberedSet());
     }
@@ -68,5 +74,13 @@ public class JSHeapFeature implements InternalFeature {
     public void afterAnalysis(AfterAnalysisAccess access) {
         ImageHeapLayouter heapLayouter = new ChunkedImageHeapLayouter(new ImageHeapInfo(), Heap.getHeap().getImageHeapOffsetInAddressSpace());
         ImageSingletons.add(ImageHeapLayouter.class, heapLayouter);
+    }
+
+    @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+    private static final class WebImageJSBarrierSetProvider implements BarrierSetProvider {
+        @Override
+        public BarrierSet createBarrierSet(MetaAccessProvider metaAccess) {
+            return new NoBarrierSet();
+        }
     }
 }

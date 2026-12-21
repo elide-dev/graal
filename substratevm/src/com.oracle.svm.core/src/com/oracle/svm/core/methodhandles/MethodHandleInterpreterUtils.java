@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,13 +26,18 @@ package com.oracle.svm.core.methodhandles;
 
 import java.lang.invoke.MethodHandle;
 
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.util.VMError;
 
 public final class MethodHandleInterpreterUtils {
     private MethodHandleInterpreterUtils() {
+    }
+
+    /// Returns the existing VM entry, possibly null, without preparing the handle's form.
+    public static Target_java_lang_invoke_MemberName peekVMEntry(MethodHandle handle) {
+        return SubstrateUtil.cast(handle, Target_java_lang_invoke_MethodHandle.class).internalForm().vmentry;
     }
 
     public static Target_java_lang_invoke_MemberName extractVMEntry(MethodHandle handle) {

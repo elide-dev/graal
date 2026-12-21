@@ -68,8 +68,10 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.InternalResource;
 import com.oracle.truffle.api.InternalResource.OS;
 import com.oracle.truffle.api.InternalResource.CPUArchitecture;
@@ -77,6 +79,7 @@ import com.oracle.truffle.api.Truffle;
 import com.oracle.truffle.api.impl.Accessor;
 import com.oracle.truffle.api.impl.Accessor.JavaLangSupport;
 import com.oracle.truffle.api.impl.Accessor.ModulesAccessor;
+import com.oracle.truffle.api.impl.JDKAccessor;
 import com.oracle.truffle.api.impl.asm.ClassWriter;
 import com.oracle.truffle.api.impl.asm.FieldVisitor;
 import com.oracle.truffle.api.impl.asm.MethodVisitor;
@@ -84,6 +87,7 @@ import com.oracle.truffle.api.impl.asm.Opcodes;
 import jdk.internal.access.JavaLangAccess;
 import jdk.internal.access.SharedSecrets;
 import jdk.internal.module.Modules;
+import jdk.internal.misc.TerminatingThreadLocal;
 import org.graalvm.collections.Pair;
 
 final class JDKSupport {
@@ -123,6 +127,7 @@ final class JDKSupport {
 
     @SuppressWarnings("restricted")
     private static Pair<ModulesAccessor, String> initializeModuleAccessor() {
+        Path libAttach;
         String attachLibPath = System.getProperty("truffle.attach.library");
         if (attachLibPath == null) {
             if (isUnsupportedPlatform()) {
@@ -133,7 +138,7 @@ final class JDKSupport {
             InternalResource libTruffleAttachResource = new LibTruffleAttachResource();
             try {
                 Path truffleAttachRoot = InternalResourceCache.installRuntimeResource(libTruffleAttachResource, LibTruffleAttachResource.ID);
-                Path libAttach = truffleAttachRoot.resolve("bin").resolve(System.mapLibraryName("truffleattach"));
+                libAttach = truffleAttachRoot.resolve("bin").resolve(System.mapLibraryName("truffleattach"));
                 attachLibPath = libAttach.toString();
             } catch (IOException ioe) {
                 String errorMessage;
@@ -147,19 +152,12 @@ final class JDKSupport {
                 performTruffleAttachLoadFailureAction(errorMessage, ioe);
                 return Pair.create(null, errorMessage);
             }
+        } else {
+            libAttach = Path.of(attachLibPath);
         }
         try {
-            try {
-                System.load(attachLibPath);
-            } catch (UnsatisfiedLinkError failedToLoad) {
-                String errorMessage = String.format("Unable to load the TruffleAttach library %s", attachLibPath);
-                performTruffleAttachLoadFailureAction(errorMessage, failedToLoad);
-                return Pair.create(null, errorMessage);
-            } catch (IllegalCallerException illegalCaller) {
-                String vmOption = "--enable-native-access=" + (JDKSupport.class.getModule().isNamed() ? "org.graalvm.truffle" : "ALL-UNNAMED");
-                String errorMessage = String.format("Failed to load the TruffleAttach library. The Truffle module does not have native access enabled. " +
-                                "To resolve this, pass the following VM option: %s.", vmOption);
-                performTruffleAttachLoadFailureAction(errorMessage, illegalCaller);
+            String errorMessage = TruffleAttachLibraryLoader.load(libAttach, JDKSupport::performTruffleAttachLoadFailureAction);
+            if (errorMessage != null) {
                 return Pair.create(null, errorMessage);
             }
             ModulesAccessor accessor;
@@ -169,8 +167,22 @@ final class JDKSupport {
                 accessor = new IsolatedImpl(Accessor.ModulesAccessor.class);
             }
             Module javaBase = ModuleLayer.boot().findModule("java.base").orElseThrow();
-            addExports0(javaBase, "jdk.internal.module", accessor.getTargetModule());
-            addExports0(javaBase, "jdk.internal.access", accessor.getTargetModule());
+            try {
+                addExports0(javaBase, "jdk.internal.module", accessor.getTargetModule());
+                addExports0(javaBase, "jdk.internal.access", accessor.getTargetModule());
+                addExports0(javaBase, "jdk.internal.misc", accessor.getTargetModule());
+            } catch (UnsatisfiedLinkError unsatisfiedLink) {
+                /*
+                 * The library was loaded, but its native methods were not bound to this class,
+                 * e.g. because the context class loader resolved JDKSupport to a copy in a
+                 * different class loader. Report it through the configured failure action instead
+                 * of failing the static initializer.
+                 */
+                String bindError = String.format("The TruffleAttach library at '%s' was loaded, but its native methods could not be bound: %s.",
+                                libAttach, Objects.toString(unsatisfiedLink.getMessage(), unsatisfiedLink.toString()));
+                performTruffleAttachLoadFailureAction(bindError, unsatisfiedLink);
+                return Pair.create(null, bindError);
+            }
             return Pair.create(accessor, null);
         } catch (ReflectiveOperationException re) {
             throw new InternalError(re);
@@ -190,8 +202,6 @@ final class JDKSupport {
         }
     }
 
-    private static native void addExports0(Module m1, String pn, Module m2);
-
     private static void performTruffleAttachLoadFailureAction(String reason, Throwable t) {
         String action = System.getProperty("polyglotimpl.AttachLibraryFailureAction", "warn");
         switch (action) {
@@ -204,7 +214,9 @@ final class JDKSupport {
                 StringWriter message = new StringWriter();
                 try (PrintWriter err = new PrintWriter(message)) {
                     err.println(formatErrorMessage(reason));
-                    t.printStackTrace(err);
+                    if (t != null) {
+                        t.printStackTrace(err);
+                    }
                 }
                 PolyglotEngineImpl.logFallback(message.toString());
             }
@@ -374,6 +386,71 @@ final class JDKSupport {
         USES
     }
 
+    private abstract static class BaseJavaLangSupport extends JavaLangSupport {
+
+        protected static volatile Consumer<? super Thread> onMountCallBack;
+        protected static volatile Consumer<? super Thread> onUnmountCallBack;
+
+        @Override
+        public final void registerVirtualThreadMountHooks(Consumer<? super Thread> onMount, Consumer<? super Thread> onUnmount) {
+            if (onMountCallBack != null) {
+                throw new IllegalStateException("OnMount callback is already set");
+            }
+            if (onUnmountCallBack != null) {
+                throw new IllegalStateException("OnUnmount callback is already set");
+            }
+            onMountCallBack = onMount;
+            onUnmountCallBack = onUnmount;
+            registerJVMTIHook0(BaseJavaLangSupport.class);
+        }
+
+        /** Called from a JVMTI VirtualThreadMount hook. */
+        @SuppressWarnings("unused")
+        private static void mountHook(Thread currentThread) {
+            if (Thread.currentThread() != currentThread) {
+                throw CompilerDirectives.shouldNotReachHere("Thread.currentThread() not matching");
+            }
+            onMountCallBack.accept(currentThread);
+        }
+
+        /** Called from a JVMTI VirtualThreadUnmount hook. */
+        @SuppressWarnings("unused")
+        private static void unmountHook(Thread currentThread) {
+            if (Thread.currentThread() != currentThread) {
+                throw CompilerDirectives.shouldNotReachHere("Thread.currentThread() not matching");
+            }
+            onUnmountCallBack.accept(currentThread);
+        }
+
+        /**
+         * Executes the given {@code action} while the current virtual thread is pinned to its
+         * carrier thread.
+         * <p>
+         * Pinning a virtual thread prevents the scheduler from mounting it on a different carrier
+         * thread for the duration of the {@code action}. This ensures that the carrier thread
+         * remains stable for operations that require thread local affinity or depend on native
+         * thread identity.
+         * <p>
+         * If the current thread is not a virtual thread, then no pinning is performed and the
+         * {@code action} is executed normally. In this case the call behaves as a simple
+         * {@code action.get()} invocation without any interaction with the virtual-thread
+         * scheduler.
+         * <p>
+         * Pinning is performed by the native method {@link JDKSupport#runPinned0(Supplier)}, which enters a
+         * region where the virtual-thread scheduler is prevented from unmounting the current
+         * virtual thread from its carrier thread. The virtual thread remains mounted on the same
+         * carrier for the duration of the call, and is unpinned when the native method returns.
+         */
+        @Override
+        public final <T> T runInPinnedVirtualThread(Supplier<T> action) {
+            if (JDKAccessor.isVirtualThread(Thread.currentThread())) {
+                return runPinned0(action);
+            } else {
+                return action.get();
+            }
+        }
+    }
+
     /*
      * When using a named module we do not need to do anything and we can just call the Modules
      * class. We used a qualified export to export it to this class.
@@ -441,7 +518,7 @@ final class JDKSupport {
             return JavaLangSupportImpl.INSTANCE;
         }
 
-        private static final class JavaLangSupportImpl extends JavaLangSupport {
+        private static final class JavaLangSupportImpl extends BaseJavaLangSupport {
 
             private static final JavaLangAccess JAVA_LANG_ACCESS = SharedSecrets.getJavaLangAccess();
             static final JavaLangSupport INSTANCE = new JavaLangSupportImpl();
@@ -452,6 +529,22 @@ final class JDKSupport {
             @Override
             public Thread currentCarrierThread() {
                 return JAVA_LANG_ACCESS.currentCarrierThread();
+            }
+
+            @Override
+            public <T> ThreadLocal<T> createTerminatingThreadLocal(Supplier<T> initialValue, Consumer<T> onThreadTermination) {
+                return new TerminatingThreadLocal<>() {
+
+                    @Override
+                    protected T initialValue() {
+                        return initialValue.get();
+                    }
+
+                    @Override
+                    protected void threadTerminated(T value) {
+                        onThreadTermination.accept(value);
+                    }
+                };
             }
         }
     }
@@ -469,121 +562,49 @@ final class JDKSupport {
         private final MethodHandle addEnableNativeAccess;
         private final MethodHandle addEnableNativeAccessToAllUnnamed;
         private final MethodHandle currentCarrierThread;
+        private final MethodHandle createTerminatingThreadLocal;
         private final Module targetModule;
 
         IsolatedImpl(Class<?> baseClass) throws ReflectiveOperationException {
             final String moduleName = "org.graalvm.truffle.generated";
             final String targetPackage = baseClass.getPackageName() + ".generated";
-            final String className = targetPackage + ".GeneratedModules";
-            final String binaryClassName = className.replace('.', '/');
+            final String modulesClassName = targetPackage + ".GeneratedModules";
+            final String modulesBinaryClassName = modulesClassName.replace('.', '/');
+            final String terminatingThreadLocalClassName = targetPackage + ".GeneratedTerminatingThreadLocal";
+            final String terminatingThreadLocalBinaryClassName = terminatingThreadLocalClassName.replace('.', '/');
 
-            ClassWriter cw = new ClassWriter(0);
-            cw.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC + Opcodes.ACC_SUPER, binaryClassName, null, "java/lang/Object", null);
-
-            FieldVisitor fv = cw.visitField(Opcodes.ACC_PRIVATE + Opcodes.ACC_STATIC + Opcodes.ACC_FINAL, "javaLangAccess", "Ljdk/internal/access/JavaLangAccess;", null, null);
+            // GeneratedModules
+            ClassWriter modulesClassWriter = new ClassWriter(0);
+            modulesClassWriter.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC + Opcodes.ACC_SUPER, modulesBinaryClassName, null, "java/lang/Object", null);
+            FieldVisitor fv = modulesClassWriter.visitField(Opcodes.ACC_PRIVATE + Opcodes.ACC_STATIC + Opcodes.ACC_FINAL, "javaLangAccess", "Ljdk/internal/access/JavaLangAccess;", null, null);
             fv.visitEnd();
+            generateModulesClassInit(modulesClassWriter, modulesBinaryClassName);
+            generateModulesConstructor(modulesClassWriter);
+            generateModulesAddExports(modulesClassWriter);
+            generateModulesAddExportsToAllUnnamed(modulesClassWriter);
+            generateModulesAddOpens(modulesClassWriter);
+            generateModulesAddOpensToAllUnnamed(modulesClassWriter);
+            generateModulesAddEnableNativeAccess(modulesClassWriter);
+            generateModulesAddEnableNativeAccessToAllUnnamed(modulesClassWriter);
+            generateModulesCurrentCarrierThread(modulesClassWriter, modulesBinaryClassName);
+            generateModulesCreateTerminatingThreadLocal(modulesClassWriter, terminatingThreadLocalBinaryClassName);
+            modulesClassWriter.visitEnd();
 
-            MethodVisitor clinit = cw.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
-            clinit.visitCode();
-            clinit.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/access/SharedSecrets", "getJavaLangAccess", "()Ljdk/internal/access/JavaLangAccess;", false);
-            clinit.visitFieldInsn(Opcodes.PUTSTATIC, binaryClassName, "javaLangAccess", "Ljdk/internal/access/JavaLangAccess;");
-            clinit.visitInsn(Opcodes.RETURN);
-            clinit.visitMaxs(1, 0);
-            clinit.visitEnd();
+            // GeneratedTerminatingThreadLocal
+            ClassWriter terminatingThreadLocalClassWriter = new ClassWriter(0);
+            terminatingThreadLocalClassWriter.visit(Opcodes.V1_8, Opcodes.ACC_FINAL + Opcodes.ACC_SUPER, terminatingThreadLocalBinaryClassName, null, "jdk/internal/misc/TerminatingThreadLocal", null);
+            FieldVisitor fv1 = terminatingThreadLocalClassWriter.visitField(Opcodes.ACC_PRIVATE + Opcodes.ACC_FINAL, "initialValue", "Ljava/util/function/Supplier;", null, null);
+            fv1.visitEnd();
+            FieldVisitor fv2 = terminatingThreadLocalClassWriter.visitField(Opcodes.ACC_PRIVATE + Opcodes.ACC_FINAL, "onThreadTermination", "Ljava/util/function/Consumer;", null, null);
+            fv2.visitEnd();
+            generateTerminatingThreadLocalConstructor(terminatingThreadLocalClassWriter, terminatingThreadLocalBinaryClassName);
+            generateTerminatingThreadLocalInitialValue(terminatingThreadLocalClassWriter, terminatingThreadLocalBinaryClassName);
+            generateTerminatingThreadLocalThreadTerminated(terminatingThreadLocalClassWriter, terminatingThreadLocalBinaryClassName);
+            terminatingThreadLocalClassWriter.visitEnd();
 
-            MethodVisitor constructor = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
-            constructor.visitCode();
-            constructor.visitVarInsn(Opcodes.ALOAD, 0);
-            constructor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-            constructor.visitInsn(Opcodes.RETURN);
-            constructor.visitMaxs(1, 1);
-            constructor.visitEnd();
-
-            MethodVisitor mv1 = cw.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addExports",
-                            "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V", null, null);
-            mv1.visitCode();
-            mv1.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module base)
-            mv1.visitVarInsn(Opcodes.ALOAD, 1); // Load second argument (String p)
-            mv1.visitVarInsn(Opcodes.ALOAD, 2); // Load third argument (Module target)
-            mv1.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/module/Modules", "addExports",
-                            "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V", false);
-            mv1.visitInsn(Opcodes.RETURN);
-            mv1.visitMaxs(3, 3);
-            mv1.visitEnd();
-
-            MethodVisitor mv2 = cw.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addExportsToAllUnnamed",
-                            "(Ljava/lang/Module;Ljava/lang/String;)V", null, null);
-            mv2.visitCode();
-            mv2.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module target)
-            mv2.visitVarInsn(Opcodes.ALOAD, 1); // Load second argument (String p)
-            mv2.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/module/Modules", "addExportsToAllUnnamed",
-                            "(Ljava/lang/Module;Ljava/lang/String;)V", false);
-            mv2.visitInsn(Opcodes.RETURN);
-            mv2.visitMaxs(2, 2);
-            mv2.visitEnd();
-
-            MethodVisitor mv3 = cw.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addOpens",
-                            "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V", null, null);
-            mv3.visitCode();
-            mv3.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module base)
-            mv3.visitVarInsn(Opcodes.ALOAD, 1); // Load second argument (String p)
-            mv3.visitVarInsn(Opcodes.ALOAD, 2); // Load third argument (Module target)
-            mv3.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/module/Modules", "addOpens",
-                            "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V", false);
-            mv3.visitInsn(Opcodes.RETURN);
-            mv3.visitMaxs(3, 3);
-            mv3.visitEnd();
-
-            MethodVisitor mv4 = cw.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addOpensToAllUnnamed",
-                            "(Ljava/lang/Module;Ljava/lang/String;)V", null, null);
-            mv4.visitCode();
-            mv4.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module target)
-            mv4.visitVarInsn(Opcodes.ALOAD, 1); // Load second argument (String p)
-            mv4.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/module/Modules", "addOpensToAllUnnamed",
-                            "(Ljava/lang/Module;Ljava/lang/String;)V", false);
-            mv4.visitInsn(Opcodes.RETURN);
-            mv4.visitMaxs(2, 2);
-            mv4.visitEnd();
-
-            MethodVisitor mv5 = cw.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addEnableNativeAccess",
-                            "(Ljava/lang/Module;)V", null, null);
-            mv5.visitCode();
-            if (ADD_ENABLE_NATIVE_ACCESS != null) {
-                mv5.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/access/SharedSecrets", "getJavaLangAccess",
-                                "()Ljdk/internal/access/JavaLangAccess;", false);
-                mv5.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module module)
-                mv5.visitMethodInsn(Opcodes.INVOKEINTERFACE, "jdk/internal/access/JavaLangAccess", "addEnableNativeAccess",
-                                "(Ljava/lang/Module;)Ljava/lang/Module;", true);
-            }
-            mv5.visitInsn(Opcodes.RETURN);
-            mv5.visitMaxs(2, 2);
-            mv5.visitEnd();
-
-            MethodVisitor mv6 = cw.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addEnableNativeAccessToAllUnnamed",
-                            "()V", null, null);
-            mv6.visitCode();
-            if (ADD_ENABLE_NATIVE_ACCESS_TO_ALL_UNNAMED != null) {
-                mv6.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/access/SharedSecrets", "getJavaLangAccess",
-                                "()Ljdk/internal/access/JavaLangAccess;", false);
-                mv6.visitMethodInsn(Opcodes.INVOKEINTERFACE, "jdk/internal/access/JavaLangAccess", "addEnableNativeAccessToAllUnnamed",
-                                "()V", true);
-            }
-            mv6.visitInsn(Opcodes.RETURN);
-            mv6.visitMaxs(1, 1);
-            mv6.visitEnd();
-
-            MethodVisitor mv7 = cw.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "currentCarrierThread",
-                            "()Ljava/lang/Thread;", null, null);
-            mv7.visitCode();
-            mv7.visitFieldInsn(Opcodes.GETSTATIC, binaryClassName, "javaLangAccess", "Ljdk/internal/access/JavaLangAccess;");
-            mv7.visitMethodInsn(Opcodes.INVOKEINTERFACE, "jdk/internal/access/JavaLangAccess", "currentCarrierThread", "()Ljava/lang/Thread;", true);
-            mv7.visitInsn(Opcodes.ARETURN);
-            mv7.visitMaxs(1, 0);
-            mv7.visitEnd();
-
-            cw.visitEnd();
-
-            byte[] classBytes = cw.toByteArray();
+            Map<String, byte[]> generatedClasses = new HashMap<>();
+            generatedClasses.put(modulesBinaryClassName + ".class", modulesClassWriter.toByteArray());
+            generatedClasses.put(terminatingThreadLocalBinaryClassName + ".class", terminatingThreadLocalClassWriter.toByteArray());
 
             // Create a ModuleDescriptor for the new module
             ModuleDescriptor descriptor = ModuleDescriptor.newModule(moduleName).exports(targetPackage).build();
@@ -599,23 +620,24 @@ final class JDKSupport {
                             public ModuleReader open() throws IOException {
                                 return new ModuleReader() {
                                     @Override
-                                    public Optional<ByteBuffer> read(String name) throws IOException {
-                                        if (name.equals(binaryClassName + ".class")) {
-                                            return Optional.of(ByteBuffer.wrap(classBytes));
+                                    public Optional<ByteBuffer> read(String name) {
+                                        byte[] generatedClass = generatedClasses.get(name);
+                                        if (generatedClass != null) {
+                                            return Optional.of(ByteBuffer.wrap(generatedClass));
                                         }
                                         return Optional.empty();
                                     }
 
                                     @Override
-                                    public void close() throws IOException {
+                                    public void close() {
                                     }
 
-                                    public Optional<URI> find(String name) throws IOException {
+                                    public Optional<URI> find(String name) {
                                         return Optional.empty();
                                     }
 
-                                    public Stream<String> list() throws IOException {
-                                        return Stream.empty();
+                                    public Stream<String> list() {
+                                        return generatedClasses.keySet().stream();
                                     }
                                 };
                             }
@@ -638,8 +660,14 @@ final class JDKSupport {
             ModuleLayer layer = bootLayer.defineModulesWithOneLoader(cf, ClassLoader.getSystemClassLoader());
 
             // Load the class from the module layer
-            Class<?> generatedClass = layer.findLoader(moduleName).loadClass(className);
+            Class<?> generatedClass = layer.findLoader(moduleName).loadClass(modulesClassName);
             this.targetModule = generatedClass.getModule();
+            /*
+             * We need to add export for TerminatingThreadLocal's enclosing package before we link
+             * the generated class. Otherwise, the superclass access check fails on
+             * GeneratedTerminatingThreadLocal.
+             */
+            addExports0(ModuleLayer.boot().findModule("java.base").orElseThrow(), "jdk.internal.misc", targetModule);
 
             MethodHandles.Lookup l = MethodHandles.lookup();
             l.accessClass(generatedClass);
@@ -650,6 +678,176 @@ final class JDKSupport {
             this.addEnableNativeAccess = l.findStatic(generatedClass, "addEnableNativeAccess", MethodType.methodType(void.class, Module.class));
             this.addEnableNativeAccessToAllUnnamed = l.findStatic(generatedClass, "addEnableNativeAccessToAllUnnamed", MethodType.methodType(void.class));
             this.currentCarrierThread = l.findStatic(generatedClass, "currentCarrierThread", MethodType.methodType(Thread.class));
+            this.createTerminatingThreadLocal = l.findStatic(generatedClass, "createTerminatingThreadLocal", MethodType.methodType(ThreadLocal.class, Supplier.class, Consumer.class));
+        }
+
+        private static void generateModulesClassInit(ClassWriter modulesClassWriter, String modulesBinaryClassName) {
+            MethodVisitor clinit = modulesClassWriter.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+            clinit.visitCode();
+            clinit.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/access/SharedSecrets", "getJavaLangAccess", "()Ljdk/internal/access/JavaLangAccess;", false);
+            clinit.visitFieldInsn(Opcodes.PUTSTATIC, modulesBinaryClassName, "javaLangAccess", "Ljdk/internal/access/JavaLangAccess;");
+            clinit.visitInsn(Opcodes.RETURN);
+            clinit.visitMaxs(1, 0);
+            clinit.visitEnd();
+        }
+
+        private static void generateModulesConstructor(ClassWriter modulesClassWriter) {
+            MethodVisitor constructor = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+            constructor.visitCode();
+            constructor.visitVarInsn(Opcodes.ALOAD, 0);
+            constructor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+            constructor.visitInsn(Opcodes.RETURN);
+            constructor.visitMaxs(1, 1);
+            constructor.visitEnd();
+        }
+
+        private static void generateModulesAddExports(ClassWriter modulesClassWriter) {
+            MethodVisitor mv = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addExports",
+                            "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V", null, null);
+            mv.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module base)
+            mv.visitVarInsn(Opcodes.ALOAD, 1); // Load second argument (String p)
+            mv.visitVarInsn(Opcodes.ALOAD, 2); // Load third argument (Module target)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/module/Modules", "addExports",
+                            "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V", false);
+            mv.visitInsn(Opcodes.RETURN);
+            mv.visitMaxs(3, 3);
+            mv.visitEnd();
+        }
+
+        private static void generateModulesAddExportsToAllUnnamed(ClassWriter modulesClassWriter) {
+            MethodVisitor mv = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addExportsToAllUnnamed",
+                            "(Ljava/lang/Module;Ljava/lang/String;)V", null, null);
+            mv.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module target)
+            mv.visitVarInsn(Opcodes.ALOAD, 1); // Load second argument (String p)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/module/Modules", "addExportsToAllUnnamed",
+                            "(Ljava/lang/Module;Ljava/lang/String;)V", false);
+            mv.visitInsn(Opcodes.RETURN);
+            mv.visitMaxs(2, 2);
+            mv.visitEnd();
+        }
+
+        private static void generateModulesAddOpens(ClassWriter modulesClassWriter) {
+            MethodVisitor mv = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addOpens",
+                            "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V", null, null);
+            mv.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module base)
+            mv.visitVarInsn(Opcodes.ALOAD, 1); // Load second argument (String p)
+            mv.visitVarInsn(Opcodes.ALOAD, 2); // Load third argument (Module target)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/module/Modules", "addOpens",
+                            "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)V", false);
+            mv.visitInsn(Opcodes.RETURN);
+            mv.visitMaxs(3, 3);
+            mv.visitEnd();
+        }
+
+        private static void generateModulesAddOpensToAllUnnamed(ClassWriter modulesClassWriter) {
+            MethodVisitor mv = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addOpensToAllUnnamed",
+                            "(Ljava/lang/Module;Ljava/lang/String;)V", null, null);
+            mv.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module target)
+            mv.visitVarInsn(Opcodes.ALOAD, 1); // Load second argument (String p)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/module/Modules", "addOpensToAllUnnamed",
+                            "(Ljava/lang/Module;Ljava/lang/String;)V", false);
+            mv.visitInsn(Opcodes.RETURN);
+            mv.visitMaxs(2, 2);
+            mv.visitEnd();
+        }
+
+        private static void generateModulesAddEnableNativeAccess(ClassWriter modulesClassWriter) {
+            MethodVisitor mv = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addEnableNativeAccess",
+                            "(Ljava/lang/Module;)V", null, null);
+            mv.visitCode();
+            if (ADD_ENABLE_NATIVE_ACCESS != null) {
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/access/SharedSecrets", "getJavaLangAccess",
+                                "()Ljdk/internal/access/JavaLangAccess;", false);
+                mv.visitVarInsn(Opcodes.ALOAD, 0); // Load first argument (Module module)
+                mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, "jdk/internal/access/JavaLangAccess", "addEnableNativeAccess",
+                                "(Ljava/lang/Module;)Ljava/lang/Module;", true);
+            }
+            mv.visitInsn(Opcodes.RETURN);
+            mv.visitMaxs(2, 2);
+            mv.visitEnd();
+        }
+
+        private static void generateModulesAddEnableNativeAccessToAllUnnamed(ClassWriter modulesClassWriter) {
+            MethodVisitor mv = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "addEnableNativeAccessToAllUnnamed",
+                            "()V", null, null);
+            mv.visitCode();
+            if (ADD_ENABLE_NATIVE_ACCESS_TO_ALL_UNNAMED != null) {
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC, "jdk/internal/access/SharedSecrets", "getJavaLangAccess",
+                                "()Ljdk/internal/access/JavaLangAccess;", false);
+                mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, "jdk/internal/access/JavaLangAccess", "addEnableNativeAccessToAllUnnamed",
+                                "()V", true);
+            }
+            mv.visitInsn(Opcodes.RETURN);
+            mv.visitMaxs(1, 1);
+            mv.visitEnd();
+        }
+
+        private static void generateModulesCurrentCarrierThread(ClassWriter modulesClassWriter, String modulesBinaryClassName) {
+            MethodVisitor mv = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "currentCarrierThread",
+                            "()Ljava/lang/Thread;", null, null);
+            mv.visitCode();
+            mv.visitFieldInsn(Opcodes.GETSTATIC, modulesBinaryClassName, "javaLangAccess", "Ljdk/internal/access/JavaLangAccess;");
+            mv.visitMethodInsn(Opcodes.INVOKEINTERFACE, "jdk/internal/access/JavaLangAccess", "currentCarrierThread", "()Ljava/lang/Thread;", true);
+            mv.visitInsn(Opcodes.ARETURN);
+            mv.visitMaxs(1, 0);
+            mv.visitEnd();
+        }
+
+        private static void generateModulesCreateTerminatingThreadLocal(ClassWriter modulesClassWriter, String terminatingThreadLocalBinaryClassName) {
+            MethodVisitor mv = modulesClassWriter.visitMethod(Opcodes.ACC_PUBLIC + Opcodes.ACC_STATIC, "createTerminatingThreadLocal",
+                            "(Ljava/util/function/Supplier;Ljava/util/function/Consumer;)Ljava/lang/ThreadLocal;", null, null);
+            mv.visitCode();
+            mv.visitTypeInsn(Opcodes.NEW, terminatingThreadLocalBinaryClassName);
+            mv.visitInsn(Opcodes.DUP);
+            mv.visitVarInsn(Opcodes.ALOAD, 0);
+            mv.visitVarInsn(Opcodes.ALOAD, 1);
+            mv.visitMethodInsn(Opcodes.INVOKESPECIAL, terminatingThreadLocalBinaryClassName, "<init>", "(Ljava/util/function/Supplier;Ljava/util/function/Consumer;)V", false);
+            mv.visitInsn(Opcodes.ARETURN);
+            mv.visitMaxs(4, 2);
+            mv.visitEnd();
+        }
+
+        private static void generateTerminatingThreadLocalConstructor(ClassWriter terminatingThreadLocalClassWriter, String terminatingThreadLocalBinaryClassName) {
+            MethodVisitor mv = terminatingThreadLocalClassWriter.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "(Ljava/util/function/Supplier;Ljava/util/function/Consumer;)V", null, null);
+            mv.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0);
+            mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "jdk/internal/misc/TerminatingThreadLocal", "<init>", "()V", false);
+            mv.visitVarInsn(Opcodes.ALOAD, 0);
+            mv.visitVarInsn(Opcodes.ALOAD, 1);
+            mv.visitFieldInsn(Opcodes.PUTFIELD, terminatingThreadLocalBinaryClassName, "initialValue", "Ljava/util/function/Supplier;");
+            mv.visitVarInsn(Opcodes.ALOAD, 0);
+            mv.visitVarInsn(Opcodes.ALOAD, 2);
+            mv.visitFieldInsn(Opcodes.PUTFIELD, terminatingThreadLocalBinaryClassName, "onThreadTermination", "Ljava/util/function/Consumer;");
+            mv.visitInsn(Opcodes.RETURN);
+            mv.visitMaxs(2, 3);
+            mv.visitEnd();
+        }
+
+        private static void generateTerminatingThreadLocalInitialValue(ClassWriter terminatingThreadLocalClassWriter, String terminatingThreadLocalBinaryClassName) {
+            MethodVisitor threadLocalInitialValue = terminatingThreadLocalClassWriter.visitMethod(Opcodes.ACC_PROTECTED, "initialValue", "()Ljava/lang/Object;", null, null);
+            threadLocalInitialValue.visitCode();
+            threadLocalInitialValue.visitVarInsn(Opcodes.ALOAD, 0);
+            threadLocalInitialValue.visitFieldInsn(Opcodes.GETFIELD, terminatingThreadLocalBinaryClassName, "initialValue", "Ljava/util/function/Supplier;");
+            threadLocalInitialValue.visitMethodInsn(Opcodes.INVOKEINTERFACE, "java/util/function/Supplier", "get", "()Ljava/lang/Object;", true);
+            threadLocalInitialValue.visitInsn(Opcodes.ARETURN);
+            threadLocalInitialValue.visitMaxs(1, 1);
+            threadLocalInitialValue.visitEnd();
+        }
+
+        private static void generateTerminatingThreadLocalThreadTerminated(ClassWriter terminatingThreadLocalClassWriter, String terminatingThreadLocalBinaryClassName) {
+            MethodVisitor threadLocalThreadTerminated = terminatingThreadLocalClassWriter.visitMethod(Opcodes.ACC_PROTECTED, "threadTerminated", "(Ljava/lang/Object;)V", null, null);
+            threadLocalThreadTerminated.visitCode();
+            threadLocalThreadTerminated.visitVarInsn(Opcodes.ALOAD, 0);
+            threadLocalThreadTerminated.visitFieldInsn(Opcodes.GETFIELD, terminatingThreadLocalBinaryClassName, "onThreadTermination", "Ljava/util/function/Consumer;");
+            threadLocalThreadTerminated.visitVarInsn(Opcodes.ALOAD, 1);
+            threadLocalThreadTerminated.visitMethodInsn(Opcodes.INVOKEINTERFACE, "java/util/function/Consumer", "accept", "(Ljava/lang/Object;)V", true);
+            threadLocalThreadTerminated.visitInsn(Opcodes.RETURN);
+            threadLocalThreadTerminated.visitMaxs(2, 2);
+            threadLocalThreadTerminated.visitEnd();
         }
 
         @Override
@@ -716,13 +914,14 @@ final class JDKSupport {
             return JavaLangSupportImpl.INSTANCE;
         }
 
-        private static final class JavaLangSupportImpl extends JavaLangSupport {
+        private static final class JavaLangSupportImpl extends BaseJavaLangSupport {
 
             /*
              * For performance reasons, it is necessary for CURRENT_CARRIER_THREAD to be declared as
              * static final.
              */
             private static final MethodHandle CURRENT_CARRIER_THREAD;
+            private static final MethodHandle CREATE_TERMINATING_THREAD_LOCAL;
             static {
                 if (JDKSupport.MODULES_ACCESSOR == null) {
                     throw new IllegalStateException("JavaLangAccessorImpl initialized before JDKSupport.");
@@ -730,6 +929,7 @@ final class JDKSupport {
                     throw new IllegalStateException("JDKSupport.MODULES_ACCESSOR initialized with wrong type " + JDKSupport.MODULES_ACCESSOR.getClass());
                 } else {
                     CURRENT_CARRIER_THREAD = ((IsolatedImpl) JDKSupport.MODULES_ACCESSOR.getLeft()).currentCarrierThread;
+                    CREATE_TERMINATING_THREAD_LOCAL = ((IsolatedImpl) JDKSupport.MODULES_ACCESSOR.getLeft()).createTerminatingThreadLocal;
                 }
             }
 
@@ -749,6 +949,16 @@ final class JDKSupport {
             public Thread currentCarrierThread() {
                 try {
                     return (Thread) CURRENT_CARRIER_THREAD.invokeExact();
+                } catch (Throwable e) {
+                    throw new InternalError(e);
+                }
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> ThreadLocal<T> createTerminatingThreadLocal(Supplier<T> initialValue, Consumer<T> onThreadTermination) {
+                try {
+                    return (ThreadLocal<T>) CREATE_TERMINATING_THREAD_LOCAL.invokeExact(initialValue, onThreadTermination);
                 } catch (Throwable e) {
                     throw new InternalError(e);
                 }
@@ -784,4 +994,14 @@ final class JDKSupport {
             return Path.of("META-INF", "resources", "engine", ID, env.getOS().toString(), env.getCPUArchitecture().toString());
         }
     }
+
+    // JNI Truffle Attach linkage
+    private static native void addExports0(Module m1, String pn, Module m2);
+
+    private static native void registerJVMTIHook0(Class<?> target);
+
+    private static native <T> T runPinned0(Supplier<T> action);
+
+    static native long getPlatformStackEnd0();
+
 }

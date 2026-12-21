@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -195,6 +195,10 @@ final class TStringInternalNodes {
             }
             return codeRange;
         }
+
+        static GetPreciseCodeRangeWithMaterializationNode getUncached() {
+            return TStringInternalNodesFactory.GetPreciseCodeRangeWithMaterializationNodeGen.getUncached();
+        }
     }
 
     static int getCodePointLength(Node node, AbstractTruffleString a, byte[] arrayA, long offsetA, Encoding encoding, InlinedConditionProfile calcCodePointLengthProfile) {
@@ -237,6 +241,10 @@ final class TStringInternalNodes {
                 }
             }
             return codePointLength;
+        }
+
+        static GetCodePointLengthWithMaterializationNode getUncached() {
+            return TStringInternalNodesFactory.GetCodePointLengthWithMaterializationNodeGen.getUncached();
         }
     }
 
@@ -422,8 +430,7 @@ final class TStringInternalNodes {
                         @Cached InlinedConditionProfile calcCodePointLengthProfile,
                         @Cached InlinedConditionProfile impreciseProfile,
                         @Cached InlinedConditionProfile utf16CompactProfile,
-                        @Cached InlinedConditionProfile utf32Compact0Profile,
-                        @Cached InlinedConditionProfile utf32Compact1Profile) {
+                        @Cached InlinedBranchProfile outOfMemoryProfile) {
             Object dataA = a.data();
             assert dataA instanceof byte[] || dataA instanceof NativePointer;
             try {
@@ -447,13 +454,19 @@ final class TStringInternalNodes {
                 if (length == 0) {
                     return encoding.getEmpty();
                 }
+                if (length > TStringConstants.MAX_ARRAY_SIZE >> encoding.naturalStride) {
+                    outOfMemoryProfile.enter(node);
+                    throw InternalErrors.outOfMemory();
+                }
                 final int strideA = a.stride();
-                final int offset = byteArrayBaseOffset();
+                final long offset = byteArrayBaseOffset();
                 final int stride;
                 final byte[] array;
                 if (encoding == Encoding.UTF_16) {
                     stride = Stride.fromCodeRangeUTF16(codeRange);
                     array = new byte[length << stride];
+                    // gets intrinsified to two direct stub calls for copy with and without
+                    // compaction
                     if (utf16CompactProfile.profile(node, strideA == 1 && stride == 0)) {
                         TStringOps.arraycopyWithStride(node, arrayA, offsetA, 1, 0, array, offset, 0, 0, length);
                     } else {
@@ -463,17 +476,14 @@ final class TStringInternalNodes {
                 } else if (encoding == Encoding.UTF_32) {
                     stride = Stride.fromCodeRangeUTF32(codeRange);
                     array = new byte[length << stride];
-                    if (utf32Compact0Profile.profile(node, strideA == 2 && stride == 0)) {
-                        TStringOps.arraycopyWithStride(node, arrayA, offsetA, 2, 0, array, offset, 0, 0, length);
-                    } else if (utf32Compact1Profile.profile(node, strideA == 2 && stride == 1)) {
-                        TStringOps.arraycopyWithStride(node, arrayA, offsetA, 2, 0, array, offset, 1, 0, length);
-                    } else {
-                        assert stride == strideA;
-                        TStringOps.arraycopyWithStride(node, arrayA, offsetA, 0, 0, array, offset, 0, 0, length << stride);
-                    }
+                    // In the UTF-32 case, the number of copy variants increases to four: regular
+                    // copy and compaction from stride 2->0, 2->1 and 1->0. Instead of compiling
+                    // four distinct stub calls, we call a stub version with an internal jump table.
+                    TStringOps.arraycopyWithStride(node, arrayA, offsetA, strideA, 0, array, offset, stride, 0, length);
                 } else {
                     stride = encoding.naturalStride;
                     assert a.stride() == stride;
+                    // in all other cases compaction is unsupported
                     array = TStringOps.arraycopyOfWithStride(node, arrayA, offsetA, length << stride, 0, length << stride, 0);
                 }
                 int codePointLength = getCodePointLength(node, a, arrayA, offsetA, encoding, calcCodePointLengthProfile);
@@ -500,7 +510,12 @@ final class TStringInternalNodes {
                         @Cached InlinedConditionProfile utf16CompactProfile,
                         @Cached InlinedConditionProfile utf32Compact0Profile,
                         @Cached InlinedConditionProfile utf32Compact1Profile,
-                        @Cached InlinedConditionProfile singleByteProfile) {
+                        @Cached InlinedConditionProfile singleByteProfile,
+                        @Cached InlinedBranchProfile outOfMemoryProfile) {
+            if (Integer.compareUnsigned(byteLength, TStringConstants.MAX_ARRAY_SIZE) > 0) {
+                outOfMemoryProfile.enter(this);
+                throw InternalErrors.outOfMemory();
+            }
             NativePointer pointer = new NativePointer(TruffleString.ETERNAL_POINTER, rawPointer);
             if (copy) {
                 return FromBufferWithStringCompaction.fromBufferWithStringCompaction(this, pointer, byteOffset, byteLength, enc, true,
@@ -1265,16 +1280,101 @@ final class TStringInternalNodes {
         }
     }
 
-    static TruffleString substring(Node node, AbstractTruffleString a, byte[] arrayA, long offsetA, int lengthA, int strideA, int codeRangeA, Encoding encoding, int fromIndex, int length,
-                    boolean lazy,
-                    CalcStringAttributesNode calcAttributesNode,
-                    InlinedConditionProfile stride1MustMaterializeProfile,
-                    InlinedConditionProfile stride2MustMaterializeProfile,
-                    InlinedConditionProfile singleByteProfile) {
-        assert length > 0;
-        if (CompilerDirectives.injectBranchProbability(CompilerDirectives.UNLIKELY_PROBABILITY, fromIndex == 0 && length == lengthA && a instanceof TruffleString)) {
-            return (TruffleString) a;
-        } else {
+    abstract static class IndexOfStringSetNode extends AbstractInternalNode {
+
+        abstract long execute(Node node, byte[] arrayA, long offsetA, int lengthA, int strideA, int codeRangeA, int fromIndex, int toIndex, TruffleString.StringSet stringSet);
+
+        @SuppressWarnings("unused")
+        @Specialization(guards = "compaction == cachedCompaction", limit = Stride.STRIDE_CACHE_LIMIT)
+        static long dynamicStride(Node node, byte[] arrayA, long offsetA, int lengthA, int strideA, int codeRangeA, int fromIndex, int toIndex, TruffleString.StringSet stringSet,
+                        @Bind("fromStride(strideA)") CompactionLevel compaction,
+                        @Cached("compaction") CompactionLevel cachedCompaction) {
+            return stringSet.doIndexOf(node, arrayA, offsetA, lengthA, cachedCompaction.getStride(), codeRangeA, fromIndex, toIndex);
+        }
+    }
+
+    abstract static class SubstringInternalNode extends AbstractInternalNode {
+
+        abstract TruffleString execute(Node node, AbstractTruffleString a, byte[] arrayA, long offsetA, int lengthA, int strideA, int codeRangeA, Encoding encoding, int fromIndex, int length,
+                        boolean lazy);
+
+        @Specialization
+        static TruffleString substringImmutable(Node node, TruffleString a, byte[] arrayA, long offsetA, int lengthA, int strideA, int codeRangeA, Encoding encoding, int fromIndex, int length,
+                        boolean lazy,
+                        @Cached @Shared CalcStringAttributesNode calcAttributesNode,
+                        @Cached @Shared InlinedConditionProfile stride1MustMaterializeProfile,
+                        @Cached @Shared InlinedConditionProfile stride2MustMaterializeProfile,
+                        @Cached @Shared InlinedConditionProfile singleByteProfile) {
+            assert length > 0;
+            if (CompilerDirectives.injectBranchProbability(CompilerDirectives.UNLIKELY_PROBABILITY, fromIndex == 0 && length == lengthA)) {
+                return a;
+            } else {
+                long attrs = calcAttributesNode.execute(node, a, arrayA, offsetA, length, strideA, encoding, fromIndex, codeRangeA);
+                int codeRange = StringAttributes.getCodeRange(attrs);
+                int codePointLength = StringAttributes.getCodePointLength(attrs);
+                final int newStride = Stride.fromCodeRange(codeRange, encoding);
+                if (singleByteProfile.profile(node, length == 1 && newStride == 0 && encoding.isSupported())) {
+                    return TStringConstants.getSingleByte(encoding, TStringOps.readValue(arrayA, offsetA, lengthA, strideA, fromIndex));
+                }
+                CompilerAsserts.partialEvaluationConstant(lazy);
+                final Object data;
+                final int offset;
+                final long regionOffset = offsetA + (fromIndex << strideA);
+                if (lazy) {
+                    if (isUTF16Or32(encoding) && stride1MustMaterializeProfile.profile(node, strideA == 1 && newStride == 0)) {
+                        offset = 0;
+                        final byte[] newBytes = new byte[length];
+                        TStringOps.arraycopyWithStride(node,
+                                        arrayA, regionOffset, 1, 0,
+                                        newBytes, byteArrayBaseOffset(), 0, 0, length);
+                        data = newBytes;
+                    } else if (encoding == Encoding.UTF_32 && stride2MustMaterializeProfile.profile(node, strideA == 2 && newStride < 2)) {
+                        // Always materialize 4-byte UTF-32 strings when they can be compacted.
+                        // Otherwise, they could get re-interpreted as UTF-16 and break the
+                        // assumption that all UTF-16 strings are stride 0 or 1.
+                        offset = 0;
+                        final byte[] newBytes = new byte[length << newStride];
+                        if (newStride == 0) {
+                            TStringOps.arraycopyWithStride(node,
+                                            arrayA, regionOffset, 2, 0,
+                                            newBytes, byteArrayBaseOffset(), 0, 0, length);
+                        } else {
+                            assert newStride == 1;
+                            TStringOps.arraycopyWithStride(node,
+                                            arrayA, regionOffset, 2, 0,
+                                            newBytes, byteArrayBaseOffset(), 1, 0, length);
+                        }
+                        data = newBytes;
+                    } else {
+                        if (arrayA == null) {
+                            if (isUnsupportedEncoding(encoding)) {
+                                if (!JCodings.JCODINGS_ENABLED) {
+                                    throw CompilerDirectives.shouldNotReachHere();
+                                }
+                                // avoid conflicts in NativePointer#getBytes
+                                data = ((NativePointer) a.data()).copy();
+                            } else {
+                                data = a.data();
+                            }
+                        } else {
+                            data = arrayA;
+                        }
+                        offset = a.offset() + (fromIndex << strideA);
+                    }
+                } else {
+                    data = TStringOps.arraycopyOfWithStride(node, arrayA, regionOffset, length, strideA, length, newStride);
+                    offset = 0;
+                }
+                return TruffleString.createFromArray(data, offset, length, newStride, encoding, codePointLength, codeRange);
+            }
+        }
+
+        @Specialization
+        static TruffleString substringMutable(Node node, MutableTruffleString a, byte[] arrayA, long offsetA, int lengthA, int strideA, int codeRangeA, Encoding encoding, int fromIndex, int length,
+                        @SuppressWarnings("unused") boolean lazy,
+                        @Cached @Shared CalcStringAttributesNode calcAttributesNode,
+                        @Cached @Shared InlinedConditionProfile singleByteProfile) {
+            assert length > 0;
             long attrs = calcAttributesNode.execute(node, a, arrayA, offsetA, length, strideA, encoding, fromIndex, codeRangeA);
             int codeRange = StringAttributes.getCodeRange(attrs);
             int codePointLength = StringAttributes.getCodePointLength(attrs);
@@ -1282,56 +1382,9 @@ final class TStringInternalNodes {
             if (singleByteProfile.profile(node, length == 1 && newStride == 0 && encoding.isSupported())) {
                 return TStringConstants.getSingleByte(encoding, TStringOps.readValue(arrayA, offsetA, lengthA, strideA, fromIndex));
             }
-            CompilerAsserts.partialEvaluationConstant(lazy);
-            final Object data;
-            final int offset;
             final long regionOffset = offsetA + (fromIndex << strideA);
-            if (lazy) {
-                if (isUTF16Or32(encoding) && stride1MustMaterializeProfile.profile(node, strideA == 1 && newStride == 0)) {
-                    offset = 0;
-                    final byte[] newBytes = new byte[length];
-                    TStringOps.arraycopyWithStride(node,
-                                    arrayA, regionOffset, 1, 0,
-                                    newBytes, byteArrayBaseOffset(), 0, 0, length);
-                    data = newBytes;
-                } else if (encoding == Encoding.UTF_32 && stride2MustMaterializeProfile.profile(node, strideA == 2 && newStride < 2)) {
-                    // Always materialize 4-byte UTF-32 strings when they can be compacted.
-                    // Otherwise, they could get re-interpreted as UTF-16 and break the
-                    // assumption that all UTF-16 strings are stride 0 or 1.
-                    offset = 0;
-                    final byte[] newBytes = new byte[length << newStride];
-                    if (newStride == 0) {
-                        TStringOps.arraycopyWithStride(node,
-                                        arrayA, regionOffset, 2, 0,
-                                        newBytes, byteArrayBaseOffset(), 0, 0, length);
-                    } else {
-                        assert newStride == 1;
-                        TStringOps.arraycopyWithStride(node,
-                                        arrayA, regionOffset, 2, 0,
-                                        newBytes, byteArrayBaseOffset(), 1, 0, length);
-                    }
-                    data = newBytes;
-                } else {
-                    if (arrayA == null) {
-                        if (isUnsupportedEncoding(encoding)) {
-                            if (!JCodings.JCODINGS_ENABLED) {
-                                throw CompilerDirectives.shouldNotReachHere();
-                            }
-                            // avoid conflicts in NativePointer#getBytes
-                            data = ((NativePointer) a.data()).copy();
-                        } else {
-                            data = a.data();
-                        }
-                    } else {
-                        data = arrayA;
-                    }
-                    offset = a.offset() + (fromIndex << strideA);
-                }
-            } else {
-                data = TStringOps.arraycopyOfWithStride(node, arrayA, regionOffset, length, strideA, length, newStride);
-                offset = 0;
-            }
-            return TruffleString.createFromArray(data, offset, length, newStride, encoding, codePointLength, codeRange);
+            final Object data = TStringOps.arraycopyOfWithStride(node, arrayA, regionOffset, length, strideA, length, newStride);
+            return TruffleString.createFromArray(data, 0, length, newStride, encoding, codePointLength, codeRange);
         }
     }
 
@@ -1704,10 +1757,15 @@ final class TStringInternalNodes {
     }
 
     static String createJavaString(Node node, AbstractTruffleString a, byte[] arrayA, long offsetA, int lengthA, int strideA,
-                    InlinedConditionProfile reuseProfile) {
+                    InlinedConditionProfile reuseProfile,
+                    InlinedBranchProfile outOfMemoryProfile) {
         assert TSCodeRange.is7Or8Bit(a.codeRange()) || TSCodeRange.isPrecise(a.codeRange());
         assert a.isLooselyCompatibleTo(Encoding.UTF_16);
         final int stride = TStringUnsafe.COMPACT_STRINGS_ENABLED ? Stride.fromCodeRangeUTF16(a.codeRange()) : 1;
+        if (!TStringUnsafe.COMPACT_STRINGS_ENABLED && lengthA > TStringConstants.MAX_ARRAY_SIZE_S1) {
+            outOfMemoryProfile.enter(node);
+            throw InternalErrors.outOfMemory();
+        }
         final byte[] bytes;
         if (reuseProfile.profile(node, a instanceof TruffleString && arrayA != null && lengthA << strideA == arrayA.length && strideA == stride)) {
             assert offsetA == byteArrayBaseOffset();
@@ -1901,9 +1959,14 @@ final class TStringInternalNodes {
         static TruffleString transcode(Node node, AbstractTruffleString a, byte[] arrayA, long offsetA, int lengthA, int strideA, int codePointLengthA, int codeRangeA, Encoding targetEncoding,
                         TranscodingErrorHandler errorHandler,
                         @Cached InlinedConditionProfile asciiBytesInvalidProfile,
+                        @Cached InlinedBranchProfile outOfMemoryProfile,
                         @Cached TransCodeIntlWithErrorHandlerNode transCodeIntlNode) {
             CompilerAsserts.partialEvaluationConstant(errorHandler);
             if (AbstractTruffleString.DEBUG_STRICT_ENCODING_CHECKS && a.isImmutable() && TSCodeRange.isMoreRestrictiveAndNativeEndian(codeRangeA, targetEncoding.maxCompatibleCodeRange)) {
+                if (targetEncoding.naturalStride != 0 && lengthA > TStringConstants.MAX_ARRAY_SIZE >> targetEncoding.naturalStride) {
+                    outOfMemoryProfile.enter(node);
+                    throw InternalErrors.outOfMemory();
+                }
                 if (strideA == 0) {
                     return TruffleString.createFromByteArray(arrayA, a.offset(), lengthA, 0, targetEncoding, codePointLengthA, codeRangeA, false);
                 }
@@ -1915,6 +1978,10 @@ final class TStringInternalNodes {
             if (asciiBytesInvalidProfile.profile(node,
                             (isAscii(a.encoding()) || isBytes(a.encoding())) && TStringGuards.isSupportedEncodingWithCompaction(targetEncoding) && isBuiltin(errorHandler))) {
                 assert (isBrokenFixedWidth(codeRangeA) || isValidFixedWidth(codeRangeA)) && strideA == 0 && codePointLengthA == lengthA;
+                if (targetEncoding.naturalStride != 0 && codePointLengthA > TStringConstants.MAX_ARRAY_SIZE >> targetEncoding.naturalStride) {
+                    outOfMemoryProfile.enter(node);
+                    throw InternalErrors.outOfMemory();
+                }
                 boolean replacedChars = false;
                 byte[] buffer = new byte[codePointLengthA];
                 for (int i = 0; i < buffer.length; i++) {
@@ -2160,9 +2227,14 @@ final class TStringInternalNodes {
         @Specialization(guards = {"isUTF16FE(sourceEncoding)", "isUTF16(targetEncoding) || isMoreRestrictiveThan(codeRangeA, targetEncoding.maxCompatibleCodeRange)"})
         static TruffleString utf16ByteSwapFromFE(Node node, AbstractTruffleString a, byte[] arrayA, long offsetA, int lengthA, int strideA, int codePointLengthA, int codeRangeA,
                         @SuppressWarnings("unused") Encoding sourceEncoding,
-                        @SuppressWarnings("unused") Encoding targetEncoding,
-                        @SuppressWarnings("unused") TranscodingErrorHandler errorHandler) {
+                        Encoding targetEncoding,
+                        @SuppressWarnings("unused") TranscodingErrorHandler errorHandler,
+                        @Cached @Shared("outOfMemoryProfile") InlinedBranchProfile outOfMemoryProfile) {
             assert strideA == 1;
+            if (lengthA > (TStringConstants.MAX_ARRAY_SIZE >> targetEncoding.naturalStride)) {
+                outOfMemoryProfile.enter(node);
+                throw InternalErrors.outOfMemory();
+            }
             byte[] buffer = new byte[lengthA << 1];
             TStringOps.byteSwapS1(node, arrayA, offsetA, buffer, byteArrayBaseOffset(), lengthA);
             int stride = Stride.fromCodeRangeUTF16(codeRangeA);
@@ -2232,6 +2304,10 @@ final class TStringInternalNodes {
                         boolean isLarge,
                         InlinedBranchProfile outOfMemoryProfile) {
             assert TStringGuards.isValidOrBrokenMultiByte(codeRangeA) || isUTF32FE(sourceEncoding) && (TStringGuards.isValidFixedWidth(codeRangeA) || TStringGuards.isBrokenFixedWidth(codeRangeA));
+            if (codePointLengthA > TStringConstants.MAX_ARRAY_SIZE_S1) {
+                outOfMemoryProfile.enter(node);
+                throw InternalErrors.outOfMemory();
+            }
             TruffleStringIterator it = AbstractTruffleString.forwardIterator(a, arrayA, offsetA, lengthA, strideA, codeRangeA, sourceEncoding);
             boolean allowUTF16Surrogates = isAllowUTF16SurrogatesUTF16Or32(errorHandler);
             byte[] buffer = new byte[codePointLengthA];
@@ -2328,6 +2404,10 @@ final class TStringInternalNodes {
                         TruffleStringIterator.InternalNextNode iteratorNextNode,
                         boolean isLarge,
                         InlinedBranchProfile outOfMemoryProfile) {
+            if (codePointLengthA > TStringConstants.MAX_ARRAY_SIZE_S1) {
+                outOfMemoryProfile.enter(node);
+                throw InternalErrors.outOfMemory();
+            }
             TruffleStringIterator it = AbstractTruffleString.forwardIterator(a, arrayA, offsetA, lengthA, strideA, codeRangeA, sourceEncoding);
             boolean allowUTF16Surrogates = isAllowUTF16SurrogatesUTF16Or32(errorHandler);
             byte[] buffer = new byte[isLarge ? TStringConstants.MAX_ARRAY_SIZE : codePointLengthA << 2];
@@ -2418,7 +2498,7 @@ final class TStringInternalNodes {
             TruffleStringIterator it = AbstractTruffleString.forwardIterator(a, arrayA, offsetA, lengthA, strideA, codeRangeA, sourceEncoding);
             DecodingErrorHandler decodingErrorHandler = getDecodingErrorHandler(errorHandler, codeRangeA);
             byte[] buffer = new byte[codePointLengthA];
-            int offsetBuf = byteArrayBaseOffset();
+            long offsetBuf = byteArrayBaseOffset();
             int length = 0;
             int codeRange = TSCodeRange.get7Bit();
             int codepoint = 0;
@@ -2572,8 +2652,7 @@ final class TStringInternalNodes {
         }
 
         private static TruffleString create(AbstractTruffleString a, byte[] buffer, int length, int stride, Encoding encoding, int codePointLength, int codeRange, boolean replacedChars) {
-            return TruffleString.createFromByteArray(buffer, length, stride, encoding, codePointLength, codeRange,
-                            isBroken(a.codeRange()) || isBroken(codeRange) || a.isMutable() || replacedChars);
+            return TruffleString.createFromByteArray(buffer, length, stride, encoding, codePointLength, codeRange, isBroken(a.codeRange()) || isBroken(codeRange) || a.isMutable() || replacedChars);
         }
 
         @TruffleBoundary

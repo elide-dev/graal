@@ -25,6 +25,9 @@
  */
 package com.oracle.svm.hosted.image;
 
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.hosted.RawPointerToGuestValue;
+import com.oracle.svm.hosted.CPointerToGuestValue;
 import static com.oracle.svm.hosted.c.info.AccessorInfo.AccessorKind.ADDRESS;
 import static com.oracle.svm.hosted.c.info.AccessorInfo.AccessorKind.GETTER;
 import static com.oracle.svm.hosted.c.info.AccessorInfo.AccessorKind.SETTER;
@@ -40,8 +43,6 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.graalvm.collections.Pair;
-import org.graalvm.nativeimage.c.struct.CPointerTo;
-import org.graalvm.nativeimage.c.struct.RawPointerTo;
 
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaMethod;
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaType;
@@ -63,8 +64,8 @@ import com.oracle.objectfile.debugentry.StructureTypeEntry;
 import com.oracle.objectfile.debugentry.TypeEntry;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.UniqueShortNameProvider;
-import com.oracle.svm.core.config.ConfigurationValues;
 import com.oracle.svm.core.debug.BFDNameProvider;
 import com.oracle.svm.core.debug.SharedDebugInfoProvider;
 import com.oracle.svm.core.debug.SubstrateDebugTypeEntrySupport;
@@ -72,9 +73,8 @@ import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.image.ImageHeapPartition;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.meta.SharedMethod;
-import com.oracle.svm.core.meta.SharedType;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.c.info.AccessorInfo;
@@ -98,8 +98,8 @@ import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.substitute.InjectedFieldsType;
 import com.oracle.svm.hosted.substitute.SubstitutionMethod;
 import com.oracle.svm.hosted.substitute.SubstitutionType;
-import com.oracle.svm.util.AnnotationUtil;
-import com.oracle.svm.util.ClassUtil;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.code.CompilationResult;
@@ -391,7 +391,7 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
      */
     @Override
     protected Stream<Object> dataInfo() {
-        return heap.getObjects().stream().map(obj -> obj);
+        return heap.streamObjects().map(obj -> obj);
     }
 
     @Override
@@ -553,9 +553,9 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
      */
     private void processArrayFields(HostedType type, ArrayTypeEntry arrayTypeEntry) {
         JavaKind arrayKind = type.getBaseType().getJavaKind();
-        int headerSize = getObjectLayout().getArrayBaseOffset(arrayKind);
+        int headerSize = ObjectLayoutCompilerSupport.getArrayBaseOffset(getObjectLayout(), arrayKind);
         int arrayLengthOffset = getObjectLayout().getArrayLengthOffset();
-        int arrayLengthSize = getObjectLayout().sizeInBytes(JavaKind.Int);
+        int arrayLengthSize = ObjectLayoutCompilerSupport.sizeInBytes(getObjectLayout(), JavaKind.Int);
         assert arrayLengthOffset + arrayLengthSize <= headerSize;
         arrayTypeEntry.addField(createSyntheticFieldEntry("len", arrayTypeEntry, (HostedType) metaAccess.lookupJavaType(JavaKind.Int.toJavaClass()), arrayLengthOffset, arrayLengthSize));
     }
@@ -618,7 +618,7 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
         String fieldName = field.getName();
         HostedType valueType = field.getType();
         JavaKind storageKind = field.getType().getStorageKind();
-        int size = getObjectLayout().sizeInBytes(storageKind);
+        int size = ObjectLayoutCompilerSupport.sizeInBytes(getObjectLayout(), storageKind);
         int modifiers = field.getModifiers();
         int offset = field.getLocation();
         /*
@@ -660,7 +660,7 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
         LoaderEntry loaderEntry = lookupLoaderEntry(hostedType);
         String loaderName = loaderEntry.loaderId();
         long typeSignature = getTypeSignature(typeName + loaderName);
-        long compressedTypeSignature = useHeapBase ? getTypeSignature(INDIRECT_PREFIX + typeName + loaderName) : typeSignature;
+        long compressedTypeSignature = getTypeSignature(INDIRECT_PREFIX + typeName + loaderName);
 
         if (hostedType.isPrimitive()) {
             JavaKind kind = hostedType.getStorageKind();
@@ -678,7 +678,7 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
                 TypeEntry elementTypeEntry = lookupTypeEntry(hostedType.getComponentType());
                 if (debug.isLogEnabled()) {
                     debug.log("typename %s element type %s base size %d length offset %d%n", typeName, elementTypeEntry.getTypeName(),
-                                    getObjectLayout().getArrayBaseOffset(hostedType.getComponentType().getStorageKind()), getObjectLayout().getArrayLengthOffset());
+                                    ObjectLayoutCompilerSupport.getArrayBaseOffset(getObjectLayout(), hostedType.getComponentType().getStorageKind()), getObjectLayout().getArrayLengthOffset());
                 }
                 return new ArrayTypeEntry(typeName, size, classOffset, typeSignature, compressedTypeSignature,
                                 layoutTypeSignature, elementTypeEntry, loaderEntry);
@@ -782,13 +782,13 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
                      * RawPointerTo annotation
                      */
                     AnalysisType pointerTo = null;
-                    CPointerTo cPointerTo = AnnotationUtil.getAnnotation(type, CPointerTo.class);
+                    CPointerToGuestValue cPointerTo = CPointerToGuestValue.get(type);
                     if (cPointerTo != null) {
-                        pointerTo = metaAccess.lookupJavaType(cPointerTo.value());
+                        pointerTo = metaAccess.getUniverse().lookup(cPointerTo.value());
                     }
-                    RawPointerTo rawPointerTo = AnnotationUtil.getAnnotation(type, RawPointerTo.class);
+                    RawPointerToGuestValue rawPointerTo = RawPointerToGuestValue.get(type);
                     if (rawPointerTo != null) {
-                        pointerTo = metaAccess.lookupJavaType(rawPointerTo.value());
+                        pointerTo = metaAccess.getUniverse().lookup(rawPointerTo.value());
                     }
 
                     pointerToEntry = processElementInfo(nativeLibs, metaAccess, pointerTo);
@@ -840,16 +840,16 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
                  * EnumInfo should not reach here because it is no word base type. Create a pointer
                  * to a generic word type or void.
                  */
-                size = ConfigurationValues.getTarget().wordSize;
+                int wordSize = SubstrateTarget.getWordSize();
+                size = wordSize;
                 TypeEntry pointerToEntry = null;
 
                 // create a generic word type as base type or a void* if it is a pointer type
                 if (!nativeLibs.isPointerBase(type)) {
-                    int genericWordSize = ConfigurationValues.getTarget().wordSize;
-                    int genericWordBits = genericWordSize * 8;
-                    String genericWordName = "uint" + genericWordBits + "_t";
+                    int wordBits = wordSize * 8;
+                    String genericWordName = "uint" + wordBits + "_t";
                     long genericWordTypeSignature = getTypeSignature(genericWordName);
-                    pointerToEntry = new PrimitiveTypeEntry(genericWordName, genericWordSize, -1, genericWordTypeSignature, genericWordBits, true, false, true);
+                    pointerToEntry = new PrimitiveTypeEntry(genericWordName, wordSize, -1, genericWordTypeSignature, wordBits, true, false, true);
                     SubstrateDebugTypeEntrySupport.singleton().addTypeEntry(pointerToEntry);
                 }
 
@@ -1050,7 +1050,7 @@ class NativeImageDebugInfoProvider extends SharedDebugInfoProvider {
             }
             case HostedArrayClass hostedArrayClass -> {
                 /* Use the size of header common to all arrays of this type. */
-                return getObjectLayout().getArrayBaseOffset(hostedArrayClass.getComponentType().getStorageKind());
+                return ObjectLayoutCompilerSupport.getArrayBaseOffset(getObjectLayout(), hostedArrayClass.getComponentType().getStorageKind());
             }
             case HostedInterface _ -> {
                 /* Use the size of the header common to all implementors. */

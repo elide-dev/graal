@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2019, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -32,6 +32,45 @@
 #include <jni.h>
 
 #define BitsPerByte 8
+
+#define SVM_JMM_VERSION_4 0x20040000
+
+/*
+ * Prefix of HotSpot's JmmInterface used by management_ext's JNI_OnLoad. Native Image does not
+ * implement the remaining JMM operations.
+ */
+typedef struct {
+    void* reserved1;
+    void* reserved2;
+    jint (JNICALL *GetVersion)(JNIEnv* env);
+} SVMJmmInterface;
+
+static jint JNICALL svm_jmm_get_version(JNIEnv* env) {
+    (void) env;
+    return SVM_JMM_VERSION_4;
+}
+
+static const SVMJmmInterface svm_jmm_interface = {
+    NULL,
+    NULL,
+    svm_jmm_get_version
+};
+
+JNIEXPORT void* JNICALL JVM_GetManagement(jint version) {
+    /* GR-80030: Implement the complete JMM interface. */
+    return version == SVM_JMM_VERSION_4 ? (void*) &svm_jmm_interface : NULL;
+}
+
+void* __svm_find_builtin_symbol(const char* name);
+
+#if defined(_MSC_VER)
+  #pragma comment(linker, "/alternatename:__svm_find_builtin_symbol=__svm_find_builtin_symbol_default")
+#endif
+
+void* __svm_find_builtin_symbol_default(const char* name) {
+    (void) name;
+    return NULL;
+}
 
 #ifdef JNI_VERSION_9
     #define JVM_INTERFACE_VERSION 6
@@ -196,6 +235,49 @@ JNIEXPORT jlong JNICALL Java_jdk_internal_misc_VM_getNanoTimeAdjustment(void *en
     return JVM_GetNanoTimeAdjustment(env, ignored, offset_secs);
 }
 
+/* Used by Java_jdk_internal_loader_NativeLibraries_load when validating JNI_OnLoad. */
+JNIEXPORT jboolean JNICALL JVM_IsSupportedJNIVersion(jint version) {
+    return version == JNI_VERSION_24 ||
+           version == JNI_VERSION_21 ||
+           version == JNI_VERSION_20 ||
+           version == JNI_VERSION_19 ||
+           version == JNI_VERSION_10 ||
+           version == JNI_VERSION_9 ||
+           version == JNI_VERSION_1_8 ||
+           version == JNI_VERSION_1_6 ||
+           version == JNI_VERSION_1_4 ||
+           version == JNI_VERSION_1_2 ||
+           version == JNI_VERSION_1_1;
+}
+
+/* Used by Java_jdk_internal_loader_NativeLibraries_load. */
+// TODO GR-76023: add and handle second function parameter throwException
+JNIEXPORT void* JNICALL JVM_LoadLibrary(const char* name) {
+    if (name == NULL) {
+        return NULL;
+    }
+    return (void*) LoadLibraryA(name);
+}
+
+/* Used by Java_jdk_internal_loader_NativeLibraries_load. */
+JNIEXPORT void JNICALL JVM_UnloadLibrary(void* handle) {
+    if (handle != NULL) {
+        FreeLibrary((HMODULE) handle);
+    }
+}
+
+/* Java_jdk_internal_loader_NativeLibraries_findBuiltinLib calls findJniFunction which uses JVM_FindLibraryEntry. */
+JNIEXPORT void* JNICALL JVM_FindLibraryEntry(void* handle, const char* name) {
+    if (name == NULL) {
+        return NULL;
+    }
+    void* result = __svm_find_builtin_symbol(name);
+    if (result != NULL) {
+        return result;
+    }
+    return (void*) GetProcAddress((HMODULE) handle, name);
+}
+
 JNIEXPORT void JNICALL JVM_BeforeHalt() {
 }
 
@@ -282,11 +364,11 @@ jboolean VerifyClassname(char *utf_name, jboolean arrayAllowed) {
     abort();
 }
 
-int jio_vfprintf(FILE* f, const char *fmt, va_list args) {
+JNIEXPORT int jio_vfprintf(FILE* f, const char *fmt, va_list args) {
   return vfprintf(f, fmt, args);
 }
 
-int jio_vsnprintf(char *str, size_t count, const char *fmt, va_list args) {
+JNIEXPORT int jio_vsnprintf(char *str, size_t count, const char *fmt, va_list args) {
   int result;
 
   if ((intptr_t)count <= 0) return -1;

@@ -28,9 +28,9 @@ import mx_sdk_vm
 import mx_gate
 
 from mx_espresso import _espresso_stability, _send_sigquit, get_java_home_dep, _jdk_lib_dir, jvm_standalone_with_llvm
-from mx_sdk_vm_ng import _find_native_image_command, ThinLauncherProject  # pylint: disable=unused-import
 from mx_sdk_vm_impl import get_final_graalvm_distribution, has_component, graalvm_skip_archive
 
+from mx_sdk_vm_ng import _find_native_image_command, ThinLauncherProject  # pylint: disable=unused-import
 _suite = mx.suite('espresso-compiler-stub')
 
 mx_sdk_vm.register_graalvm_component(mx_sdk_vm.GraalVmLanguage(
@@ -46,6 +46,31 @@ mx_sdk_vm.register_graalvm_component(mx_sdk_vm.GraalVmLanguage(
     priority=2,
     stability=_espresso_stability,
 ))
+
+if mx.suite('substratevm', fatalIfMissing=False) is not None:
+    mx_sdk_vm.register_graalvm_component(mx_sdk_vm.GraalVmJreComponent(
+        suite=_suite,
+        name='Espresso VMAccess for Native Image',
+        short_name='esvm',
+        license_files=[],
+        third_party_license_files=[],
+        dir_name='svm',
+        dependencies=['SubstrateVM'],
+        builder_jar_distributions=[
+            'espresso:ESPRESSO',
+            'espresso:ESPRESSO_JVMCI',
+            'espresso:ESPRESSO_LIBS_RESOURCES',
+            'espresso-compiler-stub:ESPRESSO_GRAAL',
+            'espresso-compiler-stub:ESPRESSO_VMACCESS',
+            'espresso-shared:ESPRESSO_SHARED',
+            'truffle:TRUFFLE_RUNTIME',
+            'truffle:TRUFFLE_NFI',
+            'truffle:TRUFFLE_NFI_LIBFFI',
+        ],
+        priority=2,
+        stability=_espresso_stability,
+        jlink=False,
+    ))
 
 def _nfi_llvm_required():
     # Linux needs nfi-llvm in JVM mode.  Darwin uses nfi-staticlib in JVM mode.
@@ -147,10 +172,10 @@ def _run_espresso_native_image_launcher(args, cwd=None, nonZeroIsFatal=True, out
             ]
     standalone_output = mx.distribution(standalone).get_output()
     if not exists(standalone_output):
-        raise mx.abort(f"{standalone} doesn't seem to be built, please run `mx build --targets={standalone}`")
+        mx.abort(f"{standalone} doesn't seem to be built, please run `mx build --targets={standalone}`")
     native_image_command = _find_native_image_command(standalone_output)
     if not native_image_command:
-        raise mx.abort(f"The native-image launcher does not exist in {standalone}")
+        mx.abort(f"The native-image launcher does not exist in {standalone}")
     return mx.run([native_image_command] + extra_args + args, cwd=cwd, nonZeroIsFatal=nonZeroIsFatal, out=out, err=err, timeout=timeout, on_timeout=_send_sigquit)
 
 def _detect_espresso_native_image_mode():
@@ -161,9 +186,9 @@ def _detect_espresso_native_image_mode():
     elif jvm_dist and exists(jvm_dist.get_output()):
         return 'jvm'
     elif jvm_dist or native_dist:
-        raise mx.abort("No espresso Native Image Standalone is built")
+        mx.abort("No espresso Native Image Standalone is built")
     else:
-        raise mx.abort("No espresso Native Image Standalone is available (see warnings above)")
+        mx.abort("No espresso Native Image Standalone is available (see warnings above)")
 
 def _run_espresso_native_image_jvm_launcher(args, cwd=None, nonZeroIsFatal=True, out=None, err=None, timeout=None):
     return _run_espresso_native_image_launcher(args, cwd, nonZeroIsFatal, out, err, timeout, mode='jvm')

@@ -24,33 +24,17 @@
  */
 package com.oracle.svm.hosted.pltgot;
 
-import com.oracle.objectfile.ObjectFile;
-import com.oracle.svm.core.meta.SharedMethod;
 import com.oracle.svm.core.pltgot.MethodAddressResolver;
+import com.oracle.svm.core.pltgot.MethodAddressResolutionPolicy;
+import com.oracle.svm.hosted.image.AbstractImage;
 
 /**
  * Provides necessary services for dynamic method address resolution through the PLT/GOT.
  */
-public interface MethodAddressResolutionSupport {
+public interface MethodAddressResolutionSupport extends MethodAddressResolutionPolicy {
 
-    /**
-     * Predicate that determines if an indirect GOT call should be emitted when the callee is called
-     * from the caller.
-     *
-     */
-    boolean shouldCallViaPLTGOT(SharedMethod caller, SharedMethod callee);
-
-    /**
-     * Predicate that determines if an indirect GOT call should be used when the caller of the
-     * method is not known.
-     */
-    boolean shouldCallViaPLTGOT(SharedMethod callee);
-
-    /**
-     * Allows the resolver to augment the object file produced by the image builder. This can be
-     * used, for example, to create a custom section in the resulting object file.
-     */
-    void augmentImageObjectFile(ObjectFile imageObjectFile);
+    /** Allows the resolver to augment the image, for example with a custom section. */
+    void augmentImage(AbstractImage abstractImage);
 
     /**
      * Creates a resolver that will be used to resolve the addresses of methods called through the

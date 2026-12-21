@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -30,11 +30,8 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import com.oracle.graal.pointsto.constraints.UnresolvedElementException;
-import com.oracle.svm.util.GraalAccess;
-import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
 
-import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.vm.ci.meta.ConstantPool;
 import jdk.vm.ci.meta.JavaConstant;
@@ -62,27 +59,7 @@ public class WrappedConstantPool implements ConstantPool, ConstantPoolPatch {
     }
 
     private JavaConstant lookupConstant(JavaConstant constant) {
-        return universe.lookup(extractResolvedType(constant));
-    }
-
-    public JavaConstant extractResolvedType(JavaConstant constant) {
-        if (constant != null && constant.getJavaKind().isObject() && !constant.isNull()) {
-            SnippetReflectionProvider snippetReflection = GraalAccess.getOriginalSnippetReflection();
-            if (snippetReflection.asObject(Object.class, constant) instanceof ResolvedJavaType resolvedJavaType) {
-                /*
-                 * BootstrapMethodInvocation.getStaticArguments can output a constant containing a
-                 * HotspotJavaType when a static argument of type Class if loaded lazily in pull
-                 * mode. In this case, the type has to be converted back to a Class, as it would
-                 * cause a hotspot value to be reachable otherwise.
-                 *
-                 * If the constant contains an UnresolvedJavaType, it cannot be converted as a
-                 * Class. It is not a problem for this type to be reachable, so those constants can
-                 * be handled later.
-                 */
-                return snippetReflection.forObject(OriginalClassProvider.getJavaClass(resolvedJavaType));
-            }
-        }
-        return constant;
+        return universe.lookup(constant);
     }
 
     @Override
@@ -135,8 +112,18 @@ public class WrappedConstantPool implements ConstantPool, ConstantPoolPatch {
     }
 
     @Override
-    public ResolvedSignature<?> lookupSignature(int cpi) {
-        return universe.lookup(wrapped.lookupSignature(cpi), defaultAccessingClass);
+    public ResolvedSignature<?> lookupSignature(int cpi, int opcode) {
+        return universe.lookup(wrapped.lookupSignature(cpi, opcode), defaultAccessingClass);
+    }
+
+    @Override
+    public int lookupMethodHandleReferenceKind(int cpi) {
+        return wrapped.lookupMethodHandleReferenceKind(cpi);
+    }
+
+    @Override
+    public int lookupMethodHandleReferenceIndex(int cpi) {
+        return wrapped.lookupMethodHandleReferenceIndex(cpi);
     }
 
     @Override
@@ -145,8 +132,23 @@ public class WrappedConstantPool implements ConstantPool, ConstantPoolPatch {
     }
 
     @Override
+    public int decodeIndex(int rawIndex, int opcode) {
+        return wrapped.decodeIndex(rawIndex, opcode);
+    }
+
+    @Override
+    public Tag getTag(int cpi) {
+        return wrapped.getTag(cpi);
+    }
+
+    @Override
     public String lookupUtf8(int cpi) {
         return wrapped.lookupUtf8(cpi);
+    }
+
+    @Override
+    public String lookupName(int cpi, int opcode) {
+        return wrapped.lookupName(cpi, opcode);
     }
 
     @Override
@@ -179,8 +181,8 @@ public class WrappedConstantPool implements ConstantPool, ConstantPoolPatch {
     }
 
     @Override
-    public BootstrapMethodInvocation lookupBootstrapMethodInvocation(int cpi, int opcode) {
-        BootstrapMethodInvocation bootstrapMethodInvocation = wrapped.lookupBootstrapMethodInvocation(cpi, opcode);
+    public BootstrapMethodInvocation lookupBootstrapMethodInvocation(int cpi, int opcode, boolean resolve) {
+        BootstrapMethodInvocation bootstrapMethodInvocation = wrapped.lookupBootstrapMethodInvocation(cpi, opcode, resolve);
         if (bootstrapMethodInvocation != null) {
             return new WrappedBootstrapMethodInvocation(bootstrapMethodInvocation);
         }
@@ -202,7 +204,21 @@ public class WrappedConstantPool implements ConstantPool, ConstantPoolPatch {
 
         @Override
         public ResolvedJavaMethod getMethod() {
-            return universe.lookup(wrapped.getMethod());
+            ResolvedJavaMethod method = wrapped.getMethod();
+            if (method == null) {
+                return null;
+            }
+            return universe.lookup(method);
+        }
+
+        @Override
+        public int getMethodHandleIndex() {
+            return wrapped.getMethodHandleIndex();
+        }
+
+        @Override
+        public int[] getStaticArgumentIndices() {
+            return wrapped.getStaticArgumentIndices();
         }
 
         @Override

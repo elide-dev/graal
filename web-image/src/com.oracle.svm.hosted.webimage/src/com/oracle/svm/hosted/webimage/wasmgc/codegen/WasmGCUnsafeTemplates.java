@@ -30,8 +30,8 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import com.oracle.svm.core.graal.meta.KnownOffsets;
-import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.snippets.SnippetRuntime;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.webimage.name.WebImageNamingConvention;
 import com.oracle.svm.hosted.webimage.wasm.ast.Function;
@@ -735,7 +735,7 @@ public class WasmGCUnsafeTemplates {
             boolean isRead = param.isRead();
             JavaKind componentKind = param.accessKind();
 
-            ResolvedJavaType receiverType = metaAccess.lookupJavaType((componentKind == JavaKind.Object ? Object.class : componentKind.toJavaClass()).arrayType());
+            ResolvedJavaType receiverType = metaAccess.lookupJavaType(componentKind == JavaKind.Object ? Object.class : componentKind.toJavaClass()).getArrayClass();
             int baseOffset = metaAccess.getArrayBaseOffset(componentKind);
             int indexScale = metaAccess.getArrayIndexScale(componentKind);
             assert CodeUtil.isPowerOf2(indexScale);

@@ -24,27 +24,26 @@
  */
 package com.oracle.svm.core.genscavenge.compacting;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static com.oracle.svm.core.genscavenge.HeapChunk.CHUNK_HEADER_TOP_IDENTITY;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.shared.config.ObjectLayout;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.config.ConfigurationValues;
 import com.oracle.svm.core.genscavenge.AlignedHeapChunk;
 import com.oracle.svm.core.genscavenge.GCImpl;
 import com.oracle.svm.core.genscavenge.HeapChunk;
 import com.oracle.svm.core.genscavenge.ObjectHeaderImpl;
 import com.oracle.svm.core.genscavenge.Space;
 import com.oracle.svm.core.genscavenge.remset.BrickTable;
-import com.oracle.svm.core.heap.Heap;
-import com.oracle.svm.core.heap.ObjectHeader;
-import com.oracle.svm.core.hub.LayoutEncoding;
-
-import jdk.graal.compiler.word.Word;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.shared.Uninterruptible;
 
 /**
  * Decides where live objects will be moved during compaction and stores this information in gaps
@@ -53,23 +52,25 @@ import jdk.graal.compiler.word.Word;
  * or overwrite dead objects.
  */
 public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
+    private final Space space;
     private AlignedHeapChunk.AlignedHeader allocChunk;
     private Pointer allocPointer;
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public PlanningVisitor() {
+    public PlanningVisitor(Space compactingSpace) {
+        this.space = compactingSpace;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public void init(Space space) {
-        allocChunk = space.getFirstAlignedHeapChunk();
-        allocPointer = AlignedHeapChunk.getObjectsStart(allocChunk);
+    public void init() {
+        this.allocChunk = space.getFirstAlignedHeapChunk();
+        this.allocPointer = AlignedHeapChunk.getObjectsStart(allocChunk);
     }
 
     @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public void visitChunk(AlignedHeapChunk.AlignedHeader chunk) {
-        boolean sweeping = chunk.getShouldSweepInsteadOfCompact();
+        boolean sweeping = GCImpl.getGCImpl().mustSweep(chunk, space);
         Pointer initialTop = HeapChunk.getTopPointer(chunk); // top doesn't move until we are done
 
         Pointer objSeq = AlignedHeapChunk.getObjectsStart(chunk);
@@ -93,12 +94,12 @@ public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
             if (ObjectHeaderImpl.isForwardedHeader(header)) {
                 /*
                  * If an object was copied from a chunk that won't be swept and forwarding was put
-                 * in place, it was because we needed to add an identity hash code field to the
-                 * object, and we need the object's original size here.
+                 * in place, it must have been because we needed to add an identity hash code field
+                 * to the object. We need the object's original size here.
                  */
-                assert !sweeping && ConfigurationValues.getObjectLayout().isIdentityHashFieldOptional();
-                Object forwardedObj = ObjectHeaderImpl.getObjectHeaderImpl().getForwardedObject(p, header);
-                objSize = LayoutEncoding.getSizeFromObjectWithoutOptionalIdHashFieldInGC(forwardedObj);
+                ObjectHeaderImpl ohi = ObjectHeaderImpl.getObjectHeaderImpl();
+                assert !sweeping && ohi.hasOptionalIdentityHashField(ohi.readHeaderFromObject(ohi.getForwardedObject(p, header)));
+                objSize = ohi.getForwardedObjectOriginalSizeInlineInGC(p, header);
             } else {
                 objSize = LayoutEncoding.getSizeFromObjectInlineInGC(p.toObjectNonNull());
             }
@@ -108,7 +109,7 @@ public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
                  * Adding the optional identity hash field would increase an object's size, so we
                  * should have copied all objects that need one during marking instead.
                  */
-                assert sweeping || !ConfigurationValues.getObjectLayout().isIdentityHashFieldOptional() ||
+                assert sweeping || !ObjectLayout.singleton().isIdentityHashFieldOptional() ||
                                 !ObjectHeaderImpl.hasIdentityHashFromAddressInline(header);
 
                 if (gapSize.notEqual(0)) { // end of a gap, start of an object sequence
@@ -169,26 +170,35 @@ public final class PlanningVisitor implements AlignedHeapChunk.Visitor {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private Pointer allocate(UnsignedWord size, AlignedHeapChunk.AlignedHeader currentChunk) {
         assert size.belowOrEqual(AlignedHeapChunk.getUsableSizeForObjects());
-        Pointer p = allocPointer;
-        allocPointer = p.add(size);
-        while (allocPointer.aboveThan(AlignedHeapChunk.getObjectsEnd(allocChunk))) {
-            assert !allocChunk.equal(currentChunk) : "must not advance past currently processed chunk";
-            allocChunk = HeapChunk.getNext(allocChunk);
-            assert allocChunk.isNonNull();
-            if (allocChunk.getShouldSweepInsteadOfCompact()) {
+        Pointer p;
+        if (!allocChunk.getAllPinned()) { // using this chunk would pin arbitrary objects
+            p = allocPointer;
+            allocPointer = p.add(size);
+            if (allocPointer.belowOrEqual(AlignedHeapChunk.getObjectsEnd(allocChunk))) {
+                return p;
+            }
+        }
+        do {
+            do {
+                assert !allocChunk.equal(currentChunk) : "must not advance past currently processed chunk";
+                allocChunk = HeapChunk.getNext(allocChunk);
+                assert allocChunk.isNonNull();
+            } while (allocChunk.getAllPinned());
+
+            if (GCImpl.getGCImpl().mustSweep(allocChunk, space)) {
                 p = getSweptChunkAllocationPointer(allocChunk);
             } else {
                 p = AlignedHeapChunk.getObjectsStart(allocChunk);
             }
             allocPointer = p.add(size);
-        }
+        } while (allocPointer.aboveThan(AlignedHeapChunk.getObjectsEnd(allocChunk)));
         return p;
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    private static Pointer getSweptChunkAllocationPointer(AlignedHeapChunk.AlignedHeader chunk) {
-        assert chunk.getShouldSweepInsteadOfCompact();
-        if (GCImpl.getGCImpl().isOutOfMemoryCollection()) {
+    private Pointer getSweptChunkAllocationPointer(AlignedHeapChunk.AlignedHeader chunk) {
+        assert GCImpl.getGCImpl().mustSweep(chunk, space);
+        if (GCImpl.getGCImpl().isOutOfMemoryCollection() && !chunk.getAllPinned()) {
             return HeapChunk.getTopPointer(chunk);
         }
         /*

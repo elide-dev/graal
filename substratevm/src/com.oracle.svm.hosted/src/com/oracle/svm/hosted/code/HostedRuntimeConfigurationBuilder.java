@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,10 +25,11 @@
 package com.oracle.svm.hosted.code;
 
 import com.oracle.graal.pointsto.meta.HostedProviders;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.code.SubstrateBackendFactory;
 import com.oracle.svm.core.graal.code.SubstratePlatformConfigurationProvider;
 import com.oracle.svm.core.graal.meta.SubstrateLoweringProvider;
+import com.oracle.svm.hosted.HostedConfiguration;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.meta.HostedConstantFieldProvider;
@@ -37,8 +38,6 @@ import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
-import jdk.graal.compiler.bytecode.BytecodeProvider;
-import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecodeProvider;
 import jdk.graal.compiler.core.common.spi.ConstantFieldProvider;
 import jdk.graal.compiler.core.common.spi.ForeignCallsProvider;
 import jdk.graal.compiler.core.common.spi.MetaAccessExtensionProvider;
@@ -54,17 +53,21 @@ import jdk.vm.ci.code.CodeCacheProvider;
 import jdk.vm.ci.code.RegisterConfig;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 
+/**
+ * Builds the AOT compilation configuration for the hosted universe.
+ */
 public class HostedRuntimeConfigurationBuilder extends SharedRuntimeConfigurationBuilder {
 
-    private final HostedUniverse universe;
-    private final HostedProviders analysisProviders;
+    /**
+     * Universe used by the compilation providers after analysis.
+     */
+    private final HostedUniverse hostedUniverse;
 
-    public HostedRuntimeConfigurationBuilder(OptionValues options, SVMHost hostVM, HostedUniverse universe, HostedMetaAccess metaAccess,
-                    HostedProviders analysisProviders, ClassInitializationSupport classInitializationSupport, SubstratePlatformConfigurationProvider platformConfig,
+    public HostedRuntimeConfigurationBuilder(OptionValues options, SVMHost hostVM, HostedUniverse hostedUniverse, HostedMetaAccess metaAccess,
+                    ClassInitializationSupport classInitializationSupport, SubstratePlatformConfigurationProvider platformConfig,
                     SnippetReflectionProvider snippetReflection) {
         super(options, hostVM, metaAccess, SubstrateBackendFactory.get()::newBackend, classInitializationSupport, platformConfig, snippetReflection);
-        this.universe = universe;
-        this.analysisProviders = analysisProviders;
+        this.hostedUniverse = hostedUniverse;
     }
 
     @Override
@@ -77,12 +80,17 @@ public class HostedRuntimeConfigurationBuilder extends SharedRuntimeConfiguratio
 
     @Override
     protected ConstantReflectionProvider createConstantReflectionProvider() {
-        return new HostedConstantReflectionProvider(universe, (HostedMetaAccess) metaAccess, classInitializationSupport);
+        return new HostedConstantReflectionProvider(hostedUniverse, (HostedMetaAccess) metaAccess, classInitializationSupport);
     }
 
     @Override
     protected ConstantFieldProvider createConstantFieldProvider() {
-        return new HostedConstantFieldProvider(metaAccess, universe.hostVM());
+        return new HostedConstantFieldProvider(metaAccess, hostedUniverse.hostVM());
+    }
+
+    @Override
+    protected MetaAccessExtensionProvider createMetaAccessExtensionProvider() {
+        return HostedConfiguration.instance().createHostedCompilationMetaAccessExtensionProvider();
     }
 
     @Override
@@ -91,13 +99,12 @@ public class HostedRuntimeConfigurationBuilder extends SharedRuntimeConfiguratio
     }
 
     @Override
-    protected Replacements createReplacements(Providers p) {
-        BytecodeProvider bytecodeProvider = new ResolvedJavaMethodBytecodeProvider();
-        return new HostedReplacements(universe, p, ConfigurationValues.getTarget(), analysisProviders, bytecodeProvider);
+    protected Replacements createReplacements(Providers providers) {
+        return HostedConfiguration.instance().getDefaultSnippetCompilationPolicy().createHostedProviders((HostedProviders) providers, hostedUniverse).getReplacements();
     }
 
     @Override
     protected CodeCacheProvider createCodeCacheProvider(RegisterConfig registerConfig) {
-        return new HostedCodeCacheProvider(ConfigurationValues.getTarget(), registerConfig);
+        return new HostedCodeCacheProvider(SubstrateTarget.singleton(), registerConfig);
     }
 }

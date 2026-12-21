@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,34 +24,33 @@
  */
 package com.oracle.svm.core.gc.shared.graal;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 import static jdk.graal.compiler.core.common.spi.ForeignCallDescriptor.CallSideEffect.NO_SIDE_EFFECT;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.VERY_SLOW_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.probability;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.SubstrateGCOptions;
-import com.oracle.svm.core.Uninterruptible;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.snippets.GCAllocationSupport;
-import com.oracle.svm.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.NoAllocationVerifier;
 import com.oracle.svm.core.heap.OutOfMemoryUtil;
-import com.oracle.svm.core.heap.Pod;
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.core.heap.PodBuildTimeSupport;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
-import com.oracle.svm.core.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.core.stack.StackOverflowCheck;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.core.thread.ContinuationSupport;
-import com.oracle.svm.core.threadlocal.FastThreadLocalFactory;
-import com.oracle.svm.core.threadlocal.FastThreadLocalObject;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
+import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
-import jdk.graal.compiler.word.Word;
 
 /**
  * This class contains the {@link SubstrateForeignCallTarget}s for the allocation slow path. These
@@ -81,7 +80,7 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
         if (ContinuationSupport.isSupported()) {
             foreignCalls.register(SLOW_NEW_STORED_CONTINUATION);
         }
-        if (Pod.RuntimeSupport.isPresent()) {
+        if (PodBuildTimeSupport.hasRuntimeSupport()) {
             foreignCalls.register(SLOW_NEW_POD_INSTANCE);
         }
     }
@@ -104,11 +103,6 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
     @Override
     public ForeignCallDescriptor getNewPodInstanceStub() {
         return SLOW_NEW_POD_INSTANCE;
-    }
-
-    @Override
-    public boolean useTLAB() {
-        return SubstrateGCOptions.UseTLAB.getValue();
     }
 
     @Override
@@ -195,6 +189,16 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
     @Uninterruptible(reason = "The newly allocated object must be young or all its covered cards must be dirty.", callerMustBe = true, calleeMustBe = false)
     protected abstract Object allocatePod0(int length, DynamicHub hub);
 
+    public abstract DynamicHub allocateMetaspaceDynamicHub(int numVTableEntries);
+
+    public abstract byte[] allocateMetaspaceByteArray(int length);
+
+    public abstract int[] allocateMetaspaceIntArray(int length);
+
+    public abstract long[] allocateMetaspaceLongArray(int length);
+
+    public abstract Object allocateMetaspaceInstance(DynamicHub hub);
+
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static void checkArrayLength(int length) {
         if (probability(VERY_SLOW_PATH_PROBABILITY, length < 0)) {
@@ -202,7 +206,7 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
         }
     }
 
-    @Uninterruptible(reason = "No need to be uninterruptible because no object was allocated.", calleeMustBe = false)
+    @Uninterruptible(reason = "No need to be uninterruptible because no object was allocated.", mayBeInlined = true, calleeMustBe = false)
     private static void throwNegativeArraySizeExceptionInterruptibly() {
         throwNegativeArraySizeException();
     }
@@ -218,7 +222,7 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
         }
     }
 
-    @Uninterruptible(reason = "No need to be uninterruptible because it kills the process.", calleeMustBe = false)
+    @Uninterruptible(reason = "No need to be uninterruptible because it kills the process.", mayBeInlined = true, calleeMustBe = false)
     private static void throwAllocationNotAllowedInterruptibly(String callSite, DynamicHub hub) {
         throw NoAllocationVerifier.exit(callSite, DynamicHub.toClass(hub).getName());
     }
@@ -231,7 +235,7 @@ public abstract class NativeGCAllocationSupport implements GCAllocationSupport {
         return result;
     }
 
-    @Uninterruptible(reason = "No need to be uninterruptible because no object was allocated.", calleeMustBe = false)
+    @Uninterruptible(reason = "No need to be uninterruptible because no object was allocated.", mayBeInlined = true, calleeMustBe = false)
     private static void throwHeapSizeExceededInterruptibly() {
         throw OutOfMemoryUtil.heapSizeExceeded();
     }

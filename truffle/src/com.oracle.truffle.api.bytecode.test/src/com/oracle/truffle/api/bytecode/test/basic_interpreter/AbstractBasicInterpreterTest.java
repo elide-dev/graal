@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -59,6 +59,8 @@ import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import org.junit.Assert;
@@ -101,7 +103,7 @@ import com.oracle.truffle.api.source.Source;
 @RunWith(Parameterized.class)
 public abstract class AbstractBasicInterpreterTest {
 
-    public record TestRun(BytecodeVariant bytecode, boolean testSerialize, boolean testTracer) {
+    public record TestRun(BytecodeVariant bytecode, boolean testSerialize, boolean testTracer, boolean testIntrospectionInvariants) {
 
         public Class<? extends BasicInterpreter> interpreterClass() {
             return bytecode.getGeneratedClass();
@@ -111,14 +113,16 @@ public abstract class AbstractBasicInterpreterTest {
             return interpreterClass() == BasicInterpreterWithBE.class ||
                             interpreterClass() == BasicInterpreterWithStoreBytecodeIndexInFrame.class ||
                             interpreterClass() == BasicInterpreterProductionBlockScoping.class ||
-                            interpreterClass() == BasicInterpreterProductionRootScoping.class;
+                            interpreterClass() == BasicInterpreterProductionRootScoping.class ||
+                            interpreterClass() == BasicInterpreterProductionRootScopingTailCall.class;
         }
 
         public boolean hasUncachedInterpreter() {
             return interpreterClass() == BasicInterpreterWithUncached.class ||
                             interpreterClass() == BasicInterpreterWithStoreBytecodeIndexInFrame.class ||
                             interpreterClass() == BasicInterpreterProductionBlockScoping.class ||
-                            interpreterClass() == BasicInterpreterProductionRootScoping.class;
+                            interpreterClass() == BasicInterpreterProductionRootScoping.class ||
+                            interpreterClass() == BasicInterpreterProductionRootScopingTailCall.class;
         }
 
         @SuppressWarnings("static-method")
@@ -128,7 +132,8 @@ public abstract class AbstractBasicInterpreterTest {
 
         public boolean hasRootScoping() {
             return interpreterClass() == BasicInterpreterWithRootScoping.class ||
-                            interpreterClass() == BasicInterpreterProductionRootScoping.class;
+                            interpreterClass() == BasicInterpreterProductionRootScoping.class ||
+                            interpreterClass() == BasicInterpreterProductionRootScopingTailCall.class;
         }
 
         public boolean hasBlockScoping() {
@@ -136,16 +141,24 @@ public abstract class AbstractBasicInterpreterTest {
         }
 
         public boolean hasInstructionRewriting() {
-            return interpreterClass() != BasicInterpreterBase.class;
+            return interpreterClass() != BasicInterpreterBase.class && !testTracer;
         }
 
         public boolean storesBciInFrame() {
             return interpreterClass() == BasicInterpreterWithStoreBytecodeIndexInFrame.class;
         }
 
+        /**
+         * This method returns the same {@link TestRun} with introspection disabled; it is useful
+         * for tests whose execution time would otherwise be dominated by introspection testing.
+         */
+        public TestRun withoutIntrospection() {
+            return new TestRun(bytecode, testSerialize, testTracer, false);
+        }
+
         @Override
         public String toString() {
-            return interpreterClass().getSimpleName() + "[serialize=" + testSerialize + ",trace=" + testTracer + "]";
+            return interpreterClass().getSimpleName() + "[serialize=" + testSerialize + ",trace=" + testTracer + ",introspection=" + testIntrospectionInvariants + "]";
         }
 
         public int getFrameBaseSlots() {
@@ -171,7 +184,8 @@ public abstract class AbstractBasicInterpreterTest {
                 return 8;
             } else if (interpreterClass() == BasicInterpreterWithUncached.class //
                             || interpreterClass() == BasicInterpreterWithRootScoping.class //
-                            || interpreterClass() == BasicInterpreterProductionRootScoping.class) {
+                            || interpreterClass() == BasicInterpreterProductionRootScoping.class //
+                            || interpreterClass() == BasicInterpreterProductionRootScopingTailCall.class) {
                 return 16;
             }
 
@@ -179,10 +193,11 @@ public abstract class AbstractBasicInterpreterTest {
         }
 
         public Object getDefaultLocalValue() {
-            if (interpreterClass() == BasicInterpreterWithOptimizations.class || interpreterClass() == BasicInterpreterWithRootScoping.class) {
-                return BasicInterpreter.LOCAL_DEFAULT_VALUE;
-            }
-            return null;
+            return AbstractBasicInterpreterTest.getDefaultLocalValue(interpreterClass());
+        }
+
+        public Object getBytecodeNodeDefaultLocalValue() {
+            return AbstractBasicInterpreterTest.getBytecodeNodeDefaultLocalValue(interpreterClass());
         }
 
     }
@@ -225,7 +240,10 @@ public abstract class AbstractBasicInterpreterTest {
                 buffer.writeByte(5);
                 buffer.writeUTF(source.getLanguage());
                 buffer.writeUTF(source.getName());
-                buffer.writeUTF(source.getCharacters().toString());
+                buffer.writeBoolean(source.hasCharacters());
+                if (source.hasCharacters()) {
+                    buffer.writeUTF(source.getCharacters().toString());
+                }
             } else {
                 throw new AssertionError("Serializer does not handle object " + object);
             }
@@ -257,8 +275,10 @@ public abstract class AbstractBasicInterpreterTest {
                 case 5 -> {
                     String language = buffer.readUTF();
                     String name = buffer.readUTF();
-                    String characters = buffer.readUTF();
-                    yield Source.newBuilder(language, characters, name).build();
+                    boolean hasCharacters = buffer.readBoolean();
+                    CharSequence characters = hasCharacters ? buffer.readUTF() : "";
+                    CharSequence content = hasCharacters ? characters : Source.CONTENT_NONE;
+                    yield Source.newBuilder(language, characters, name).content(content).build();
                 }
                 default -> throw new AssertionError("Deserializer does not handle code " + objectCode);
             };
@@ -269,9 +289,9 @@ public abstract class AbstractBasicInterpreterTest {
     public static List<TestRun> getParameters() {
         List<TestRun> result = new ArrayList<>();
         for (BytecodeVariant bc : allVariants()) {
-            result.add(new TestRun(bc, false, false));
-            result.add(new TestRun(bc, true, false));
-            result.add(new TestRun(bc, false, true));
+            result.add(new TestRun(bc, false, false, true));
+            result.add(new TestRun(bc, true, false, false));
+            result.add(new TestRun(bc, false, true, false));
         }
         return result;
     }
@@ -326,7 +346,7 @@ public abstract class AbstractBasicInterpreterTest {
 
         BytecodeRootNodes<BasicInterpreter> result = run.bytecode.create(language, config, builder);
         if (run.testSerialize) {
-            assertBytecodeNodesEqual(result, doRoundTrip(run, language, config, result));
+            result = testRoundTrip(run, language, config, result);
         }
 
         if (run.testTracer) {
@@ -356,11 +376,13 @@ public abstract class AbstractBasicInterpreterTest {
             });
         }
 
-        for (BasicInterpreter interpreter : result.getNodes()) {
-            try {
-                testIntrospectionInvariants(interpreter.getBytecodeNode());
-            } catch (Throwable e) {
-                throw new AssertionError("Invariant failure " + interpreter.dump(), e);
+        if (run.testIntrospectionInvariants()) {
+            for (BasicInterpreter interpreter : result.getNodes()) {
+                try {
+                    testIntrospectionInvariants(interpreter.getBytecodeNode());
+                } catch (Throwable e) {
+                    throw new AssertionError("Invariant failure " + interpreter.dump(), e);
+                }
             }
         }
 
@@ -515,9 +537,19 @@ public abstract class AbstractBasicInterpreterTest {
             if (local.getStartIndex() != -1) {
                 // block scoping
                 assertNotNull(BytecodeLocation.get(bytecode, local.getStartIndex()));
-                assertTrue(local.getStartIndex() < local.getEndIndex());
+                assertTrue(local.getStartIndex() <= local.getEndIndex());
 
                 if (locals.size() < 1000) {
+                    if (local.getStartIndex() == local.getEndIndex()) {
+                        /*
+                         * Special case: locals with empty ranges are not live at any bci, so we
+                         * cannot query the bytecode node. Just test that these calls succeed.
+                         */
+                        local.getInfo();
+                        local.getName();
+                        assertTrue(0 <= local.getLocalOffset());
+                        continue;
+                    }
                     assertEquals(local.getInfo(), bytecode.getLocalInfo(local.getStartIndex(), local.getLocalOffset()));
                     assertEquals(local.getName(), bytecode.getLocalName(local.getStartIndex(), local.getLocalOffset()));
                     assertTrue(local.getLocalOffset() < bytecode.getLocalCount(local.getStartIndex()));
@@ -534,7 +566,6 @@ public abstract class AbstractBasicInterpreterTest {
 
         SourceInformationTree tree = bytecode.getSourceInformationTree();
         if (tree != null) {
-
             testSourceTree(bytecode, null, tree);
         }
 
@@ -550,33 +581,85 @@ public abstract class AbstractBasicInterpreterTest {
         }
 
         assertNotNull(BytecodeLocation.get(bytecode, tree.getStartBytecodeIndex()));
+        assertTrue(tree.getStartBytecodeIndex() <= tree.getEndBytecodeIndex());
 
-        for (SourceInformationTree child : tree.getChildren()) {
+        List<SourceInformationTree> children = tree.getChildren();
+        for (int i = 0; i < children.size(); i++) {
+            SourceInformationTree child = children.get(i);
+            assertTrue(tree.getStartBytecodeIndex() <= child.getStartBytecodeIndex());
+            assertTrue(child.getEndBytecodeIndex() <= tree.getEndBytecodeIndex());
+            if (i > 0) {
+                SourceInformationTree previous = children.get(i - 1);
+                assertTrue(previous.getEndBytecodeIndex() <= child.getStartBytecodeIndex());
+            }
             testSourceTree(bytecode, tree, child);
         }
+    }
+
+    public static BytecodeRootNodes<BasicInterpreter> testRoundTrip(
+                    TestRun run,
+                    BytecodeDSLTestLanguage language, BytecodeConfig config,
+                    BytecodeRootNodes<BasicInterpreter> nodes) {
+        BytecodeRootNodes<BasicInterpreter> builderNodes = doRoundTrip(run, language, config, nodes, false);
+        assertBytecodeNodesEqual(nodes, builderNodes);
+
+        BytecodeRootNodes<BasicInterpreter> executionBytecodeNodes = doRoundTrip(run, language, config, nodes, true);
+        assertBytecodeNodesEqual(nodes, executionBytecodeNodes);
+        return executionBytecodeNodes;
     }
 
     public static BytecodeRootNodes<BasicInterpreter> doRoundTrip(
                     TestRun run,
                     BytecodeDSLTestLanguage language, BytecodeConfig config,
-                    BytecodeRootNodes<BasicInterpreter> nodes) {
-        // Perform a serialize-deserialize round trip.
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
+                    BytecodeRootNodes<BasicInterpreter> nodes, boolean useExecutionBytecode) {
         try {
-            nodes.serialize(new DataOutputStream(output), SERIALIZER);
-        } catch (IOException ex) {
-            throw new AssertionError(ex);
-        }
-        Supplier<DataInput> input = () -> SerializationUtils.createDataInput(ByteBuffer.wrap(output.toByteArray()));
-        try {
-            return run.bytecode().deserialize(language, config, input, DESERIALIZER);
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            nodes.serializeBuilderBytecode(new DataOutputStream(output), SERIALIZER);
+            Supplier<DataInput> builderBytecodeInput = () -> SerializationUtils.createByteBufferDataInput(ByteBuffer.wrap(output.toByteArray()));
+
+            if (useExecutionBytecode) {
+                ByteArrayOutputStream executionBytecodeOutput = new ByteArrayOutputStream();
+                nodes.serializeExecutionBytecode(new DataOutputStream(executionBytecodeOutput), config, SERIALIZER);
+                OneShotExecutionBytecodeInput executionBytecodeInput = new OneShotExecutionBytecodeInput(config,
+                                SerializationUtils.createByteBufferDataInput(ByteBuffer.wrap(executionBytecodeOutput.toByteArray())));
+                BytecodeRootNodes<BasicInterpreter> result = run.bytecode().deserializeExecutionBytecode(language, config, builderBytecodeInput, executionBytecodeInput, DESERIALIZER);
+                assertTrue("Execution bytecode input function was not used.", executionBytecodeInput.used());
+                return result;
+            } else {
+                return run.bytecode().deserializeBuilderBytecode(language, config, builderBytecodeInput, DESERIALIZER);
+            }
         } catch (IOException e) {
             throw new AssertionError(e);
         }
     }
 
+    private static final class OneShotExecutionBytecodeInput implements Function<BytecodeConfig, DataInput> {
+
+        private final BytecodeConfig config;
+        private DataInput value;
+        private boolean used;
+
+        OneShotExecutionBytecodeInput(BytecodeConfig config, DataInput value) {
+            this.config = config;
+            this.value = Objects.requireNonNull(value);
+        }
+
+        @Override
+        public DataInput apply(BytecodeConfig requestedConfig) {
+            assertFalse("Function was used more than once.", used);
+            used = true;
+            DataInput result = requestedConfig.matches(config) ? value : null;
+            value = null;
+            return result;
+        }
+
+        public boolean used() {
+            return used;
+        }
+    }
+
     public BytecodeRootNodes<BasicInterpreter> doRoundTrip(BytecodeRootNodes<BasicInterpreter> nodes) {
-        return AbstractBasicInterpreterTest.doRoundTrip(run, LANGUAGE, BytecodeConfig.DEFAULT, nodes);
+        return AbstractBasicInterpreterTest.doRoundTrip(run, LANGUAGE, BytecodeConfig.DEFAULT, nodes, true);
     }
 
     public static RootCallTarget parse(
@@ -666,33 +749,6 @@ public abstract class AbstractBasicInterpreterTest {
         throw new AssertionError("unreachable");
     }
 
-    /**
-     * Helper class for validating SourceInformationTrees.
-     */
-    record ExpectedSourceTree(boolean available, String contents, ExpectedSourceTree... children) {
-        public void assertTreeEquals(SourceInformationTree actual) {
-            if (!available) {
-                assertTrue(!actual.getSourceSection().isAvailable());
-            } else if (contents == null) {
-                assertNull(actual.getSourceSection());
-            } else {
-                assertEquals(contents, actual.getSourceSection().getCharacters().toString());
-            }
-            assertEquals(children.length, actual.getChildren().size());
-            for (int i = 0; i < children.length; i++) {
-                children[i].assertTreeEquals(actual.getChildren().get(i));
-            }
-        }
-
-        public static ExpectedSourceTree expectedSourceTree(String contents, ExpectedSourceTree... children) {
-            return new ExpectedSourceTree(true, contents, children);
-        }
-
-        public static ExpectedSourceTree expectedSourceTreeUnavailable(ExpectedSourceTree... children) {
-            return new ExpectedSourceTree(false, null, children);
-        }
-    }
-
     @SuppressWarnings("unchecked")
     public static List<BytecodeVariant> allVariants() {
         return BasicInterpreterBuilder.variants();
@@ -700,14 +756,19 @@ public abstract class AbstractBasicInterpreterTest {
 
     public static boolean hasRootScoping(Class<? extends BasicInterpreter> interpreterClass) {
         return interpreterClass == BasicInterpreterWithRootScoping.class ||
-                        interpreterClass == BasicInterpreterProductionRootScoping.class;
+                        interpreterClass == BasicInterpreterProductionRootScoping.class || interpreterClass == BasicInterpreterProductionRootScopingTailCall.class;
     }
 
-    public static Object getDefaultLocalValue(Class<? extends BasicInterpreter> interpreterClass) {
+    private static Object getDefaultLocalValue(Class<? extends BasicInterpreter> interpreterClass) {
         if (interpreterClass == BasicInterpreterWithOptimizations.class || interpreterClass == BasicInterpreterWithRootScoping.class) {
             return BasicInterpreter.LOCAL_DEFAULT_VALUE;
         }
         return null;
+    }
+
+    private static Object getBytecodeNodeDefaultLocalValue(Class<? extends BasicInterpreter> interpreterClass) {
+        Object defaultValue = getDefaultLocalValue(interpreterClass);
+        return (defaultValue == null) ? BytecodeNode.INVALID : defaultValue;
     }
 
     /// Code gen helpers

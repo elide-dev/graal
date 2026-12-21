@@ -33,11 +33,11 @@ import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.ListIterator;
@@ -47,29 +47,37 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Predicate;
+import java.util.function.Function;
 import java.util.jar.JarFile;
 import java.util.jar.Manifest;
 import java.util.stream.Stream;
 
+import org.graalvm.collections.EconomicSet;
+
 import com.oracle.svm.core.OS;
-import com.oracle.svm.core.option.BundleMember;
 import com.oracle.svm.core.util.ArchiveSupport;
 import com.oracle.svm.core.util.ByteFormattingUtil;
 import com.oracle.svm.driver.BundleOptions.BundleOption;
 import com.oracle.svm.driver.BundleOptions.ExtendedOption;
+import com.oracle.svm.driver.BundlePathMap.PathStyle;
+import com.oracle.svm.driver.BundlePathMap.PortablePath;
+import com.oracle.svm.driver.BundlePathMap.RootKind;
 import com.oracle.svm.driver.launcher.BundleLauncher;
+import com.oracle.svm.driver.launcher.BundleLauncherUtil;
 import com.oracle.svm.driver.launcher.ContainerSupport;
 import com.oracle.svm.driver.launcher.configuration.BundleArgsParser;
+import com.oracle.svm.driver.launcher.configuration.BundleArgsParser.ArgumentGroup;
+import com.oracle.svm.driver.launcher.configuration.BundleConfigurationParser;
 import com.oracle.svm.driver.launcher.configuration.BundleEnvironmentParser;
-import com.oracle.svm.driver.launcher.configuration.BundlePathMapParser;
-import com.oracle.svm.util.ClassUtil;
-import com.oracle.svm.util.LogUtils;
-import com.oracle.svm.util.StringUtil;
+import com.oracle.svm.driver.launcher.json.BundleJSONParser;
+import com.oracle.svm.driver.launcher.json.BundleJSONParserException;
+import com.oracle.svm.shared.option.BundleMember;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.StringUtil;
 
 import jdk.graal.compiler.util.json.JsonPrinter;
 import jdk.graal.compiler.util.json.JsonWriter;
-import org.graalvm.collections.EconomicSet;
 
 final class BundleSupport {
 
@@ -85,18 +93,22 @@ final class BundleSupport {
     final Path imagePathOutputDir;
     final Path auxiliaryOutputDir;
 
-    Map<Path, Path> pathCanonicalizations = new HashMap<>();
-    Map<Path, Path> pathSubstitutions = new HashMap<>();
+    final Map<PortablePath, PortablePath> pathCanonicalizations = new HashMap<>();
+    final Map<PortablePath, PortablePath> pathSubstitutions = new HashMap<>();
+    private final Map<Path, PortablePath> outputReservations = new HashMap<>();
+    private final Map<Path, PortablePath> nativeToPortablePath = new HashMap<>();
+    private Path unavailablePathRoot;
 
     private final List<String> nativeImageArgs;
-    private List<String> updatedNativeImageArgs;
+    private final List<ArgumentGroup> bundleFileArgumentGroups;
+    private List<ArgumentGroup> updatedArgumentGroups;
     final ArrayList<String> bundleLauncherArgs = new ArrayList<>();
 
     boolean loadBundle;
     boolean writeBundle;
 
-    private static final int BUNDLE_FILE_FORMAT_VERSION_MAJOR = 0;
-    private static final int BUNDLE_FILE_FORMAT_VERSION_MINOR = 9;
+    private static final int BUNDLE_FILE_FORMAT_VERSION_MAJOR = 3;
+    private static final int BUNDLE_FILE_FORMAT_VERSION_MINOR = 0;
 
     static final String BUNDLE_INFO_MESSAGE_PREFIX = "Native Image Bundles: ";
     private static final String BUNDLE_TEMP_DIR_PREFIX = "bundleRoot-";
@@ -132,6 +144,8 @@ final class BundleSupport {
      */
     private boolean nilFileSeen = false;
 
+    private static final String pathCanonicalizationsFileName = "path_canonicalizations.json";
+    private static final String pathSubstitutionsFileName = "path_substitutions.json";
     private static final String DEFAULT_DOCKERFILE = getDockerfile("Dockerfile");
 
     private static String getDockerfile(String name) {
@@ -172,9 +186,12 @@ final class BundleSupport {
                     for (int i = buildArgs.size() - 1; i >= 0; i--) {
                         args.push(buildArgs.get(i));
                     }
-                    nativeImage.showVerboseMessage(nativeImage.isVerbose(), BUNDLE_INFO_MESSAGE_PREFIX + "Inject args: '" + String.join(" ", buildArgs) + "'");
-                    /* Snapshot args after in-place expansion (includes also args after this one) */
-                    bundleSupport.updatedNativeImageArgs = args.snapshot();
+                    NativeImage.showVerboseMessage(nativeImage.isVerbose(), BUNDLE_INFO_MESSAGE_PREFIX + "Inject args: '" + String.join(" ", buildArgs) + "'");
+                    /*
+                     * Snapshot args after in-place expansion (includes also args after this one).
+                     */
+                    bundleSupport.updatedArgumentGroups = serializeUpdatedBundleArgs(args.snapshot(), bundleSupport.nativeImageArgs, bundleSupport.bundleFileArgumentGroups,
+                                    NativeImage.platform);
                     break;
                 case create:
                     if (nativeImage.useBundle()) {
@@ -201,16 +218,16 @@ final class BundleSupport {
                     LogUtils.warning(BUNDLE_INFO_MESSAGE_PREFIX + "Bundle was built in a container, but container builds are only supported for Linux.");
                 } else {
                     bundleSupport.useContainer = true;
-                    bundleSupport.containerSupport = new ContainerSupport(bundleSupport.stageDir, NativeImage::showError, LogUtils::warning, nativeImage::showMessage);
+                    bundleSupport.containerSupport = new ContainerSupport(bundleSupport.stageDir, NativeImage::showError, LogUtils::warning, NativeImage::showMessage);
                 }
             }
 
             if (bundleSupport.useContainer) {
                 if (!OS.LINUX.isCurrent()) {
-                    nativeImage.showMessage(BUNDLE_INFO_MESSAGE_PREFIX + "Skipping containerized build, only supported for Linux.");
+                    NativeImage.showMessage(BUNDLE_INFO_MESSAGE_PREFIX + "Skipping containerized build, only supported for Linux.");
                     bundleSupport.useContainer = false;
                 } else if (nativeImage.isDryRun()) {
-                    nativeImage.showMessage(BUNDLE_INFO_MESSAGE_PREFIX + "Skipping container creation for native-image bundle with dry-run option.");
+                    NativeImage.showMessage(BUNDLE_INFO_MESSAGE_PREFIX + "Skipping container creation for native-image bundle with dry-run option.");
                     bundleSupport.useContainer = false;
                 }
             }
@@ -224,7 +241,7 @@ final class BundleSupport {
     }
 
     void createDockerfile(Path dockerfile) {
-        nativeImage.showVerboseMessage(nativeImage.isVerbose(), BUNDLE_INFO_MESSAGE_PREFIX + "Creating default Dockerfile for native-image bundle.");
+        NativeImage.showVerboseMessage(nativeImage.isVerbose(), BUNDLE_INFO_MESSAGE_PREFIX + "Creating default Dockerfile for native-image bundle.");
         String dockerfileText = DEFAULT_DOCKERFILE;
         try {
             Files.writeString(dockerfile, dockerfileText);
@@ -241,7 +258,7 @@ final class BundleSupport {
                 if (containerSupport != null) {
                     throw NativeImage.showError(String.format("native-image bundle allows option %s to be specified only once.", option.key()));
                 }
-                containerSupport = new ContainerSupport(stageDir, NativeImage::showError, LogUtils::warning, nativeImage::showMessage);
+                containerSupport = new ContainerSupport(stageDir, NativeImage::showError, LogUtils::warning, NativeImage::showMessage);
                 useContainer = true;
                 if (option.value() != null) {
                     if (!ContainerSupport.SUPPORTED_TOOLS.contains(option.value())) {
@@ -312,6 +329,7 @@ final class BundleSupport {
             throw NativeImage.showError("Unable to create bundle directory layout", e);
         }
         nativeImageArgs = nativeImage.getNativeImageArgs();
+        bundleFileArgumentGroups = List.of(new ArgumentGroup(NativeImage.platform, nativeImageArgs));
     }
 
     private BundleSupport(NativeImage nativeImage, String bundleFilenameArg) {
@@ -331,7 +349,7 @@ final class BundleSupport {
         outputDir = rootDir.resolve("output");
 
         Path bundleFilePath = bundlePath.resolve(bundleName + BUNDLE_FILE_EXTENSION);
-        nativeImage.archiveSupport().expandJarToDir(e -> relativizeBundleEntry(getOriginalOutputDirName(), e), bundleFilePath, rootDir, deleteBundleRoot::get);
+        nativeImage.archiveSupport().expandJarToDir(this::resolveBundleEntry, bundleFilePath, rootDir, deleteBundleRoot::get);
 
         if (deleteBundleRoot.get()) {
             /* Abort image build request without error message and exit with 0 */
@@ -357,18 +375,30 @@ final class BundleSupport {
             throw NativeImage.showError("Unable to create bundle directory layout", e);
         }
 
-        Path pathCanonicalizationsFile = stageDir.resolve("path_canonicalizations.json");
-        try (Reader reader = Files.newBufferedReader(pathCanonicalizationsFile)) {
-            new BundlePathMapParser(pathCanonicalizations).parseAndRegister(reader);
-        } catch (IOException e) {
-            throw NativeImage.showError("Failed to read bundle-file " + pathCanonicalizationsFile, e);
+        if (bundleProperties.usesLegacyPathMapFormat()) {
+            /*
+             * Bundle formats before 1.0 stored paths as untyped strings, so the destination type
+             * must be reconstructed from the map being loaded.
+             */
+            parseAndRegisterLegacy(pathCanonicalizations, stageDir.resolve(pathCanonicalizationsFileName), this::portableSourcePath);
+            parseAndRegisterLegacy(pathSubstitutions, stageDir.resolve(pathSubstitutionsFileName), BundlePathMap::bundlePath);
+        } else {
+            loadPathMap(pathCanonicalizations, stageDir.resolve(pathCanonicalizationsFileName));
+            loadPathMap(pathSubstitutions, stageDir.resolve(pathSubstitutionsFileName));
         }
-        Path pathSubstitutionsFile = stageDir.resolve("path_substitutions.json");
-        try (Reader reader = Files.newBufferedReader(pathSubstitutionsFile)) {
-            new BundlePathMapParser(pathSubstitutions).parseAndRegister(reader);
-        } catch (IOException e) {
-            throw NativeImage.showError("Failed to read bundle-file " + pathSubstitutionsFile, e);
+        if (bundleProperties.usesLegacyOutputSubstitutions()) {
+            // Older bundles also recorded outputs here. They must never satisfy an input lookup.
+            pathSubstitutions.entrySet().removeIf(entry -> {
+                if (entry.getValue().kind() == RootKind.Unavailable) {
+                    return false;
+                }
+                return BundlePathMap.resolveBundlePath(rootDir, entry.getValue()).startsWith(outputDir);
+            });
         }
+        // Derived bundles must record the filenames actually materialized on this filesystem.
+        pathSubstitutions.replaceAll((_, destination) -> destination.kind() == RootKind.Unavailable ? destination
+                        : BundlePathMap.bundlePath(rootDir.relativize(BundlePathMap.resolveBundlePath(rootDir, destination))));
+        pathSubstitutions.forEach(this::indexPathSubstitution);
         Path environmentFile = stageDir.resolve("environment.json");
         if (Files.isReadable(environmentFile)) {
             try (Reader reader = Files.newBufferedReader(environmentFile)) {
@@ -380,18 +410,62 @@ final class BundleSupport {
 
         Path buildArgsFile = stageDir.resolve("build.json");
         try (Reader reader = Files.newBufferedReader(buildArgsFile)) {
-            List<String> buildArgsFromFile = new ArrayList<>();
-            new BundleArgsParser(buildArgsFromFile).parseAndRegister(reader);
-            nativeImageArgs = Collections.unmodifiableList(buildArgsFromFile);
+            bundleFileArgumentGroups = BundleArgsParser.parseBuildArgumentGroups(reader, bundleProperties.bundlePlatform(), bundleProperties.usesLegacyBuildArgsFormat());
+            ArrayList<String> rewrittenBuildArgs = new ArrayList<>();
+            for (ArgumentGroup group : bundleFileArgumentGroups) {
+                BundleSupportArgumentRewriter argumentRewriter = new BundleSupportArgumentRewriter(this, nativeImage.apiOptionHandler, PathStyle.fromBundlePlatform(group.platform()));
+                rewrittenBuildArgs.addAll(argumentRewriter.rewrite(group.arguments()));
+            }
+            nativeImageArgs = Collections.unmodifiableList(rewrittenBuildArgs);
         } catch (IOException e) {
             throw NativeImage.showError("Failed to read bundle-file " + buildArgsFile, e);
         }
     }
 
-    private Path relativizeBundleEntry(String originalOutputDirName, Path bundleEntry) {
+    private void loadPathMap(Map<PortablePath, PortablePath> target, Path pathMapFile) {
+        try (Reader reader = Files.newBufferedReader(pathMapFile)) {
+            BundlePathMap.parseAndRegister(reader, target);
+            if (target == pathCanonicalizations && target.containsValue(PortablePath.UNAVAILABLE)) {
+                throw new BundleJSONParserException("Unavailable is only valid as a path substitution destination");
+            }
+        } catch (IOException e) {
+            throw NativeImage.showError("Failed to read bundle-file " + pathMapFile, e);
+        }
+    }
+
+    private void parseAndRegisterLegacy(Map<PortablePath, PortablePath> target, Path pathMapFile, Function<Path, PortablePath> toDestination) {
+        try (Reader reader = Files.newBufferedReader(pathMapFile)) {
+            Object json = new BundleJSONParser(reader).parse();
+            for (var rawEntry : BundleConfigurationParser.asList(json, "Expected a list of path substitution objects")) {
+                var entry = BundleConfigurationParser.asMap(rawEntry, "Expected a substitution object");
+                Object srcPathString = entry.get("src");
+                if (srcPathString == null) {
+                    throw new BundleJSONParserException("Expected src-field in substitution object");
+                }
+                Object dstPathString = entry.get("dst");
+                if (dstPathString == null) {
+                    throw new BundleJSONParserException("Expected dst-field in substitution object");
+                }
+                Path srcPath = Path.of(srcPathString.toString());
+                Path dstPath = Path.of(dstPathString.toString());
+                PortablePath sourcePath = portableSourcePath(srcPath);
+                if (target == pathSubstitutions && srcPath.equals(dstPath)) {
+                    // Preserve the recorded absence, including when writing a derived bundle.
+                    target.put(sourcePath, PortablePath.UNAVAILABLE);
+                } else {
+                    target.put(sourcePath, toDestination.apply(dstPath));
+                }
+            }
+        } catch (IOException e) {
+            throw NativeImage.showError("Failed to read bundle-file " + pathMapFile, e);
+        }
+    }
+
+    private Path resolveBundleEntry(Path root, String name) {
+        Path bundleEntry = root.resolve(BundleLauncherUtil.materializePortablePath(name));
         if (bundleEntry.startsWith(outputDir)) {
             /* Extract original output to different path */
-            return rootDir.resolve(originalOutputDirName).resolve(outputDir.relativize(bundleEntry));
+            return rootDir.resolve(getOriginalOutputDirName()).resolve(outputDir.relativize(bundleEntry));
         }
         return bundleEntry;
     }
@@ -410,40 +484,114 @@ final class BundleSupport {
         return bundleProperties.properties.get(BundleProperties.PROPERTY_KEY_IMAGE_BUILD_ID);
     }
 
+    static List<ArgumentGroup> serializeUpdatedBundleArgs(List<String> queueSnapshot, List<String> buildArgs, List<ArgumentGroup> bundleFileArgumentGroups, String platform) {
+        assert startsWithCurrentBuildArgs(queueSnapshot, buildArgs);
+        ArrayList<ArgumentGroup> result = new ArrayList<>(bundleFileArgumentGroups);
+        appendArgumentGroup(result, platform, queueSnapshot.subList(buildArgs.size(), queueSnapshot.size()));
+        return List.copyOf(result);
+    }
+
+    private static void appendArgumentGroup(List<ArgumentGroup> groups, String platform, List<String> arguments) {
+        if (!arguments.isEmpty()) {
+            groups.add(new ArgumentGroup(platform, arguments));
+        }
+    }
+
+    private static boolean startsWithCurrentBuildArgs(List<String> queueSnapshot, List<String> currentBuildArgs) {
+        return queueSnapshot.size() >= currentBuildArgs.size() && queueSnapshot.subList(0, currentBuildArgs.size()).equals(currentBuildArgs);
+    }
+
     Path recordCanonicalization(Path before, Path after) {
         if (before.startsWith(rootDir)) {
-            nativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RecordCanonicalization Skip: " + before);
+            NativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RecordCanonicalization Skip: " + before);
             return before;
         }
         if (after.startsWith(nativeImage.config.getJavaHome())) {
             return after;
         }
-        nativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RecordCanonicalization src: " + before + ", dst: " + after);
-        pathCanonicalizations.put(before, after);
+        NativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RecordCanonicalization src: " + before + ", dst: " + after);
+        pathCanonicalizations.put(portableSourcePath(before), portableSourcePath(after));
         return after;
     }
 
-    Path restoreCanonicalization(Path before) {
-        Path after = pathCanonicalizations.get(before);
-        nativeImage.showVerboseMessage(after != null && nativeImage.isVVerbose(), "RestoreCanonicalization src: " + before + ", dst: " + after);
+    Path restoreBundlePath(Path before) {
+        if (before.startsWith(rootDir)) {
+            return null;
+        }
+        PortablePath originalPath = portableSourcePath(before);
+        Path after = resolveSubstitutedPath(originalPath);
+        if (after == null) {
+            PortablePath canonicalPath = pathCanonicalizations.get(originalPath);
+            if (canonicalPath != null) {
+                after = resolveUnsubstitutedPath(canonicalPath);
+            }
+        }
+        NativeImage.showVerboseMessage(after != null && nativeImage.isVVerbose(), "RestorePath src: " + before + ", dst: " + after);
         return after;
     }
 
     Path substituteAuxiliaryPath(Path origPath, BundleMember.Role bundleMemberRole) {
-        Path destinationDir = switch (bundleMemberRole) {
-            case Input -> auxiliaryDir;
-            case Output -> auxiliaryOutputDir;
-            case Ignore -> null;
+        return switch (bundleMemberRole) {
+            case Input -> substitutePath(origPath, auxiliaryDir);
+            case Output -> substituteOutputPath(origPath);
+            case InputReference -> Objects.requireNonNullElse(resolveSubstitutedPath(portableSourcePath(origPath)), origPath);
+            case Ignore -> origPath;
         };
-        if (destinationDir == null) {
-            return origPath;
-        }
-        return substitutePath(origPath, destinationDir);
     }
 
-    Path substituteImagePath(Path origPath) {
-        pathSubstitutions.put(origPath, rootDir.relativize(imagePathOutputDir));
-        return imagePathOutputDir;
+    private Path substituteOutputPath(Path origPath) {
+        // Preserve output paths already rewritten for this build, for example during bundle replay.
+        if (origPath.startsWith(outputDir)) {
+            return origPath;
+        }
+        // If canonicalization returned a captured input path, recover its original portable identity.
+        PortablePath source = portableSourcePath(origPath);
+        // Reuse a recorded canonicalization without requiring the original source location to exist.
+        PortablePath canonical = pathCanonicalizations.get(source);
+        if (canonical == null) {
+            // Resolve relative output paths against the driver's working directory.
+            Path absolute = origPath.isAbsolute() ? origPath : nativeImage.config.getWorkingDirectory().resolve(origPath);
+            try {
+                // Resolve existing paths through symlinks so aliases share an output reservation.
+                absolute = absolute.toRealPath();
+            } catch (IOException ignored) {
+                // Outputs may not exist yet; fall back to the normalized absolute path.
+                absolute = absolute.normalize();
+            }
+            // Record the source canonicalization for subsequent lookups and bundle replay.
+            canonical = portableSourcePath(recordCanonicalization(origPath, absolute));
+        }
+        // Allocate from the original source identity, independently of captured input substitutions.
+        return substituteOutputPath(canonical);
+    }
+
+    /// Allocates outputs from source-platform names without consulting captured input locations.
+    /// Reservations are rebuilt from the active output options on each build.
+    Path substituteOutputPath(PortablePath source) {
+        PortablePath fileName = source.getFileName();
+        if (fileName == null) {
+            throw NativeImage.showError("Bundle output path must contain a filename: " + source.sourcePathText());
+        }
+        Path name = Path.of(fileName.platformRelativePathText());
+        if (name.getNameCount() != 1 || name.toString().isEmpty() || name.toString().equals(".") || name.toString().equals("..")) {
+            throw NativeImage.showError("Invalid bundle output filename: " + source.sourcePathText());
+        }
+        for (var entry : outputReservations.entrySet()) {
+            if (entry.getValue().equals(source)) {
+                return entry.getKey();
+            }
+        }
+        Path output = auxiliaryOutputDir.resolve(name);
+        String filename = name.toString();
+        int extensionStart = filename.lastIndexOf('.');
+        String stem = extensionStart > 0 ? filename.substring(0, extensionStart) : filename;
+        String extension = extensionStart > 0 ? filename.substring(extensionStart) : "";
+        int index = 0;
+        while (outputReservations.containsKey(output)) {
+            output = auxiliaryOutputDir.resolve(stem + "_" + ++index + extension);
+        }
+        outputReservations.put(output, source);
+        return output;
     }
 
     Path substituteClassPath(Path origPath) {
@@ -472,23 +620,34 @@ final class BundleSupport {
         }
     }
 
+    /// Resolves an input path, reusing its recorded substitution when available.
+    /// When writing a bundle, new readable inputs are copied into numbered slots under
+    /// `destinationDir` and their bundle-relative locations are recorded for replay.
+    /// Paths already inside the bundle or the JDK are not copied.
+    ///
+    /// Applying a bundle without deriving a new one does not capture additional inputs.
+    /// Missing inputs are recorded as unavailable so replay cannot pick up files that appear later.
+    ///
+    /// @param origPath the input path to capture or restore
+    /// @param destinationDir an input capture directory for classpath, module-path, or auxiliary inputs
+    /// @return the native path to use: the captured input, an unavailable placeholder, or the original path
     private Path substitutePath(Path origPath, Path destinationDir) {
-        assert destinationDir.startsWith(rootDir);
+        assert destinationDir.startsWith(inputDir);
 
         if (origPath.startsWith(rootDir)) {
-            nativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RecordSubstitution/RestoreSubstitution Skip: " + origPath);
+            NativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RecordSubstitution/RestoreSubstitution Skip: " + origPath);
             return origPath;
         }
-
-        Path previousRelativeSubstitutedPath = pathSubstitutions.get(origPath);
+        PortablePath portableOrigPath = portableSourcePath(origPath);
+        PortablePath previousRelativeSubstitutedPath = pathSubstitutions.get(portableOrigPath);
         if (previousRelativeSubstitutedPath != null) {
-            nativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RestoreSubstitution src: " + origPath + ", dst: " + previousRelativeSubstitutedPath);
-            return rootDir.resolve(previousRelativeSubstitutedPath);
+            NativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RestoreSubstitution src: " + origPath + ", dst: " + previousRelativeSubstitutedPath);
+            return lowerToNativePath(portableOrigPath, previousRelativeSubstitutedPath);
         }
 
-        if (!this.writeBundle && destinationDir != auxiliaryOutputDir) {
-            /* If this is bundle-apply only, no new substitutions needed for input paths. */
-            return origPath;
+        if (!this.writeBundle) {
+            /* Do not capture new inputs on apply, but retain absence if derivation is enabled later. */
+            return Files.isReadable(origPath) ? origPath : recordUnavailablePath(portableOrigPath);
         }
 
         if (origPath.startsWith(nativeImage.config.getJavaHome())) {
@@ -522,57 +681,142 @@ final class BundleSupport {
             throw new BundlePathSubstitutionError("Bundles do not allow inclusion of directory " + origPath, origPath);
         }
 
-        boolean isOutputPath = destinationDir.startsWith(outputDir);
-
-        if (!isOutputPath && !Files.isReadable(origPath)) {
-            /* Prevent subsequent retries to substitute invalid paths */
-            pathSubstitutions.put(origPath, origPath);
-            return origPath;
+        if (!Files.isReadable(origPath)) {
+            return recordUnavailablePath(portableOrigPath);
         }
 
         // TODO: Report error if overlapping dir-trees are passed in
 
-        String origFileName = origPath.getFileName().toString();
-        int extensionPos = origFileName.lastIndexOf('.');
-        String baseName;
-        String extension;
-        if (extensionPos > 0) {
-            baseName = origFileName.substring(0, extensionPos);
-            extension = origFileName.substring(extensionPos);
-        } else {
-            baseName = origFileName;
-            extension = "";
+        int index = 0;
+        Path entryDir = destinationDir.resolve(Integer.toString(index));
+        while (Files.exists(entryDir) || isBundlePathReserved(entryDir)) {
+            entryDir = destinationDir.resolve(Integer.toString(++index));
         }
-
-        Path substitutedPath = destinationDir.resolve(baseName + extension);
-        int collisionIndex = 0;
-        while (Files.exists(substitutedPath)) {
-            collisionIndex += 1;
-            substitutedPath = destinationDir.resolve(baseName + "_" + collisionIndex + extension);
+        try {
+            Files.createDirectory(entryDir);
+        } catch (IOException e) {
+            throw NativeImage.showError("Failed to create bundle path " + entryDir, e);
         }
-
-        if (!isOutputPath) {
-            copyFiles(origPath, substitutedPath, false);
-        }
+        Path substitutedPath = entryDir.resolve(origPath.getFileName());
+        copyFiles(origPath, substitutedPath, false);
 
         Path relativeSubstitutedPath = rootDir.relativize(substitutedPath);
-        nativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RecordSubstitution src: " + origPath + ", dst: " + relativeSubstitutedPath);
-        pathSubstitutions.put(origPath, relativeSubstitutedPath);
+        NativeImage.showVerboseMessage(nativeImage.isVVerbose(), "RecordSubstitution src: " + origPath + ", dst: " + relativeSubstitutedPath);
+        recordPathSubstitution(portableOrigPath, BundlePathMap.bundlePath(relativeSubstitutedPath));
         return substitutedPath;
     }
 
-    Path originalPath(Path substitutedPath) {
-        Path relativeSubstitutedPath = rootDir.relativize(substitutedPath);
-        for (Map.Entry<Path, Path> entry : pathSubstitutions.entrySet()) {
-            if (entry.getValue().equals(relativeSubstitutedPath)) {
+    /// Includes destinations whose files or directories are absent from the extracted bundle.
+    private boolean isBundlePathReserved(Path path) {
+        return pathSubstitutions.values().stream()
+                        .filter(substitution -> substitution.kind() != RootKind.Unavailable)
+                        .anyMatch(substitution -> BundlePathMap.resolveBundlePath(rootDir, substitution).startsWith(path));
+    }
+
+    PortablePath originalPortablePath(Path substitutedPath) {
+        return nativeToPortablePath.get(substitutedPath.normalize());
+    }
+
+    Path resolveSubstitutedPath(PortablePath originalPath) {
+        PortablePath canonicalPath = pathCanonicalizations.getOrDefault(originalPath, originalPath);
+        PortablePath substitutedPath = pathSubstitutions.get(canonicalPath);
+        return substitutedPath == null ? null : lowerToNativePath(canonicalPath, substitutedPath);
+    }
+
+    /// Lowers a portable source and its caller-selected substitution to a non-null host-native path.
+    /// A bundle-relative substitution resolves under `rootDir`; `Unavailable` yields a guaranteed-missing
+    /// placeholder without consulting the source location. A null substitution falls back to the source
+    /// path when representable on this host, otherwise records it as unavailable.
+    ///
+    /// Does not copy inputs or guarantee existence. May update provenance and create a placeholder
+    /// backing file.
+    Path lowerToNativePath(PortablePath sourcePath, PortablePath substitutedPath) {
+        if (substitutedPath == null) {
+            return resolveUnsubstitutedPath(sourcePath);
+        }
+        return substitutedPath.kind() == RootKind.Unavailable ? resolveUnavailablePath(sourcePath) : BundlePathMap.resolveBundlePath(rootDir, substitutedPath);
+    }
+
+    /// Records absence as a persistent substitution, not merely a failed attempt to copy an input.
+    Path recordUnavailablePath(PortablePath originalPath) {
+        PortablePath canonicalPath = pathCanonicalizations.getOrDefault(originalPath, originalPath);
+        PortablePath substitution = pathSubstitutions.computeIfAbsent(canonicalPath, _ -> PortablePath.UNAVAILABLE);
+        return indexPathSubstitution(canonicalPath, substitution);
+    }
+
+    /// Resolves an uncaptured path without confusing a foreign root with a replay-host location.
+    /// Same-style paths retain their native roots; ordinary foreign relative paths use the replay
+    /// platform's separators. Foreign rooted paths have no equivalent local location and remain
+    /// unavailable. All returned native paths retain their original portable identity.
+    Path resolveUnsubstitutedPath(PortablePath sourcePath) {
+        if (sourcePath.style().isCurrent()) {
+            return materializeSourcePath(sourcePath);
+        }
+        if (sourcePath.kind() == RootKind.Relative) {
+            Path nativePath = Path.of(sourcePath.platformRelativePathText()).normalize();
+            nativeToPortablePath.put(nativePath, sourcePath);
+            return nativePath;
+        }
+        return recordUnavailablePath(sourcePath);
+    }
+
+    private Path resolveUnavailablePath(PortablePath sourcePath) {
+        if (unavailablePathRoot == null) {
+            try {
+                /*
+                 * A regular file cannot have children. Paths below this freshly created file
+                 * are therefore guaranteed to be missing, even if the bundle contains files
+                 * with names resembling the original source path.
+                 */
+                unavailablePathRoot = Files.createTempFile(rootDir, "unavailable-", ".paths");
+            } catch (IOException e) {
+                throw NativeImage.showError("Unable to reserve missing bundle paths", e);
+            }
+        }
+        for (var entry : nativeToPortablePath.entrySet()) {
+            if (entry.getKey().startsWith(unavailablePathRoot) && entry.getValue().equals(sourcePath)) {
                 return entry.getKey();
             }
         }
-        return null;
+        Path nativePath = unavailablePathRoot.resolve(Integer.toString(nativeToPortablePath.size()));
+        nativeToPortablePath.put(nativePath, sourcePath);
+        return nativePath;
+    }
+
+    /// Materializes a portable source path for filesystem access on its source platform.
+    ///
+    /// This does not copy the path into the bundle. It records the portable identity of the
+    /// returned native path so subsequent classpath processing can canonicalize and capture it
+    /// without encoding it as a new `PortablePath`. Returns null when the source path belongs to
+    /// another platform.
+    Path materializeSourcePath(PortablePath sourcePath) {
+        if (!sourcePath.style().isCurrent()) {
+            return null;
+        }
+        PortablePath normalizedSourcePath = sourcePath.normalize();
+        Path nativePath = Path.of(normalizedSourcePath.sourcePathText()).normalize();
+        /* Preserve provenance so the native path is not encoded a second time. */
+        nativeToPortablePath.put(nativePath, normalizedSourcePath);
+        return nativePath;
+    }
+
+    private void recordPathSubstitution(PortablePath originalPath, PortablePath substitutedPath) {
+        pathSubstitutions.put(originalPath, substitutedPath);
+        indexPathSubstitution(originalPath, substitutedPath);
+    }
+
+    private Path indexPathSubstitution(PortablePath originalPath, PortablePath substitutedPath) {
+        Path nativePath = lowerToNativePath(originalPath, substitutedPath).normalize();
+        nativeToPortablePath.put(nativePath, originalPath);
+        return nativePath;
+    }
+
+    private PortablePath portableSourcePath(Path path) {
+        return nativeToPortablePath.computeIfAbsent(path, key -> BundlePathMap.sourcePath(key, PathStyle.currentSourceStyle()));
     }
 
     private void copyFiles(Path source, Path target, boolean overwrite) {
-        nativeImage.showVerboseMessage(nativeImage.isVVerbose(), "> Copy files from " + source + " to " + target);
+        NativeImage.showVerboseMessage(nativeImage.isVVerbose(), "> Copy files from " + source + " to " + target);
         if (Files.isDirectory(source)) {
             try (Stream<Path> walk = Files.walk(source)) {
                 walk.forEach(sourcePath -> copyFile(sourcePath, target.resolve(source.relativize(sourcePath)), overwrite));
@@ -586,7 +830,7 @@ final class BundleSupport {
 
     private void copyFile(Path sourceFile, Path target, boolean overwrite) {
         try {
-            nativeImage.showVerboseMessage(nativeImage.isVVVerbose(), "> Copy " + sourceFile + " to " + target);
+            NativeImage.showVerboseMessage(nativeImage.isVVVerbose(), "> Copy " + sourceFile + " to " + target);
             if (overwrite && Files.isDirectory(sourceFile) && Files.isDirectory(target)) {
                 return;
             }
@@ -653,22 +897,22 @@ final class BundleSupport {
         }
 
         if (!nativeImage.isDryRun() && (writeOutput || writeBundle)) {
-            nativeImage.showNewline();
+            NativeImage.showNewline();
         }
 
         if (writeOutput) {
             Path externalOutputDir = getExternalOutputDir();
             copyFiles(outputDir, externalOutputDir, true);
-            nativeImage.showMessage(BUNDLE_INFO_MESSAGE_PREFIX + "Bundle build output written to " + externalOutputDir);
+            NativeImage.showMessage(BUNDLE_INFO_MESSAGE_PREFIX + "Bundle build output written to " + externalOutputDir);
         }
 
         try {
             if (writeBundle) {
                 Path bundleFilePath = writeBundle();
-                nativeImage.showMessage(BUNDLE_INFO_MESSAGE_PREFIX + "Bundle written to " + bundleFilePath);
+                NativeImage.showMessage(BUNDLE_INFO_MESSAGE_PREFIX + "Bundle written to " + bundleFilePath);
             }
         } finally {
-            nativeImage.showNewline();
+            NativeImage.showNewline();
         }
     }
 
@@ -737,37 +981,40 @@ final class BundleSupport {
 
         String bundleLauncherClassResource = "/" + BundleLauncher.class.getName().replace(".", "/") + ".class";
         String bundleLauncherPackageResource = "/" + BundleLauncher.class.getPackageName().replace(".", "/");
-        try (FileSystem fs = FileSystems.newFileSystem(BundleSupport.class.getResource(bundleLauncherClassResource).toURI(), new HashMap<>());
-                        Stream<Path> walk = Files.walk(fs.getPath(bundleLauncherPackageResource))) {
-            walk.filter(Predicate.not(Files::isDirectory))
-                            .map(Path::toString)
-                            .forEach(sourcePath -> {
-                                Path target = rootDir.resolve(Paths.get("/").relativize(Paths.get(sourcePath)));
-                                try (InputStream source = BundleSupport.class.getResourceAsStream(sourcePath)) {
-                                    Path bundleFileParent = target.getParent();
-                                    if (bundleFileParent != null) {
-                                        Files.createDirectories(bundleFileParent);
-                                    }
-                                    Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
-                                } catch (Exception e) {
-                                    throw NativeImage.showError("Failed to write bundle-file " + target, e);
-                                }
-                            });
+        try {
+            var bundleLauncherClassURI = BundleSupport.class.getResource(bundleLauncherClassResource).toURI();
+            try (FileSystem fs = FileSystems.newFileSystem(bundleLauncherClassURI, new HashMap<>())) {
+                Path bundleLauncherPackage = fs.provider().getPath(bundleLauncherClassURI).getParent();
+                Path resourceRoot = bundleLauncherPackage.getRoot();
+                try (Stream<Path> walk = Files.walk(bundleLauncherPackage)) {
+                    walk.filter(Files::isRegularFile)
+                                    .forEach(sourcePath -> {
+                                        Path target = resolveDefaultPath(rootDir, resourceRoot.relativize(sourcePath));
+                                        try (InputStream source = Files.newInputStream(sourcePath)) {
+                                            Path bundleFileParent = target.getParent();
+                                            if (bundleFileParent != null) {
+                                                Files.createDirectories(bundleFileParent);
+                                            }
+                                            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+                                        } catch (Exception e) {
+                                            throw NativeImage.showError("Failed to write bundle-file " + target, e);
+                                        }
+                                    });
+                }
+            }
         } catch (Exception e) {
             throw NativeImage.showError("Failed to read bundle launcher resources '" + bundleLauncherPackageResource + "'", e);
         }
 
-        Path pathCanonicalizationsFile = stageDir.resolve("path_canonicalizations.json");
+        Path pathCanonicalizationsFile = stageDir.resolve(pathCanonicalizationsFileName);
         try (JsonWriter writer = new JsonWriter(pathCanonicalizationsFile)) {
-            /* Printing as list with defined sort-order ensures useful diffs are possible */
-            JsonPrinter.printCollection(writer, pathCanonicalizations.entrySet(), Map.Entry.comparingByKey(), BundleSupport::printPathMapping);
+            JsonPrinter.printCollection(writer, BundlePathMap.withoutIdentityMappings(pathCanonicalizations).toList(), pathMappingComparator(), BundlePathMap::printPathMapping);
         } catch (IOException e) {
             throw NativeImage.showError("Failed to write bundle-file " + pathCanonicalizationsFile, e);
         }
-        Path pathSubstitutionsFile = stageDir.resolve("path_substitutions.json");
+        Path pathSubstitutionsFile = stageDir.resolve(pathSubstitutionsFileName);
         try (JsonWriter writer = new JsonWriter(pathSubstitutionsFile)) {
-            /* Printing as list with defined sort-order ensures useful diffs are possible */
-            JsonPrinter.printCollection(writer, pathSubstitutions.entrySet(), Map.Entry.comparingByKey(), BundleSupport::printPathMapping);
+            JsonPrinter.printCollection(writer, pathSubstitutions.entrySet(), pathMappingComparator(), BundlePathMap::printPathMapping);
         } catch (IOException e) {
             throw NativeImage.showError("Failed to write bundle-file " + pathSubstitutionsFile, e);
         }
@@ -816,25 +1063,30 @@ final class BundleSupport {
         }
 
         Path buildArgsFile = stageDir.resolve("build.json");
-        ArrayList<String> bundleArgs = new ArrayList<>(updatedNativeImageArgs != null ? updatedNativeImageArgs : nativeImageArgs);
+        List<ArgumentGroup> bundleArgGroups = updatedArgumentGroups != null ? updatedArgumentGroups : bundleFileArgumentGroups;
+        ArrayList<ArgumentGroup> filteredBundleArgGroups = new ArrayList<>(bundleArgGroups.size());
         try (JsonWriter writer = new JsonWriter(buildArgsFile)) {
             List<String> equalsNonBundleOptions = List.of(CmdLineOptionHandler.VERBOSE_OPTION, CmdLineOptionHandler.DRY_RUN_OPTION);
             List<String> startsWithNonBundleOptions = List.of(BUNDLE_OPTION, DefaultOptionHandler.ADD_ENV_VAR_OPTION, nativeImage.oHPath);
-            ListIterator<String> bundleArgsIterator = bundleArgs.listIterator();
-            while (bundleArgsIterator.hasNext()) {
-                String arg = bundleArgsIterator.next();
-                if (equalsNonBundleOptions.contains(arg) || startsWithNonBundleOptions.stream().anyMatch(arg::startsWith)) {
-                    bundleArgsIterator.remove();
-                } else if (arg.startsWith("-Dllvm.bin.dir=")) {
-                    Optional<String> existing = nativeImage.config.getBuildArgs().stream().filter(a -> a.startsWith("-Dllvm.bin.dir=")).findFirst();
-                    if (existing.isPresent() && !existing.get().equals(arg)) {
-                        throw NativeImage.showError("Bundle native-image argument '" + arg + "' conflicts with existing '" + existing.get() + "'.");
+            for (ArgumentGroup group : bundleArgGroups) {
+                ArrayList<String> bundleArgs = new ArrayList<>(group.arguments());
+                ListIterator<String> bundleArgsIterator = bundleArgs.listIterator();
+                while (bundleArgsIterator.hasNext()) {
+                    String arg = bundleArgsIterator.next();
+                    if (equalsNonBundleOptions.contains(arg) || startsWithNonBundleOptions.stream().anyMatch(arg::startsWith)) {
+                        bundleArgsIterator.remove();
+                    } else if (arg.startsWith("-Dllvm.bin.dir=")) {
+                        Optional<String> existing = nativeImage.config.getBuildArgs().stream().filter(a -> a.startsWith("-Dllvm.bin.dir=")).findFirst();
+                        if (existing.isPresent() && !existing.get().equals(arg)) {
+                            throw NativeImage.showError("Bundle native-image argument '" + arg + "' conflicts with existing '" + existing.get() + "'.");
+                        }
+                        bundleArgsIterator.remove();
                     }
-                    bundleArgsIterator.remove();
                 }
+                appendArgumentGroup(filteredBundleArgGroups, group.platform(), bundleArgs);
             }
-            /* Printing as list with defined sort-order ensures useful diffs are possible */
-            JsonPrinter.printCollection(writer, bundleArgs, null, BundleSupport::printBuildArg);
+            /* Preserve argument and provenance-group order in the serialized command line. */
+            JsonPrinter.printCollection(writer, filteredBundleArgGroups, null, BundleSupport::printArgumentGroup);
         } catch (IOException e) {
             throw NativeImage.showError("Failed to write bundle-file " + buildArgsFile, e);
         }
@@ -873,17 +1125,30 @@ final class BundleSupport {
         return bundleFilePath;
     }
 
-    private static final String substitutionMapSrcField = "src";
-    private static final String substitutionMapDstField = "dst";
+    private static Path resolveDefaultPath(Path root, Path relativePath) {
+        assert !relativePath.isAbsolute() : relativePath;
+        /*
+         * The relative path can come from a non-default provider such as zipfs or the native-image
+         * resource file system. Convert through the string form before resolving against the bundle
+         * root so we do not combine Path objects from different file-system providers.
+         */
+        return root.resolve(relativePath.toString());
+    }
 
-    private static void printPathMapping(Map.Entry<Path, Path> entry, JsonWriter w) throws IOException {
-        w.append('{').quote(substitutionMapSrcField).append(':').printValue(entry.getKey());
-        w.append(',').quote(substitutionMapDstField).append(':').printValue(entry.getValue());
-        w.append('}');
+    private static Comparator<Map.Entry<PortablePath, PortablePath>> pathMappingComparator() {
+        return Comparator.comparing((Map.Entry<PortablePath, PortablePath> entry) -> entry.getKey().style())
+                        .thenComparing(entry -> entry.getKey().kind())
+                        .thenComparing(entry -> entry.getKey().text());
     }
 
     private static void printBuildArg(String entry, JsonWriter w) throws IOException {
         w.quote(entry);
+    }
+
+    private static void printArgumentGroup(ArgumentGroup group, JsonWriter writer) throws IOException {
+        writer.append('{').quote("platform").append(':').quote(group.platform()).append(',').quote("args").append(':');
+        JsonPrinter.printCollection(writer, group.arguments(), null, BundleSupport::printBuildArg);
+        writer.append('}');
     }
 
     private static final String environmentKeyField = "key";
@@ -915,6 +1180,8 @@ final class BundleSupport {
 
         private final Path bundlePropertiesFile;
         private final Map<String, String> properties;
+        private int bundleFileFormatVersionMajor = -1;
+        private int bundleFileFormatVersionMinor = -1;
 
         private BundleProperties() {
             Objects.requireNonNull(rootDir);
@@ -935,15 +1202,16 @@ final class BundleSupport {
             properties.putAll(ArchiveSupport.loadProperties(bundlePropertiesFile));
             String fileVersionKey = PROPERTY_KEY_BUNDLE_FILE_VERSION_MAJOR;
             try {
-                int major = Integer.parseInt(properties.getOrDefault(fileVersionKey, "-1"));
+                bundleFileFormatVersionMajor = Integer.parseInt(properties.getOrDefault(fileVersionKey, "-1"));
                 fileVersionKey = PROPERTY_KEY_BUNDLE_FILE_VERSION_MINOR;
-                int minor = Integer.parseInt(properties.getOrDefault(fileVersionKey, "-1"));
+                bundleFileFormatVersionMinor = Integer.parseInt(properties.getOrDefault(fileVersionKey, "-1"));
                 String message = String.format("The given bundle file %s was created with newer bundle-file-format version %d.%d" +
-                                " (current %d.%d). Update to the latest version of native-image.", bundleFileName, major, minor, BUNDLE_FILE_FORMAT_VERSION_MAJOR, BUNDLE_FILE_FORMAT_VERSION_MINOR);
-                if (major > BUNDLE_FILE_FORMAT_VERSION_MAJOR) {
+                                " (current %d.%d). Update to the latest version of native-image.", bundleFileName, bundleFileFormatVersionMajor, bundleFileFormatVersionMinor,
+                                BUNDLE_FILE_FORMAT_VERSION_MAJOR, BUNDLE_FILE_FORMAT_VERSION_MINOR);
+                if (bundleFileFormatVersionMajor > BUNDLE_FILE_FORMAT_VERSION_MAJOR) {
                     throw NativeImage.showError(message);
-                } else if (major == BUNDLE_FILE_FORMAT_VERSION_MAJOR) {
-                    if (minor > BUNDLE_FILE_FORMAT_VERSION_MINOR) {
+                } else if (bundleFileFormatVersionMajor == BUNDLE_FILE_FORMAT_VERSION_MAJOR) {
+                    if (bundleFileFormatVersionMinor > BUNDLE_FILE_FORMAT_VERSION_MINOR) {
                         LogUtils.warning(message);
                     }
                 }
@@ -959,10 +1227,10 @@ final class BundleSupport {
             String bundlePlatform = properties.getOrDefault(PROPERTY_KEY_NATIVE_IMAGE_PLATFORM, "unknown");
             String currentPlatform = bundlePlatform.equals(NativeImage.platform) ? "" : " != '" + NativeImage.platform + "'";
             String bundleCreationTimestamp = properties.getOrDefault(PROPERTY_KEY_BUNDLE_FILE_CREATION_TIMESTAMP, "");
-            nativeImage.showNewline();
-            nativeImage.showMessage("%sLoaded Bundle from %s referred to as %s from here on.", BUNDLE_INFO_MESSAGE_PREFIX, bundleFileName, BUNDLE_ALIAS);
-            nativeImage.showMessage("%sBundle created at '%s'", BUNDLE_INFO_MESSAGE_PREFIX, ArchiveSupport.parseTimestamp(bundleCreationTimestamp));
-            nativeImage.showMessage("%sUsing version: '%s'%s (vendor '%s'%s) on platform: '%s'%s", BUNDLE_INFO_MESSAGE_PREFIX,
+            NativeImage.showNewline();
+            NativeImage.showMessage("%sLoaded Bundle from %s referred to as %s from here on.", BUNDLE_INFO_MESSAGE_PREFIX, bundleFileName, BUNDLE_ALIAS);
+            NativeImage.showMessage("%sBundle created at '%s'", BUNDLE_INFO_MESSAGE_PREFIX, ArchiveSupport.parseTimestamp(bundleCreationTimestamp));
+            NativeImage.showMessage("%sUsing version: '%s'%s (vendor '%s'%s) on platform: '%s'%s", BUNDLE_INFO_MESSAGE_PREFIX,
                             bundleVersion, currentVersion,
                             bundleVendor, currentVendor,
                             bundlePlatform, currentPlatform);
@@ -976,6 +1244,26 @@ final class BundleSupport {
         private boolean requireContainerBuild() {
             assert !properties.isEmpty() : "Needs to be called after loadAndVerify()";
             return Boolean.parseBoolean(properties.getOrDefault(PROPERTY_KEY_BUILT_WITH_CONTAINER, Boolean.FALSE.toString()));
+        }
+
+        private String bundlePlatform() {
+            assert !properties.isEmpty() : "Needs to be called after loadAndVerify()";
+            return properties.getOrDefault(PROPERTY_KEY_NATIVE_IMAGE_PLATFORM, "unknown");
+        }
+
+        private boolean usesLegacyPathMapFormat() {
+            assert !properties.isEmpty() : "Needs to be called after loadAndVerify()";
+            return bundleFileFormatVersionMajor < 1;
+        }
+
+        private boolean usesLegacyBuildArgsFormat() {
+            assert !properties.isEmpty() : "Needs to be called after loadAndVerify()";
+            return bundleFileFormatVersionMajor < 2;
+        }
+
+        private boolean usesLegacyOutputSubstitutions() {
+            assert !properties.isEmpty() : "Needs to be called after loadAndVerify()";
+            return bundleFileFormatVersionMajor < 3;
         }
 
         private void write() {

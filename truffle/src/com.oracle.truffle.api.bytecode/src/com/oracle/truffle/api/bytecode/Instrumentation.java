@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -59,7 +59,7 @@ import com.oracle.truffle.api.dsl.Specialization;
  * the {@link BytecodeRootNodes#update(BytecodeConfig) update} method at any time.
  * <p>
  * Unlike regular operations, instrumentations must have transparent stack effects. This is
- * important to ensure that that the stack layout remains compatible when instrumentations are
+ * important to ensure that the stack layout remains compatible when instrumentations are
  * enabled at runtime. This means that instrumentations can either have no dynamic operands and no
  * return value or one dynamic operand and one return value. Note that instrumentations can declare
  * {@link ConstantOperand constant operands} since those do not affect the stack.
@@ -96,19 +96,12 @@ public @interface Instrumentation {
     String javadoc() default "";
 
     /**
-     * Indicates whether this operation requires the bytecode index to be updated. By default, the
-     * DSL assumes that all operations with caches require the bytecode index to be updated. The DSL
-     * will emit a warning if specifying this attribute is necessary.
-     * <p>
-     * If this attribute has been set to <code>false</code>, then the {@link StoreBytecodeIndex}
-     * annotation can be used to enable this property for individual {@link Specialization} or
-     * {@link Fallback}-annotated methods.
-     * <p>
-     * This annotation only has an effect if {@link GenerateBytecode#storeBytecodeIndexInFrame()} is
-     * set to <code>true</code> or if the {@link GenerateBytecode#enableUncachedInterpreter()
-     * uncached interpreter tier} is enabled.
+     * Whether to store the BCI before executing this operation. See
+     * {@link Operation#storeBytecodeIndex()} for mode-dependent defaults.
+     * When {@code false}, {@link StoreBytecodeIndex} enables storage for individual
+     * {@link Specialization} or {@link Fallback} methods.
      *
-     * @see StoreBytecodeIndex
+     * @return whether to enable operation-level BCI storage
      * @since 25.1
      */
     boolean storeBytecodeIndex() default true;

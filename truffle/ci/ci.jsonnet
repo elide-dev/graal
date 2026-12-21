@@ -80,7 +80,7 @@
     ],
   },
 
-  local truffle_common_gate = truffle_common + common.deps.eclipse + common.deps.jdt + common.deps.spotbugs  {
+  local truffle_common_gate = truffle_common + common.deps.jdt + common.deps.spotbugs  {
     components+: ["truffle"],
   },
 
@@ -120,7 +120,7 @@
     ],
   },
 
-  local truffle_coverage = truffle_common + common.deps.eclipse + common.deps.jdt + guard + {
+  local truffle_coverage = truffle_common + common.deps.jdt + guard + {
     name: self.name_prefix + 'truffle-coverage-' + self.truffle_jdk_name + '-' + self.os + '-' + self.arch,
     run+: [
       ["mx", "--strict-compliance", "gate", "--strict-mode", "--jacoco-relativize-paths", "--jacoco-omit-src-gen", "--jacocout", "coverage", "--jacoco-format", "lcov", "--tags", "build,fulltest"],
@@ -235,8 +235,13 @@
         linux_amd64      + tier3  + jdk + truffle_test_full_gate,
 
         linux_aarch64    + tier3  + jdk + truffle_test_lite_gate,
+      ] +
+      if jdk == jdk_latest_oracle then [
         darwin_aarch64   + tier3  + jdk + truffle_test_lite_gate,
         windows_amd64    + tier3  + jdk + truffle_test_lite_gate + winDevKit(jdk),
+      ] else [
+        darwin_aarch64   + daily  + jdk + truffle_test_lite_gate,
+        windows_amd64    + daily  + jdk + truffle_test_lite_gate + winDevKit(jdk),
       ]
     ),
 
@@ -267,7 +272,7 @@
     ),
 
     # Truffle Coverage
-    [linux_amd64 + weekly + jdk_21_oracle + truffle_coverage],
+    [linux_amd64 + weekly + jdk_latest_oracle + truffle_coverage],
 
     # Truffle Benchmarks
     [linux_amd64  + tier3  + jdk_latest_labs + jmh_benchmark_test],

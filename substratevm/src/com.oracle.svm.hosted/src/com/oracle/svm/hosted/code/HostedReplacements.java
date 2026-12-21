@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -36,7 +36,7 @@ import jdk.graal.compiler.bytecode.BytecodeProvider;
 import jdk.graal.compiler.java.BytecodeParser;
 import jdk.graal.compiler.nodes.GraphEncoder;
 import jdk.graal.compiler.options.OptionValues;
-import jdk.graal.compiler.phases.util.Providers;
+import jdk.graal.compiler.replacements.SnippetTemplateRegistry;
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -61,25 +61,39 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 public class HostedReplacements extends SubstrateReplacements {
 
     private final HostedUniverse hUniverse;
-    private final SubstrateReplacements aReplacements;
+    private final SubstrateReplacements analysisReplacements;
 
-    public HostedReplacements(HostedUniverse hUniverse, Providers providers, TargetDescription target, HostedProviders analysisProviders,
+    public HostedReplacements(HostedUniverse hUniverse, HostedProviders providers, TargetDescription target, SubstrateReplacements analysisReplacements,
                     BytecodeProvider bytecodeProvider) {
-        super(providers, bytecodeProvider, target, null);
+        this(hUniverse, providers, target, analysisReplacements, bytecodeProvider, SnippetTemplateRegistry.create());
+    }
+
+    public HostedReplacements(HostedUniverse hUniverse, HostedProviders providers, TargetDescription target, SubstrateReplacements analysisReplacements,
+                    BytecodeProvider bytecodeProvider, SnippetTemplateRegistry templateRegistry) {
+        super(providers, bytecodeProvider, target, null, templateRegistry);
         this.hUniverse = hUniverse;
-        this.aReplacements = (SubstrateReplacements) analysisProviders.getReplacements();
+        this.analysisReplacements = analysisReplacements;
+    }
+
+    @Override
+    public HostedProviders getProviders() {
+        return (HostedProviders) super.getProviders();
     }
 
     @Override
     public void registerSnippet(ResolvedJavaMethod method, ResolvedJavaMethod original, Object receiver, boolean trackNodeSourcePosition, OptionValues options) {
         /* We must have the snippet already available in the analysis replacements. */
-        assert aReplacements.getSnippet(((HostedMethod) method).wrapped, null, null, null, trackNodeSourcePosition, null, options) != null;
+        assert analysisReplacements.getSnippet(((HostedMethod) method).wrapped, null, null, null, trackNodeSourcePosition, null, options) != null;
+    }
+
+    public void transplantSnippets() {
+        /* Copy over all snippets from the analysis replacements, changing out metadata objects. */
+        IdentityHashMap<Object, Object> mapping = new IdentityHashMap<>();
+        super.copyFrom(analysisReplacements, obj -> AnalysisToHostedGraphTransplanter.replaceAnalysisObjects(obj, null, mapping, hUniverse));
     }
 
     @Override
-    public void encodeSnippets(GraphEncoder encoder) {
-        /* Copy over all snippets from the analysis replacements, changing out metadata objects. */
-        IdentityHashMap<Object, Object> mapping = new IdentityHashMap<>();
-        super.copyFrom(aReplacements, obj -> AnalysisToHostedGraphTransplanter.replaceAnalysisObjects(obj, null, mapping, hUniverse));
+    public void encodeSnippets(@SuppressWarnings("unused") GraphEncoder encoder) {
+        transplantSnippets();
     }
 }

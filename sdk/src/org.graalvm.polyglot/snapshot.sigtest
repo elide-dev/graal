@@ -1,6 +1,10 @@
 #Signature file v4.1
 #Version 
 
+CLSS public abstract interface java.io.Closeable
+intf java.lang.AutoCloseable
+meth public abstract void close() throws java.io.IOException
+
 CLSS public abstract interface java.io.Serializable
 
 CLSS public abstract interface java.lang.AutoCloseable
@@ -122,6 +126,32 @@ meth public abstract java.lang.annotation.ElementType[] value()
 CLSS public abstract interface java.lang.constant.Constable
 meth public abstract java.util.Optional<? extends java.lang.constant.ConstantDesc> describeConstable()
 
+CLSS public abstract interface java.nio.channels.ByteChannel
+intf java.nio.channels.ReadableByteChannel
+intf java.nio.channels.WritableByteChannel
+
+CLSS public abstract interface java.nio.channels.Channel
+intf java.io.Closeable
+meth public abstract boolean isOpen()
+meth public abstract void close() throws java.io.IOException
+
+CLSS public abstract interface java.nio.channels.ReadableByteChannel
+intf java.nio.channels.Channel
+meth public abstract int read(java.nio.ByteBuffer) throws java.io.IOException
+
+CLSS public abstract interface java.nio.channels.SeekableByteChannel
+intf java.nio.channels.ByteChannel
+meth public abstract int read(java.nio.ByteBuffer) throws java.io.IOException
+meth public abstract int write(java.nio.ByteBuffer) throws java.io.IOException
+meth public abstract java.nio.channels.SeekableByteChannel position(long) throws java.io.IOException
+meth public abstract java.nio.channels.SeekableByteChannel truncate(long) throws java.io.IOException
+meth public abstract long position() throws java.io.IOException
+meth public abstract long size() throws java.io.IOException
+
+CLSS public abstract interface java.nio.channels.WritableByteChannel
+intf java.nio.channels.Channel
+meth public abstract int write(java.nio.ByteBuffer) throws java.io.IOException
+
 CLSS public abstract interface java.util.function.Predicate<%0 extends java.lang.Object>
  anno 0 java.lang.FunctionalInterface()
 meth public abstract boolean test({java.util.function.Predicate%0})
@@ -139,6 +169,7 @@ meth public !varargs static org.graalvm.polyglot.Context$Builder newBuilder(java
 meth public boolean equals(java.lang.Object)
 meth public boolean initialize(java.lang.String)
 meth public int hashCode()
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.Engine getEngine()
 meth public org.graalvm.polyglot.Value asValue(java.lang.Object)
 meth public org.graalvm.polyglot.Value eval(java.lang.String,java.lang.CharSequence)
@@ -160,6 +191,7 @@ hfds ALL_HOST_CLASSES,EMPTY,NO_HOST_CLASSES,UNSET_HOST_LOOKUP,creatorContext,cur
 
 CLSS public final org.graalvm.polyglot.Context$Builder
  outer org.graalvm.polyglot.Context
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.Context build()
 meth public org.graalvm.polyglot.Context$Builder allowAllAccess(boolean)
 meth public org.graalvm.polyglot.Context$Builder allowCreateProcess(boolean)
@@ -203,12 +235,14 @@ meth public org.graalvm.polyglot.Context$Builder processHandler(org.graalvm.poly
 meth public org.graalvm.polyglot.Context$Builder resourceLimits(org.graalvm.polyglot.ResourceLimits)
 meth public org.graalvm.polyglot.Context$Builder sandbox(org.graalvm.polyglot.SandboxPolicy)
 meth public org.graalvm.polyglot.Context$Builder serverTransport(org.graalvm.polyglot.io.MessageTransport)
+meth public org.graalvm.polyglot.Context$Builder spawnIsolate(boolean)
 meth public org.graalvm.polyglot.Context$Builder timeZone(java.time.ZoneId)
 meth public org.graalvm.polyglot.Context$Builder useSystemExit(boolean)
 supr java.lang.Object
-hfds allowAllAccess,allowCreateProcess,allowCreateThread,allowExperimentalOptions,allowHostAccess,allowHostClassLoading,allowIO,allowInnerContextOptions,allowNativeAccess,allowValueSharing,arguments,currentWorkingDirectory,customFileSystem,customLogHandler,environment,environmentAccess,err,exceptionHandler,hostAccess,hostClassFilter,hostClassLoader,in,ioAccess,messageTransport,options,out,permittedLanguages,polyglotAccess,processHandler,resourceLimits,sandboxPolicy,sharedEngine,useSystemExit,zone
+hfds allowAllAccess,allowCreateProcess,allowCreateThread,allowExperimentalOptions,allowHostAccess,allowHostClassLoading,allowIO,allowInnerContextOptions,allowNativeAccess,allowValueSharing,arguments,currentWorkingDirectory,customFileSystem,customLogHandler,environment,environmentAccess,err,exceptionHandler,hostAccess,hostClassFilter,hostClassLoader,in,ioAccess,messageTransport,options,out,permittedLanguages,polyglotAccess,processHandler,resourceLimits,sandboxPolicy,sharedEngine,spawnIsolate,useSystemExit,zone
 
 CLSS public final org.graalvm.polyglot.Engine
+innr public abstract interface static CancellationCallback
 innr public final Builder
 intf java.lang.AutoCloseable
 meth public !varargs static boolean copyResources(java.nio.file.Path,java.lang.String[]) throws java.io.IOException
@@ -218,10 +252,13 @@ meth public boolean storeCache(java.nio.file.Path)
 meth public boolean storeCache(java.nio.file.Path,org.graalvm.nativeimage.c.type.WordPointer)
 meth public java.lang.String getImplementationName()
 meth public java.lang.String getVersion()
+meth public java.lang.String toString()
+meth public java.nio.ByteBuffer persistCache(org.graalvm.polyglot.Engine$CancellationCallback)
 meth public java.util.Map<java.lang.String,org.graalvm.polyglot.Instrument> getInstruments()
 meth public java.util.Map<java.lang.String,org.graalvm.polyglot.Language> getLanguages()
 meth public java.util.Set<org.graalvm.polyglot.Source> getCachedSources()
 meth public org.graalvm.options.OptionDescriptors getOptions()
+meth public static boolean supportsCompilation()
 meth public static java.nio.file.Path findHome()
 meth public static org.graalvm.polyglot.Engine create()
 meth public static org.graalvm.polyglot.Engine$Builder newBuilder()
@@ -229,10 +266,11 @@ meth public void close()
 meth public void close(boolean)
 supr java.lang.Object
 hfds EMPTY,ENGINES,creatorEngine,currentAPI,dispatch,initializationException,receiver,shutdownHookInitialized
-hcls APIAccessImpl,CleanableReference,ContextReference,EngineReference,EngineShutDownHook,ImplHolder,PolyglotInvalid
+hcls APIAccessImpl,CleanableReference,ContextReference,EngineReference,EngineShutDownHook,ImplHolder,PolyglotInvalid,ToStringSupport
 
 CLSS public final org.graalvm.polyglot.Engine$Builder
  outer org.graalvm.polyglot.Engine
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.Engine build()
 meth public org.graalvm.polyglot.Engine$Builder allowExperimentalOptions(boolean)
 meth public org.graalvm.polyglot.Engine$Builder err(java.io.OutputStream)
@@ -245,9 +283,15 @@ meth public org.graalvm.polyglot.Engine$Builder options(java.util.Map<java.lang.
 meth public org.graalvm.polyglot.Engine$Builder out(java.io.OutputStream)
 meth public org.graalvm.polyglot.Engine$Builder sandbox(org.graalvm.polyglot.SandboxPolicy)
 meth public org.graalvm.polyglot.Engine$Builder serverTransport(org.graalvm.polyglot.io.MessageTransport)
+meth public org.graalvm.polyglot.Engine$Builder spawnIsolate(boolean)
 meth public org.graalvm.polyglot.Engine$Builder useSystemProperties(boolean)
 supr java.lang.Object
-hfds allowExperimentalOptionSystemPropertyValue,allowExperimentalOptions,boundEngine,customLogHandler,err,exceptionHandler,in,messageTransport,options,out,permittedLanguages,sandboxPolicy,useSystemProperties
+hfds allowExperimentalOptionSystemPropertyValue,allowExperimentalOptions,boundEngine,customLogHandler,err,exceptionHandler,in,messageTransport,options,out,permittedLanguages,sandboxPolicy,spawnIsolate,useSystemProperties
+
+CLSS public abstract interface static org.graalvm.polyglot.Engine$CancellationCallback
+ outer org.graalvm.polyglot.Engine
+ anno 0 java.lang.FunctionalInterface()
+meth public abstract boolean shouldCancel()
 
 CLSS public final org.graalvm.polyglot.EnvironmentAccess
 fld public final static org.graalvm.polyglot.EnvironmentAccess INHERIT
@@ -267,6 +311,7 @@ fld public final static org.graalvm.polyglot.HostAccess UNTRUSTED
 innr public abstract interface static !annotation DisableMethodScoping
 innr public abstract interface static !annotation Export
 innr public abstract interface static !annotation Implementable
+innr public abstract interface static !annotation Optimized
 innr public final Builder
 innr public final static !enum MutableTargetMapping
 innr public final static !enum TargetMappingPrecedence
@@ -276,13 +321,14 @@ meth public java.lang.String toString()
 meth public static org.graalvm.polyglot.HostAccess$Builder newBuilder()
 meth public static org.graalvm.polyglot.HostAccess$Builder newBuilder(org.graalvm.polyglot.HostAccess)
 supr java.lang.Object
-hfds EMPTY,accessAnnotations,allowAccessInheritance,allowAllClassImplementations,allowAllInterfaceImplementations,allowArrayAccess,allowBigIntegerNumberAccess,allowBufferAccess,allowIterableAccess,allowIteratorAccess,allowListAccess,allowMapAccess,allowMutableTargetMappings,allowPublic,disableMethodScoping,disableMethodScopingAnnotations,excludeTypes,impl,implementableAnnotations,implementableTypes,members,methodLookup,methodScopingDefault,name,targetMappings
+hfds EMPTY,UNRESTRICTED_PUBLIC_ACCESS,accessAnnotations,allowAccessInheritance,allowAllClassImplementations,allowAllInterfaceImplementations,allowArrayAccess,allowBigIntegerNumberAccess,allowBufferAccess,allowIterableAccess,allowIteratorAccess,allowListAccess,allowMapAccess,allowMutableTargetMappings,allowPublicPredicate,disableMethodScoping,disableMethodScopingAnnotations,excludeTypes,impl,implementableAnnotations,implementableTypes,members,methodLookup,methodScopingDefault,name,targetMappings
 
 CLSS public final org.graalvm.polyglot.HostAccess$Builder
  outer org.graalvm.polyglot.HostAccess
 meth public !varargs org.graalvm.polyglot.HostAccess$Builder allowMutableTargetMappings(org.graalvm.polyglot.HostAccess$MutableTargetMapping[])
 meth public <%0 extends java.lang.Object, %1 extends java.lang.Object> org.graalvm.polyglot.HostAccess$Builder targetTypeMapping(java.lang.Class<{%%0}>,java.lang.Class<{%%1}>,java.util.function.Predicate<{%%0}>,java.util.function.Function<{%%0},{%%1}>)
 meth public <%0 extends java.lang.Object, %1 extends java.lang.Object> org.graalvm.polyglot.HostAccess$Builder targetTypeMapping(java.lang.Class<{%%0}>,java.lang.Class<{%%1}>,java.util.function.Predicate<{%%0}>,java.util.function.Function<{%%0},{%%1}>,org.graalvm.polyglot.HostAccess$TargetMappingPrecedence)
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.HostAccess build()
 meth public org.graalvm.polyglot.HostAccess$Builder allowAccess(java.lang.reflect.Executable)
 meth public org.graalvm.polyglot.HostAccess$Builder allowAccess(java.lang.reflect.Field)
@@ -300,6 +346,7 @@ meth public org.graalvm.polyglot.HostAccess$Builder allowIteratorAccess(boolean)
 meth public org.graalvm.polyglot.HostAccess$Builder allowListAccess(boolean)
 meth public org.graalvm.polyglot.HostAccess$Builder allowMapAccess(boolean)
 meth public org.graalvm.polyglot.HostAccess$Builder allowPublicAccess(boolean)
+meth public org.graalvm.polyglot.HostAccess$Builder allowPublicAccess(java.util.function.Predicate<java.lang.reflect.Member>)
 meth public org.graalvm.polyglot.HostAccess$Builder denyAccess(java.lang.Class<?>)
 meth public org.graalvm.polyglot.HostAccess$Builder denyAccess(java.lang.Class<?>,boolean)
 meth public org.graalvm.polyglot.HostAccess$Builder disableMethodScoping(java.lang.reflect.Executable)
@@ -307,7 +354,7 @@ meth public org.graalvm.polyglot.HostAccess$Builder disableMethodScopingAnnotate
 meth public org.graalvm.polyglot.HostAccess$Builder methodScoping(boolean)
 meth public org.graalvm.polyglot.HostAccess$Builder useModuleLookup(java.lang.invoke.MethodHandles$Lookup)
 supr java.lang.Object
-hfds accessAnnotations,allowAccessInheritance,allowAllClassImplementations,allowAllImplementations,allowArrayAccess,allowBigIntegerNumberAccess,allowBufferAccess,allowIterableAccess,allowIteratorAccess,allowListAccess,allowMapAccess,allowMutableTargetMappings,allowPublic,disableMethodScoping,disableMethodScopingAnnotations,excludeTypes,implementableTypes,implementationAnnotations,members,methodLookup,methodScopingDefault,name,targetMappings
+hfds accessAnnotations,allowAccessInheritance,allowAllClassImplementations,allowAllImplementations,allowArrayAccess,allowBigIntegerNumberAccess,allowBufferAccess,allowIterableAccess,allowIteratorAccess,allowListAccess,allowMapAccess,allowMutableTargetMappings,allowPublicPredicate,disableMethodScoping,disableMethodScopingAnnotations,excludeTypes,implementableTypes,implementationAnnotations,members,methodLookup,methodScopingDefault,name,targetMappings
 
 CLSS public abstract interface static !annotation org.graalvm.polyglot.HostAccess$DisableMethodScoping
  outer org.graalvm.polyglot.HostAccess
@@ -340,6 +387,13 @@ meth public static org.graalvm.polyglot.HostAccess$MutableTargetMapping valueOf(
 meth public static org.graalvm.polyglot.HostAccess$MutableTargetMapping[] values()
 supr java.lang.Enum<org.graalvm.polyglot.HostAccess$MutableTargetMapping>
 
+CLSS public abstract interface static !annotation org.graalvm.polyglot.HostAccess$Optimized
+ outer org.graalvm.polyglot.HostAccess
+ anno 0 java.lang.annotation.Documented()
+ anno 0 java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy value=RUNTIME)
+ anno 0 java.lang.annotation.Target(java.lang.annotation.ElementType[] value=[TYPE])
+intf java.lang.annotation.Annotation
+
 CLSS public final static !enum org.graalvm.polyglot.HostAccess$TargetMappingPrecedence
  outer org.graalvm.polyglot.HostAccess
 fld public final static org.graalvm.polyglot.HostAccess$TargetMappingPrecedence HIGH
@@ -358,6 +412,7 @@ meth public java.lang.String getId()
 meth public java.lang.String getName()
 meth public java.lang.String getVersion()
 meth public java.lang.String getWebsite()
+meth public java.lang.String toString()
 meth public org.graalvm.options.OptionDescriptors getOptions()
 meth public org.graalvm.options.OptionDescriptors getSourceOptions()
 supr java.lang.Object
@@ -373,6 +428,7 @@ meth public java.lang.String getImplementationName()
 meth public java.lang.String getName()
 meth public java.lang.String getVersion()
 meth public java.lang.String getWebsite()
+meth public java.lang.String toString()
 meth public java.util.Set<java.lang.String> getMimeTypes()
 meth public org.graalvm.options.OptionDescriptors getOptions()
 meth public org.graalvm.options.OptionDescriptors getSourceOptions()
@@ -383,6 +439,7 @@ CLSS public final org.graalvm.polyglot.PolyglotAccess
 fld public final static org.graalvm.polyglot.PolyglotAccess ALL
 fld public final static org.graalvm.polyglot.PolyglotAccess NONE
 innr public final Builder
+meth public java.lang.String toString()
 meth public static org.graalvm.polyglot.PolyglotAccess$Builder newBuilder()
 supr java.lang.Object
 hfds allAccess,bindingsAccess,evalAccess
@@ -391,6 +448,7 @@ CLSS public final org.graalvm.polyglot.PolyglotAccess$Builder
  outer org.graalvm.polyglot.PolyglotAccess
 meth public !varargs org.graalvm.polyglot.PolyglotAccess$Builder allowEvalBetween(java.lang.String[])
 meth public !varargs org.graalvm.polyglot.PolyglotAccess$Builder denyEvalBetween(java.lang.String[])
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.PolyglotAccess build()
 meth public org.graalvm.polyglot.PolyglotAccess$Builder allowBindingsAccess(java.lang.String)
 meth public org.graalvm.polyglot.PolyglotAccess$Builder allowEval(java.lang.String,java.lang.String)
@@ -426,7 +484,7 @@ meth public void printStackTrace(java.io.PrintStream)
 meth public void printStackTrace(java.io.PrintWriter)
 meth public void setStackTrace(java.lang.StackTraceElement[])
 supr java.lang.RuntimeException
-hfds anchor,dispatch,impl
+hfds MAX_CAUSE_DEPTH,anchor,dispatch,impl
 
 CLSS public final org.graalvm.polyglot.PolyglotException$StackFrame
  outer org.graalvm.polyglot.PolyglotException
@@ -449,12 +507,14 @@ hfds context
 
 CLSS public final org.graalvm.polyglot.ResourceLimits
 innr public final Builder
+meth public java.lang.String toString()
 meth public static org.graalvm.polyglot.ResourceLimits$Builder newBuilder()
 supr java.lang.Object
 hfds EMPTY,receiver
 
 CLSS public final org.graalvm.polyglot.ResourceLimits$Builder
  outer org.graalvm.polyglot.ResourceLimits
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.ResourceLimits build()
 meth public org.graalvm.polyglot.ResourceLimits$Builder onLimit(java.util.function.Consumer<org.graalvm.polyglot.ResourceLimitEvent>)
 meth public org.graalvm.polyglot.ResourceLimits$Builder statementLimit(long,java.util.function.Predicate<org.graalvm.polyglot.Source>)
@@ -515,6 +575,7 @@ hfds EMPTY,IMPL,dispatch,receiver
 
 CLSS public org.graalvm.polyglot.Source$Builder
  outer org.graalvm.polyglot.Source
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.Source build() throws java.io.IOException
 meth public org.graalvm.polyglot.Source buildLiteral()
 meth public org.graalvm.polyglot.Source$Builder cached(boolean)
@@ -698,6 +759,25 @@ meth public java.util.stream.IntStream bytes()
 meth public org.graalvm.polyglot.io.ByteSequence subSequence(int,int)
 meth public static org.graalvm.polyglot.io.ByteSequence create(byte[])
 
+CLSS public abstract interface org.graalvm.polyglot.io.FileChannel
+intf java.nio.channels.SeekableByteChannel
+meth public abstract org.graalvm.polyglot.io.FileChannel position(long) throws java.io.IOException
+meth public abstract org.graalvm.polyglot.io.FileChannel truncate(long) throws java.io.IOException
+meth public java.lang.Object map(java.nio.channels.FileChannel$MapMode,long,long,java.lang.Object) throws java.io.IOException
+meth public org.graalvm.polyglot.io.FileLock lock() throws java.io.IOException
+meth public org.graalvm.polyglot.io.FileLock lock(long,long,boolean) throws java.io.IOException
+meth public org.graalvm.polyglot.io.FileLock tryLock() throws java.io.IOException
+meth public org.graalvm.polyglot.io.FileLock tryLock(long,long,boolean) throws java.io.IOException
+
+CLSS public abstract interface org.graalvm.polyglot.io.FileLock
+intf java.lang.AutoCloseable
+meth public abstract boolean isShared()
+meth public abstract boolean isValid()
+meth public abstract long position()
+meth public abstract long size()
+meth public abstract org.graalvm.polyglot.io.FileChannel acquiredBy()
+meth public abstract void close() throws java.io.IOException
+
 CLSS public abstract interface org.graalvm.polyglot.io.FileSystem
 innr public abstract static Selector
 meth public !varargs boolean isSameFile(java.nio.file.Path,java.nio.file.Path,java.nio.file.LinkOption[]) throws java.io.IOException
@@ -728,6 +808,8 @@ meth public long getFileStoreTotalSpace(java.nio.file.Path) throws java.io.IOExc
 meth public long getFileStoreUnallocatedSpace(java.nio.file.Path) throws java.io.IOException
 meth public long getFileStoreUsableSpace(java.nio.file.Path) throws java.io.IOException
 meth public static org.graalvm.polyglot.io.FileSystem allowInternalResourceAccess(org.graalvm.polyglot.io.FileSystem)
+ anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="25.1")
+meth public static org.graalvm.polyglot.io.FileSystem allowInternalResources(org.graalvm.polyglot.io.FileSystem)
 meth public static org.graalvm.polyglot.io.FileSystem allowLanguageHomeAccess(org.graalvm.polyglot.io.FileSystem)
  anno 0 java.lang.Deprecated(boolean forRemoval=false, java.lang.String since="")
 meth public static org.graalvm.polyglot.io.FileSystem newDefaultFileSystem()
@@ -761,6 +843,7 @@ hfds allowHostFileAccess,allowHostSocketAccess,fileSystem,name
 
 CLSS public final static org.graalvm.polyglot.io.IOAccess$Builder
  outer org.graalvm.polyglot.io.IOAccess
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.io.IOAccess build()
 meth public org.graalvm.polyglot.io.IOAccess$Builder allowHostFileAccess(boolean)
 meth public org.graalvm.polyglot.io.IOAccess$Builder allowHostSocketAccess(boolean)
@@ -832,6 +915,7 @@ hfds dispatch,receiver
 CLSS public final org.graalvm.polyglot.management.ExecutionListener
 innr public final Builder
 intf java.lang.AutoCloseable
+meth public java.lang.String toString()
 meth public static org.graalvm.polyglot.management.ExecutionListener$Builder newBuilder()
 meth public void close()
 supr java.lang.Object
@@ -839,6 +923,7 @@ hfds EMPTY,creatorEngine,dispatch,receiver
 
 CLSS public final org.graalvm.polyglot.management.ExecutionListener$Builder
  outer org.graalvm.polyglot.management.ExecutionListener
+meth public java.lang.String toString()
 meth public org.graalvm.polyglot.management.ExecutionListener attach(org.graalvm.polyglot.Engine)
 meth public org.graalvm.polyglot.management.ExecutionListener$Builder collectExceptions(boolean)
 meth public org.graalvm.polyglot.management.ExecutionListener$Builder collectInputValues(boolean)

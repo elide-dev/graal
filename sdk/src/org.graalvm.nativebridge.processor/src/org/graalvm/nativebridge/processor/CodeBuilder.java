@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -68,7 +68,7 @@ import javax.lang.model.type.TypeVariable;
 import javax.lang.model.type.WildcardType;
 import javax.lang.model.util.Types;
 
-import org.graalvm.nativebridge.processor.AbstractBridgeParser.AbstractTypeCache;
+import org.graalvm.nativebridge.processor.AbstractBridgeParser.BaseTypeCache;
 
 final class CodeBuilder {
 
@@ -78,14 +78,14 @@ final class CodeBuilder {
     private final CodeBuilder parent;
     private final PackageElement pkg;
     final Types types;
-    final AbstractTypeCache typeCache;
+    final BaseTypeCache typeCache;
     private final Collection<TypeElement> toImport;
     private final Map<String, TypeElement> importedTypeNames;
     private final StringBuilder body;
     private int indentLevel;
     private Scope scope;
 
-    CodeBuilder(PackageElement pkg, Types types, AbstractTypeCache typeCache) {
+    CodeBuilder(PackageElement pkg, Types types, BaseTypeCache typeCache) {
         this(null, pkg, types, typeCache, new TreeSet<>(FQN_COMPARATOR), new StringBuilder(), null);
     }
 
@@ -93,7 +93,7 @@ final class CodeBuilder {
         this(parent, parent.pkg, parent.types, parent.typeCache, parent.toImport, new StringBuilder(), parent.scope);
     }
 
-    CodeBuilder(CodeBuilder parent, PackageElement pkg, Types types, AbstractTypeCache typeCache, Collection<TypeElement> toImport, StringBuilder body, Scope scope) {
+    CodeBuilder(CodeBuilder parent, PackageElement pkg, Types types, BaseTypeCache typeCache, Collection<TypeElement> toImport, StringBuilder body, Scope scope) {
         this.parent = parent;
         this.pkg = pkg;
         this.types = types;
@@ -248,7 +248,19 @@ final class CodeBuilder {
     }
 
     CodeBuilder newArray(TypeMirror componentType, CharSequence length) {
-        return write("new ").write(componentType).write("[").write(length).write("]");
+        write("new ");
+        newArrayImpl(componentType, length);
+        return this;
+    }
+
+    private void newArrayImpl(TypeMirror componentType, CharSequence length) {
+        if (componentType.getKind() != TypeKind.ARRAY) {
+            write(componentType);
+            write("[").write(length).write("]");
+        } else {
+            newArrayImpl(((ArrayType) componentType).getComponentType(), length);
+            write("[]");
+        }
     }
 
     CodeBuilder newInstance(DeclaredType type, CharSequence... args) {
@@ -519,7 +531,17 @@ final class CodeBuilder {
     }
 
     CodeBuilder lineEnd(CharSequence text) {
-        return write(text).write("\n");
+        write(text);
+        int end = body.length();
+        while (end > 0 && body.charAt(end - 1) == ' ') {
+            end--;
+        }
+        body.setLength(end);
+        if (body.length() < 2 || body.charAt(end - 1) != '\n' || body.charAt(end - 2) != '\n') {
+            return write("\n");
+        } else {
+            return this;
+        }
     }
 
     CodeBuilder line(CharSequence line) {

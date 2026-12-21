@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,20 +25,21 @@
 
 package com.oracle.svm.webimage.thirdparty;
 
-import java.lang.reflect.Method;
 import java.util.List;
 import java.util.function.Function;
 
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.HostedProviders;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.annotation.CustomSubstitutionMethod;
 import com.oracle.svm.hosted.phases.HostedGraphKit;
 import com.oracle.svm.hosted.webimage.codegen.JSCodeGenTool;
+import com.oracle.svm.hosted.webimage.codegen.JSIntrinsifyFile;
 import com.oracle.svm.hosted.webimage.js.JSBody;
 import com.oracle.svm.hosted.webimage.js.JSBodyWithExceptionNode;
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.webimage.hightiercodegen.CodeGenTool;
 
 import jdk.graal.compiler.core.common.calc.FloatConvert;
@@ -56,6 +57,7 @@ import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.calc.FloatConvertNode;
 import jdk.graal.compiler.nodes.calc.NarrowNode;
 import jdk.graal.compiler.nodes.calc.SignExtendNode;
+import jdk.graal.compiler.nodes.calc.ZeroExtendNode;
 import jdk.graal.compiler.nodes.extended.BoxNode;
 import jdk.graal.compiler.nodes.java.InstanceOfNode;
 import jdk.graal.compiler.nodes.java.NewInstanceNode;
@@ -76,8 +78,33 @@ public class JSBodyStubMethod extends CustomSubstitutionMethod {
 
     private static final double HIGH_INSTANCEOF_PROBABILITY = 0.9999;
 
+    private final JSBody.JSCode jsCode;
+    private final boolean isJavaCall;
+    private final JSIntrinsifyFile.FileData fileData;
+
     public JSBodyStubMethod(ResolvedJavaMethod original) {
         super(original);
+        JavaScriptBodyGuestValue jsb = JavaScriptBodyGuestValue.get(original);
+        this.jsCode = new JSBody.JSCode(jsb.args().toArray(String[]::new), jsb.body());
+        this.isJavaCall = jsb.javacall();
+        JSIntrinsifyFile.FileData data = new JSIntrinsifyFile.FileData(original.getName(), jsCode.getBody());
+        if (isJavaCall) {
+            JavaScriptBodyIntrinsification.collectJSBody(data);
+        }
+
+        this.fileData = data;
+    }
+
+    public JSBody.JSCode getJsCode() {
+        return jsCode;
+    }
+
+    public boolean isJavaCall() {
+        return isJavaCall;
+    }
+
+    public JSIntrinsifyFile.FileData getFileData() {
+        return fileData;
     }
 
     @Override
@@ -124,16 +151,10 @@ public class JSBodyStubMethod extends CustomSubstitutionMethod {
         state.clearLocals();
         state.clearStack();
 
-        JSBody.JSCode jsCode;
-        JavaScriptBody javaScriptBody = AnnotationUtil.getAnnotation(method, JavaScriptBody.class);
-        assert javaScriptBody != null;
-        Function<CodeGenTool, String> codeSupplier;
-        if (javaScriptBody.javacall()) {
-            codeSupplier = x -> JavaScriptBodyIntrinsification.processJavaScriptBody(method.getName(), javaScriptBody.body(), (JSCodeGenTool) x).getProcessed();
-        } else {
-            codeSupplier = x -> javaScriptBody.body();
-        }
-        jsCode = new JSBody.JSCode(javaScriptBody.args(), javaScriptBody.body());
+        Function<CodeGenTool, String> codeSupplier = x -> {
+            JSIntrinsifyFile.process(fileData, ((JSCodeGenTool) x).getJSProviders(), JavaScriptBodyIntrinsification::intrinsifyMethod);
+            return fileData.getProcessed();
+        };
 
         ValueNode returnValue = createJSBody(method, kit, argNodes, returnStamp, jsCode, codeSupplier);
 
@@ -146,7 +167,7 @@ public class JSBodyStubMethod extends CustomSubstitutionMethod {
 
     private static ValueNode createJSBody(AnalysisMethod method, HostedGraphKit kit, ValueNode[] argNodes, Stamp returnStamp,
                     JSBody.JSCode jsCode, Function<CodeGenTool, String> codeSupplier) {
-        boolean declaresResource = AnnotationUtil.isAnnotationPresent(method.getDeclaringClass(), JavaScriptResource.class);
+        boolean declaresResource = GuestAnnotationAccess.isAnnotationPresent(method.getDeclaringClass(), JavaScriptResource.class);
         return kit.appendWithUnwind(new JSBodyWithExceptionNode(jsCode, method, argNodes, returnStamp, null, declaresResource, codeSupplier));
     }
 
@@ -218,13 +239,9 @@ public class JSBodyStubMethod extends CustomSubstitutionMethod {
             // when the return type is void.
             return null;
         }
-        try {
-            Method convertObjectToJava = JavaScriptBodyConversion.class.getDeclaredMethod("convertObjectToJavaForJavaScriptBody", Object.class);
-            AnalysisMethod conversionMethod = kit.getMetaAccess().lookupJavaMethod(convertObjectToJava);
-            javaValue = kit.createInvokeWithExceptionAndUnwind(conversionMethod, CallTargetNode.InvokeKind.Static, kit.getFrameState(), kit.bci(), returnValue);
-        } catch (NoSuchMethodException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+
+        ResolvedJavaMethod conversionMethod = JVMCIReflectionUtil.getUniqueDeclaredMethod(kit.getMetaAccess(), JavaScriptBodyConversion.class, "convertObjectToJavaForJavaScriptBody", Object.class);
+        javaValue = kit.createInvokeWithExceptionAndUnwind(conversionMethod, CallTargetNode.InvokeKind.Static, kit.getFrameState(), kit.bci(), returnValue);
 
         // Step 2: Perform the static-return-type-driven check-cast.
         //
@@ -296,7 +313,7 @@ public class JSBodyStubMethod extends CustomSubstitutionMethod {
                 // For non-int, non-long integer types, we additionally need to add narrowing
                 if (primitiveKind.isNumericInteger() && numBits < 32) {
                     implicitlyConvertedValue = kit.append(new NarrowNode(implicitlyConvertedValue, numBits));
-                    implicitlyConvertedValue = kit.append(new SignExtendNode(implicitlyConvertedValue, 32));
+                    implicitlyConvertedValue = kit.append(primitiveKind.isUnsigned() ? new ZeroExtendNode(implicitlyConvertedValue, 32) : new SignExtendNode(implicitlyConvertedValue, 32));
                 }
             } else {
                 implicitlyConvertedValue = unboxedValue;

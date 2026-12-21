@@ -24,9 +24,11 @@
  */
 package com.oracle.graal.pointsto.flow.context.bytecode;
 
+import java.lang.invoke.VarHandle;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Iterator;
+import java.util.NoSuchElementException;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.PointsToAnalysis;
@@ -75,6 +77,8 @@ public class ContextSensitiveMultiTypeState extends MultiTypeStateWithBitSet {
             for (int i = 0; i < objects.length; i++) {
                 result[i] = objects[i].getTypeId();
             }
+            /* Ensure array element initializations are published before publishing the array. */
+            VarHandle.storeStoreFence();
             this.objectTypeIds = result;
         }
         return objectTypeIds;
@@ -223,6 +227,9 @@ public class ContextSensitiveMultiTypeState extends MultiTypeStateWithBitSet {
 
             @Override
             public AnalysisObject next() {
+                if (!hasNext()) {
+                    throw new NoSuchElementException();
+                }
                 return objects[idx++];
             }
         };

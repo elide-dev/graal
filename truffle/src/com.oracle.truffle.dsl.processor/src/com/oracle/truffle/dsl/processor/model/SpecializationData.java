@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -57,6 +57,7 @@ import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.TypeMirror;
 
 import com.oracle.truffle.dsl.processor.ProcessorContext;
+import com.oracle.truffle.dsl.processor.bytecode.parser.BytecodeDSLParser;
 import com.oracle.truffle.dsl.processor.expression.DSLExpression;
 import com.oracle.truffle.dsl.processor.expression.DSLExpression.AbstractDSLExpressionVisitor;
 import com.oracle.truffle.dsl.processor.expression.DSLExpression.Call;
@@ -219,7 +220,8 @@ public final class SpecializationData extends TemplateMethod {
                 return true;
             }
         }
-        if (isNodeReceiverBound(getLimitExpression())) {
+        DSLExpression limit = getLimitExpression();
+        if (limit != null && isNodeReceiverBound(limit)) {
             return true;
         }
         return false;
@@ -335,7 +337,11 @@ public final class SpecializationData extends TemplateMethod {
     }
 
     public boolean hasFrameParameter() {
-        for (Parameter p : getSignatureParameters()) {
+        /*
+         * Frames are optional DSL parameters and therefore are not part of the signature parameter
+         * list.
+         */
+        for (Parameter p : getParameters()) {
             if (ElementUtils.typeEquals(p.getType(), types.VirtualFrame) || ElementUtils.typeEquals(p.getType(), types.Frame)) {
                 return true;
             }
@@ -464,17 +470,17 @@ public final class SpecializationData extends TemplateMethod {
         return false;
     }
 
-    public Set<CacheExpression> getBoundCaches(DSLExpression guardExpression, boolean transitiveCached) {
-        return getBoundCachesImpl(new LinkedHashSet<>(), guardExpression, transitiveCached);
+    public Set<CacheExpression> getBoundCaches(DSLExpression expression, boolean transitiveCached) {
+        return getBoundCachesImpl(new LinkedHashSet<>(), expression, transitiveCached);
     }
 
-    private Set<CacheExpression> getBoundCachesImpl(Set<DSLExpression> visitedExpressions, DSLExpression guardExpression, boolean transitiveCached) {
+    private Set<CacheExpression> getBoundCachesImpl(Set<DSLExpression> visitedExpressions, DSLExpression expression, boolean transitiveCached) {
         List<CacheExpression> resolvedCaches = getCaches();
         if (resolvedCaches.isEmpty()) {
             return Collections.emptySet();
         }
-        visitedExpressions.add(guardExpression);
-        Set<VariableElement> boundVars = guardExpression.findBoundVariableElements();
+        visitedExpressions.add(expression);
+        Set<VariableElement> boundVars = expression.findBoundVariableElements();
         Set<CacheExpression> foundCaches = new LinkedHashSet<>();
         for (CacheExpression cache : resolvedCaches) {
             VariableElement cacheVar = cache.getParameter().getVariableElement();
@@ -535,7 +541,8 @@ public final class SpecializationData extends TemplateMethod {
     }
 
     public Idempotence getIdempotence(DSLExpression expression) {
-        if (isDynamicParameterBound(expression, true)) {
+        // Constant operands are execute arguments, but do not vary after activation.
+        if (isDynamicParameterBound(expression, true, true)) {
             return Idempotence.NON_IDEMPOTENT;
         }
 
@@ -559,7 +566,7 @@ public final class SpecializationData extends TemplateMethod {
                     Parameter p = findByVariable(var);
                     if (p != null) {
                         CacheExpression cache = findCache(p);
-                        if (cache != null && cache.isAlwaysInitialized()) {
+                        if (cache != null && cache.isAlwaysInitialized() && !cache.isWeakReferenceGet()) {
                             foundMethods.addAll(getBoundMethods(cache.getDefaultExpression()));
                         }
                     }
@@ -570,11 +577,28 @@ public final class SpecializationData extends TemplateMethod {
     }
 
     public boolean isDynamicParameterBound(DSLExpression expression, boolean transitive) {
+        return isDynamicParameterBound(expression, transitive, false);
+    }
+
+    private boolean isDynamicParameterBound(DSLExpression expression, boolean transitive, boolean ignoreConstantOperands) {
         if (expression == null) {
             return false;
         }
+        if ((node.isBindBytecodeNode() && expression.isSymbolBound(ProcessorContext.getInstance().getTypes().BytecodeNode, BytecodeDSLParser.SYMBOL_BYTECODE_NODE)) ||
+                        (node.isBindBytecodeIndex() && expression.isSymbolBound(ProcessorContext.getInstance().getType(int.class), BytecodeDSLParser.SYMBOL_BYTECODE_INDEX))) {
+            /*
+             * Ordinary AST callers supply enabled execution metadata on every execute invocation,
+             * so it is dynamic like an evaluated argument. Operation nodes leave these flags
+             * disabled and retain the Bytecode DSL's existing PE-constant binding behavior.
+             */
+            return true;
+        }
         Set<VariableElement> boundVariables = expression.findBoundVariableElements();
         for (Parameter parameter : getDynamicParameters()) {
+            NodeExecutionData execution = parameter.getSpecification().getExecution();
+            if (ignoreConstantOperands && execution != null && execution.isConstantOperand()) {
+                continue;
+            }
             if (boundVariables.contains(parameter.getVariableElement())) {
                 return true;
             }
@@ -593,7 +617,7 @@ public final class SpecializationData extends TemplateMethod {
                         // they are initialized every time
                         continue;
                     }
-                    if (isDynamicParameterBound(cache.getDefaultExpression(), true)) {
+                    if (isDynamicParameterBound(cache.getDefaultExpression(), true, ignoreConstantOperands)) {
                         return true;
                     }
                 }
@@ -1139,9 +1163,10 @@ public final class SpecializationData extends TemplateMethod {
                 Parameter p = findByVariable(var);
                 if (p != null) {
                     CacheExpression cache = findCache(p);
-                    if (cache != null && cache.isAlwaysInitialized()) {
+                    if (cache != null && cache.isAlwaysInitialized() && !cache.isWeakReferenceGet()) {
                         /*
-                         * Bind variables may cause side-effects themselves.
+                         * Bind variables may cause side-effects themselves. Weak reference gets
+                         * are checked separately by a synthetic non-idempotent guard.
                          */
                         Idempotence cacheIdempotent = getIdempotence(cache.getDefaultExpression());
                         switch (cacheIdempotent) {

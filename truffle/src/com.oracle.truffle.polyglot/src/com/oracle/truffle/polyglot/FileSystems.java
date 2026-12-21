@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -82,7 +82,6 @@ import com.oracle.truffle.polyglot.PolyglotImpl.EmbedderFileSystemContext;
 
 import java.nio.charset.Charset;
 import org.graalvm.nativeimage.ImageInfo;
-import org.graalvm.polyglot.impl.AbstractPolyglotImpl;
 import org.graalvm.polyglot.io.FileSystem;
 import org.graalvm.polyglot.io.FileSystem.Selector;
 
@@ -107,7 +106,7 @@ final class FileSystems {
         return new NIOFileSystem(fileSystem, null, false);
     }
 
-    static FileSystem allowInternalResourceAccess(AbstractPolyglotImpl polyglot, FileSystem fileSystem) {
+    static FileSystem allowInternalResourceAccess(FileSystem fileSystem, boolean readOnlyResources) {
         Set<Path> languageHomes = new HashSet<>();
         for (LanguageCache cache : LanguageCache.languages().values()) {
             final String languageHome = cache.getLanguageHome();
@@ -115,18 +114,22 @@ final class FileSystems {
                 languageHomes.add(Paths.get(languageHome));
             }
         }
-        FileSystem internalResourcesFileSystem = new ForwardingFileSystem(newDefaultFileSystem(null)) {
+        FileSystem internalResourcesFileSystem = newDefaultFileSystem(null);
+        if (readOnlyResources) {
+            internalResourcesFileSystem = new ReadOnlyFileSystem(internalResourcesFileSystem, false);
+        }
+        internalResourcesFileSystem = new ForwardingFileSystem(internalResourcesFileSystem) {
             @Override
             public boolean isHost() {
                 return false;
             }
         };
         Selector selector = new InternalResourcesSelector(internalResourcesFileSystem, InternalResourceRoots.getInstance(), languageHomes);
-        return new CompositeFileSystem(polyglot, fileSystem, selector);
+        return new CompositeFileSystem(fileSystem, selector);
     }
 
-    static FileSystem newCompositeFileSystem(AbstractPolyglotImpl polyglot, FileSystem fallbackFileSystem, Selector... delegates) {
-        return new CompositeFileSystem(polyglot, fallbackFileSystem, delegates);
+    static FileSystem newCompositeFileSystem(FileSystem fallbackFileSystem, Selector... delegates) {
+        return new CompositeFileSystem(fallbackFileSystem, delegates);
     }
 
     static FileSystem newReadOnlyFileSystem(FileSystem fileSystem) {
@@ -141,15 +144,23 @@ final class FileSystems {
         FileSystem defaultFS = newDefaultFileSystem(null);
         FileSystem internalResourcesFileSystem = new ReadOnlyFileSystem(defaultFS, false);
         Selector selector = new InternalResourcesSelector(internalResourcesFileSystem, engine.internalResourceRoots, List.copyOf(engine.languageHomes().values()));
-        return new CompositeFileSystem(engine.getImpl(), new PathOperationsOnlyFileSystem(defaultFS), selector);
+        return new CompositeFileSystem(new PathOperationsOnlyFileSystem(defaultFS), selector);
     }
 
     static boolean hasNoAccess(FileSystem fileSystem) {
         return fileSystem instanceof PolyglotFileSystem && ((PolyglotFileSystem) fileSystem).hasNoAccess();
     }
 
-    static boolean isInternal(AbstractPolyglotImpl polyglot, FileSystem fileSystem) {
-        return fileSystem instanceof PolyglotFileSystem && ((PolyglotFileSystem) fileSystem).isInternal(polyglot);
+    static boolean isInternal(FileSystem fileSystem) {
+        return fileSystem instanceof PolyglotFileSystem && ((PolyglotFileSystem) fileSystem).isInternal();
+    }
+
+    static boolean isInternalDelegatingToHost(FileSystem fileSystem) {
+        if (EngineAccessor.ISOLATE.isIsolateGuest()) {
+            // In polyglot isolate ask the host.
+            return EngineAccessor.ISOLATE.isInternalFileSystem(fileSystem);
+        }
+        return isInternal(fileSystem);
     }
 
     static boolean isHostFileSystem(FileSystem fileSystem) {
@@ -451,8 +462,8 @@ final class FileSystems {
         private FileSystem delegate; // effectively final after patch context
         private Function<Path, PreInitializePath> factory;
 
-        PreInitializeContextFileSystem(String tmpDir) {
-            this.delegate = newDefaultFileSystem(tmpDir);
+        PreInitializeContextFileSystem() {
+            this.delegate = newDefaultFileSystem(null);
             this.factory = new ImageBuildTimeFactory();
         }
 
@@ -481,8 +492,8 @@ final class FileSystems {
         }
 
         @Override
-        public boolean isInternal(AbstractPolyglotImpl polyglot) {
-            return polyglot.isInternalFileSystem(delegate);
+        public boolean isInternal() {
+            return FileSystems.isInternalDelegatingToHost(delegate);
         }
 
         @Override
@@ -608,7 +619,8 @@ final class FileSystems {
 
         @Override
         public Path getTempDirectory() {
-            return factory.apply(delegate.getTempDirectory());
+            Path tempDirectory = factory instanceof ImageBuildTimeFactory ? ((ImageBuildTimeFactory) factory).getTempDirectory() : delegate.getTempDirectory();
+            return factory.apply(tempDirectory);
         }
 
         @Override
@@ -668,6 +680,21 @@ final class FileSystems {
         private final class ImageBuildTimeFactory extends ImageExecutionTimeFactory {
 
             private final Collection<Reference<PreInitializePath>> emittedPaths = new ArrayList<>();
+            private volatile Path tempDirectory;
+
+            Path getTempDirectory() {
+                Path result = tempDirectory;
+                if (result == null) {
+                    // Preinitialization need not have access to host temporary storage.
+                    String tmpDir = System.getProperty("java.io.tmpdir");
+                    if (tmpDir == null) {
+                        throw new UnsupportedOperationException("Temporary directories not supported");
+                    }
+                    result = delegate.parsePath(tmpDir);
+                    tempDirectory = result;
+                }
+                return result;
+            }
 
             @Override
             public PreInitializePath apply(Path path) {
@@ -872,7 +899,7 @@ final class FileSystems {
         }
 
         @Override
-        public boolean isInternal(AbstractPolyglotImpl polyglot) {
+        public boolean isInternal() {
             return isDefault;
         }
 
@@ -1179,7 +1206,7 @@ final class FileSystems {
         }
 
         @Override
-        public boolean isInternal(AbstractPolyglotImpl polyglot) {
+        public boolean isInternal() {
             return true;
         }
 
@@ -1374,8 +1401,8 @@ final class FileSystems {
         }
 
         @Override
-        public boolean isInternal(AbstractPolyglotImpl polyglot) {
-            return delegate instanceof PolyglotFileSystem pfs && pfs.isInternal(polyglot);
+        public boolean isInternal() {
+            return FileSystems.isInternalDelegatingToHost(delegate);
         }
 
         @Override
@@ -1541,16 +1568,15 @@ final class FileSystems {
         private final Path parentDirectory;
         private Path currentWorkingDirectory;
 
-        CompositeFileSystem(AbstractPolyglotImpl polyglot, FileSystem fallBackFileSystem, Selector... delegates) {
+        CompositeFileSystem(FileSystem fallBackFileSystem, Selector... delegates) {
             this.fallBackFileSystem = Objects.requireNonNull(fallBackFileSystem, "FallBackFileSystem must be non-null");
             this.delegates = Objects.requireNonNull(delegates, "Delegates must be non-null");
             verifyFileSystemsCompatibility(fallBackFileSystem, Arrays.stream(delegates).map(Selector::getFileSystem).toArray(FileSystem[]::new));
-            AbstractPolyglotImpl rootPolyglot = polyglot.getRootImpl();
-            boolean isInternal = rootPolyglot.isInternalFileSystem(fallBackFileSystem);
+            boolean isInternal = FileSystems.isInternalDelegatingToHost(fallBackFileSystem);
             boolean isNoAccess = hasNoAccess(fallBackFileSystem);
             boolean isHost = isHost(fallBackFileSystem);
             for (Selector delegate : delegates) {
-                isInternal &= rootPolyglot.isInternalFileSystem(delegate.getFileSystem());
+                isInternal &= FileSystems.isInternalDelegatingToHost(delegate.getFileSystem());
                 isNoAccess &= hasNoAccess(delegate.getFileSystem());
                 isHost |= isHost(delegate.getFileSystem());
             }
@@ -1602,7 +1628,7 @@ final class FileSystems {
         }
 
         @Override
-        public boolean isInternal(AbstractPolyglotImpl polyglot) {
+        public boolean isInternal() {
             return internal;
         }
 
@@ -1715,8 +1741,11 @@ final class FileSystems {
         @Override
         public void createSymbolicLink(Path link, Path target, FileAttribute<?>... attrs) throws IOException {
             FileSystemInfo linkFileSystemInfo = selectFileSystem(link);
-            FileSystemInfo targetFileSystemInfo = selectFileSystem(target);
-            if (linkFileSystemInfo.fileSystem == targetFileSystemInfo.fileSystem) {
+            Path absoluteLink = linkFileSystemInfo.absolutePath;
+            Path linkParent = absoluteLink.getParent();
+            // A relative symbolic-link target is interpreted relative to the link's parent.
+            Path normalizedTarget = target.isAbsolute() ? target.normalize() : (linkParent == null ? absoluteLink : linkParent).resolve(target).normalize();
+            if (linkFileSystemInfo.fileSystem == findOwningFileSystem(normalizedTarget)) {
                 linkFileSystemInfo.fileSystem.createSymbolicLink(linkFileSystemInfo.path, target);
             } else {
                 throw new IOException("Cross file system linking is not supported.");
@@ -1822,29 +1851,55 @@ final class FileSystems {
             return fileSystemInfo.fileSystem.isFileStoreReadOnly(fileSystemInfo.path);
         }
 
+        @Override
+        public void move(Path source, Path target, CopyOption... options) throws IOException {
+            FileSystemInfo sourceFileSystemInfo = selectFileSystem(source);
+            FileSystemInfo targetFileSystemInfo = selectFileSystem(target);
+            if (sourceFileSystemInfo.fileSystem == targetFileSystemInfo.fileSystem) {
+                sourceFileSystemInfo.fileSystem.move(sourceFileSystemInfo.path, targetFileSystemInfo.path, options);
+            } else {
+                PolyglotFileSystem.super.move(source, target, options);
+            }
+        }
+
+        @Override
+        public void copy(Path source, Path target, CopyOption... options) throws IOException {
+            FileSystemInfo sourceFileSystemInfo = selectFileSystem(source);
+            FileSystemInfo targetFileSystemInfo = selectFileSystem(target);
+            if (sourceFileSystemInfo.fileSystem == targetFileSystemInfo.fileSystem) {
+                sourceFileSystemInfo.fileSystem.copy(sourceFileSystemInfo.path, targetFileSystemInfo.path, options);
+            } else {
+                PolyglotFileSystem.super.copy(source, target, options);
+            }
+        }
+
         private FileSystemInfo selectFileSystem(Path path) {
             changeDirLock.readLock().lock();
             try {
                 Path absolutePath = toNormalizedAbsolutePath(path);
-                FileSystem fs = fallBackFileSystem;
-                for (Selector delegate : delegates) {
-                    if (delegate.test(absolutePath)) {
-                        fs = delegate.getFileSystem();
-                        break;
-                    }
-                }
-                return new FileSystemInfo(fs, currentWorkingDirectory != null ? absolutePath : path);
+                FileSystem fs = findOwningFileSystem(absolutePath);
+                return new FileSystemInfo(fs, currentWorkingDirectory != null ? absolutePath : path, absolutePath);
             } finally {
                 changeDirLock.readLock().unlock();
             }
         }
 
-        private record FileSystemInfo(FileSystem fileSystem, Path path) {
+        private FileSystem findOwningFileSystem(Path absolutePath) {
+            for (Selector delegate : delegates) {
+                if (delegate.test(absolutePath)) {
+                    return delegate.getFileSystem();
+                }
+            }
+            return fallBackFileSystem;
+        }
+
+        private record FileSystemInfo(FileSystem fileSystem, Path path, Path absolutePath) {
         }
 
         private Path toNormalizedAbsolutePath(Path path) {
             if (path.isAbsolute()) {
                 // TruffleFile absolute path is always normalized.
+                assert isNormalized(path) : "Absolute paths passed from TruffleFile to the FileSystem SPI must be normalized.";
                 return path;
             }
             Path absolutePath = toAbsolutePathImpl(path);
@@ -1909,8 +1964,8 @@ final class FileSystems {
         }
 
         @Override
-        public boolean isInternal(AbstractPolyglotImpl polyglot) {
-            return polyglot.isInternalFileSystem(delegateFileSystem);
+        public boolean isInternal() {
+            return FileSystems.isInternalDelegatingToHost(delegateFileSystem);
         }
 
         @Override
@@ -2063,8 +2118,8 @@ final class FileSystems {
         }
 
         @Override
-        public boolean isInternal(AbstractPolyglotImpl polyglot) {
-            return polyglot.isInternalFileSystem(delegateFileSystem);
+        public boolean isInternal() {
+            return FileSystems.isInternalDelegatingToHost(delegateFileSystem);
         }
 
         @Override
@@ -2097,7 +2152,7 @@ final class FileSystems {
     private static final class InvalidFileSystem implements PolyglotFileSystem {
 
         @Override
-        public boolean isInternal(AbstractPolyglotImpl polyglot) {
+        public boolean isInternal() {
             return true;
         }
 
@@ -2254,7 +2309,7 @@ final class FileSystems {
 
     private interface PolyglotFileSystem extends FileSystem {
 
-        boolean isInternal(AbstractPolyglotImpl polyglot);
+        boolean isInternal();
 
         boolean hasNoAccess();
 

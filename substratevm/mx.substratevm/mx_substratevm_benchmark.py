@@ -23,12 +23,12 @@
 # questions.
 #
 
-from __future__ import print_function
 
 import os
 import tempfile
 import zipfile
 import re
+import json
 from glob import glob
 from pathlib import Path
 from typing import List, Optional
@@ -36,6 +36,7 @@ from typing import List, Optional
 import mx
 import mx_benchmark
 import mx_sdk_benchmark
+from mx._impl.mx_benchmark import ConstantContextValueManager
 from mx_benchmark import bm_exec_context, SingleBenchmarkManager
 from mx_sdk_benchmark import SUCCESSFUL_STAGE_PATTERNS, parse_prefixed_args
 from mx_util import StageName, Layer
@@ -188,13 +189,13 @@ class RenaissanceNativeImageBenchmarkSuite(mx_sdk_benchmark.RenaissanceBenchmark
 
     def standalone_jar_path(self, benchmark_name):
         standalone_jars_directory = "single"
-        return os.path.join(self.renaissance_unpacked(), standalone_jars_directory, "{}.jar".format(benchmark_name))
+        return os.path.join(self.renaissance_unpacked(), standalone_jars_directory, f"{benchmark_name}.jar")
 
     def run(self, benchmarks, bmSuiteArgs) -> mx_benchmark.DataPoints:
         return self.intercept_run(super(), benchmarks, bmSuiteArgs)
 
     def extra_run_arg(self, benchmark, args, image_run_args):
-        run_args = super(RenaissanceNativeImageBenchmarkSuite, self).extra_run_arg(benchmark, args, image_run_args)
+        run_args = super().extra_run_arg(benchmark, args, image_run_args)
         return self._extra_native_run_args(benchmark) + run_args
 
     def _extra_native_run_args(self, benchmark):
@@ -207,7 +208,7 @@ class RenaissanceNativeImageBenchmarkSuite(mx_sdk_benchmark.RenaissanceBenchmark
                 # in the manifest file at build time only. Dotty is a special benchmark since it also needs to know
                 # this classpath at runtime to be able to perform compilations. The location of the fatjar must then be
                 # explicitly passed also to the final image.
-                dotty_extra_run_args += ["-Djava.class.path={}".format(self.standalone_jar_path(self.benchmarkName()))]
+                dotty_extra_run_args += [f"-Djava.class.path={self.standalone_jar_path(self.benchmarkName())}"]
             return dotty_extra_run_args
         return []
 
@@ -215,12 +216,12 @@ class RenaissanceNativeImageBenchmarkSuite(mx_sdk_benchmark.RenaissanceBenchmark
         return mx.library(lib).get_path(True)
 
     def extra_agent_run_arg(self, benchmark, args, image_run_args):
-        user_args = super(RenaissanceNativeImageBenchmarkSuite, self).extra_agent_run_arg(benchmark, args, image_run_args)
+        user_args = super().extra_agent_run_arg(benchmark, args, image_run_args)
         # remove -r X argument from image run args
         return mx_sdk_benchmark.adjust_arg_with_number('-r', 1, user_args)
 
     def extra_profile_run_arg(self, benchmark, args, image_run_args, should_strip_run_args):
-        user_args = super(RenaissanceNativeImageBenchmarkSuite, self).extra_profile_run_arg(benchmark, args, image_run_args, should_strip_run_args)
+        user_args = super().extra_profile_run_arg(benchmark, args, image_run_args, should_strip_run_args)
         # remove -r X argument from image run args
         if should_strip_run_args:
             extra_profile_run_args = mx_sdk_benchmark.adjust_arg_with_number('-r', 1, user_args)
@@ -229,19 +230,19 @@ class RenaissanceNativeImageBenchmarkSuite(mx_sdk_benchmark.RenaissanceBenchmark
         return self._extra_native_run_args(benchmark) + extra_profile_run_args
 
     def skip_agent_assertions(self, benchmark, args):
-        user_args = super(RenaissanceNativeImageBenchmarkSuite, self).skip_agent_assertions(benchmark, args)
+        user_args = super().skip_agent_assertions(benchmark, args)
         if user_args is not None:
             return user_args
         else:
             return []
 
     def build_assertions(self, benchmark, is_gate):
-        build_assertions = super(RenaissanceNativeImageBenchmarkSuite, self).build_assertions(benchmark, is_gate)
+        build_assertions = super().build_assertions(benchmark, is_gate)
         return build_assertions
 
     def extra_image_build_argument(self, benchmark, args):
         default_args = _RENAISSANCE_EXTRA_IMAGE_BUILD_ARGS[benchmark] if benchmark in _RENAISSANCE_EXTRA_IMAGE_BUILD_ARGS else []
-        return default_args + super(RenaissanceNativeImageBenchmarkSuite, self).extra_image_build_argument(benchmark, args)
+        return default_args + super().extra_image_build_argument(benchmark, args)
 
     def createCommandLineArgs(self, benchmarks, bmSuiteArgs):
         if benchmarks is None:
@@ -268,6 +269,8 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
     If you want to run something like `hwloc-bind` or `taskset` prefixed before the app image, you should use the '--cmd-app-prefix' Barista harness option.
     If you want to pass options to the app image, you should use the '--app-args' Barista harness option.
     """
+    BUNDLE_PATHS = "BaristaBenchmarkSuite.bundle-paths"
+
     def __init__(self, custom_harness_command: mx_benchmark.CustomHarnessCommand = None):
         if custom_harness_command is None:
             custom_harness_command = BaristaNativeImageBenchmarkSuite.BaristaNativeImageCommand()
@@ -292,49 +295,22 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
 
     def default_stages(self) -> List[str]:
         if self.benchmarkName() == "micronaut-pegasus":
-            if bm_exec_context().has("vm") and bm_exec_context().get("vm").config_name().endswith("-ce"):
-                # fails on CE due to --enable-sbom EE only option injected from upstream pom (GR-66891)
-                return []
+            if bm_exec_context().has("vm"):
+                vm = bm_exec_context().get("vm")
+                if vm.graalvm_edition == "ce" or vm.static:
+                    # fails on CE due to --enable-sbom EE only option injected from upstream pom (GR-66891)
+                    # fails when building static executables (GR-73060)
+                    return []
             # The 'agent' stage is not supported, as currently we cannot run micronaut-pegasus on the JVM (GR-59793)
             return ["instrument-image", "instrument-run", "image", "run"]
         return super().default_stages()
 
     def layers(self, bm_suite_args: List[str]) -> List[Layer]:
-        layered_benchmarks = ["micronaut-pegasus", "micronaut-shopcart"]
+        layered_benchmarks = ["micronaut-hello-world", "micronaut-pegasus", "micronaut-shopcart"]
         if self.benchmarkName() in layered_benchmarks:
             return [Layer(0, True), Layer(1, False)]
         # Support for other benchmarks, or even suites? (GR-64772)
         mx.abort(f"The '{self.benchmarkName()}' benchmark does not support layered native images!")
-
-    def get_bundle_path_for_benchmark_standalone(self, benchmark) -> str:
-        if benchmark not in self._application_nibs:
-            # Run subprocess retrieving the application nib from the Barista 'build' script
-            out = mx.OutputCapture()
-            mx.run([self.baristaBuilderPath(), "--get-nib", self.baristaHarnessBenchmarkName()], out=out)
-            # Capture the application nib from the Barista 'build' script output
-            nib_pattern = r"application nib file path is: ([^\n]+)\n"
-            nib_match = re.search(nib_pattern, out.data)
-            if not nib_match:
-                raise ValueError(f"Could not extract the nib file path from the command output! Expected to match pattern {repr(nib_pattern)}.")
-            # Cache for future access
-            self._application_nibs[benchmark] = nib_match.group(1)
-            # Try to capture the fixed image name from the Barista 'build' script output
-            fixed_image_name_pattern = r"fixed image name is: ([^\n]+)\n"
-            fixed_image_name_match = re.search(fixed_image_name_pattern, out.data)
-            # Cache fixed image name, if present
-            if fixed_image_name_match:
-                self._application_fixed_image_names[benchmark] = fixed_image_name_match.group(1)
-        return self._application_nibs[benchmark]
-
-    def get_bundle_path_for_benchmark_layer(self, benchmark, layer_info) -> str:
-        app_dir = self.baristaApplicationDirectoryPath(benchmark)
-        nib_candidates = list(app_dir.glob(f"**/layer{layer_info.index}-*.nib"))
-        if len(nib_candidates) == 0:
-            mx.abort(f"Expected to find exactly one 'layer{layer_info.index}-*.nib' file somewhere in the '{app_dir}' directory subtree, instead found none!")
-        if len(nib_candidates) > 1:
-            mx.abort(f"Expected to find exactly one 'layer{layer_info.index}-*.nib' file somewhere in the '{app_dir}' directory subtree, instead found "
-                     + "multiple: [" + ", ".join(str(path) for path in nib_candidates) + "]")
-        return str(nib_candidates[0])
 
     def get_latest_layer(self) -> Optional[Layer]:
         latest_image_stage = self.stages_info.get_latest_image_stage()
@@ -343,12 +319,11 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
         return latest_image_stage.layer_info
 
     def application_fixed_image_name(self):
-        benchmark = self.benchmarkName()
-        self.get_bundle_path_for_benchmark_standalone(benchmark)
-        return self._application_fixed_image_names.get(benchmark, None)
+        self.get_bundle_path()
+        return self._application_fixed_image_names.get(self.benchmarkName(), None)
 
     def applicationDist(self):
-        return Path(self.get_bundle_path_for_benchmark_standalone(self.benchmarkName())).parent
+        return Path(self.get_bundle_path()).parent
 
     def uses_bundles(self):
         return True
@@ -375,6 +350,11 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
 
     def extra_image_build_argument(self, benchmark, args):
         extra_image_build_args = []
+        if benchmark == "micronaut-pegasus":
+            # JipherFeature loads the native library in the builder. CryptoSelector only reloads it
+            # when the build-time provider is retained, which run-time security providers do not do.
+            # Reinitialize the native-library holder so constructing Jipher at run time loads JNI.
+            extra_image_build_args.append("--initialize-at-run-time=com.oracle.jipher.internal.openssl.OsslFactory")
         if benchmark == "quarkus-tika":
             extra_image_build_args += [
                 # Band-aid solution for class initizalization deadlock due to org.openxmlformats.schemas.drawingml.x2006 (GR-59899)
@@ -384,6 +364,99 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
                 "--initialize-at-run-time=sun.datatransfer.DataFlavorUtil$DefaultDesktopDatatransferService"
             ]
         return extra_image_build_args + super().extra_image_build_argument(benchmark, args)
+
+    def _ensure_necessary_benchmark_files_exist(self):
+        if any(s.is_agent() for s in self.stages_info.effective_stages):
+            # A jar file is only necessary if the `agent` stage will be executed
+            self._ensure_jar_exists(self.benchmarkName())
+        if any(s.is_image() for s in self.stages_info.effective_stages):
+            # A nib file is only necessary if one of the Image stages (`image` or `instrument-image`) will be executed
+            self.get_bundle_path()
+
+    def get_bundle_path(self) -> str:
+        benchmark = self.benchmarkName()
+        layer_info = self.get_latest_layer()
+        if layer_info is not None:
+            key = f"{benchmark}-layer{layer_info.index}"
+        else:
+            key = benchmark
+
+        if key not in bm_exec_context().get(self.BUNDLE_PATHS):
+            bundle = self._generate_or_lookup_bundle(benchmark, layer_info)
+            bm_exec_context().get(self.BUNDLE_PATHS)[key] = bundle
+            mx.log(f"Using bundle at '{bundle}' to generate the image for '{key}'.")
+        return bm_exec_context().get(self.BUNDLE_PATHS)[key]
+
+    def _generate_or_lookup_bundle(self, benchmark: str, layer_info: Layer) -> str:
+        """
+        Looks up the path to the NIB file for the app associated with the current benchmark,
+        generating it first if it does not exist.
+        """
+        app_dir = self.baristaApplicationDirectoryPath(benchmark)
+        nib_candidates = self._lookup_bundle(layer_info, app_dir)
+
+        # Generate a NIB file for the app if none exists
+        if len(nib_candidates) == 0:
+            self._generate_bundle(benchmark, layer_info)
+            # Repeat the lookup
+            nib_candidates = self._lookup_bundle(layer_info, app_dir)
+
+        # Final check
+        if len(nib_candidates) == 0:
+            mx.abort(f"Expected to find exactly one '.nib' file in the '{app_dir}' app directory, instead found none!")
+        if len(nib_candidates) > 1:
+            mx.abort(f"Expected to find exactly one '.nib' file in the '{app_dir}' app directory, instead found "
+                     + "multiple: [" + ", ".join(str(path) for path in nib_candidates) + "]")
+        return str(nib_candidates[0])
+
+    def _lookup_bundle(self, layer_info: Layer, app_dir: Path) -> List[Path]:
+        """
+        Looks up the path to the NIB file for the app-layer pair associated with the current benchmark stage.
+
+        The files are searched for in the subtree of the app's root directory. All the files that match the expected
+        naming pattern are matched. The naming pattern depends on whether the bundle has been generated for a standalone
+        application or a single layer of a layered application build. The name of the NIB file should:
+        * start with anything other than 'layer<NUMBER>-' if it is meant for building a standalone app image.
+        * start with 'layer<NUMBER>-' if it is meant for building a layer, where NUMBER is the index of the layer.
+        """
+        # Lookup all the NIB files located inside the subtree of the app root directory
+        nib_candidates = list(app_dir.glob("**/*.nib"))
+
+        # Filter for only the NIB files that correspond to the naming scheme associated with the current layer
+        if layer_info is None:
+            # Select only the nib files that do not start with r'layer\d+-'
+            nib_naming_pattern = r"^(?!layer\d+-).*\.nib$"
+        else:
+            # Select only the nib files that start with fr'layer{layer_info.index}-'
+            nib_naming_pattern = fr"^layer{layer_info.index}-.*\.nib$"
+        return [nib for nib in nib_candidates if re.match(nib_naming_pattern, nib.name)]
+
+    def _generate_bundle(self, app_name: str, layer_info: Layer):
+        """Generates the NIB file for the app-layer pair associated with the current benchmark stage."""
+        nib_generation_cmd = [str(self.baristaBuilderPath()), app_name]
+        if layer_info is not None:
+            assert app_name in ["micronaut-hello-world", "micronaut-pegasus", "micronaut-shopcart"], f"Cannot generate a layer bundle for '{app_name}' app!"
+            assert layer_info.index in [0, 1], f"Cannot generate layer#{layer_info.index} bundle for '{app_name}' app!"
+            if layer_info.index == 0:
+                nib_generation_cmd += ["-m=-Pbase-layer"]
+            else:
+                nib_generation_cmd += ["-m=-Papp-layer"]
+        mx.log(f"Generating the NIB file by running {nib_generation_cmd}. This can take a while.")
+        try:
+            mx.run(nib_generation_cmd, env=self._get_nib_generation_env())
+        except BaseException as e:
+            if isinstance(e, SystemExit):
+                mx.abort(f"Generating the NIB file failed with exit code {e}!")
+            else:
+                mx.abort(f"{e}\nGenerating the NIB file failed!")
+
+    def _get_nib_generation_env(self) -> dict:
+        env = bm_exec_context().get(self.ENV).copy()
+        graalvm_home = bm_exec_context().get("vm").home()
+        # The Barista builder tool requires these env vars:
+        # - JAVA_HOME that points to a GraalVM distribution - so it can invoke native-image
+        env["JAVA_HOME"] = graalvm_home
+        return env
 
     def build_assertions(self, benchmark: str, is_gate: bool) -> List[str]:
         # We cannot enable assertions along with emitting a build report for layered images, due to GR-65751
@@ -395,7 +468,7 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
         return super().build_assertions(benchmark, is_gate)
 
     def run(self, benchmarks, bmSuiteArgs) -> mx_benchmark.DataPoints:
-        with SingleBenchmarkManager(self):
+        with SingleBenchmarkManager(self), ConstantContextValueManager(self.BUNDLE_PATHS, {}):
             return self.intercept_run(super(), benchmarks, bmSuiteArgs)
 
     def ensure_image_is_at_desired_location(self, bmSuiteArgs):
@@ -456,6 +529,61 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
             """
             return super().produceHarnessCommand(cmd, suite)
 
+        def _setup_graalhost(self, cmd, suite):
+            output_dir = bm_exec_context().get("vm").config.output_dir
+            graalhost_config_file = output_dir / "graalhost-config.json"
+            with open(graalhost_config_file, "w", encoding="utf-8") as graalhost_config_handle:
+                ports = {
+                    "vanilla-hello-world": 8010,
+                    "micronaut-hello-world": 8000,
+                    "micronaut-shopcart": 8001,
+                    "micronaut-similarity": 8002,
+                    "micronaut-pegasus": 21000,
+                    "quarkus-hello-world": 8003,
+                    "quarkus-tika": 8004,
+                    "spring-hello-world": 8005,
+                    "spring-petclinic": 8006,
+                    "helidon-hello-world": 8007,
+                    "vertx-hello-world": 8011,
+                    "ktor-hello-world": 8008,
+                    "play-scala-hello-world": 8009,
+                }
+                port = ports[suite.benchmarkName()]
+                graalhost_config = {
+                    "default_socket": {
+                        "port": port,
+                    },
+                    "listen_socket": {
+                        "port": port,
+                    },
+                    "fsmappings": [
+                        {"concrete": "/dev/null", "virt": "/dev/null", "mutable": True},
+                        {"concrete": "/", "virt": "/", "mutable": True},
+                        {"concrete": str(output_dir), "virt": str(output_dir), "mutable": True},
+                        {"using": {"handler": "pseudo_fs"}, "concrete": "/proc/mounts", "virt": "/proc/mounts"},
+                    ],
+                    "testing_default_mappings": True,
+                    "working_dir": "/",
+                    "fd_limit": 4096,
+                }
+                # Quarkus Tika loads JDK shared libraries at run time. They are
+                # emitted next to the application image and must be included in
+                # GraalHost's verified set. They are not needed by the other
+                # Barista benchmarks.
+                if suite.benchmarkName() == "quarkus-tika":
+                    graalhost_config["env"] = {"LD_LIBRARY_PATH": str(output_dir)}
+                    graalhost_config["fsmappings"].extend(
+                        {"concrete": str(library), "virt": str(library), "verif": True}
+                        for library in sorted(output_dir.glob("lib*.so"))
+                    )
+                json.dump(graalhost_config, graalhost_config_handle, indent=4)
+
+            graalhost_cmd = ["graalhost", "--enable_resolving_env_refs", f"--run_config=@{graalhost_config_file}", "--log_to=syslog", "--run"]
+            self._updateCommandOption(cmd, "--cmd-app-prefix", "-p", " ".join(graalhost_cmd), append=True)
+            taskset_cmd = ["taskset", "-c", "0-3"]
+            self._updateCommandOption(cmd, "--startup-cmd-app-prefix", None, " ".join(taskset_cmd))
+            self._updateCommandOption(cmd, "--startup-cmd-app-prefix", None, " ".join(graalhost_cmd), append=True)
+
         def produceHarnessCommand(self, cmd, suite):
             """Maps a NativeImageVM command into a command tailored for the Barista harness.
 
@@ -498,11 +626,11 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
             barista_bench_name = suite.baristaHarnessBenchmarkName()
             barista_workload = suite.baristaHarnessBenchmarkWorkload()
 
-            # Provide image built in the previous stage to the Barista harnesss using the `--app-executable` option
-            ni_barista_cmd = [suite.baristaHarnessPath(), "--mode", "native", "--app-executable", app_image]
+            # Provide image built in the previous stage to the Barista harness using the `--app-executable` option
+            ni_barista_cmd = [str(suite.baristaHarnessPath()), "--mode", "native", "--app-executable", app_image]
             if barista_workload is not None:
                 ni_barista_cmd.append(f"--config={barista_workload}")
-            ni_barista_cmd += suite.runArgs(bm_suite_args) + self._energyTrackerExtraOptions(suite)
+            ni_barista_cmd += suite.runArgs(bm_suite_args) + self._energyTrackerExtraOptions(suite) + self._pagefaultsTrackerExtraOptions(suite)
             ni_barista_cmd += parse_prefixed_args("-Dnative-image.benchmark.extra-jvm-arg=", bm_suite_args)
             if stage.is_instrument():
                 # Make instrument run short
@@ -514,8 +642,11 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
             else:
                 # Add explicit run stage args
                 ni_barista_cmd += parse_prefixed_args("-Dnative-image.benchmark.extra-run-arg=", bm_suite_args)
+            if not stage.is_instrument() and bm_exec_context().get("vm").graalhost_graalos:
+                # Don't run instrument stages on graalhost because of issues regarding the iprof generation
+                self._setup_graalhost(ni_barista_cmd, suite)
             if nivm_cmd_prefix:
-                self._updateCommandOption(ni_barista_cmd, "--cmd-app-prefix", "-p", " ".join(nivm_cmd_prefix))
+                self._updateCommandOption(ni_barista_cmd, "--cmd-app-prefix", "-p", " ".join(nivm_cmd_prefix), append=True)
             if nivm_app_options:
                 self._updateCommandOption(ni_barista_cmd, "--app-args", "-a", " ".join(nivm_app_options))
             ni_barista_cmd += [barista_bench_name]
@@ -525,7 +656,7 @@ class BaristaNativeImageBenchmarkSuite(mx_sdk_benchmark.BaristaBenchmarkSuite, m
 mx_benchmark.add_bm_suite(BaristaNativeImageBenchmarkSuite())
 
 
-class BaseDaCapoNativeImageBenchmarkSuite():
+class BaseDaCapoNativeImageBenchmarkSuite:
 
     '''`SetBuildInfo` method in DaCapo source reads from the file nested in daCapo jar.
     This is not supported with native image, hence it returns `unknown` for code version.'''
@@ -688,8 +819,8 @@ class DaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.DaCapoBenchmarkSuite, Bas
         return ["9.12-MR1-git+2baec49", "23.11-MR2-chopin"]
 
     def daCapoIterations(self):
-        compiler_iterations = super(DaCapoNativeImageBenchmarkSuite, self).daCapoIterations()
-        return {key: _daCapo_iterations[key] for key in compiler_iterations.keys() if key in _daCapo_iterations.keys()}
+        compiler_iterations = super().daCapoIterations()
+        return {key: _daCapo_iterations[key] for key in compiler_iterations if key in _daCapo_iterations}
 
     def benchmark_resources(self, benchmark):
         if self.version() == "23.11-MR2-chopin":
@@ -701,14 +832,14 @@ class DaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.DaCapoBenchmarkSuite, Bas
         return self.intercept_run(super(), benchmarks, bmSuiteArgs)
 
     def extra_agent_run_arg(self, benchmark, args, image_run_args):
-        user_args = super(DaCapoNativeImageBenchmarkSuite, self).extra_agent_run_arg(benchmark, args, image_run_args)
+        user_args = super().extra_agent_run_arg(benchmark, args, image_run_args)
         # remove -n X argument from image run args
         return mx_sdk_benchmark.adjust_arg_with_number('-n', 1, user_args)
 
     def extra_profile_run_arg(self, benchmark, args, image_run_args, should_strip_run_args):
         self.fixDataLocation()
         user_args = ["-Duser.home=" + str(Path.home())]
-        user_args += super(DaCapoNativeImageBenchmarkSuite, self).extra_profile_run_arg(benchmark, args, image_run_args, should_strip_run_args)
+        user_args += super().extra_profile_run_arg(benchmark, args, image_run_args, should_strip_run_args)
 
         if benchmark in _DACAPO_EXTRA_IMAGE_RUN_ARGS:
             user_args = user_args + _DACAPO_EXTRA_IMAGE_RUN_ARGS[benchmark]
@@ -726,10 +857,10 @@ class DaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.DaCapoBenchmarkSuite, Bas
             # See official dacapobench issue #341
             dataLocation = self.dataLocation()
             configFilePath = os.path.join(Path.home(), ".dacapo-config.properties")
-            with open(configFilePath, "w") as config:
+            with open(configFilePath, "w", encoding='utf-8') as config:
                 config.write(f"Data-Location={dataLocation}\n")
 
-            with open(configFilePath) as f:
+            with open(configFilePath, encoding='utf-8') as f:
                 print("Reading " + configFilePath + ":")
                 print("------")
                 print(f.read())
@@ -738,14 +869,14 @@ class DaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.DaCapoBenchmarkSuite, Bas
     def extra_run_arg(self, benchmark, args, image_run_args):
         self.fixDataLocation()
         run_args = ["-Duser.home=" + str(Path.home())]
-        run_args += super(DaCapoNativeImageBenchmarkSuite, self).extra_run_arg(benchmark, args, image_run_args)
+        run_args += super().extra_run_arg(benchmark, args, image_run_args)
         if benchmark in _DACAPO_EXTRA_IMAGE_RUN_ARGS:
             run_args = run_args + _DACAPO_EXTRA_IMAGE_RUN_ARGS[benchmark]
         return run_args
 
     def skip_agent_assertions(self, benchmark, args):
         default_args = _DACAPO_SKIP_AGENT_ASSERTIONS[benchmark] if benchmark in _DACAPO_SKIP_AGENT_ASSERTIONS else []
-        user_args = super(DaCapoNativeImageBenchmarkSuite, self).skip_agent_assertions(benchmark, args)
+        user_args = super().skip_agent_assertions(benchmark, args)
         if user_args is not None:
             return user_args
         else:
@@ -753,7 +884,7 @@ class DaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.DaCapoBenchmarkSuite, Bas
 
     def extra_image_build_argument(self, benchmark, args):
         default_args = _DACAPO_EXTRA_IMAGE_BUILD_ARGS[benchmark] if benchmark in _DACAPO_EXTRA_IMAGE_BUILD_ARGS else []
-        return default_args + super(DaCapoNativeImageBenchmarkSuite, self).extra_image_build_argument(benchmark, args)
+        return default_args + super().extra_image_build_argument(benchmark, args)
 
     def createCommandLineArgs(self, benchmarks, bmSuiteArgs):
         if benchmarks is None:
@@ -772,7 +903,7 @@ class DaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.DaCapoBenchmarkSuite, Bas
     def create_classpath(self, benchmark):
         if self.version() == "9.12-MR1-git+2baec49":
             dacapo_extracted, dacapo_dat_resources, dacapo_nested_resources = self.create_dacapo_classpath(self.daCapoPath(), benchmark)
-            dacapo_jars = super(DaCapoNativeImageBenchmarkSuite, self).collect_unique_dependencies(os.path.join(dacapo_extracted, 'jar'), benchmark, _daCapo_exclude_lib)
+            dacapo_jars = super().collect_unique_dependencies(os.path.join(dacapo_extracted, 'jar'), benchmark, _daCapo_exclude_lib)
             cp = ':'.join([dacapo_extracted] + dacapo_jars + dacapo_dat_resources + dacapo_nested_resources)
             return ["-cp", cp]
         else:
@@ -813,13 +944,6 @@ _scala_dacapo_iterations = {
     'tmt'           : 12,
 }
 
-_SCALA_DACAPO_EXTRA_IMAGE_BUILD_ARGS = {
-    'scalariform'   : ['--allow-incomplete-classpath'],
-    'scalatest'     : ['--allow-incomplete-classpath'],
-    'specs'         : ['--allow-incomplete-classpath'],
-    'tmt'           : ['--allow-incomplete-classpath'],
-}
-
 _scala_daCapo_exclude_lib = {
     'scalariform' : ['scala-library-2.8.0.jar'],
     'scalap'      : ['scala-library-2.8.0.jar'],
@@ -848,8 +972,8 @@ class ScalaDaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.ScalaDaCapoBenchmark
         return 'scala-dacapo'
 
     def daCapoIterations(self):
-        compiler_iterations = super(ScalaDaCapoNativeImageBenchmarkSuite, self).daCapoIterations()
-        return {key: _scala_dacapo_iterations[key] for key in compiler_iterations.keys() if key in _scala_dacapo_iterations.keys()}
+        compiler_iterations = super().daCapoIterations()
+        return {key: _scala_dacapo_iterations[key] for key in compiler_iterations if key in _scala_dacapo_iterations}
 
     def benchmark_resources(self, benchmark):
         return _scala_dacapo_resources[benchmark]
@@ -858,12 +982,12 @@ class ScalaDaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.ScalaDaCapoBenchmark
         return self.intercept_run(super(), benchmarks, bmSuiteArgs)
 
     def extra_agent_run_arg(self, benchmark, args, image_run_args):
-        user_args = super(ScalaDaCapoNativeImageBenchmarkSuite, self).extra_agent_run_arg(benchmark, args, image_run_args)
+        user_args = super().extra_agent_run_arg(benchmark, args, image_run_args)
         # remove -n X argument from image run args
         return mx_sdk_benchmark.adjust_arg_with_number('-n', 1, user_args)
 
     def extra_profile_run_arg(self, benchmark, args, image_run_args, should_strip_run_args):
-        user_args = super(ScalaDaCapoNativeImageBenchmarkSuite, self).extra_profile_run_arg(benchmark, args, image_run_args, should_strip_run_args)
+        user_args = super().extra_profile_run_arg(benchmark, args, image_run_args, should_strip_run_args)
         # remove -n X argument from image run args if the flag is true.
         if should_strip_run_args:
             return mx_sdk_benchmark.adjust_arg_with_number('-n', 1, user_args)
@@ -871,15 +995,11 @@ class ScalaDaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.ScalaDaCapoBenchmark
             return user_args
 
     def skip_agent_assertions(self, benchmark, args):
-        user_args = super(ScalaDaCapoNativeImageBenchmarkSuite, self).skip_agent_assertions(benchmark, args)
+        user_args = super().skip_agent_assertions(benchmark, args)
         if user_args is not None:
             return user_args
         else:
             return []
-
-    def extra_image_build_argument(self, benchmark, args):
-        default_args = _SCALA_DACAPO_EXTRA_IMAGE_BUILD_ARGS[benchmark] if benchmark in _SCALA_DACAPO_EXTRA_IMAGE_BUILD_ARGS else []
-        return default_args + super(ScalaDaCapoNativeImageBenchmarkSuite, self).extra_image_build_argument(benchmark, args)
 
     def createCommandLineArgs(self, benchmarks, bmSuiteArgs):
         if benchmarks is None:
@@ -895,11 +1015,11 @@ class ScalaDaCapoNativeImageBenchmarkSuite(mx_sdk_benchmark.ScalaDaCapoBenchmark
 
     def create_classpath(self, benchmark):
         dacapo_extracted, dacapo_dat_resources, dacapo_nested_resources = self.create_dacapo_classpath(self.daCapoPath(), benchmark)
-        dacapo_jars = super(ScalaDaCapoNativeImageBenchmarkSuite, self).collect_unique_dependencies(os.path.join(dacapo_extracted, 'jar'), benchmark, _scala_daCapo_exclude_lib)
+        dacapo_jars = super().collect_unique_dependencies(os.path.join(dacapo_extracted, 'jar'), benchmark, _scala_daCapo_exclude_lib)
         cp = ':'.join([self.substitution_path()] + [dacapo_extracted] + dacapo_jars + dacapo_dat_resources + dacapo_nested_resources)
         if benchmark in _scala_daCapo_additional_lib:
             for lib in _scala_daCapo_additional_lib[benchmark]:
-                cp += ':' +  super(ScalaDaCapoNativeImageBenchmarkSuite, self).additional_lib(lib)
+                cp += ':' +  super().additional_lib(lib)
         return cp
 
     def successPatterns(self):
@@ -945,15 +1065,25 @@ class SpecJVM2008NativeImageBenchmarkSuite(mx_sdk_benchmark.SpecJvm2008Benchmark
     def extra_agent_run_arg(self, benchmark, args, image_run_args):
         return super().extra_agent_run_arg(benchmark, args, image_run_args) + SpecJVM2008NativeImageBenchmarkSuite.short_run_args
 
+    def native_image_run_system_properties(self, args):
+        _, _, _, system_properties, _, _, _ = mx_sdk_benchmark.NativeImageVM.extract_benchmark_arguments(
+            args, self.all_command_line_args_are_vm_args())
+        return system_properties
+
+    def native_image_run_args(self, args, image_run_args, stage_run_args):
+        return self.native_image_run_system_properties(args) + ["--"] + image_run_args + stage_run_args
+
     def extra_profile_run_arg(self, benchmark, args, image_run_args, should_strip_run_args):
-        return super().extra_profile_run_arg(benchmark, args, image_run_args, should_strip_run_args) + SpecJVM2008NativeImageBenchmarkSuite.short_run_args
+        image_run_args = super().extra_profile_run_arg(benchmark, args, image_run_args, should_strip_run_args)
+        return self.native_image_run_args(args, image_run_args, SpecJVM2008NativeImageBenchmarkSuite.short_run_args)
 
     def extra_image_build_argument(self, benchmark, args):
         # The reason to add `-H:CompilationExpirationPeriod` is that we encounter non-deterministic compiler crash due to expiration (GR-50701).
-        return super().extra_image_build_argument(benchmark, args) + ['-H:CompilationExpirationPeriod=600']
+        return super().extra_image_build_argument(benchmark, args) + ['-H:CompilationExpirationPeriod=600', '-H:+StrictRuntimeJavaOptions']
 
     def extra_run_arg(self, benchmark, args, image_run_args):
-        return super().extra_run_arg(benchmark, args, image_run_args) + SpecJVM2008NativeImageBenchmarkSuite.long_run_args
+        image_run_args = super().extra_run_arg(benchmark, args, image_run_args)
+        return self.native_image_run_args(args, image_run_args, SpecJVM2008NativeImageBenchmarkSuite.long_run_args)
 
     def successPatterns(self):
         return super().successPatterns() + SUCCESSFUL_STAGE_PATTERNS

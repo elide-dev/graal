@@ -24,13 +24,13 @@
  */
 package com.oracle.svm.core.genscavenge;
 
-import jdk.graal.compiler.word.Word;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.UnsignedWord;
 
-import com.oracle.svm.core.AlwaysInline;
-import com.oracle.svm.core.Uninterruptible;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.Uninterruptible;
+import org.graalvm.word.impl.Word;
 
 /**
  * Note that this data may be updated up to 3 times during a single VM operation (incremental GC,
@@ -38,8 +38,9 @@ import com.oracle.svm.core.Uninterruptible;
  * by GC internal code that is aware of this (could result in incorrect "before"/"after" values
  * otherwise). Non-GC code should use the class {@link HeapAccounting} instead.
  *
- * ChunkBytes refer to bytes reserved (but maybe not occupied). ObjectBytes refer to bytes occupied
- * by objects.
+ * ChunkBytes refer to bytes committed (but maybe not occupied). ObjectBytes refer to bytes occupied
+ * by objects, but can include filler objects (which might be partially uncommitted). Therefore, it
+ * is possible for ObjectBytes to exceed ChunkBytes (but that should be uncommon).
  */
 public final class GCAccounting {
     /* State that is available to collection policies, etc. */
@@ -101,6 +102,10 @@ public final class GCAccounting {
 
     UnsignedWord getAllocatedObjectBytes() {
         return allocatedObjectBytes;
+    }
+
+    UnsignedWord getOldGenerationBeforeChunkBytes() {
+        return oldChunkBytesBefore;
     }
 
     UnsignedWord getOldGenerationAfterChunkBytes() {

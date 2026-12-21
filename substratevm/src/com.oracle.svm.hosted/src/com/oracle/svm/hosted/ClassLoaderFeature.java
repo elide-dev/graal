@@ -29,16 +29,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import com.oracle.graal.pointsto.ObjectScanner.ScanReason;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
-import com.oracle.svm.core.BuildPhaseProvider;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.fieldvaluetransformer.FieldValueTransformerWithAvailability;
 import com.oracle.svm.core.fieldvaluetransformer.JavaConstantWrapper;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.jdk.ResourceLoaderKeys;
 import com.oracle.svm.hosted.imagelayer.CrossLayerConstantRegistry;
 import com.oracle.svm.hosted.jdk.HostedClassLoaderPackageManagement;
-import com.oracle.svm.util.GraalAccess;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIFieldValueTransformer;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
@@ -48,11 +49,9 @@ import jdk.vm.ci.meta.JavaConstant;
 @AutomaticallyRegisteredFeature
 public class ClassLoaderFeature implements InternalFeature {
 
-    private static final String APP_KEY_NAME = "ClassLoader#App";
     private static final String APP_PACKAGE_KEY_NAME = "ClassLoader.Packages#App";
-    private static final String PLATFORM_KEY_NAME = "ClassLoader#Platform";
-    private static final String BOOT_KEY_NAME = "ClassLoader#Boot";
-
+    private static final String PLATFORM_PACKAGE_KEY_NAME = "ClassLoader.Packages#Platform";
+    private static final String BOOT_PACKAGE_KEY_NAME = "ClassLoader.Packages#Boot";
     private static final NativeImageSystemClassLoader nativeImageSystemClassLoader = NativeImageSystemClassLoader.singleton();
 
     /**
@@ -93,11 +92,11 @@ public class ClassLoaderFeature implements InternalFeature {
     JavaConstant replaceClassLoadersWithLayerConstant(CrossLayerConstantRegistry registry, Object object) {
         if (object instanceof ClassLoader loader) {
             if (replaceWithAppClassLoader(loader) || loader == appClassLoader) {
-                return registry.getConstant(APP_KEY_NAME);
+                return registry.getConstant(ResourceLoaderKeys.APP);
             } else if (loader == platformClassLoader) {
-                return registry.getConstant(PLATFORM_KEY_NAME);
+                return registry.getConstant(ResourceLoaderKeys.PLATFORM);
             } else if (loader == bootClassLoader) {
-                return registry.getConstant(BOOT_KEY_NAME);
+                return registry.getConstant(ResourceLoaderKeys.BOOT);
             } else if (HostedClassLoaderPackageManagement.isGeneratedSerializationClassLoader(loader)) {
                 return registry.getConstant(HostedClassLoaderPackageManagement.getClassLoaderSerializationLookupKey(loader));
             } else {
@@ -109,6 +108,11 @@ public class ClassLoaderFeature implements InternalFeature {
     }
 
     @Override
+    public void afterRegistration(AfterRegistrationAccess access) {
+        ResourceLoaderKeys.initializeHostedResourceLoaderSupport(appClassLoader, platformClassLoader, bootClassLoader, ClassLoaderFeature::getRuntimeClassLoader);
+    }
+
+    @Override
     public void duringSetup(DuringSetupAccess access) {
         var packageManager = HostedClassLoaderPackageManagement.singleton();
         var registry = CrossLayerConstantRegistry.singletonOrNull();
@@ -116,27 +120,31 @@ public class ClassLoaderFeature implements InternalFeature {
             packageManager.initialize(appClassLoader, registry);
         }
 
-        var config = (FeatureImpl.DuringSetupAccessImpl) access;
+        var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             access.registerObjectReplacer(this::runtimeClassLoaderObjectReplacer);
             if (ImageLayerBuildingSupport.buildingInitialLayer()) {
-                config.registerObjectReachableCallback(ClassLoader.class, (_, classLoader, _) -> {
+                accessImpl.registerObjectReachabilityHandler(classLoader -> {
                     if (HostedClassLoaderPackageManagement.isGeneratedSerializationClassLoader(classLoader)) {
                         registry.registerHeapConstant(HostedClassLoaderPackageManagement.getClassLoaderSerializationLookupKey(classLoader), classLoader);
                     }
-                });
+                }, ClassLoader.class);
             }
         } else {
-            config.registerObjectToConstantReplacer(obj -> (ImageHeapConstant) replaceClassLoadersWithLayerConstant(registry, obj));
+            var hostedValuesProvider = accessImpl.getUniverse().getHostedValuesProvider();
+            // JVMCI migration blocked by GR-72593: Migrate ClassLoaderFeature to terminus
+            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> (ImageHeapConstant) replaceClassLoadersWithLayerConstant(registry,
+                            hostedValuesProvider.asObject(Object.class, constant)));
             // relink packages defined in the prior layers
-            config.registerObjectToConstantReplacer(packageManager::replaceWithPriorLayerPackage);
+            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> packageManager.replaceWithPriorLayerPackage(
+                            hostedValuesProvider.asObject(Object.class, constant)));
         }
     }
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         var config = (FeatureImpl.BeforeAnalysisAccessImpl) access;
-        var packagesField = JVMCIReflectionUtil.getUniqueDeclaredField(GraalAccess.lookupType(ClassLoader.class), "packages");
+        var packagesField = JVMCIReflectionUtil.getUniqueDeclaredField(GuestAccess.get().lookupType(ClassLoader.class), "packages");
         if (!ImageLayerBuildingSupport.buildingImageLayer()) {
             config.registerFieldValueTransformer(packagesField, new TraditionalPackageMapTransformer());
         } else {
@@ -155,10 +163,12 @@ public class ClassLoaderFeature implements InternalFeature {
              * fieldValueInterceptors will be computed for the scanned objects.
              */
             var registry = CrossLayerConstantRegistry.singletonOrNull();
-            registry.registerHeapConstant(APP_KEY_NAME, appClassLoader);
-            registry.registerHeapConstant(PLATFORM_KEY_NAME, platformClassLoader);
-            registry.registerHeapConstant(BOOT_KEY_NAME, bootClassLoader);
+            registry.registerHeapConstant(ResourceLoaderKeys.APP, appClassLoader);
+            registry.registerHeapConstant(ResourceLoaderKeys.PLATFORM, platformClassLoader);
+            registry.registerHeapConstant(ResourceLoaderKeys.BOOT, bootClassLoader);
             registry.registerFutureHeapConstant(APP_PACKAGE_KEY_NAME, config.getMetaAccess().lookupJavaType(ConcurrentHashMap.class));
+            registry.registerFutureHeapConstant(PLATFORM_PACKAGE_KEY_NAME, config.getMetaAccess().lookupJavaType(ConcurrentHashMap.class));
+            registry.registerFutureHeapConstant(BOOT_PACKAGE_KEY_NAME, config.getMetaAccess().lookupJavaType(ConcurrentHashMap.class));
         }
 
         if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
@@ -168,6 +178,8 @@ public class ClassLoaderFeature implements InternalFeature {
              */
             ScanReason reason = new OtherReason("Manual rescan triggered from " + ClassLoaderFeature.class);
             config.rescanObject(HostedClassLoaderPackageManagement.singleton().getPriorAppClassLoaderPackages(), reason);
+            config.rescanObject(HostedClassLoaderPackageManagement.singleton().getPriorPlatformClassLoaderPackages(), reason);
+            config.rescanObject(HostedClassLoaderPackageManagement.singleton().getPriorBootClassLoaderPackages(), reason);
         }
     }
 
@@ -177,10 +189,13 @@ public class ClassLoaderFeature implements InternalFeature {
         if (ImageLayerBuildingSupport.buildingApplicationLayer()) {
             var registry = CrossLayerConstantRegistry.singletonOrNull();
             registry.finalizeFutureHeapConstant(APP_PACKAGE_KEY_NAME, HostedClassLoaderPackageManagement.singleton().getAppClassLoaderPackages());
+            registry.finalizeFutureHeapConstant(PLATFORM_PACKAGE_KEY_NAME, HostedClassLoaderPackageManagement.singleton().getPlatformClassLoaderPackages());
+            registry.finalizeFutureHeapConstant(BOOT_PACKAGE_KEY_NAME, HostedClassLoaderPackageManagement.singleton().getBootClassLoaderPackages());
         }
     }
 
     abstract static class PackageMapTransformer implements FieldValueTransformerWithAvailability {
+        // JVMCI migration blocked by GR-72593: Migrate ClassLoaderFeature to terminus
 
         @Override
         public boolean isAvailable() {
@@ -217,6 +232,10 @@ public class ClassLoaderFeature implements InternalFeature {
                  * register a relocatable constant.
                  */
                 return new JavaConstantWrapper(registry.getConstant(APP_PACKAGE_KEY_NAME));
+            } else if (receiver == platformClassLoader) {
+                return new JavaConstantWrapper(registry.getConstant(PLATFORM_PACKAGE_KEY_NAME));
+            } else if (receiver == bootClassLoader) {
+                return new JavaConstantWrapper(registry.getConstant(BOOT_PACKAGE_KEY_NAME));
             }
 
             return doTransform(receiver, originalValue);

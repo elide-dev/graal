@@ -25,29 +25,18 @@
  */
 package com.oracle.svm.core.attach;
 
-import java.util.Collections;
-import java.util.List;
-
-import org.graalvm.nativeimage.hosted.Feature;
-
 import com.oracle.svm.core.SigQuitFeature;
 import com.oracle.svm.core.VMInspectionOptions;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.jdk.RuntimeSupport;
-import com.oracle.svm.core.jdk.RuntimeSupportFeature;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.SingleLayer;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
+import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 
 /**
  * The attach API mechanism uses platform-specific implementation (see {@link AttachApiSupport}) and
  * a {@code SIGQUIT/SIGBREAK} signal handler (see {@link SigQuitFeature}).
  */
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = Independent.class)
 public class AttachApiFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
@@ -55,13 +44,8 @@ public class AttachApiFeature implements InternalFeature {
     }
 
     @Override
-    public List<Class<? extends Feature>> getRequiredFeatures() {
-        return Collections.singletonList(RuntimeSupportFeature.class);
-    }
-
-    @Override
     public void duringSetup(DuringSetupAccess access) {
-        RuntimeSupport.getRuntimeSupport().addShutdownHook(new AttachApiTeardownHook());
+        RuntimeSupport.getRuntimeSupport().addTearDownHook(new AttachApiTeardownHook());
     }
 }
 

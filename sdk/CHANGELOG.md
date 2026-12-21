@@ -2,7 +2,28 @@
 
 This changelog summarizes major changes between GraalVM SDK versions. The main focus is on APIs exported by GraalVM SDK.
 
-## Version 25.1.0
+## Version 25.7
+* GR-79503: Custom target type mappings returning `null` for primitive conversions now throw `NullPointerException` during conversion.
+* GR-79503: Added `@HostAccess.Optimized` to improve Java-to-guest invocation performance with generated `Value.as` proxies, enabling Native Image runtime compilation to eliminate argument boxing and arrays across the transition.
+* GR-81717: Contexts using the `CONSTRAINED` sandbox policy or stricter now default to the UTC time zone unless explicitly configured with `Context.Builder.timeZone`.
+* GR-35792: Calls between the host and internal polyglot isolates now use the Java Foreign Function and Memory API (Panama) by default.
+  To use the Java Native Interface (JNI) instead, set the `engine.IsolateUsePanama` engine option to `false`.
+
+## Version 25.5
+* GR-79961: [Auxiliary engine caching](https://github.com/oracle/graal/blob/master/truffle/docs/AuxiliaryEngineCaching.md) is now available in both Oracle GraalVM and GraalVM Community Edition.
+* GR-13989: Added `FileChannel`. On JDK 22 and later, its `map` method maps file regions to `MemorySegment` instances whose lifetime is controlled by a caller-provided `Arena`.
+* GR-79068: Added file-locking support to `FileChannel` through the `lock` and `tryLock` methods.
+* GR-80203: Documented `Context` and `Engine` lifecycle management, including the conditions for automatic closure. For more information, refer to the [Embedding Languages documentation](https://github.com/oracle/graal/blob/master/docs/reference-manual/embedding/embed-languages.md#manage-the-lifecycle-of-contexts-and-engines).
+
+## Version 25.4
+* GR-63447: Added `HostAccess.Builder#allowPublicAccess(Predicate<Member>)` to selectively expose public host members without explicitly naming them upfront.
+* GR-72910: Added `Feature.DuringSetupAccess#registerBuildTimeBootstrapIndy` and `Feature.DuringSetupAccess#registerBuildTimeBootstrapCondy`, allowing frameworks to register invokedynamic and constant-dynamic bootstrap methods for execution at image build time.
+
+## Version 25.3.4
+* GR-76904: Isolated polyglot contexts now warn when host access is enabled without host method scoping. The warning can be disabled with the `engine.WarnMethodScoping=false` option.
+* GR-61383 JLine3 upgrade from 3.28 to 4.3.1.
+
+## Version 25.1.3
 * GR-65048: GR-65048: Introduced the `-Dpolyglot.engine.allowUnsupportedPlatform=true` system property to enable Truffle to run on unsupported platforms. If this property is enabled then the failure will be suppressed. Please see follow-up errors and warnings for instructions on how to continue. Note that using an unsupported platform will also force the fallback runtime without runtime optimization.
 * GR-66515 If neither a log handler nor the `log.file` option is set on the `Engine.Builder` or `Context.Builder`, Truffle and language log messages will be written to the Context’s error output stream by default. The `log.file` option is now also supported on `Context.Builder`.
 * GR-63588 A new entry (`Invalidated`) was added to the `opt deopt` truffle compilation logs. It is `true` or `false` depending on whether the compilation was also invalidated.
@@ -15,6 +36,20 @@ This changelog summarizes major changes between GraalVM SDK versions. The main f
 * GR-71402: Added `Value#hasStaticScope` and `Value#getStaticScope` returning the static scope representing static or class-level members associated with the meta object.
 * GR-71643: Added `Context.Builder#exceptionHandler(Consumer<PolyglotException>)` to customize how polyglot exceptions are handled before they are propagated to the host.
 * GR-69929: Reset a `CallTarget`’s execution profile when its associated nmethod is invalidated by HotSpot due to code cache “cold” flushing heuristics.
+* GR-72991: If a `PolyglotException` wraps an exception that has a cause according to the interop protocol (`InteropLibrary.getExceptionCause`), then calling `getCause()` on that `PolyglotExceptions' will return a `PolyglotException` representing that cause. Note that for `PolyglotException` objects that wrap a host exception that has a cause, this means that `getCause` returns a `PolyglotException` that wraps this cause.
+* GR-71940: `Engine.getVersion()` now return the Truffle API version rather than the GraalVM version.
+* GR-73953: Starting with Polyglot 25.1, the optimizing Truffle runtime is supported only with GraalVM 25.1 or later, including Oracle GraalVM and GraalVM Community Edition. It is no longer supported with GraalVM 25.0 or earlier, or on plain OpenJDK or Oracle JDK via jargraal (`org.graalvm.compiler:compiler` on `--upgrade-module-path`). The fallback runtime remains supported on standard JDKs and remains backwards compatible down to JDK 21, but runs without runtime compilation. If you need the optimizing runtime on plain OpenJDK or Oracle JDK, continue using the 25.0 LTS release.
+* GR-73792: `SandboxPolicy.ISOLATED` and `SandboxPolicy.UNTRUSTED` are now supported in GraalVM Community Edition.
+* GR-73792: Sandbox resource limits are now available in GraalVM Community Edition. For supported options and configuration, see the [Resource Limits section](https://www.graalvm.org/latest/security-guide/sandboxing/#resource-limits) in the sandboxing guide.
+* GR-73792: Isolated `Engine` and `Context` are now available in GraalVM Community Edition; enable with `engine.SpawnIsolate=true`. For community language libraries, use `-isolate-community` artifacts (for example, `js-isolate-community`). See the [Polyglot Isolates documentation](https://www.graalvm.org/latest/reference-manual/embed-languages/#polyglot-isolates) for details.
+* GR-73872: Added constant-option support with `ConstantOptionKey<T>`, `OptionDescriptor#isConstant()`, and `OptionDescriptor.Builder#constant(boolean)`. Constant values are resolved from `-Dpolyglot.<option-name>=<value>` (or the declared default) before polyglot runtime initialization and cannot be changed at runtime. On native-image, they are captured during image build.
+* GR-73872: Added support for native-image preset options. Polyglot options provided during native-image build are captured and validated as preset defaults, then applied at runtime (including default engine creation) with normal builder-option precedence.
+* GR-70924: Polyglot isolate hosts now use the fallback Truffle runtime by default, enabling isolate hosting to work on JDKs that do not support the optimized Truffle runtime.
+* GR-52759: Added `AbstractLanguageLauncher#decodeArgument(byte[])`, allowing language launchers to customize decoding of native launcher command-line arguments.
+* GR-75876: Added `FileSystem#allowInternalResources(FileSystem)`, allowing embedders to expose internal resources and language homes through a read-only view of the default file system when using a custom file system. Deprecated `FileSystem#allowInternalResourceAccess(FileSystem)`.
+* GR-75361: Added `Context.Builder#spawnIsolate(boolean)` and `Engine.Builder#spawnIsolate(boolean)` to configure [polyglot isolates](https://www.graalvm.org/latest/reference-manual/embed-languages/#polyglot-isolates) directly.
+* GR-75361: When an `Engine` or `Context` is created with a permitted language that is unavailable on the class path or module path, but a polyglot isolate for that language is present, the isolated language is selected automatically.
+* GR-75361: Added `Engine.supportsCompilation()` to check whether the current host runtime supports optimized guest language execution.
 
 ## Version 25.0.0
 * GR-60636 Truffle now stops compiling when the code cache fills up on HotSpot. A warning is printed when that happens.
@@ -32,7 +67,7 @@ This changelog summarizes major changes between GraalVM SDK versions. The main f
 * GR-55996 Added the options `engine.SourceCacheStatistics` and `engine.SourceCacheStatisticDetails` to print polyglot source cache statistics on engine close.
 
 * GR-65561 Added `Context.Builder#apply`, `ContextBuilder#extendIO`, and `ContextBuilder#extendHostAccess` to enable composable Context configuration
-* GR-64947 Added `Engine.storeCache(Path)` to manually store [auxiliary engine caches](https://github.com/oracle/graal/blob/master/truffle/docs/AuxiliaryEngineCachingEnterprise.md) when needed.
+* GR-64947 Added `Engine.storeCache(Path)` to manually store [auxiliary engine caches](https://github.com/oracle/graal/blob/master/truffle/docs/AuxiliaryEngineCaching.md) when needed.
 * GR-63009: The WebAssembly (Wasm) language is now available as a polyglot isolate.
 
 ## Version 24.2.0
@@ -46,7 +81,6 @@ For usages of the module-path pass the `--enable-native-access=org.graalvm.truff
 * GR-57838 Added automatic inclusion of language and instrument resources for embedding Truffle languages in native image. We no longer produce a _resources_ folder next to the image by default. Documentation available [here](https://www.graalvm.org/reference-manual/embed-languages/#build-native-executables-from-polyglot-applications).
 * GR-61383 JLine3 upgrade from 3.23 to 3.28.
 * GR-59688 Added [Version#getComponent(int)](https://www.graalvm.org/truffle/javadoc/org/graalvm/home/Version.html#getComponent(int)) returning the numeric value of the version component at the specified index.
-
 ## Version 24.1.0
 * GR-51177 Enable random offsets of runtime compiled function entry points for the UNTRUSTED polyglot sandbox policy.
 * GR-51962 Added the system property `polyglot.engine.userResourceCache`, which enables embedders to override the default location of the resources cache folder for polyglot applications running on the JVM. By default, the resources cache folder is located in the `org.graalvm.polyglot` directory within the OS specific cache folder in the user's home directory. The main rationale behind this override is to accommodate applications running in containers where the user's home directory may not be writable.

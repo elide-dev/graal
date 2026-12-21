@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -33,6 +33,8 @@ import static jdk.graal.compiler.lir.gen.LIRGeneratorTool.CalcStringAttributesEn
 import static jdk.graal.compiler.lir.gen.LIRGeneratorTool.CalcStringAttributesEncoding.UTF_8;
 import static jdk.graal.compiler.nodes.NamedLocationIdentity.getArrayLocation;
 
+import java.lang.reflect.Type;
+
 import org.graalvm.word.LocationIdentity;
 
 import jdk.graal.compiler.core.common.Stride;
@@ -61,18 +63,19 @@ import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.OptionalInline
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.OptionalInlineOnlyInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.Receiver;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
-import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.OptionalLazySymbol;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.TypeSymbol;
 import jdk.graal.compiler.nodes.java.LoadFieldNode;
 import jdk.graal.compiler.nodes.spi.CanonicalizerTool;
 import jdk.graal.compiler.replacements.InvocationPluginHelper;
 import jdk.graal.compiler.replacements.nodes.ArrayCopyWithConversionsNode;
+import jdk.graal.compiler.replacements.nodes.ArrayCopyWithConversionsSingleKillNode;
 import jdk.graal.compiler.replacements.nodes.ArrayIndexOfMacroNode;
 import jdk.graal.compiler.replacements.nodes.ArrayIndexOfNode;
 import jdk.graal.compiler.replacements.nodes.ArrayRegionCompareToNode;
 import jdk.graal.compiler.replacements.nodes.ArrayRegionEqualsNode;
-import jdk.graal.compiler.replacements.nodes.CalcStringAttributesMacroNode;
+import jdk.graal.compiler.replacements.nodes.CalcStringAttributesNode;
+import jdk.graal.compiler.replacements.nodes.IndexOfZeroNode;
 import jdk.graal.compiler.replacements.nodes.MacroNode;
-import jdk.graal.compiler.replacements.nodes.StringCodepointIndexToByteIndexMacroNode;
 import jdk.graal.compiler.replacements.nodes.StringCodepointIndexToByteIndexNode;
 import jdk.graal.compiler.replacements.nodes.ThreadedSwitchNode;
 import jdk.graal.compiler.replacements.nodes.VectorizedHashCodeNode;
@@ -81,6 +84,7 @@ import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.amd64.AMD64;
 import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -108,6 +112,7 @@ public class TruffleInvocationPlugins {
         registerBytecodePlugins(plugins);
         registerCompilerDirectivesPlugins(plugins);
         registerDynamicObjectPlugins(plugins);
+        registerOptionPlugins(plugins);
     }
 
     private static void registerFramePlugins(InvocationPlugins plugins) {
@@ -288,7 +293,6 @@ public class TruffleInvocationPlugins {
                 return arrayUtilsIndexOf(b, JavaKind.Char, Stride.S2, ArrayIndexOfVariant.FindTwoConsecutive, array, fromIndex, maxIndex, v0, v1);
             }
         });
-
         r.register(new OptionalInlineOnlyInvocationPlugin("stubRegionEqualsS1", byte[].class, long.class, byte[].class, long.class, int.class) {
             @Override
             public boolean apply(GraphBuilderContext graph, ResolvedJavaMethod targetMethod, Receiver receiver,
@@ -308,6 +312,16 @@ public class TruffleInvocationPlugins {
             public boolean apply(GraphBuilderContext graph, ResolvedJavaMethod targetMethod, Receiver receiver,
                             ValueNode arrayA, ValueNode offsetA, ValueNode arrayB, ValueNode offsetB, ValueNode length) {
                 return arrayUtilsRegionEquals(graph, arrayA, offsetA, arrayB, offsetB, length, JavaKind.Char, Stride.S2, Stride.S2);
+            }
+        });
+        r.register(new OptionalInlineOnlyInvocationPlugin("stubArraycopyS4", int[].class, long.class, int[].class, long.class, int.class) {
+            @Override
+            public boolean apply(GraphBuilderContext graph, ResolvedJavaMethod targetMethod, Receiver receiver,
+                            ValueNode arrayA, ValueNode offsetA, ValueNode arrayB, ValueNode offsetB, ValueNode length) {
+                ValueNode byteOffsetA = toByteOffset(graph, JavaKind.Int, Stride.S4, offsetA);
+                ValueNode byteOffsetB = toByteOffset(graph, JavaKind.Int, Stride.S4, offsetB);
+                graph.add(new ArrayCopyWithConversionsSingleKillNode(arrayA, byteOffsetA, arrayB, byteOffsetB, length, Stride.S4, Stride.S4, NamedLocationIdentity.getArrayLocation(JavaKind.Int)));
+                return true;
             }
         });
     }
@@ -399,7 +413,7 @@ public class TruffleInvocationPlugins {
         plugins.registerIntrinsificationPredicate(t -> t.getName().equals("Lcom/oracle/truffle/api/strings/TStringOps;"));
         InvocationPlugins.Registration r = new InvocationPlugins.Registration(plugins, "com.oracle.truffle.api.strings.TStringOps");
 
-        OptionalLazySymbol nodeType = new OptionalLazySymbol("com.oracle.truffle.api.nodes.Node");
+        TypeSymbol nodeType = new TypeSymbol("com.oracle.truffle.api.nodes.Node");
 
         r.register(new OptionalInlineOnlyInvocationPlugin("runIndexOfAny1", nodeType, byte[].class, long.class, int.class, int.class, boolean.class, int.class, int.class) {
             @Override
@@ -473,6 +487,51 @@ public class TruffleInvocationPlugins {
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length, ValueNode stride, ValueNode isNative, ValueNode fromIndex, ValueNode tables) {
                 return applyIndexOf(b, targetMethod, ArrayIndexOfVariant.TableForeignEndian, location, array, offset, length, stride, isNative, fromIndex, tables);
+            }
+        });
+        r.register(new OptionalInlineOnlyInvocationPlugin("runIndexOf2ConsecutiveTables", nodeType, byte[].class, long.class, int.class, int.class, boolean.class, int.class, byte[].class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
+                            ValueNode array, ValueNode offset, ValueNode length, ValueNode stride, ValueNode isNative, ValueNode fromIndex, ValueNode tables) {
+                return applyIndexOf(b, targetMethod, ArrayIndexOfVariant.FindTwoConsecutiveTables, location, array, offset, length, stride, isNative, fromIndex, tables);
+            }
+        });
+        r.register(new OptionalInlineOnlyInvocationPlugin("runIndexOf2ConsecutiveTablesForeignEndian", nodeType, byte[].class, long.class, int.class, int.class, boolean.class, int.class,
+                        byte[].class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
+                            ValueNode array, ValueNode offset, ValueNode length, ValueNode stride, ValueNode isNative, ValueNode fromIndex, ValueNode tables) {
+                return applyIndexOf(b, targetMethod, ArrayIndexOfVariant.FindTwoConsecutiveTablesForeignEndian, location, array, offset, length, stride, isNative, fromIndex, tables);
+            }
+        });
+        r.register(new OptionalInlineOnlyInvocationPlugin("runIndexOf3ConsecutiveTables", nodeType, byte[].class, long.class, int.class, int.class, boolean.class, int.class, byte[].class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
+                            ValueNode array, ValueNode offset, ValueNode length, ValueNode stride, ValueNode isNative, ValueNode fromIndex, ValueNode tables) {
+                return applyIndexOf(b, targetMethod, ArrayIndexOfVariant.FindThreeConsecutiveTables, location, array, offset, length, stride, isNative, fromIndex, tables);
+            }
+        });
+        r.register(new OptionalInlineOnlyInvocationPlugin("runIndexOf3ConsecutiveTablesForeignEndian", nodeType, byte[].class, long.class, int.class, int.class, boolean.class, int.class,
+                        byte[].class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
+                            ValueNode array, ValueNode offset, ValueNode length, ValueNode stride, ValueNode isNative, ValueNode fromIndex, ValueNode tables) {
+                return applyIndexOf(b, targetMethod, ArrayIndexOfVariant.FindThreeConsecutiveTablesForeignEndian, location, array, offset, length, stride, isNative, fromIndex, tables);
+            }
+        });
+        r.register(new OptionalInlineOnlyInvocationPlugin("runIndexOf4ConsecutiveTables", nodeType, byte[].class, long.class, int.class, int.class, boolean.class, int.class, byte[].class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
+                            ValueNode array, ValueNode offset, ValueNode length, ValueNode stride, ValueNode isNative, ValueNode fromIndex, ValueNode tables) {
+                return applyIndexOf(b, targetMethod, ArrayIndexOfVariant.FindFourConsecutiveTables, location, array, offset, length, stride, isNative, fromIndex, tables);
+            }
+        });
+        r.register(new OptionalInlineOnlyInvocationPlugin("runIndexOf4ConsecutiveTablesForeignEndian", nodeType, byte[].class, long.class, int.class, int.class, boolean.class, int.class,
+                        byte[].class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
+                            ValueNode array, ValueNode offset, ValueNode length, ValueNode stride, ValueNode isNative, ValueNode fromIndex, ValueNode tables) {
+                return applyIndexOf(b, targetMethod, ArrayIndexOfVariant.FindFourConsecutiveTablesForeignEndian, location, array, offset, length, stride, isNative, fromIndex, tables);
             }
         });
         r.register(new OptionalInlineOnlyInvocationPlugin("runIndexOf2ConsecutiveWithStride", nodeType, byte[].class, long.class, int.class, int.class, boolean.class, int.class, int.class,
@@ -576,84 +635,88 @@ public class TruffleInvocationPlugins {
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesLatin1", nodeType, byte[].class, long.class, int.class, boolean.class) {
+
+        abstract class CalcStringAttributesInvocationPlugin extends OptionalInlineOnlyConditionalInvocationPlugin {
+
+            CalcStringAttributesInvocationPlugin(String name, Type... argumentTypes) {
+                super(name, argumentTypes);
+            }
+
+            @Override
+            public final boolean isApplicable(Architecture arch) {
+                return CalcStringAttributesNode.isSupported(arch);
+            }
+        }
+
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesLatin1", nodeType, byte[].class, long.class, int.class, boolean.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length, ValueNode isNative) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, isNative);
-                b.addPush(JavaKind.Int, new CalcStringAttributesMacroNode(params, LATIN1, false, inferLocationIdentity(isNative)));
+                b.addPush(JavaKind.Int, new CalcStringAttributesNode(array, offset, length, LATIN1, false, inferLocationIdentity(isNative)));
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesBMP", nodeType, byte[].class, long.class, int.class, boolean.class) {
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesBMP", nodeType, byte[].class, long.class, int.class, boolean.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length, ValueNode isNative) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, isNative);
-                b.addPush(JavaKind.Int, new CalcStringAttributesMacroNode(params, BMP, false, inferLocationIdentity(isNative)));
+                b.addPush(JavaKind.Int, new CalcStringAttributesNode(array, offset, length, BMP, false, inferLocationIdentity(isNative)));
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesUTF8", nodeType, byte[].class, long.class, int.class, boolean.class, boolean.class) {
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesUTF8", nodeType, byte[].class, long.class, int.class, boolean.class, boolean.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length, ValueNode isNative, ValueNode assumeValid) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, isNative, assumeValid);
-                b.addPush(JavaKind.Long, new CalcStringAttributesMacroNode(params, UTF_8, constantBooleanParam(assumeValid), inferLocationIdentity(isNative)));
+                b.addPush(JavaKind.Long, new CalcStringAttributesNode(array, offset, length, UTF_8, constantBooleanParam(assumeValid), inferLocationIdentity(isNative)));
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesUTF16", nodeType, byte[].class, long.class, int.class, boolean.class, boolean.class) {
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesUTF16", nodeType, byte[].class, long.class, int.class, boolean.class, boolean.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length, ValueNode isNative, ValueNode assumeValid) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, isNative, assumeValid);
-                b.addPush(JavaKind.Long, new CalcStringAttributesMacroNode(params, UTF_16, constantBooleanParam(assumeValid), inferLocationIdentity(isNative)));
+                b.addPush(JavaKind.Long, new CalcStringAttributesNode(array, offset, length, UTF_16, constantBooleanParam(assumeValid), inferLocationIdentity(isNative)));
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesUTF16C", nodeType, char[].class, long.class, int.class) {
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesUTF16C", nodeType, char[].class, long.class, int.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length);
-                b.addPush(JavaKind.Long, new CalcStringAttributesMacroNode(params, UTF_16, false, getArrayLocation(JavaKind.Char)));
+                b.addPush(JavaKind.Long, new CalcStringAttributesNode(array, offset, length, UTF_16, false, getArrayLocation(JavaKind.Char)));
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesUTF16FE", nodeType, byte[].class, long.class, int.class, boolean.class, boolean.class) {
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesUTF16FE", nodeType, byte[].class, long.class, int.class, boolean.class, boolean.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length, ValueNode isNative, ValueNode assumeValid) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, isNative, assumeValid);
-                b.addPush(JavaKind.Long, new CalcStringAttributesMacroNode(params, UTF_16_FOREIGN_ENDIAN, constantBooleanParam(assumeValid), inferLocationIdentity(isNative)));
+                b.addPush(JavaKind.Long, new CalcStringAttributesNode(array, offset, length, UTF_16_FOREIGN_ENDIAN, constantBooleanParam(assumeValid), inferLocationIdentity(isNative)));
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesUTF32", nodeType, byte[].class, long.class, int.class, boolean.class) {
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesUTF32", nodeType, byte[].class, long.class, int.class, boolean.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length, ValueNode isNative) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, isNative);
-                b.addPush(JavaKind.Int, new CalcStringAttributesMacroNode(params, UTF_32, false, inferLocationIdentity(isNative)));
+                b.addPush(JavaKind.Int, new CalcStringAttributesNode(array, offset, length, UTF_32, false, inferLocationIdentity(isNative)));
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesUTF32I", nodeType, int[].class, long.class, int.class) {
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesUTF32I", nodeType, int[].class, long.class, int.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length);
-                b.addPush(JavaKind.Int, new CalcStringAttributesMacroNode(params, UTF_32, false, getArrayLocation(JavaKind.Int)));
+                b.addPush(JavaKind.Int, new CalcStringAttributesNode(array, offset, length, UTF_32, false, getArrayLocation(JavaKind.Int)));
                 return true;
             }
         });
-        r.register(new OptionalInlineOnlyInvocationPlugin("runCalcStringAttributesUTF32FE", nodeType, byte[].class, long.class, int.class, boolean.class) {
+        r.register(new CalcStringAttributesInvocationPlugin("runCalcStringAttributesUTF32FE", nodeType, byte[].class, long.class, int.class, boolean.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
                             ValueNode array, ValueNode offset, ValueNode length, ValueNode isNative) {
-                MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, isNative);
-                b.addPush(JavaKind.Int, new CalcStringAttributesMacroNode(params, UTF_32_FOREIGN_ENDIAN, false, inferLocationIdentity(isNative)));
+                b.addPush(JavaKind.Int, new CalcStringAttributesNode(array, offset, length, UTF_32_FOREIGN_ENDIAN, false, inferLocationIdentity(isNative)));
                 return true;
             }
         });
@@ -685,33 +748,44 @@ public class TruffleInvocationPlugins {
             }
         });
 
+        class CodepointIndexToByteIndexInvocationPlugin extends OptionalInlineOnlyConditionalInvocationPlugin {
+            private final StringCodepointIndexToByteIndexNode.InputEncoding inputEncoding;
+
+            CodepointIndexToByteIndexInvocationPlugin(String name, StringCodepointIndexToByteIndexNode.InputEncoding inputEncoding) {
+                super(name, nodeType, byte[].class, long.class, int.class, int.class, boolean.class);
+                this.inputEncoding = inputEncoding;
+            }
+
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
+                            ValueNode array, ValueNode offset, ValueNode length, ValueNode index, ValueNode isNative) {
+                b.addPush(JavaKind.Int, new StringCodepointIndexToByteIndexNode(array, offset, length, index, inputEncoding, inferLocationIdentity(isNative)));
+                return true;
+            }
+
+            @Override
+            public boolean isApplicable(Architecture arch) {
+                return StringCodepointIndexToByteIndexNode.isSupported(arch);
+            }
+        }
+
         if (architecture instanceof AMD64) {
-            r.register(new OptionalInlineOnlyInvocationPlugin("runCodePointIndexToByteIndexUTF8Valid", nodeType, byte[].class, long.class, int.class, int.class, boolean.class) {
+            r.register(new CodepointIndexToByteIndexInvocationPlugin("runCodePointIndexToByteIndexUTF8Valid", StringCodepointIndexToByteIndexNode.InputEncoding.UTF_8));
+            r.register(new CodepointIndexToByteIndexInvocationPlugin("runCodePointIndexToByteIndexUTF16Valid", StringCodepointIndexToByteIndexNode.InputEncoding.UTF_16));
+            r.register(new CodepointIndexToByteIndexInvocationPlugin("runCodePointIndexToByteIndexUTF16FEValid", StringCodepointIndexToByteIndexNode.InputEncoding.UTF_16_FOREIGN_ENDIAN));
+        }
+
+        for (Stride stride : new Stride[]{Stride.S1, Stride.S2, Stride.S4}) {
+            r.register(new OptionalInlineOnlyConditionalInvocationPlugin("runIndexOfZeroS" + stride.value, nodeType, long.class) {
                 @Override
-                public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
-                                ValueNode array, ValueNode offset, ValueNode length, ValueNode index, ValueNode isNative) {
-                    MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, index, isNative);
-                    b.addPush(JavaKind.Int, new StringCodepointIndexToByteIndexMacroNode(params, StringCodepointIndexToByteIndexNode.InputEncoding.UTF_8, inferLocationIdentity(isNative)));
+                public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location, ValueNode array) {
+                    b.addPush(JavaKind.Long, new IndexOfZeroNode(stride, array));
                     return true;
                 }
-            });
-            r.register(new OptionalInlineOnlyInvocationPlugin("runCodePointIndexToByteIndexUTF16Valid", nodeType, byte[].class, long.class, int.class, int.class, boolean.class) {
+
                 @Override
-                public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
-                                ValueNode array, ValueNode offset, ValueNode length, ValueNode index, ValueNode isNative) {
-                    MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, index, isNative);
-                    b.addPush(JavaKind.Int, new StringCodepointIndexToByteIndexMacroNode(params, StringCodepointIndexToByteIndexNode.InputEncoding.UTF_16, inferLocationIdentity(isNative)));
-                    return true;
-                }
-            });
-            r.register(new OptionalInlineOnlyInvocationPlugin("runCodePointIndexToByteIndexUTF16FEValid", nodeType, byte[].class, long.class, int.class, int.class, boolean.class) {
-                @Override
-                public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode location,
-                                ValueNode array, ValueNode offset, ValueNode length, ValueNode index, ValueNode isNative) {
-                    MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, location, array, offset, length, index, isNative);
-                    b.addPush(JavaKind.Int,
-                                    new StringCodepointIndexToByteIndexMacroNode(params, StringCodepointIndexToByteIndexNode.InputEncoding.UTF_16_FOREIGN_ENDIAN, inferLocationIdentity(isNative)));
-                    return true;
+                public boolean isApplicable(Architecture arch) {
+                    return IndexOfZeroNode.isSupported(arch);
                 }
             });
         }
@@ -732,6 +806,7 @@ public class TruffleInvocationPlugins {
     public static boolean applyIndexOf(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ArrayIndexOfVariant variant,
                     ValueNode location, ValueNode array, ValueNode offset, ValueNode length, ValueNode stride, ValueNode isNative, ValueNode fromIndex, ValueNode... values) {
         Stride constStride = constantStrideParam(stride);
+        JavaKind resultKind = variant.returnsLong() ? JavaKind.Long : JavaKind.Int;
         LocationIdentity locationIdentity = inferLocationIdentity(isNative);
         if (variant.isMatchRange() || variant.isTable()) {
             // matchRange and table variants require more that just baseline features, so we have to
@@ -746,9 +821,9 @@ public class TruffleInvocationPlugins {
             args[6] = fromIndex;
             System.arraycopy(values, 0, args, 7, values.length);
             MacroNode.MacroParams params = MacroNode.MacroParams.of(b, targetMethod, args);
-            b.addPush(JavaKind.Int, new ArrayIndexOfMacroNode(params, constStride, variant, locationIdentity));
+            b.addPush(resultKind, new ArrayIndexOfMacroNode(params, constStride, variant, locationIdentity));
         } else {
-            b.addPush(JavaKind.Int, new ArrayIndexOfNode(constStride, variant, null, locationIdentity, array, offset, length, fromIndex, values));
+            b.addPush(resultKind, new ArrayIndexOfNode(constStride, variant, null, locationIdentity, array, offset, length, fromIndex, values));
         }
         return true;
     }
@@ -829,5 +904,39 @@ public class TruffleInvocationPlugins {
         plugins.registerIntrinsificationPredicate(t -> t.getName().equals("Lcom/oracle/truffle/api/object/UnsafeAccess;"));
         InvocationPlugins.Registration r = new InvocationPlugins.Registration(plugins, "com.oracle.truffle.api.object.UnsafeAccess");
         r.register(new UnsafeCastPlugin("hostUnsafeCast", false));
+    }
+
+    private static void registerOptionPlugins(InvocationPlugins plugins) {
+        plugins.registerIntrinsificationPredicate(t -> t.getName().equals("Lorg/graalvm/options/ConstantOptionKey;"));
+        var r = new InvocationPlugins.Registration(plugins, "org.graalvm.options.ConstantOptionKey");
+        r.register(new InvocationPlugin.RequiredInvocationPlugin("getConstantValue", InvocationPlugin.Receiver.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                ValueNode receiverValueNode = receiver.get(false);
+                if (receiverValueNode.isConstant()) {
+                    JavaConstant receiverConstant = receiverValueNode.asJavaConstant();
+                    ConstantReflectionProvider cr = b.getConstantReflection();
+                    ResolvedJavaType owner = targetMethod.getDeclaringClass();
+                    ResolvedJavaField constantValueField = find(owner.getInstanceFields(false), "constantValue");
+                    ResolvedJavaField unsetField = find(owner.getStaticFields(), "UNSET");
+                    JavaConstant constantValue = cr.readFieldValue(constantValueField, receiverConstant);
+                    JavaConstant unset = cr.readFieldValue(unsetField, null);
+                    if (constantValue != null && !cr.constantEquals(constantValue, unset)) {
+                        b.addPush(JavaKind.Object, ConstantNode.forConstant(constantValue, b.getMetaAccess()));
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            private ResolvedJavaField find(ResolvedJavaField[] fields, String fieldName) {
+                for (ResolvedJavaField field : fields) {
+                    if (field.getName().equals(fieldName)) {
+                        return field;
+                    }
+                }
+                throw GraalError.shouldNotReachHere("Field not found: " + fieldName);
+            }
+        });
     }
 }

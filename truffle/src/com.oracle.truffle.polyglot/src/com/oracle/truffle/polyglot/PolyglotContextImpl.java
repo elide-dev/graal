@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -83,6 +83,8 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 
+import com.oracle.truffle.api.RootCallTarget;
+import com.oracle.truffle.api.Truffle;
 import org.graalvm.collections.Pair;
 import org.graalvm.options.OptionValues;
 import org.graalvm.polyglot.Context;
@@ -454,7 +456,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
     // Set for top level contexts, null for inner contexts
     private final TruffleContext strongCreatorTruffleContext;
     // Set for inner contexts, null for top level contexts
-    @CompilationFinal private volatile Reference<TruffleContext> weakCreatorTruffleContext;
+    @CompilationFinal private volatile TruffleContextCleanableReference weakCreatorTruffleContext;
 
     private ExecutorService cleanupExecutorService;
     private Future<?> cleanupFuture;
@@ -480,7 +482,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
     private int languageInitializationFailures;
 
     final PolyglotContextImpl parent;
-    volatile Map<String, Object> polyglotBindings; // for direct legacy access
+    volatile Map<String, PolyglotBindings.Entry> polyglotBindings; // for direct legacy access
     volatile PolyglotBindings polyglotHostBindings; // for accesses from the polyglot api
     private final PolyglotBindings polyglotBindingsObject = new PolyglotBindings(this);
     final PolyglotLanguage creator; // creator for internal contexts
@@ -494,8 +496,8 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
     private final List<PolyglotContextImpl> childContexts = new ArrayList<>();
     List<Source> sourcesToInvalidate;  // Non null only during content pre-initialization
 
-    final AtomicLong volatileStatementCounter = new AtomicLong();
     long statementCounter;
+    volatile AtomicLong atomicStatementCounter;
     final long statementLimit;
     private volatile Object contextBoundLoggers;
 
@@ -551,7 +553,6 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
         this.subProcesses = new HashSet<>();
         this.statementLimit = config.limits != null && config.limits.statementLimit != 0 ? config.limits.statementLimit : Long.MAX_VALUE - 1;
         this.statementCounter = statementLimit;
-        this.volatileStatementCounter.set(statementLimit);
         this.threadLocalActions = new PolyglotThreadLocalActions(this);
 
         maybeInitializeHostLanguage(contexts);
@@ -610,7 +611,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
     }
 
     Context getContextAPI() {
-        Context result = this.weakAPI.get();
+        Context result = readContextAPI(this.weakAPI);
         if (result == null) {
             CompilerDirectives.transferToInterpreterAndInvalidate();
             if (parent == null) {
@@ -627,6 +628,11 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             }
         }
         return result;
+    }
+
+    @TruffleBoundary(allowInlining = true)
+    private static Context readContextAPI(Reference<Context> reference) {
+        return reference.get();
     }
 
     Context getContextAPIOrNull() {
@@ -664,7 +670,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
         }
     }
 
-    void setCreatorTruffleContextReference(Reference<TruffleContext> reference) {
+    void setCreatorTruffleContextReference(TruffleContextCleanableReference reference) {
         assert reference != null : "Reference must be non-null";
         assert strongCreatorTruffleContext == null : "Must not be set for top level context";
         assert weakCreatorTruffleContext == null : "Must be set once";
@@ -745,6 +751,28 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
 
     OptionValues getInstrumentContextOptions(PolyglotInstrument instrument) {
         return config.getInstrumentOptionValues(instrument);
+    }
+
+    AtomicLong getAtomicStatementCounter() {
+        AtomicLong counter = atomicStatementCounter;
+        if (counter == null) {
+            // An inner context or a multi-threaded context on this engine can require atomic counting.
+            CompilerDirectives.transferToInterpreter();
+            return initializeAtomicStatementCounter();
+        }
+        return counter;
+    }
+
+    @TruffleBoundary
+    private synchronized AtomicLong initializeAtomicStatementCounter() {
+        if (atomicStatementCounter == null) {
+            /*
+             * The plain counter holds the remaining budget. Its writer may still be executing,
+             * so the value observed during this one-time transfer is best effort.
+             */
+            atomicStatementCounter = new AtomicLong(statementCounter);
+        }
+        return atomicStatementCounter;
     }
 
     public void resetLimits() {
@@ -892,7 +920,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             PolyglotThreadInfo current = getCurrentThreadInfo();
             LinkedList<Object[]> stack = current.explicitContextStack;
             if (stack.isEmpty() || current.getThread() == null) {
-                throw PolyglotEngineException.illegalState("The context is not entered explicity. A context can only be left if it was previously entered.");
+                throw PolyglotEngineException.illegalState("The context is not entered explicitly. A context can only be left if it was previously entered.");
             }
             engine.leave(stack.removeLast(), this);
             if (current.explicitContextStack.isEmpty()) {
@@ -994,11 +1022,12 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                                  */
                                 setCachedThreadInfo(PolyglotThreadInfo.NULL);
                             }
-                            boolean transitionToMultiThreading = isSingleThreaded() && hasActiveOtherThread(true, false);
+                            Thread activeOtherThread = isSingleThreaded() ? getFirstActiveOtherThread(true, false) : null;
+                            boolean transitionToMultiThreading = activeOtherThread != null;
 
                             if (transitionToMultiThreading) {
                                 // recheck all thread accesses
-                                checkAllThreadAccesses(Thread.currentThread(), false);
+                                checkAllThreadAccesses(Thread.currentThread(), false, activeOtherThread);
                             }
 
                             if (transitionToMultiThreading) {
@@ -1173,17 +1202,8 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
     }
 
     PolyglotThreadInfo getCachedThread() {
-        PolyglotThreadInfo info;
-        if (CompilerDirectives.inCompiledCode() && CompilerDirectives.isPartialEvaluationConstant(this)) {
-            info = singleThreadValue.getConstant();
-            if (info == null) {
-                // this branch folds away if the thread info can be resolved as a constant
-                info = cachedThreadInfo;
-            }
-        } else {
-            info = cachedThreadInfo;
-        }
-        return info;
+        // A pending thread-local action can clear the cache even in a single-threaded context.
+        return cachedThreadInfo;
     }
 
     PolyglotThreadInfo getCurrentThreadInfo() {
@@ -1212,10 +1232,10 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
 
     synchronized void checkMultiThreadedAccess(Thread newThread) throws PolyglotThreadAccessException {
         boolean singleThread = singleThreaded ? !isActiveNotCancelled() : false;
-        checkAllThreadAccesses(newThread, singleThread);
+        checkAllThreadAccesses(newThread, singleThread, null);
     }
 
-    private void checkAllThreadAccesses(Thread enteringThread, boolean singleThread) throws PolyglotThreadAccessException {
+    private void checkAllThreadAccesses(Thread enteringThread, boolean singleThread, Thread activeOtherThread) throws PolyglotThreadAccessException {
         assert Thread.holdsLock(this);
         List<PolyglotLanguage> deniedLanguages = null;
         for (PolyglotLanguageContext context : contexts) {
@@ -1242,7 +1262,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             }
         }
         if (deniedLanguages != null) {
-            throw throwDeniedThreadAccess(enteringThread, singleThread, deniedLanguages);
+            throw throwDeniedThreadAccess(enteringThread, singleThread, deniedLanguages, activeOtherThread);
         }
     }
 
@@ -1560,8 +1580,9 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
         singleThreaded = false;
         singleThreadValue.invalidate();
 
-        long statementsExecuted = statementLimit - statementCounter;
-        volatileStatementCounter.getAndAdd(-statementsExecuted);
+        if (parent == null) {
+            initializeAtomicStatementCounter();
+        }
     }
 
     private PolyglotThreadInfo createThreadInfo(Thread current, PolyglotThreadTask polyglotThreadTask) throws PolyglotThreadAccessException {
@@ -1587,14 +1608,15 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
         }
 
         if (deniedLanguages != null) {
-            throw throwDeniedThreadAccess(current, singleThread, deniedLanguages);
+            throw throwDeniedThreadAccess(current, singleThread, deniedLanguages, null);
         }
         singleThreadValue.update(threadInfo);
 
         return threadInfo;
     }
 
-    static RuntimeException throwDeniedThreadAccess(Thread current, boolean accessSingleThreaded, List<PolyglotLanguage> deniedLanguages) throws PolyglotThreadAccessException {
+    static RuntimeException throwDeniedThreadAccess(Thread current, boolean accessSingleThreaded, List<PolyglotLanguage> deniedLanguages, Thread activeOtherThread)
+                    throws PolyglotThreadAccessException {
         String message;
         StringBuilder languagesString = new StringBuilder("");
         for (PolyglotLanguage language : deniedLanguages) {
@@ -1607,6 +1629,9 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             message = String.format("Single threaded access requested by thread %s but is not allowed for language(s) %s.", current, languagesString);
         } else {
             message = String.format("Multi threaded access requested by thread %s but is not allowed for language(s) %s.", current, languagesString);
+            if (activeOtherThread != null) {
+                message += String.format(" Thread %s was already active.", activeOtherThread);
+            }
         }
         throw new PolyglotThreadAccessException(message);
     }
@@ -1642,8 +1667,8 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
         }
     }
 
-    public Map<String, Object> getPolyglotGuestBindings() {
-        Map<String, Object> bindings = this.polyglotBindings;
+    public Map<String, PolyglotBindings.Entry> getPolyglotGuestBindings() {
+        Map<String, PolyglotBindings.Entry> bindings = this.polyglotBindings;
         if (bindings == null) {
             initPolyglotBindings();
             bindings = this.polyglotBindings;
@@ -1701,14 +1726,14 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
     }
 
     @TruffleBoundary
-    private RuntimeException failValueSharing() {
-        throw new ValueMigrationException("A value was tried to be migrated from one context to a different context. " +
+    RuntimeException createValueSharingError() {
+        return new ValueMigrationException("A value was tried to be migrated from one context to a different context. " +
                         "Value migration for the current context was disabled and is therefore disallowed.", this.uncachedLocation);
     }
 
     Object migrateValue(Object value, PolyglotContextImpl valueContext) {
         if (!config.allowValueSharing) {
-            throw failValueSharing();
+            throw createValueSharingError();
         }
         Object result = engine.host.migrateValue(this, value, valueContext);
         if (result != null) {
@@ -1718,6 +1743,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
         // guaranteed by migrateValue
         assert value instanceof TruffleObject;
         if (value instanceof OtherContextGuestObject) {
+            // Same logic as in migrateException()
             OtherContextGuestObject otherValue = (OtherContextGuestObject) value;
             if (otherValue.receiverContext == this && otherValue.delegateContext == valueContext) {
                 // reuse wrapper it is already wrapped
@@ -1726,16 +1752,17 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                 // unpack foreign value it belongs to that context
                 return otherValue.delegate;
             } else {
-                return new OtherContextGuestObject(this, otherValue.delegate, valueContext);
+                // Preserve original context of the delegate when forwarding through third context
+                return new OtherContextGuestObject(this, otherValue.delegate, otherValue.delegateContext);
             }
         }
         assert value instanceof TruffleObject;
         return new OtherContextGuestObject(this, value, valueContext);
     }
 
-    Object migrateHostWrapper(PolyglotWrapper wrapper) {
-        Object wrapped = wrapper.getGuestObject();
-        PolyglotContextImpl valueContext = wrapper.getContext();
+    Object migrateHostWrapper(Object wrapper) {
+        Object wrapped = PolyglotWrapper.getGuestObject(wrapper);
+        PolyglotContextImpl valueContext = PolyglotWrapper.getLanguageContext(wrapper).context;
         if (valueContext != this) {
             // migrate wrapped value to the context
             wrapped = migrateValue(wrapped, valueContext);
@@ -2215,35 +2242,58 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
     }
 
     public Object asValue(Object hostValue) {
-        PolyglotLanguageContext languageContext = this.getHostContext();
-        Object prev = hostEnter(languageContext);
+        PolyglotLanguageContext hostContext = getHostContext();
+        Object prev = hostEnter(hostContext);
         try {
             checkClosed();
-            PolyglotLanguageContext targetLanguageContext;
-            if (getAPIAccess().isValue(hostValue)) {
-                // fast path for when no context migration is necessary
-                PolyglotLanguageContext valueContext = (PolyglotLanguageContext) getAPIAccess().getValueContext(hostValue);
-                if (valueContext != null && valueContext.context == this) {
-                    return hostValue;
-                }
-                targetLanguageContext = languageContext;
-            } else if (PolyglotWrapper.isInstance(hostValue)) {
-                // host wrappers can nicely reuse the associated context
-                targetLanguageContext = PolyglotWrapper.asInstance(hostValue).getLanguageContext();
-                if (this != targetLanguageContext.context) {
-                    // this will fail later in toGuestValue when migrating
-                    // or succeed in case of host languages.
-                    targetLanguageContext = languageContext;
-                }
-            } else {
-                targetLanguageContext = languageContext;
+            if (getLocalValueContext(hostValue) != null) {
+                return hostValue;
             }
-            return targetLanguageContext.asValue(toGuestValue(null, hostValue, true));
+            PolyglotLanguageContext target = getConversionContext(hostValue, hostContext);
+            return target.asValue(toGuestValue(null, hostValue, true));
         } catch (Throwable e) {
-            throw PolyglotImpl.guestToHostException(this.getHostContext(), e, true);
+            throw PolyglotImpl.guestToHostException(hostContext, e, true);
         } finally {
-            hostLeave(languageContext, prev);
+            hostLeave(hostContext, prev);
         }
+    }
+
+    PolyglotBindings.Entry asBindingEntry(Object hostValue) {
+        PolyglotLanguageContext hostContext = getHostContext();
+        Object prev = hostEnter(hostContext);
+        try {
+            checkClosed();
+            PolyglotLanguageContext valueContext = getLocalValueContext(hostValue);
+            if (valueContext != null) {
+                return new PolyglotBindings.Entry(valueContext, getAPIAccess().getValueReceiver(hostValue), getAPIAccess().getValueDispatch(hostValue));
+            }
+            PolyglotLanguageContext target = getConversionContext(hostValue, hostContext);
+            return new PolyglotBindings.Entry(target, toGuestValue(null, hostValue, true));
+        } catch (Throwable e) {
+            throw PolyglotImpl.guestToHostException(hostContext, e, true);
+        } finally {
+            hostLeave(hostContext, prev);
+        }
+    }
+
+    private PolyglotLanguageContext getLocalValueContext(Object hostValue) {
+        if (getAPIAccess().isValue(hostValue)) {
+            PolyglotLanguageContext valueContext = (PolyglotLanguageContext) getAPIAccess().getValueContext(hostValue);
+            if (valueContext != null && valueContext.context == this) {
+                return valueContext;
+            }
+        }
+        return null;
+    }
+
+    private PolyglotLanguageContext getConversionContext(Object hostValue, PolyglotLanguageContext hostContext) {
+        if (PolyglotWrapper.isInstance(hostValue)) {
+            PolyglotLanguageContext wrapperContext = PolyglotWrapper.getLanguageContext(hostValue);
+            if (wrapperContext.context == this) {
+                return wrapperContext;
+            }
+        }
+        return hostContext;
     }
 
     static PolyglotEngineImpl getConstantEngine(Node node) {
@@ -2435,17 +2485,22 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
     }
 
     boolean hasActiveOtherThread(boolean includePolyglotThreads, boolean includeLeaveAndEnterThreads) {
+        return getFirstActiveOtherThread(includePolyglotThreads, includeLeaveAndEnterThreads) != null;
+    }
+
+    private Thread getFirstActiveOtherThread(boolean includePolyglotThreads, boolean includeLeaveAndEnterThreads) {
         assert Thread.holdsLock(this);
         // send enters and leaves into a lock by setting the lastThread to null.
         for (PolyglotThreadInfo otherInfo : threads.values()) {
             if (!includePolyglotThreads && otherInfo.isPolyglotThread()) {
                 continue;
             }
-            if (!otherInfo.isCurrent() && (otherInfo.isActive() || (includeLeaveAndEnterThreads && otherInfo.isInLeaveAndEnter()))) {
-                return true;
+            Thread otherThread = otherInfo.getThread();
+            if (otherThread != null && otherThread != Thread.currentThread() && (otherInfo.isActive() || (includeLeaveAndEnterThreads && otherInfo.isInLeaveAndEnter()))) {
+                return otherThread;
             }
         }
-        return false;
+        return null;
     }
 
     boolean hasAliveOtherPolyglotThread() {
@@ -2490,16 +2545,16 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
 
     private Object[] getContextHeapRoots() {
         List<Object> heapRoots = new ArrayList<>();
-        addRootPointersForContext(heapRoots);
-        addRootPointersForStackFrames(heapRoots);
-        return heapRoots.toArray();
+        List<PolyglotContextImpl> contextsToWalk = new ArrayList<>();
+        addRootPointersForContext(heapRoots, contextsToWalk);
+        PolyglotStackFramesRetriever.populateHeapRoots(contextsToWalk, heapRoots);
+        synchronized (heapRoots) {
+            return heapRoots.toArray();
+        }
     }
 
-    private void addRootPointersForStackFrames(List<Object> heapRoots) {
-        PolyglotStackFramesRetriever.populateHeapRoots(this, heapRoots);
-    }
-
-    private void addRootPointersForContext(List<Object> heapRoots) {
+    private void addRootPointersForContext(List<Object> heapRoots, List<PolyglotContextImpl> contextsToWalk) {
+        contextsToWalk.add(this);
         synchronized (this) {
             for (PolyglotLanguageContext context : contexts) {
                 if (context.isCreated()) {
@@ -2507,11 +2562,9 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                 }
             }
             if (polyglotBindings != null) {
-                for (Map.Entry<String, Object> binding : polyglotBindings.entrySet()) {
+                for (Map.Entry<String, PolyglotBindings.Entry> binding : polyglotBindings.entrySet()) {
                     heapRoots.add(binding.getKey());
-                    if (binding.getValue() != null) {
-                        heapRoots.add(getAPIAccess().getValueReceiver(binding.getValue()));
-                    }
+                    heapRoots.add(binding.getValue().receiver());
                 }
             }
         }
@@ -2524,7 +2577,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             childContextStartPoints = childContexts.toArray(new PolyglotContextImpl[childContexts.size()]);
         }
         for (PolyglotContextImpl childCtx : childContextStartPoints) {
-            childCtx.addRootPointersForContext(heapRoots);
+            childCtx.addRootPointersForContext(heapRoots, contextsToWalk);
         }
     }
 
@@ -2813,7 +2866,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                         assert cachedThreadInfo == PolyglotThreadInfo.NULL;
                         /*
                          * When cancelling or exiting, we have to wait for all other threads to
-                         * complete - even for the the default close, otherwise the default close
+                         * complete - even for the default close, otherwise the default close
                          * executed prematurely as the result of leaving the context on the main
                          * thread due to cancel exception could fail because of other threads still
                          * being active. The correct behavior is that the normal close finishes
@@ -2894,7 +2947,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
         if (parent == null) {
             engine.polyglotHostService.notifyClearExplicitContextStack(this);
         }
-        if (isActive(Thread.currentThread()) && !engine.getImpl().getRootImpl().isInCurrentEngineHostCallback(engine)) {
+        if (isActive(Thread.currentThread()) && !isInCurrentEngineHostCallback(engine)) {
             PolyglotThreadInfo threadInfo = getCurrentThreadInfo();
             if (!threadInfo.explicitContextStack.isEmpty()) {
                 PolyglotContextImpl c = this;
@@ -2908,6 +2961,27 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                     }
                 }
             }
+        }
+    }
+
+    static boolean isInCurrentEngineHostCallback(Object engine) {
+        if (EngineAccessor.ISOLATE.isIsolateGuest()) {
+            // In polyglot isolate ask the host.
+            return EngineAccessor.ISOLATE.isInCurrentEngineHostCallback(engine);
+        }
+        RootNode topMostGuestToHostRootNode = Truffle.getRuntime().iterateFrames((f) -> {
+            RootNode root = ((RootCallTarget) f.getCallTarget()).getRootNode();
+            if (EngineAccessor.HOST.isGuestToHostRootNode(root)) {
+                return root;
+            }
+            return null;
+        });
+        if (topMostGuestToHostRootNode == null) {
+            return false;
+        } else {
+            PolyglotSharingLayer sharing = (PolyglotSharingLayer) EngineAccessor.NODES.getSharingLayer(topMostGuestToHostRootNode);
+            PolyglotEngineImpl rootEngine = sharing.engine;
+            return rootEngine == engine;
         }
     }
 
@@ -2926,8 +3000,8 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             assert !state.isClosed();
             Object[] prev;
             try {
-                boolean enterMustSuceed = cancelOrExitOperation;
-                prev = this.enterThreadChanged(false, true, enterMustSuceed, null, false);
+                boolean enterMustSucceed = cancelOrExitOperation;
+                prev = this.enterThreadChanged(false, true, enterMustSucceed, null, false);
             } catch (Throwable t) {
                 synchronized (this) {
                     restoreFromClosingState(cancelOrExitOperation);
@@ -3069,6 +3143,21 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                     PolyglotFastThreadLocals.cleanup(thread.fastThreadLocals);
                 }
                 localsCleared = true;
+                if (engine.inEnginePreInitialization) {
+                    /*
+                     * Remove references to the current thread from a closed inner context created
+                     * during context pre-initialization. Threads reachable from the image heap
+                     * cause native-image build failures, as build-time threads do not exist at
+                     * image runtime. Note: The top-level context remains active after
+                     * pre-initialization completes and its reference to the pre-initialization
+                     * thread is removed separately by leaveThreadChanged(prev, entered=true,
+                     * finalizeAndDispose=true) called from the preinitialize method.
+                     */
+                    PolyglotThreadInfo threadInfo = threads.get(Thread.currentThread());
+                    if (threadInfo != null) {
+                        finishThreadDispose(Thread.currentThread(), threadInfo, null);
+                    }
+                }
             }
         }
         Object defaultLoggers = EngineAccessor.LANGUAGE.getDefaultLoggers();
@@ -3839,8 +3928,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
 
     static PolyglotContextImpl preinitialize(final PolyglotEngineImpl engine, final PreinitConfig preinitConfig, PolyglotSharingLayer sharableLayer, Set<PolyglotLanguage> languagesToPreinitialize,
                     boolean emitWarning) {
-        String tmpDir = System.getProperty("java.io.tmpdir");
-        final FileSystemConfig fileSystemConfig = new FileSystemConfig(engine.getAPIAccess().getIOAccessAll(), new PreInitializeContextFileSystem(tmpDir), new PreInitializeContextFileSystem(tmpDir));
+        final FileSystemConfig fileSystemConfig = new FileSystemConfig(engine.getAPIAccess().getIOAccessAll(), new PreInitializeContextFileSystem(), new PreInitializeContextFileSystem());
         final PolyglotContextConfig config = new PolyglotContextConfig(engine, fileSystemConfig, preinitConfig);
         final PolyglotContextImpl context = new PolyglotContextImpl(engine, config);
         Object apiContext = engine.getAPIAccess().newContext(engine.getImpl().contextDispatch, context, engine.getEngineAPI(), false);
@@ -3881,6 +3969,21 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
 
                 } finally {
                     context.leaveThreadChanged(prev, true, true);
+                }
+            }
+            /*
+             * Inner contexts created during pre-initialization must be closed before the image heap
+             * is snapshotted. An unclosed context retains references to threads active during image
+             * build, which are invalid at image runtime and will cause native-image build failures.
+             */
+            synchronized (context) {
+                if (!context.childContexts.isEmpty()) {
+                    PolyglotContextImpl childContext = context.childContexts.get(0);
+                    throw new IllegalStateException(String.format(
+                                    "An inner context created during context pre-initialization was not closed before " +
+                                                    "pre-initialization completed. All inner contexts must be explicitly closed. " +
+                                                    "Unclosed context: %s",
+                                    childContext));
                 }
             }
             return context;
@@ -3954,7 +4057,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
 
     private static boolean overridesPatchContext(String languageId) {
         if (TruffleOptions.AOT) {
-            return LanguageCache.overridesPathContext(languageId);
+            return LanguageCache.overridesPatchContext(languageId);
         } else {
             // Used by context pre-initialization tests on HotSpot
             LanguageCache cache = LanguageCache.languages().get(languageId);
@@ -3975,6 +4078,57 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             closeables = Collections.newSetFromMap(new WeakHashMap<>());
         }
         closeables.add(Objects.requireNonNull(closeable));
+    }
+
+    String toEmbedderString(int identityHash, String isolate) {
+        StringBuilder b = new StringBuilder("Context[id=");
+        b.append(Integer.toHexString(identityHash));
+        b.append(", isolate=");
+        b.append(isolate);
+        b.append(", state=");
+        State localState = state;
+        b.append(localState == State.DEFAULT ? "OPEN" : localState.name());
+        if (!localState.isClosed()) {
+            b.append(", ");
+            if (isActive()) {
+                b.append("active");
+            } else {
+                b.append("inactive");
+            }
+        }
+        b.append(", ");
+        if (singleThreaded) {
+            b.append("single-threaded");
+        } else {
+            b.append("multi-threaded");
+        }
+        b.append(", sharingPolicy=");
+        b.append(layer.isClaimed() ? layer.getContextPolicy() : "UNCLAIMED");
+        b.append(", initializedLanguages=[");
+        String sep = "";
+        for (PolyglotLanguageContext languageContext : contexts) {
+            if (languageContext.isInitialized()) {
+                b.append(sep);
+                b.append(languageContext.language.getId());
+                sep = ", ";
+            }
+        }
+        b.append("]");
+        if (!localState.isClosed()) {
+            b.append(", options={");
+            String separator = PolyglotEngineImpl.appendSetOptions(b, engine.engineOptionValues, "");
+            for (PolyglotLanguage language : engine.idToLanguage.values()) {
+                if (language.getOptionValuesIfExists() != null) {
+                    separator = PolyglotEngineImpl.appendSetOptions(b, config.getLanguageOptionValues(language), separator);
+                }
+            }
+            for (PolyglotInstrument instrument : engine.idToInstrument.values()) {
+                separator = PolyglotEngineImpl.appendSetOptions(b, config.getInstrumentOptionValuesIfExists(instrument), separator);
+            }
+            b.append('}');
+        }
+        b.append(']');
+        return b.toString();
     }
 
     @Override

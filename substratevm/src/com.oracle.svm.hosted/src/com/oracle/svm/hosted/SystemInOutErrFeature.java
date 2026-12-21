@@ -33,14 +33,10 @@ import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.SystemInOutErrSupport;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
 import com.oracle.svm.hosted.imagelayer.CrossLayerConstantRegistry;
 
 import jdk.internal.access.SharedSecrets;
@@ -53,7 +49,6 @@ import jdk.vm.ci.meta.JavaConstant;
  * {@link RecomputeFieldValue} annotations.
  */
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
 public class SystemInOutErrFeature implements InternalFeature {
     private final InputStream hostedIn;
     private final PrintStream hostedOut;
@@ -101,7 +96,11 @@ public class SystemInOutErrFeature implements InternalFeature {
             access.registerObjectReplacer(this::replaceStreamsWithRuntimeObject);
         } else {
             var registry = CrossLayerConstantRegistry.singletonOrNull();
-            ((FeatureImpl.DuringSetupAccessImpl) access).registerObjectToConstantReplacer(obj -> (ImageHeapConstant) replaceStreamsWithLayerConstant(registry, obj));
+            var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
+            var hostedValuesProvider = accessImpl.getUniverse().getHostedValuesProvider();
+            // JVMCI migration blocked by GR-80267: Migrate SystemInOutErrFeature to Terminus
+            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> (ImageHeapConstant) replaceStreamsWithLayerConstant(registry,
+                            hostedValuesProvider.asObject(Object.class, constant)));
         }
     }
 

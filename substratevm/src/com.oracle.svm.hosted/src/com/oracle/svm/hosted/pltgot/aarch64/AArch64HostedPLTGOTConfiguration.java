@@ -26,18 +26,26 @@ package com.oracle.svm.hosted.pltgot.aarch64;
 
 import java.lang.reflect.Method;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
+
 import com.oracle.svm.core.aarch64.SubstrateAArch64MacroAssembler;
 import com.oracle.svm.core.pltgot.aarch64.AArch64ExitMethodAddressResolutionOp;
 import com.oracle.svm.core.pltgot.aarch64.AArch64MethodAddressResolutionDispatcher;
 import com.oracle.svm.hosted.pltgot.HostedPLTGOTConfiguration;
 import com.oracle.svm.hosted.pltgot.PLTStubGenerator;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ReflectionUtil;
 
 import jdk.graal.compiler.lir.LIRInstruction;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.code.RegisterConfig;
 import jdk.vm.ci.code.RegisterValue;
 
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public final class AArch64HostedPLTGOTConfiguration extends HostedPLTGOTConfiguration {
 
     @Override
@@ -46,22 +54,24 @@ public final class AArch64HostedPLTGOTConfiguration extends HostedPLTGOTConfigur
     }
 
     @Override
-    public PLTStubGenerator getArchSpecificPLTStubGenerator() {
+    public PLTStubGenerator createArchSpecificPLTStubGenerator() {
         return new AArch64PLTStubGenerator();
     }
 
     @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
     public Register getExitMethodAddressResolutionRegister(RegisterConfig registerConfig) {
         return SubstrateAArch64MacroAssembler.scratch2;
     }
 
     @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
     public LIRInstruction createExitMethodAddressResolutionOp(RegisterValue exitThroughRegisterValue) {
         return new AArch64ExitMethodAddressResolutionOp(exitThroughRegisterValue);
     }
 
     @Override
     public Register getGOTPassingRegister(RegisterConfig registerConfig) {
-        throw new UnsupportedOperationException("AArch64 passes got entries via (unused) deopt frame handle slot.");
+        throw new UnsupportedOperationException("AArch64 passes GOT entries via (unused) deopt frame handle slot.");
     }
 }

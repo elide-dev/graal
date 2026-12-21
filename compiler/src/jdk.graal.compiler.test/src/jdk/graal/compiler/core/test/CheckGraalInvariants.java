@@ -56,6 +56,7 @@ import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
+import jdk.vm.ci.meta.JavaConstant;
 import org.graalvm.word.LocationIdentity;
 import org.junit.Assert;
 import org.junit.Assume;
@@ -232,6 +233,14 @@ public class CheckGraalInvariants extends GraalCompilerTest {
         }
 
         /**
+         * Allows specific identity-hash queries that preserve object identities without folding an
+         * operation into a compiler graph. Overrides must restrict exceptions to individual methods.
+         */
+        public boolean isIdentityHashCodeQueryAllowed(ResolvedJavaMethod caller) {
+            return false;
+        }
+
+        /**
          * Makes edits to the list of verifiers to be run.
          */
         @SuppressWarnings("unused")
@@ -252,10 +261,6 @@ public class CheckGraalInvariants extends GraalCompilerTest {
         }
 
         public boolean checkAssertions() {
-            return true;
-        }
-
-        public boolean shouldVerifyWordFactory(@SuppressWarnings("unused") ResolvedJavaMethod method) {
             return true;
         }
     }
@@ -368,6 +373,7 @@ public class CheckGraalInvariants extends GraalCompilerTest {
         verifiers.add(new VerifyUsageWithEquals(JavaType.class));
         verifiers.add(new VerifyUsageWithEquals(JavaMethod.class));
         verifiers.add(new VerifyUsageWithEquals(JavaField.class));
+        verifiers.add(new VerifyUsageWithEquals(JavaConstant.class));
         verifiers.add(new VerifyUsageWithEquals(LocationIdentity.class));
         verifiers.add(new VerifyUsageWithEquals(LIRKind.class));
         verifiers.add(new VerifyUsageWithEquals(ArithmeticOpTable.class));
@@ -378,7 +384,6 @@ public class CheckGraalInvariants extends GraalCompilerTest {
         verifiers.add(new VerifyDebugUsage());
         verifiers.add(new VerifyVirtualizableUsage());
         verifiers.add(new VerifyUpdateUsages());
-        verifiers.add(new VerifyWordFactoryUsage());
         verifiers.add(new VerifyBailoutUsage());
         verifiers.add(new VerifySystemPropertyUsage());
         verifiers.add(new VerifyInstanceOfUsage());
@@ -389,6 +394,7 @@ public class CheckGraalInvariants extends GraalCompilerTest {
         verifiers.add(new VerifyArchUsageInPlugins());
         verifiers.add(new VerifyStatelessPhases());
         verifiers.add(new VerifyProfileMethodUsage());
+        verifiers.add(new VerifyIdentityHashCodeUsage(tool));
         verifiers.add(new VerifyMemoryKillCheck());
         verifiers.add(new VerifySnippetProbabilities());
         verifiers.add(new VerifyPluginFrameState());
@@ -397,10 +403,10 @@ public class CheckGraalInvariants extends GraalCompilerTest {
         verifiers.add(new VerifyPhaseNoDirectRecursion());
         verifiers.add(new VerifyStringCaseUsage());
         verifiers.add(new VerifyMathAbs());
+        verifiers.add(new VerifyShiftAmounts());
         verifiers.add(new VerifyLoopInfo());
         verifiers.add(new VerifyGuardsStageUsages());
         verifiers.add(new VerifyAArch64RegisterUsages());
-        verifiers.add(new VerifyAnnotatedElementUsage());
         VerifyAssertionUsage assertionUsages = null;
         boolean checkAssertions = tool.checkAssertions();
 
@@ -731,9 +737,6 @@ public class CheckGraalInvariants extends GraalCompilerTest {
     private static void checkGraph(List<VerifyPhase<CoreProviders>> verifiers, HighTierContext context, StructuredGraph graph, InvariantsTool tool) {
         for (VerifyPhase<CoreProviders> verifier : verifiers) {
             if (verifier instanceof VerifyUsageWithEquals && !shouldVerifyEquals(graph.method())) {
-                continue;
-            }
-            if (verifier instanceof VerifyWordFactoryUsage && !tool.shouldVerifyWordFactory(graph.method())) {
                 continue;
             }
             verifier.apply(graph, context);

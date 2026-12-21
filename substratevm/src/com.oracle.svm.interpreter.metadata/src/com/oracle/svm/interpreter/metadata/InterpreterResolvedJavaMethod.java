@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,10 +24,17 @@
  */
 package com.oracle.svm.interpreter.metadata;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.core.code.FrameSourceInfo.LINENUMBER_NATIVE;
+import static com.oracle.svm.core.code.FrameSourceInfo.LINENUMBER_UNKNOWN;
 import static com.oracle.svm.espresso.classfile.Constants.ACC_CALLER_SENSITIVE;
+import static com.oracle.svm.espresso.classfile.Constants.ACC_DONT_INLINE;
 import static com.oracle.svm.espresso.classfile.Constants.ACC_FINAL;
+import static com.oracle.svm.espresso.classfile.Constants.ACC_FORCE_INLINE;
+import static com.oracle.svm.espresso.classfile.Constants.ACC_HIDDEN;
+import static com.oracle.svm.espresso.classfile.Constants.ACC_LAMBDA_FORM_COMPILED;
 import static com.oracle.svm.espresso.classfile.Constants.ACC_NATIVE;
+import static com.oracle.svm.espresso.classfile.Constants.ACC_PUBLIC;
+import static com.oracle.svm.espresso.classfile.Constants.ACC_SCOPED;
 import static com.oracle.svm.espresso.classfile.Constants.ACC_SIGNATURE_POLYMORPHIC;
 import static com.oracle.svm.espresso.classfile.Constants.ACC_STATIC;
 import static com.oracle.svm.espresso.classfile.Constants.ACC_SYNTHETIC;
@@ -35,32 +42,40 @@ import static com.oracle.svm.espresso.classfile.Constants.ACC_VARARGS;
 import static com.oracle.svm.espresso.classfile.Constants.JVM_RECOGNIZED_METHOD_MODIFIERS;
 import static com.oracle.svm.interpreter.metadata.Bytecodes.BREAKPOINT;
 import static com.oracle.svm.interpreter.metadata.CremaMethodAccess.toJVMCI;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Modifier;
-import java.lang.reflect.Type;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.Function;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.BuildPhaseProvider;
-import com.oracle.svm.core.FunctionPointerHolder;
+import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.MethodRefHolder;
 import com.oracle.svm.core.SubstrateMetadata;
-import com.oracle.svm.core.Uninterruptible;
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.code.FrameSourceInfo;
 import com.oracle.svm.core.graal.code.PreparedSignature;
-import com.oracle.svm.core.heap.UnknownObjectField;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.core.interpreter.InterpreterJNIMethodIds;
 import com.oracle.svm.core.hub.crema.CremaSupport;
+import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.hub.registry.SymbolsSupport;
+import com.oracle.svm.core.jni.headers.JNIMethodId;
+import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.invoke.ResolvedMember;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
-import com.oracle.svm.core.meta.MethodPointer;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
+import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.espresso.classfile.Constants;
 import com.oracle.svm.espresso.classfile.JavaVersion;
 import com.oracle.svm.espresso.classfile.ParserMethod;
@@ -70,13 +85,17 @@ import com.oracle.svm.espresso.classfile.descriptors.Name;
 import com.oracle.svm.espresso.classfile.descriptors.ParserSymbols;
 import com.oracle.svm.espresso.classfile.descriptors.Signature;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
+import com.oracle.svm.espresso.classfile.descriptors.Type;
 import com.oracle.svm.espresso.shared.meta.SignaturePolymorphicIntrinsic;
-import com.oracle.svm.espresso.shared.vtable.PartialMethod;
+import com.oracle.svm.espresso.shared.resolver.CallKind;
+import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.interpreter.metadata.serialization.VisibleForSerialization;
-import com.oracle.svm.util.AnnotationUtil;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAnnotationAccess;
 
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.ExceptionHandler;
 import jdk.vm.ci.meta.LineNumberTable;
@@ -92,21 +111,61 @@ import jdk.vm.ci.meta.annotation.AnnotationsInfo;
  * Encapsulates resolved methods used under close-world assumptions, compiled and interpretable, but
  * also abstract methods for vtable calls.
  */
-public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implements ResolvedJavaMethod, CremaMethodAccess, ResolvedMember, SubstrateMetadata {
-    @Platforms(Platform.HOSTED_ONLY.class)//
+public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implements ResolvedJavaMethod, CremaMethodAccess, CremaResolvedMember, ResolvedMember, SubstrateMetadata {
+    @Platforms(Platform.HOSTED_ONLY.class) //
     @SuppressWarnings("unchecked") //
     private static final Class<? extends Annotation> CALLER_SENSITIVE_CLASS = (Class<? extends Annotation>) ReflectionUtil.lookupClass("jdk.internal.reflect.CallerSensitive");
+    @Platforms(Platform.HOSTED_ONLY.class)//
+    @SuppressWarnings("unchecked") //
+    private static final Class<? extends Annotation> LAMBDA_FORM_COMPILED_CLASS = (Class<? extends Annotation>) ReflectionUtil.lookupClass("java.lang.invoke.LambdaForm$Compiled");
+    @Platforms(Platform.HOSTED_ONLY.class)//
+    @SuppressWarnings("unchecked") //
+    private static final Class<? extends Annotation> SCOPED_MEMORY_SCOPED_CLASS = (Class<? extends Annotation>) ReflectionUtil.lookupClass("jdk.internal.misc.ScopedMemoryAccess$Scoped");
     /**
      * This flag denotes a method that was originally native but was substituted by a non-native
      * method.
      */
     private static final int ACC_SUBSTITUTED_NATIVE = 0x80000000;
+    /**
+     * This flag denotes a method that is created by the VM. This method should never be seen
+     * by reflection or by stack walking.
+     */
+    private static final int ACC_INTERNAL = 0x40000000;
+
+    private static final int EXECUTION_KIND_MASK = 0x30000000;
+    public static final int EXECUTION_KIND_DEFAULT = 0;
+    public static final int EXECUTION_KIND_RUNTIME_BYTECODE = 0x10000000;
+    public static final int EXECUTION_KIND_RUNTIME_NATIVE = 0x20000000;
+    public static final int EXECUTION_KIND_INTRINSIC = 0x30000000;
 
     public static final InterpreterResolvedJavaMethod[] EMPTY_ARRAY = new InterpreterResolvedJavaMethod[0];
     public static final LocalVariableTable EMPTY_LOCAL_VARIABLE_TABLE = new LocalVariableTable(new Local[0]);
     public static final ExceptionHandler[] EMPTY_EXCEPTION_HANDLERS = new ExceptionHandler[0];
 
     public static final int UNKNOWN_METHOD_ID = 0;
+
+    // dispatch index special values
+    /**
+     * This VTable index has not yet been set. Should never be seen at runtime.
+     */
+    public static final int VTBL_UNINITIALIZED = -1;
+    /**
+     * This method has a single implementation and is devirtualized in the image.
+     */
+    public static final int VTBL_ONE_IMPL = -2;
+    /**
+     * This method doesn't require dispatch.
+     */
+    public static final int VTBL_NO_DISPATCH = -3;
+    /**
+     * This is a synthetic method representing a selection failures in an ITable. These are never the result of
+     * method resolution (only of method selection).
+     */
+    public static final int ITBL_SELECTION_FAILURE = -4;
+    /**
+     * The VTable index is unavailable.
+     */
+    public static final int VTBL_INVALID = -99;
 
     private final Symbol<Signature> signatureSymbol;
 
@@ -120,31 +179,41 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
      * Contains standard modifiers in the low 16 bits, and non-standard flags in the upper 16 bits.
      *
      * @see #ACC_SUBSTITUTED_NATIVE
-     * @see com.oracle.svm.espresso.classfile.Constants
+     * @see #getExecutionKind()
+     * @see Constants
      */
     private final int flags;
 
     @Platforms(Platform.HOSTED_ONLY.class) //
-    private ResolvedJavaMethod originalMethod;
+    private AnalysisMethod originalMethod;
 
     private final InterpreterResolvedObjectType declaringClass;
     private final InterpreterUnresolvedSignature signature;
 
-    private final LineNumberTable lineNumberTable;
+    private LineNumberTable lineNumberTable;
 
+    /**
+     * JVMCI exception handlers for image-built methods.
+     *
+     * Runtime-loaded Crema methods override {@link #getExceptionHandlers()} and derive their handlers
+     * lazily from parsed classfile metadata. Image-built AOT methods whose bytecodes are preserved for
+     * Ristretto runtime compilation have no such runtime classfile source, so
+     * BuildTimeConstantPool.hydrate fills this field after analysis.
+     */
+    @UnknownObjectField(availability = BuildPhaseProvider.AfterCompilation.class) //
     protected ExceptionHandler[] exceptionHandlers;
 
     private LocalVariableTable localVariableTable;
 
-    private ReferenceConstant<FunctionPointerHolder> nativeEntryPoint;
+    private ReferenceConstant<MethodRefHolder> nativeEntryPoint;
 
     // Token set by the toggle of method enter/exit events.
     private volatile Object interpreterExecToken;
 
     // TODO move to crema once GR-71517 is resolved
     private volatile ResolvedJavaMethod ristrettoMethod;
-    private static final AtomicReferenceFieldUpdater<InterpreterResolvedJavaMethod, ResolvedJavaMethod> RISTRETTO_METHOD_UPDATER = AtomicReferenceFieldUpdater
-                    .newUpdater(InterpreterResolvedJavaMethod.class, ResolvedJavaMethod.class, "ristrettoMethod");
+    private static final AtomicReferenceFieldUpdater<InterpreterResolvedJavaMethod, ResolvedJavaMethod> RISTRETTO_METHOD_UPDATER = AtomicReferenceFieldUpdater.newUpdater(
+                    InterpreterResolvedJavaMethod.class, ResolvedJavaMethod.class, "ristrettoMethod");
 
     @UnknownObjectField(availability = BuildPhaseProvider.ReadyForCompilation.class) //
     private PreparedSignature preparedSignature;
@@ -161,9 +230,8 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     protected final InlinedBy inlinedBy;
 
-    public static final int VTBL_NO_ENTRY = -1;
-    public static final int VTBL_ONE_IMPL = -2;
-    private int vtableIndex = VTBL_NO_ENTRY;
+    private int vtableIndex = VTBL_UNINITIALIZED;
+
     private InterpreterResolvedJavaMethod oneImplementation;
 
     /* slot in GOT */
@@ -181,16 +249,29 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
      */
     private int methodId;
 
-    @Platforms(Platform.HOSTED_ONLY.class) public boolean needMethodBody;
+    @Platforms(Platform.HOSTED_ONLY.class) //
+    public boolean needMethodBody;
+
+    /*
+     * Method-body retention is layered. needMethodBody means the method may execute in the
+     * interpreter. methodBodyClosureRetained additionally means invoked method bodies were retained.
+     * runtimeCompilationBytecodesPreserved is narrower: it keeps only this AOT method's bytecodes so
+     * Ristretto can parse them at run time for compilation or deoptimization metadata.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class) //
+    private boolean methodBodyClosureRetained;
+
+    // The runtime compiler distinguishes preservation from ordinary interpreter-body retention.
+    private boolean runtimeCompilationBytecodesPreserved;
 
     private final SignaturePolymorphicIntrinsic intrinsic;
 
     // Only called during universe building
     @Platforms(Platform.HOSTED_ONLY.class)
-    private InterpreterResolvedJavaMethod(ResolvedJavaMethod originalMethod, Symbol<Name> name, int maxLocals, int maxStackSize, int flags,
+    private InterpreterResolvedJavaMethod(AnalysisMethod originalMethod, Symbol<Name> name, int maxLocals, int maxStackSize, int flags,
                     InterpreterResolvedObjectType declaringClass, InterpreterUnresolvedSignature signature, PreparedSignature preparedSignature, Symbol<Signature> signatureSymbol,
                     byte[] code, ExceptionHandler[] exceptionHandlers, LineNumberTable lineNumberTable, LocalVariableTable localVariableTable,
-                    ReferenceConstant<FunctionPointerHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
+                    ReferenceConstant<MethodRefHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
         this.name = MetadataUtil.requireNonNull(name);
         this.maxLocals = maxLocals;
         this.maxStackSize = maxStackSize;
@@ -214,18 +295,18 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.originalMethod = originalMethod;
     }
 
-    // Used at run-time for deserialization
-    private InterpreterResolvedJavaMethod(Symbol<Name> name, int maxLocals, int maxStackSize, int flags,
+    // Used at run-time for deserialization and virtual proxifying
+    protected InterpreterResolvedJavaMethod(Symbol<Name> name, int maxLocals, int maxStackSize, int flags,
                     InterpreterResolvedObjectType declaringClass, InterpreterUnresolvedSignature signature, PreparedSignature preparedSignature, Symbol<Signature> signatureSymbol,
                     byte[] code, ExceptionHandler[] exceptionHandlers, LineNumberTable lineNumberTable, LocalVariableTable localVariableTable,
-                    ReferenceConstant<FunctionPointerHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
+                    ReferenceConstant<MethodRefHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
         this.name = MetadataUtil.requireNonNull(name);
         this.maxLocals = maxLocals;
         this.maxStackSize = maxStackSize;
         this.flags = flags;
         this.declaringClass = MetadataUtil.requireNonNull(declaringClass);
         this.signature = MetadataUtil.requireNonNull(signature);
-        this.preparedSignature = preparedSignature;
+        this.preparedSignature = MetadataUtil.requireNonNull(preparedSignature);
         this.signatureSymbol = MetadataUtil.requireNonNull(signatureSymbol);
         this.interpretedCode = code;
         this.exceptionHandlers = exceptionHandlers;
@@ -241,13 +322,13 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     // Used at run-time for signature-polymorphic instantiation
-    private InterpreterResolvedJavaMethod(Symbol<Name> name, int maxLocals, int flags,
+    protected InterpreterResolvedJavaMethod(Symbol<Name> name, int maxLocals, int flags,
                     InterpreterResolvedObjectType declaringClass, InterpreterUnresolvedSignature signature, Symbol<Signature> signatureSymbol,
-                    int vtableIndex, int gotOffset, int enterStubOffset, int methodId, SignaturePolymorphicIntrinsic intrinsic) {
+                    int vtableIndex, int gotOffset, int enterStubOffset, int methodId, SignaturePolymorphicIntrinsic intrinsic, PreparedSignature preparedSignature) {
         this.name = MetadataUtil.requireNonNull(name);
         this.maxLocals = maxLocals;
         this.maxStackSize = 0;
-        this.flags = flags;
+        this.flags = (flags & ~EXECUTION_KIND_MASK) | EXECUTION_KIND_INTRINSIC;
         this.declaringClass = MetadataUtil.requireNonNull(declaringClass);
         this.signature = MetadataUtil.requireNonNull(signature);
         this.signatureSymbol = MetadataUtil.requireNonNull(signatureSymbol);
@@ -263,6 +344,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.methodId = methodId;
         this.inlinedBy = null;
         this.intrinsic = MetadataUtil.requireNonNull(intrinsic);
+        this.preparedSignature = MetadataUtil.requireNonNull(preparedSignature);
     }
 
     // Used at run-time for the crema sub-class
@@ -271,9 +353,11 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.name = MetadataUtil.requireNonNull(m.getName());
         this.signatureSymbol = MetadataUtil.requireNonNull(m.getSignature());
         this.declaringClass = MetadataUtil.requireNonNull(declaringClass);
-        this.flags = m.getFlags();
-        assert (flags & ACC_SUBSTITUTED_NATIVE) == 0;
         CodeAttribute codeAttribute = (CodeAttribute) m.getAttribute(CodeAttribute.NAME);
+        assert (m.getFlags() & (ACC_SUBSTITUTED_NATIVE | EXECUTION_KIND_MASK)) == 0;
+        int executionKind = Modifier.isNative(m.getFlags()) ? EXECUTION_KIND_RUNTIME_NATIVE
+                        : codeAttribute != null ? EXECUTION_KIND_RUNTIME_BYTECODE : EXECUTION_KIND_DEFAULT;
+        this.flags = m.getFlags() | executionKind;
         if (codeAttribute != null) {
             this.maxLocals = codeAttribute.getMaxLocals();
             this.maxStackSize = codeAttribute.getMaxStack() + 1;
@@ -288,39 +372,74 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.signature = CremaMethodAccess.toJVMCI(m.getSignature(), SymbolsSupport.getTypes());
 
         this.vtableIndex = vtableIndex;
-        this.nativeEntryPoint = null;
 
-        this.gotOffset = -2 /* -GOT_NO_ENTRY */;
+        this.gotOffset = InterpreterSupport.singleton().getGOTNoEntry();
         this.enterStubOffset = EST_NO_ENTRY;
         this.methodId = UNKNOWN_METHOD_ID;
         this.inlinedBy = null;
         this.intrinsic = null;
+        this.preparedSignature = InterpreterSupport.singleton().prepareSignature(this.signature, !Modifier.isStatic(flags), declaringClass);
     }
 
     @VisibleForSerialization
     public static InterpreterResolvedJavaMethod createForDeserialization(String name, int maxLocals, int maxStackSize, int flags, InterpreterResolvedObjectType declaringClass,
-                    InterpreterUnresolvedSignature signature, PreparedSignature preparedSignature,
+                    InterpreterUnresolvedSignature signature, PreparedSignature maybePreparedSignature,
                     byte[] code, ExceptionHandler[] exceptionHandlers, LineNumberTable lineNumberTable, LocalVariableTable localVariableTable,
-                    ReferenceConstant<FunctionPointerHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
+                    ReferenceConstant<MethodRefHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
         Symbol<Name> nameSymbol = SymbolsSupport.getNames().getOrCreate(name);
         Symbol<Signature> signatureSymbol = toSymbol(signature);
+        PreparedSignature preparedSignature;
+        if (maybePreparedSignature != null) {
+            preparedSignature = maybePreparedSignature;
+        } else if (InterpreterSupport.isEnabled()) {
+            preparedSignature = InterpreterSupport.singleton().prepareSignature(signature, !Modifier.isStatic(flags), declaringClass);
+        } else {
+            preparedSignature = null;
+        }
         return new InterpreterResolvedJavaMethod(nameSymbol, maxLocals, maxStackSize, flags, declaringClass, signature, preparedSignature, signatureSymbol, code,
                         exceptionHandlers, lineNumberTable, localVariableTable, nativeEntryPoint, vtableIndex, gotOffset, enterStubOffset, methodId);
     }
 
+    public InterpreterResolvedJavaMethod forFailing(InterpreterResolvedObjectType targetDeclaringClass, MethodRefHolder failingNativeEntryPoint, PreparedSignature entryPointSignature, int vtablePos) {
+        assert RuntimeClassLoading.isSupported();
+        return new InterpreterResolvedJavaMethod(name, 0, 0,
+                        ACC_PUBLIC | ACC_NATIVE | ACC_SYNTHETIC | ACC_HIDDEN | ACC_INTERNAL,
+                        targetDeclaringClass,
+                        signature,
+                        entryPointSignature,
+                        signatureSymbol,
+                        /*- code */ null,
+                        /*- exceptionHandlers */ null,
+                        /*- LineNumberTable */ null,
+                        /*- localVariableTable */ null,
+                        /*- nativeEntryPoint */ ReferenceConstant.createFromNonNullReference(failingNativeEntryPoint),
+                        vtablePos,
+                        InterpreterSupport.singleton().getGOTNoEntry(), EST_NO_ENTRY, UNKNOWN_METHOD_ID);
+    }
+
     // Only called during universe building
     @Platforms(Platform.HOSTED_ONLY.class)
-    public static InterpreterResolvedJavaMethod createAtBuildTime(ResolvedJavaMethod originalMethod, String name, int maxLocals, int maxStackSize, int modifiers,
+    public static InterpreterResolvedJavaMethod createAtBuildTime(AnalysisMethod originalMethod, String name, int maxLocals, int maxStackSize, int modifiers,
                     InterpreterResolvedObjectType declaringClass,
                     InterpreterUnresolvedSignature signature, boolean isSubstitutedNative,
                     byte[] code, ExceptionHandler[] exceptionHandlers, LineNumberTable lineNumberTable, LocalVariableTable localVariableTable,
-                    ReferenceConstant<FunctionPointerHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
+                    ReferenceConstant<MethodRefHolder> nativeEntryPoint, int vtableIndex, int gotOffset, int enterStubOffset, int methodId) {
         Symbol<Name> nameSymbol = SymbolsSupport.getNames().getOrCreate(name);
         Symbol<Signature> signatureSymbol = toSymbol(signature);
         int flags = createFlags(modifiers, declaringClass, signatureSymbol, isSubstitutedNative, originalMethod);
         PreparedSignature preparedSignature = null;
         return new InterpreterResolvedJavaMethod(originalMethod, nameSymbol, maxLocals, maxStackSize, flags, declaringClass, signature, preparedSignature, signatureSymbol, code,
                         exceptionHandlers, lineNumberTable, localVariableTable, nativeEntryPoint, vtableIndex, gotOffset, enterStubOffset, methodId);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public final void setLineNumberTable(LineNumberTable lineNumberTable) {
+        this.lineNumberTable = lineNumberTable;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public static MethodRef createMethodRef(ResolvedJavaMethod method) {
+        return SubstrateOptions.useRelativeCodePointers() ? MethodRefSupport.createMethodOffset(method) : MethodRefSupport.createMethodPointer(method);
     }
 
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
@@ -372,8 +491,23 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         if (isSubstitutedNative) {
             newModifiers |= ACC_SUBSTITUTED_NATIVE;
         }
-        if (AnnotationUtil.isAnnotationPresent(originalMethod, CALLER_SENSITIVE_CLASS)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(originalMethod, CALLER_SENSITIVE_CLASS)) {
             newModifiers |= ACC_CALLER_SENSITIVE;
+        }
+        if (GuestAnnotationAccess.isAnnotationPresent(originalMethod, LAMBDA_FORM_COMPILED_CLASS)) {
+            newModifiers |= ACC_LAMBDA_FORM_COMPILED;
+        }
+        if (GuestAnnotationAccess.isAnnotationPresent(originalMethod, jdk.internal.vm.annotation.Hidden.class)) {
+            newModifiers |= ACC_HIDDEN;
+        }
+        if (GuestAnnotationAccess.isAnnotationPresent(originalMethod, jdk.internal.vm.annotation.ForceInline.class)) {
+            newModifiers |= ACC_FORCE_INLINE;
+        }
+        if (GuestAnnotationAccess.isAnnotationPresent(originalMethod, jdk.internal.vm.annotation.DontInline.class)) {
+            newModifiers |= ACC_DONT_INLINE;
+        }
+        if (GuestAnnotationAccess.isAnnotationPresent(originalMethod, SCOPED_MEMORY_SCOPED_CLASS)) {
+            newModifiers |= ACC_SCOPED;
         }
         return newModifiers;
     }
@@ -383,8 +517,21 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     @Override
-    public InterpreterResolvedJavaMethod findSignaturePolymorphicIntrinsic(Symbol<Signature> methodSignature) {
-        return (InterpreterResolvedJavaMethod) CremaSupport.singleton().findMethodHandleIntrinsic(this, methodSignature);
+    public final boolean isScoped() {
+        return (flags & ACC_SCOPED) != 0;
+    }
+
+    /**
+     * Returns true if this method is hidden from user-visible stack walking, either directly or
+     * because it is declared by a hidden class.
+     */
+    public final boolean isHidden() {
+        // ClassfileParser sets ACC_HIDDEN on methods of runtime-loaded hidden classes.
+        return (flags & ACC_HIDDEN) != 0;
+    }
+
+    public final boolean isLambdaFormCompiled() {
+        return (flags & ACC_LAMBDA_FORM_COMPILED) != 0;
     }
 
     @Override
@@ -394,7 +541,19 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     @Override
+    public InterpreterResolvedJavaMethod findSignaturePolymorphicIntrinsic(Symbol<Signature> methodSignature) {
+        if (!RuntimeClassLoading.isSupported()) {
+            throw VMError.shouldNotReachHere("Signature polymorphic method handling is unsupported without runtime class loading enabled.");
+        }
+
+        return (InterpreterResolvedJavaMethod) CremaSupport.singleton().findMethodHandleIntrinsic(this, methodSignature);
+    }
+
+    @Override
     public final InterpreterResolvedJavaMethod createSignaturePolymorphicIntrinsic(Symbol<Signature> newSignature) {
+        if (!RuntimeClassLoading.isSupported()) {
+            throw VMError.shouldNotReachHere("Unable to create signature polymorphic intrinsic when runtime class loading is disabled.");
+        }
         SignaturePolymorphicIntrinsic iid = SignaturePolymorphicIntrinsic.getId(this);
         assert iid != null;
         assert intrinsic == null;
@@ -410,8 +569,9 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         }
         assert Modifier.isNative(newModifiers);
         InterpreterUnresolvedSignature jvmciSignature = CremaMethodAccess.toJVMCI(newSignature, SymbolsSupport.getTypes());
-        return new InterpreterResolvedJavaMethod(name, jvmciSignature.getParameterCount(true), newModifiers, declaringClass, jvmciSignature, newSignature,
-                        vtableIndex, gotOffset, enterStubOffset, methodId, iid);
+        PreparedSignature prepSignature = InterpreterSupport.singleton().prepareSignature(jvmciSignature, !Modifier.isStatic(newModifiers), getDeclaringClass());
+        return new InterpreterResolvedJavaMethod(name, jvmciSignature.slotsForParameters(true), newModifiers, declaringClass, jvmciSignature, newSignature,
+                        vtableIndex, gotOffset, enterStubOffset, methodId, iid, prepSignature);
     }
 
     private static int getOriginalModifiers(int modifiers, boolean isSubstitutedNative) {
@@ -422,13 +582,31 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         return intrinsic;
     }
 
+    public final boolean isSignaturePolymorphicIntrinsic() {
+        return getSignaturePolymorphicIntrinsic() != null;
+    }
+
+    public final boolean isInternal() {
+        return (flags & ACC_INTERNAL) != 0;
+    }
+
     @Platforms(Platform.HOSTED_ONLY.class)
     public final boolean needsMethodBody() {
         return needMethodBody;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public final ResolvedJavaMethod getOriginalMethod() {
+    public final boolean hasMethodBodyClosureRetained() {
+        return methodBodyClosureRetained;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public final void setMethodBodyClosureRetained(boolean methodBodyClosureRetained) {
+        this.methodBodyClosureRetained = methodBodyClosureRetained;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public final AnalysisMethod getOriginalMethod() {
         return originalMethod;
     }
 
@@ -441,12 +619,36 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         return interpretedCode;
     }
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    public final void setCode(byte[] code) {
-        VMError.guarantee(originalCode == null);
-        this.interpretedCode = code;
+    /**
+     * Runtime-linked {@code invokedynamic} sites patch the published extra CPI only into the live
+     * interpreter bytecodes. The cached {@link #originalCode} view is initialized lazily from the
+     * interpreter bytecodes the first time {@link #getCode()} is requested and then keeps its own
+     * stable per-call-site encoding, so it deliberately does not mirror later runtime mutations.
+     */
+    public final void patchInvokeDynamicExtraCPI(int bci, int extraCPI) {
+        VMError.guarantee(interpretedCode != null);
+        BytecodeStream.patchIndyExtraCPI(interpretedCode, bci, extraCPI);
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public final void preserveRuntimeCompilationBytecodes() {
+        runtimeCompilationBytecodesPreserved = true;
+    }
+
+    public final boolean hasRuntimeCompilationBytecodesPreserved() {
+        return runtimeCompilationBytecodesPreserved;
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public final void setCode(byte[] code) {
+        this.interpretedCode = code;
+        this.originalCode = null;
+    }
+
+    /**
+     * Cached spec-compliant bytecode view used by JVMCI/compiler consumers. Lazily derived from
+     * {@link #interpretedCode} on the first {@link #getCode()} access.
+     */
     private volatile byte[] originalCode;
 
     public final int getOriginalOpcodeAt(int bci) {
@@ -463,7 +665,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
             synchronized (this) {
                 result = originalCode;
                 if (result == null) {
-                    originalCode = result = getInterpretedCode().clone();
+                    originalCode = result = createOriginalCode();
                     verifySanitizedCode(result); // assert
                 }
             }
@@ -471,10 +673,69 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         return result;
     }
 
+    /**
+     * Builds the compiler-visible bytecode snapshot from the live interpreter bytecodes.
+     *
+     * <p>
+     * Runtime linking mutates only {@link #interpretedCode}. This snapshot rewrites quickened
+     * opcodes and each runtime {@code invokedynamic} operand into a stable compiler view so compiler
+     * consumers never observe interpreter-only bytecode rewrites or torn extra-CPI publication.
+     */
+    private byte[] createOriginalCode() {
+        byte[] result = getInterpretedCode().clone();
+        InterpreterConstantPool constantPool = getConstantPool();
+        for (int bci = 0; bci < BytecodeStream.endBCI(result); bci = BytecodeStream.nextBCI(result, bci)) {
+            int opcode = BytecodeStream.opcode(result, bci);
+            if (Bytecodes.isQuickened(opcode)) {
+                /*
+                 * Quickened bytecodes are only meaningful to the interpreter; JVMCI clients must
+                 * keep seeing the original class-file opcode and operands.
+                 */
+                BytecodeStream.patchOpcodeOpaque(result, bci, Bytecodes.unquickened(opcode));
+                continue;
+            }
+            if (opcode != Bytecodes.INVOKEDYNAMIC) {
+                continue;
+            }
+            int fullCpi = BytecodeStream.readCPI4(result, bci);
+            int indyCpi = fullCpi >>> 16;
+            if (indyCpi == 0) {
+                continue;
+            }
+            /* Building the compiler view must not link the runtime call site. */
+            Object indyEntry = constantPool.peekCachedEntry(indyCpi);
+            if (!(indyEntry instanceof InterpreterResolvedJavaMethod)) {
+                BytecodeStream.patchIndyExtraCPI(result, bci, encodeCompilerIndyBci(bci));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Encodes one compiler-visible {@code invokedynamic} call site as the current method plus an
+     * in-method BCI in the low 16 bits.
+     *
+     * <p>
+     * The enclosing {@link InterpreterResolvedJavaMethod} already fixes which bytecode array and
+     * constant-pool view we are talking about, so the per-call-site state only needs to preserve
+     * the {@code bci} within that method.
+     */
+    private static int encodeCompilerIndyBci(int bci) {
+        /*
+         * Store bci + 1 so zero remains the sentinel for "no compiler-visible BCI encoded yet".
+         * That makes 0xFFFF the only non-negative BCI value that does not fit this encoding.
+         */
+        if (!(0 <= bci && bci < 0xFFFF)) {
+            throw VMError.shouldNotReachHere("BCI does not fit into compiler indy encoding: " + bci);
+        }
+        return bci + 1;
+    }
+
     private static void verifySanitizedCode(byte[] code) {
         for (int bci = 0; bci < BytecodeStream.endBCI(code); bci = BytecodeStream.nextBCI(code, bci)) {
             int currentBC = BytecodeStream.currentBC(code, bci);
-            VMError.guarantee(Bytecodes.BREAKPOINT != currentBC);
+            VMError.guarantee(BREAKPOINT != currentBC);
+            VMError.guarantee(!Bytecodes.isQuickened(currentBC));
         }
     }
 
@@ -530,7 +791,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Override
     public final boolean isClassInitializer() {
-        return ParserSymbols.ParserNames._clinit_ == getSymbolicName() && isStatic();
+        return ParserMethod.isClassInitializer(getModifiers(), getSymbolicName(), getSymbolicSignature());
     }
 
     @Override
@@ -560,18 +821,37 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         return localVariableTable;
     }
 
+    /// Gets the modifiers of the executing method implementation.
+    /// For substitutions, these may differ from the reflection view.
+    ///
+    /// @see #getOriginalModifiers()
     @Override
     public final int getModifiers() {
         return flags & JVM_RECOGNIZED_METHOD_MODIFIERS;
     }
 
-    public int getFlags() {
-        return flags;
+    /// Gets the Java modifiers, retaining the native flag of methods implemented by substitutions.
+    public final int getOriginalModifiers() {
+        return getOriginalModifiers(getModifiers(), (flags & ACC_SUBSTITUTED_NATIVE) != 0);
+    }
+
+    /** Modifier and VM flags, excluding the execution classification. */
+    public final int getFlags() {
+        return flags & ~EXECUTION_KIND_MASK;
+    }
+
+    /**
+     * Stable dispatch classification. The default retains the general AOT-entry policy, including
+     * methods without executable code. JIT installation and invalidation do not change this kind.
+     */
+    public final int getExecutionKind() {
+        return flags & EXECUTION_KIND_MASK;
     }
 
     @Override
     public final String toString() {
-        return "InterpreterResolvedJavaMethod<holder=" + getDeclaringClass().getName() + " name=" + getName() + " descriptor=" + getSignature().toMethodDescriptor() + ">";
+        return "InterpreterResolvedJavaMethod<holder=" + getDeclaringClass().getName() + " name=" + getName() + " descriptor=" + getSignature().toMethodDescriptor() + " dispatchIndex=" +
+                        getVTableIndex() + ">";
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -629,6 +909,11 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         return methodId;
     }
 
+    public final JNIMethodId getOrCreateJNIMethodId() {
+        ClassLoader loader = getDeclaringClass().getJavaClass().getClassLoader();
+        return InterpreterJNIMethodIds.forMethod(ClassRegistries.runtimeLastLayer().getRegistry(loader).getOrCreateInterpreterJNIMethodId(this));
+    }
+
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void setMethodId(int methodId) {
         assert methodId >= 0;
@@ -639,7 +924,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.gotOffset = gotOffset;
     }
 
-    public final int getGotOffset() {
+    public final int getGOTOffset() {
         return gotOffset;
     }
 
@@ -655,31 +940,36 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         return nativeEntryPoint != null;
     }
 
-    public final MethodPointer getNativeEntryPoint() {
+    public final CFunctionPointer getNativeEntryPoint() {
         if (nativeEntryPoint == null) {
             return Word.nullPointer();
         }
-        return (MethodPointer) nativeEntryPoint.getReferent().functionPointer;
+        return nativeEntryPoint.getReferent().getFunctionPointer();
     }
 
-    public final ReferenceConstant<FunctionPointerHolder> getNativeEntryPointHolderConstant() {
+    public final ReferenceConstant<MethodRefHolder> getNativeEntryPointHolderConstant() {
         return nativeEntryPoint;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public final void setNativeEntryPoint(MethodPointer nativeEntryPoint) {
+    public final void setNativeEntryPoint(MethodRef nativeEntryPoint) {
         if (this.nativeEntryPoint != null && nativeEntryPoint != null) {
             /* already set, verify if it's the same */
-            ResolvedJavaMethod setMethod = ((MethodPointer) this.nativeEntryPoint.getReferent().functionPointer).getMethod();
-            VMError.guarantee(setMethod.equals(nativeEntryPoint.getMethod()));
+            ResolvedJavaMethod setMethod = this.nativeEntryPoint.getReferent().getMethod();
+            VMError.guarantee(setMethod.equals(MethodRefSupport.getMethod(nativeEntryPoint)));
             return;
         }
 
         if (nativeEntryPoint == null) {
             this.nativeEntryPoint = null;
         } else {
-            this.nativeEntryPoint = ReferenceConstant.createFromNonNullReference(new FunctionPointerHolder(nativeEntryPoint));
+            this.nativeEntryPoint = ReferenceConstant.createFromNonNullReference(new MethodRefHolder(nativeEntryPoint));
         }
+    }
+
+    public final void setNativeEntryPoint(MethodRefHolder nativeEntryPoint) {
+        VMError.guarantee(this.nativeEntryPoint == null);
+        this.nativeEntryPoint = ReferenceConstant.createFromNonNullReference(nativeEntryPoint);
     }
 
     public final int getVTableIndex() {
@@ -688,7 +978,7 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void setVTableIndex(int vtableIndex) {
-        VMError.guarantee(vtableIndex == VTBL_NO_ENTRY || (!isStatic() && !isConstructor()));
+        VMError.guarantee(vtableIndex == VTBL_UNINITIALIZED || (!isStatic() && !isConstructor()));
         if (vtableIndex >= 0) {
             VMError.guarantee(!isFinal());
         }
@@ -696,8 +986,27 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
     }
 
     @Override
-    public final boolean hasVTableIndex() {
-        return vtableIndex != VTBL_NO_ENTRY && vtableIndex != VTBL_ONE_IMPL;
+    public final boolean requiresInterfaceDispatch(InterpreterResolvedJavaType holder) {
+        assert getDeclaringClass().isInterface();
+        return hasDispatchIndex() && ((holder.equals(getDeclaringClass())) || !(this.equals(holder.lookupVTableEntry(getVTableIndex()))));
+    }
+
+    public final boolean isDevirtualized() {
+        return VTBL_INVALID < vtableIndex && vtableIndex < VTBL_UNINITIALIZED;
+    }
+
+    public final InterpreterResolvedJavaMethod devirtualizationTarget() {
+        assert isDevirtualized();
+        if (vtableIndex == VTBL_ONE_IMPL) {
+            return getOneImplementation();
+        } else if (vtableIndex == VTBL_NO_DISPATCH) {
+            return this;
+        }
+        throw VMError.shouldNotReachHere("Unable to devirtualize.");
+    }
+
+    public final boolean hasDispatchIndex() {
+        return vtableIndex >= 0;
     }
 
     public final void setOneImplementation(InterpreterResolvedJavaMethod oneImplementation) {
@@ -754,56 +1063,74 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         this.interpreterExecToken = interpreterExecToken;
     }
 
-    @Override
-    public final InterpreterResolvedJavaMethod asMethodAccess() {
-        return this;
-    }
-
-    @Override
-    public final PartialMethod<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> withVTableIndex(int index) {
-        assert vtableIndex == VTBL_NO_ENTRY;
-        vtableIndex = index;
-        return this;
-    }
-
+    /**
+     * Installs the precomputed ABI-ready signature used by interpreter entry stubs and runtime-made
+     * method metadata that cannot rely on hosted initialization.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
     public void setPreparedSignature(PreparedSignature preparedSignature) {
         this.preparedSignature = preparedSignature;
     }
 
+    /**
+     * Returns the precomputed ABI-ready signature consumed by interpreter stubs.
+     */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public PreparedSignature getPreparedSignature() {
         return preparedSignature;
+    }
+
+    @Override
+    public final boolean canBeStaticallyBound() {
+        return (isFinal() || isPrivate() || isStatic() || getDeclaringClass().isLeaf() || isConstructor()) && isConcrete();
     }
 
     // region Unimplemented methods
 
     @Override
     public final boolean shouldSkipLoadingConstraints() {
-        throw VMError.unimplemented("shouldSkipLoadingConstraints");
+        return isSignaturePolymorphicIntrinsic();
     }
 
     @Override
-    public final CodeAttribute getCodeAttribute() {
-        throw VMError.unimplemented("getCodeAttribute");
+    public CodeAttribute getCodeAttribute() {
+        throw VMError.shouldNotReachHere("code attribute unavailable for AOT methods.");
     }
 
     @Override
-    public final boolean accessChecks(InterpreterResolvedJavaType accessingClass, InterpreterResolvedJavaType holderClass) {
-        throw VMError.unimplemented("accessChecks");
+    public final void loadingConstraints(InterpreterResolvedJavaType accessingClass) {
+        /*
+         * Loading-constraint checks can update shared VM state and therefore must not be interrupted
+         * by a StackOverflowError. Make the yellow zone available before doing any constraint work
+         * so a check that starts near the regular stack boundary can finish. No application code is
+         * invoked while the yellow zone is available.
+         */
+        StackOverflowCheck.singleton().makeYellowZoneAvailable();
+        try {
+            ClassLoader loader1 = accessingClass.getClassLoader();
+            ClassLoader loader2 = getDeclaringClass().getClassLoader();
+            checkLoadingConstraints(loader1, loader2);
+        } finally {
+            StackOverflowCheck.singleton().protectYellowZone();
+        }
+    }
+
+    final void checkLoadingConstraints(ClassLoader loader1, ClassLoader loader2) {
+        assert StackOverflowCheck.singleton().isYellowZoneAvailable();
+        if (loader1 != loader2) {
+            for (Symbol<Type> type : SymbolsSupport.getSignatures().parsed(getSymbolicSignature())) {
+                CremaSupport.singleton().checkLoadingConstraint(type, loader1, loader2);
+            }
+        }
     }
 
     @Override
-    public final void loadingConstraints(InterpreterResolvedJavaType accessingClass, Function<String, RuntimeException> errorHandler) {
-        throw VMError.unimplemented("loadingConstraints");
+    public com.oracle.svm.espresso.classfile.ExceptionHandler[] getSymbolicExceptionHandlers() {
+        throw VMError.unimplemented("symbolic exception handlers unavailable for AOT methods.");
     }
 
     @Override
-    public final com.oracle.svm.espresso.classfile.ExceptionHandler[] getSymbolicExceptionHandlers() {
-        throw VMError.unimplemented("getSymbolicExceptionHandlers");
-    }
-
-    @Override
-    public final Type[] getGenericParameterTypes() {
+    public final java.lang.reflect.Type[] getGenericParameterTypes() {
         throw VMError.intentionallyUnimplemented();
     }
 
@@ -814,12 +1141,12 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
 
     @Override
     public final boolean hasNeverInlineDirective() {
-        throw VMError.intentionallyUnimplemented();
+        return (flags & ACC_DONT_INLINE) != 0;
     }
 
     @Override
     public final boolean shouldBeInlined() {
-        throw VMError.intentionallyUnimplemented();
+        return (flags & ACC_FORCE_INLINE) != 0;
     }
 
     @Override
@@ -867,15 +1194,31 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
         throw VMError.intentionallyUnimplemented();
     }
 
-    @Override
-    public final boolean canBeStaticallyBound() {
-        throw VMError.intentionallyUnimplemented();
-    }
-
+    /// Creates a source location for runtime, hosted, and opaque metadata.
     @Override
     public final StackTraceElement asStackTraceElement(int bci) {
-        // TODO GR-71255
-        return new StackTraceElement(getDeclaringClass().getName(), getName(), null, bci);
+        int lineNumber;
+        if (Modifier.isNative(getModifiers())) {
+            lineNumber = LINENUMBER_NATIVE;
+        } else {
+            LineNumberTable methodLineNumberTable = getLineNumberTable();
+            if (methodLineNumberTable == null || bci < 0) {
+                /*
+                 * Missing line-table metadata or an unknown BCI means the source line is
+                 * unavailable, not that the method metadata is corrupt.
+                 */
+                lineNumber = LINENUMBER_UNKNOWN;
+            } else {
+                lineNumber = methodLineNumberTable.getLineNumber(bci);
+            }
+        }
+        InterpreterResolvedJavaType declaringType = getDeclaringClass();
+        if (ImageInfo.inImageRuntimeCode() && declaringType.clazz != null) {
+            // Runtime classes carry the same loader and module information as compiled frames.
+            return FrameSourceInfo.getSourceReference(declaringType.getJavaClass(), getName(), lineNumber);
+        }
+        // Hosted classes are not DynamicHubs, and opaque metadata has no local Class at all.
+        return new StackTraceElement(declaringType.toJavaName(), getName(), declaringType.getSourceFileName(), lineNumber);
     }
 
     @Override
@@ -909,5 +1252,9 @@ public class InterpreterResolvedJavaMethod extends InterpreterAnnotated implemen
             }
         }
         return invoker;
+    }
+
+    public final CallKind getCallKind() {
+        return CallKind.getCallKind(this);
     }
 }

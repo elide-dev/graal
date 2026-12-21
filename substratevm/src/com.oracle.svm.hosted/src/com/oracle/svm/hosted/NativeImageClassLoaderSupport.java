@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2020, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2020, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,6 +28,7 @@ import static jdk.graal.compiler.util.Digest.DigestBuilder;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.lang.module.Configuration;
 import java.lang.module.FindException;
 import java.lang.module.ModuleDescriptor;
@@ -36,6 +37,7 @@ import java.lang.module.ModuleReader;
 import java.lang.module.ModuleReference;
 import java.lang.module.ResolvedModule;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -83,44 +85,52 @@ import java.util.zip.ZipFile;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
-import org.graalvm.collections.MapCursor;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.UnmodifiableEconomicSet;
+import org.graalvm.nativeimage.impl.AnnotationExtractor;
 import org.graalvm.nativeimage.libgraal.hosted.LibGraalLoader;
 
 import com.oracle.svm.core.NativeImageClassLoaderOptions;
 import com.oracle.svm.core.SharedConstants;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateUtil;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
-import com.oracle.svm.core.option.AccumulatingLocatableMultiOptionValue;
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.option.LocatableMultiOptionValue.ValueWithOrigin;
-import com.oracle.svm.core.option.OptionOrigin;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
 import com.oracle.svm.core.util.ClasspathUtils;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.hosted.annotation.SubstrateAnnotationExtractor;
 import com.oracle.svm.hosted.driver.IncludeOptionsSupport;
 import com.oracle.svm.hosted.driver.LayerOptionsSupport;
 import com.oracle.svm.hosted.image.PreserveOptionsSupport;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.option.HostedOptionParser;
-import com.oracle.svm.util.ClassUtil;
-import com.oracle.svm.util.GraalAccess;
+import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.LocatableMultiOptionValue.ValueWithOrigin;
+import com.oracle.svm.shared.option.OptionOrigin;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.HostedModuleSupport;
 import com.oracle.svm.util.JVMCIReflectionUtil;
-import com.oracle.svm.util.LogUtils;
-import com.oracle.svm.util.ModuleSupport;
-import com.oracle.svm.util.ReflectionUtil;
 
 import jdk.graal.compiler.debug.GraalError;
+import jdk.graal.compiler.options.OptionDescriptors;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.util.EconomicHashSet;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.internal.module.Modules;
 import jdk.internal.module.Resources;
+import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
+/**
+ * Provides class- and module-path support for native image builds.
+ *
+ * GR-77847: This class needs to be revisited for Terminus.
+ */
 public final class NativeImageClassLoaderSupport {
 
     public static final String ALL_UNNAMED = "ALL-UNNAMED";
@@ -131,24 +141,32 @@ public final class NativeImageClassLoaderSupport {
     private final List<Path> buildmp;
 
     private final UnmodifiableEconomicSet<Path> imageProvidedJars;
-    /** Cleared by {@link #computePathEntryDigests()} on first call. */
+    /**
+     * Cleared by {@link #getPathEntryDigests()} on first call.
+     */
     private PathDigests pathDigests;
+    /**
+     * Cached after the mutable {@link #pathDigests} have been aggregated because a single
+     * classloader can be reused to build multiple layered images in the same process.
+     */
+    private List<PathDigestEntry> pathDigestEntries;
     private final Class<?> explodedModuleReaderClass;
-
-    private final EconomicMap<URI, EconomicSet<String>> classes;
-    private final EconomicMap<URI, EconomicSet<String>> packages;
-    private final EconomicSet<String> emptySet;
-    private final EconomicSet<URI> builderURILocations;
 
     private final ConcurrentHashMap<String, LinkedHashSet<String>> serviceProviders;
 
-    private final NativeImageClassLoader classLoader;
+    private final ClassLoader classLoader;
 
     public final ModuleFinder upgradeAndSystemModuleFinder;
     public final ModuleLayer moduleLayerForImageBuild;
     public final ModuleFinder modulepathModuleFinder;
+    /**
+     * System modules that are transitively read by real application modules on the image module
+     * path. These modules are not necessarily explicit image roots, but runtime module metadata and
+     * runtime class loading can still need them in the image.
+     */
+    public final Set<String> imageModulePathRequiredSystemModules;
 
-    public final SubstrateAnnotationExtractor annotationExtractor;
+    private AnnotationExtractor annotationExtractor;
 
     private Path layerFile;
 
@@ -211,21 +229,10 @@ public final class NativeImageClassLoaderSupport {
         return dynamicAccessSelectors.classpathEntries().isEmpty() && dynamicAccessSelectors.moduleNames().isEmpty() && dynamicAccessSelectors.packages().isEmpty();
     }
 
-    private final Set<ResolvedJavaType> classesToPreserve = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private final Set<String> classNamesToPreserve = Collections.newSetFromMap(new ConcurrentHashMap<>());
-
     private LoadClassHandler loadClassHandler;
 
-    /**
-     * Uninitialized value for {@link #libGraalLoader}.
-     */
-    private static final LibGraalLoader UninitializedLibGraalLoader = Map::of;
-
-    private LibGraalLoader libGraalLoader = UninitializedLibGraalLoader;
-    private List<ClassLoader> classLoaders;
-
-    private final Set<ResolvedJavaType> classesToIncludeUnconditionally = ConcurrentHashMap.newKeySet();
-    private final Set<String> includedJavaPackages = ConcurrentHashMap.newKeySet();
+    private JavaConstant libGraalLoader;
+    private List<JavaConstant> classLoaders;
 
     private final Method implAddReadsAllUnnamed = ReflectionUtil.lookupMethod(Module.class, "implAddReadsAllUnnamed");
     private final Method implAddEnableNativeAccess = ReflectionUtil.lookupMethod(Module.class, "implAddEnableNativeAccess");
@@ -233,11 +240,6 @@ public final class NativeImageClassLoaderSupport {
 
     @SuppressWarnings("this-escape")
     NativeImageClassLoaderSupport(ClassLoader defaultSystemClassLoader, String[] classpath, String[] modulePath) {
-
-        classes = EconomicMap.create();
-        packages = EconomicMap.create();
-        emptySet = EconomicSet.create();
-        builderURILocations = EconomicSet.create();
         serviceProviders = new ConcurrentHashMap<>();
 
         imagecp = Arrays.stream(classpath)
@@ -256,7 +258,6 @@ public final class NativeImageClassLoaderSupport {
                         .map(Path::of)
                         .flatMap(NativeImageClassLoaderSupport::toRealPath)
                         .toList();
-        buildcp.stream().map(Path::toUri).forEach(builderURILocations::add);
 
         imagemp = Arrays.stream(modulePath)
                         .map(Path::of)
@@ -291,14 +292,13 @@ public final class NativeImageClassLoaderSupport {
 
         ModuleLayer moduleLayer = ModuleLayer.defineModules(configuration, List.of(ModuleLayer.boot()), _ -> classLoader).layer();
         adjustBootLayerQualifiedExports(moduleLayer);
+        imageModulePathRequiredSystemModules = computeImageModulePathRequiredSystemModules(configuration, moduleNames);
         moduleLayerForImageBuild = moduleLayer;
         allLayers(moduleLayerForImageBuild).stream()
                         .flatMap(layer -> layer.modules().stream())
                         .forEach(this::registerModulePathServiceProviders);
 
         modulepathModuleFinder = ModuleFinder.of(modulepath().toArray(Path[]::new));
-
-        annotationExtractor = new SubstrateAnnotationExtractor();
 
         includeConfigSealed = false;
 
@@ -317,23 +317,70 @@ public final class NativeImageClassLoaderSupport {
         return Stream.concat(imagecp.stream(), buildcp.stream()).distinct().collect(Collectors.toList());
     }
 
+    List<Path> getBuildClassPath() {
+        return buildcp;
+    }
+
     List<Path> applicationClassPath() {
         return imagecp;
     }
 
-    public NativeImageClassLoader getClassLoader() {
+    public ClassLoader getClassLoader() {
         return classLoader;
     }
 
     /**
-     * The temporary {@link PathDigestEntry} object is used to create the list of
-     * {@link PathDigestEntry} tuples. Note that the {@code pathDigests} field is cleared after the
-     * first time this method is called.
+     * Returns the class loader used to load image classes as a constant owned by the guest context.
+     * In fully isolated mode, this is the guest system class loader. Otherwise, it is a constant
+     * reference to the hosted {@linkplain #getClassLoader() native image class loader}.
      */
-    public List<PathDigestEntry> computePathEntryDigests() {
-        List<PathDigestEntry> res = PathDigestEntry.aggregatePathDigests(pathDigests);
-        pathDigests = null;
-        return res;
+    JavaConstant getGuestClassLoader() {
+        GuestAccess guestAccess = GuestAccess.get();
+        if (guestAccess.isFullyIsolated()) {
+            return guestAccess.invokeStatic(guestAccess.elements.java_lang_ClassLoader_getSystemClassLoader);
+        }
+        return guestAccess.getSnippetReflection().forObject(getClassLoader());
+    }
+
+    /**
+     * Defines a generated class in the image class loader and returns its guest type. Rejects
+     * classes whose name is already visible to that loader.
+     */
+    public ResolvedJavaType predefineClass(String name, byte[] bytecodes) {
+        GuestAccess guest = GuestAccess.get();
+        if (!guest.isFullyIsolated()) {
+            return guest.lookupType(NativeImageSystemClassLoader.singleton().predefineClass(name, bytecodes, 0, bytecodes.length));
+        }
+        JavaConstant guestLoader = getGuestClassLoader();
+        JavaConstant guestName = guest.asGuestString(name);
+        try {
+            guest.invokeStatic(guest.elements.java_lang_Class_forName, guestName, JavaConstant.FALSE, guestLoader);
+            throw VMError.shouldNotReachHere("The class loader hierarchy already provides a class with the same name as the class submitted for predefinition: " + name);
+        } catch (InvocationException e) {
+            JavaConstant exceptionObject = e.getExceptionObject();
+            if (exceptionObject == null || !guest.elements.java_lang_ClassNotFoundException.isInstance(exceptionObject)) {
+                throw e;
+            }
+        }
+        var defineClass = guest.lookupMethod(guest.elements.java_lang_ClassLoader, "defineClass", String.class, byte[].class, int.class, int.class);
+        JavaConstant guestClass = guest.invoke(defineClass, guestLoader, guestName,
+                        guest.getSnippetReflection().forObject(bytecodes), JavaConstant.INT_0, JavaConstant.forInt(bytecodes.length));
+        ResolvedJavaType type = guest.getProviders().getConstantReflection().asJavaType(guestClass);
+        type.link();
+        return type;
+    }
+
+    /**
+     * The temporary {@link PathDigests} object is used to create the list of
+     * {@link PathDigestEntry} tuples. Note that the {@code pathDigests} field is cleared after the
+     * first time this method is called, and subsequent calls return the cached entries.
+     */
+    public List<PathDigestEntry> getPathEntryDigests() {
+        if (pathDigests != null) {
+            pathDigestEntries = List.copyOf(PathDigestEntry.aggregatePathDigests(pathDigests));
+            pathDigests = null;
+        }
+        return pathDigestEntries;
     }
 
     public void initializePathDigests(Path digestIgnoreRelativePath) {
@@ -356,6 +403,7 @@ public final class NativeImageClassLoaderSupport {
         }
 
         pathDigests = new PathDigests(filterIgnoredPathEntries(imagecp, digestIgnorePaths), filterIgnoredPathEntries(imagemp, digestIgnorePaths));
+        pathDigestEntries = null;
     }
 
     private static List<Path> filterIgnoredPathEntries(List<Path> pathEntries, List<Path> digestIgnorePaths) {
@@ -369,14 +417,66 @@ public final class NativeImageClassLoaderSupport {
         }).toList();
     }
 
-    public LibGraalLoader getLibGraalLoader() {
-        VMError.guarantee(libGraalLoader != UninitializedLibGraalLoader, "Invalid access to libGraalLoader before getting set up");
+    public JavaConstant getLibGraalLoader() {
+        VMError.guarantee(libGraalLoader != null, "Invalid access to libGraalLoader before getting set up");
         return libGraalLoader;
     }
 
-    public List<ClassLoader> getClassLoaders() {
+    public List<JavaConstant> getClassLoaders() {
         VMError.guarantee(classLoaders != null, "Invalid access to classLoaders before getting set up");
         return classLoaders;
+    }
+
+    /**
+     * Installs the same-context annotation extractor after the guest VM configuration is available.
+     */
+    void setAnnotationExtractor(AnnotationExtractor extractor) {
+        VMError.guarantee(annotationExtractor == null, "Annotation extractor is already initialized");
+        annotationExtractor = Objects.requireNonNull(extractor);
+    }
+
+    /**
+     * Returns the same-context annotation extractor selected for this image build.
+     */
+    AnnotationExtractor getAnnotationExtractor() {
+        VMError.guarantee(annotationExtractor != null, "Annotation extractor is not initialized");
+        return annotationExtractor;
+    }
+
+    /**
+     * Pre-initializes the dynamic modules that {@link Proxy} creates for public-interface proxy
+     * classes.
+     *
+     * {@link Proxy} assigns names such as {@code jdk.proxyN} lazily, when the first
+     * public-interface proxy class is created for a class loader. The assigned module name depends
+     * on the class loader and on the order in which proxy modules are allocated. For layered image
+     * builds, that order must be stable between layer creation and later layer use, otherwise
+     * classes in different layers can observe different dynamic proxy module names.
+     *
+     * To make the allocation deterministic, create a harmless throw-away proxy class for each
+     * relevant class loader before proxy creation can be triggered indirectly by class loading,
+     * configuration parsing, or analysis. {@link Runnable} is used only as a simple public
+     * interface; the generated proxy classes themselves are not used.
+     */
+    @SuppressWarnings("deprecation")
+    public void preinitializeProxyDynamicModules() {
+        Set<ClassLoader> loaders = new EconomicHashSet<>(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
+        loaders.add(null);
+        loaders.add(ClassLoader.getPlatformClassLoader());
+        NativeImageSystemClassLoader systemClassLoader = NativeImageSystemClassLoader.singleton();
+        loaders.add(systemClassLoader.defaultSystemClassLoader);
+        loaders.add(systemClassLoader);
+        for (JavaConstant guestClassLoader : getClassLoaders()) {
+            /*
+             * GR-77847: This converts a guest class-loader constant back to a builder-hosted object.
+             * Terminus must preinitialize proxy dynamic modules in the guest context instead.
+             */
+            loaders.add(GuestAccess.get().getSnippetReflection().asObject(ClassLoader.class, guestClassLoader));
+        }
+
+        for (ClassLoader loader : loaders) {
+            Proxy.getProxyClass(loader, Runnable.class);
+        }
     }
 
     public ModuleFinder getModulePathsFinder() {
@@ -393,7 +493,7 @@ public final class NativeImageClassLoaderSupport {
                              The cause is one of the libraries on the classpath does not handle correctly when all elements are included in the image.
                             If this happens, please open an issue for the library whose field was containing forbidden types and correct the '--initialize-at-build-time' configuration for your build.
                             """
-                            .replaceAll("\n", System.lineSeparator())
+                            .replace("\n", System.lineSeparator())
                             .formatted(SubstrateOptionsParser.commandArgument(SubstrateOptions.Preserve, PreserveOptionsSupport.PRESERVE_ALL));
             LogUtils.warning(msg);
 
@@ -417,13 +517,19 @@ public final class NativeImageClassLoaderSupport {
         loadClassHandler = new LoadClassHandler(executor, imageClassLoader);
         loadClassHandler.run();
 
-        LibGraalLoader loader = getLibGraalLoader();
+        /*
+         * GR-77772: This converts a guest class-loader constant back to a builder-hosted
+         * object. Terminus must keep this operation in the guest context instead.
+         */
+        LibGraalLoader loader = GuestAccess.get().getSnippetReflection().asObject(LibGraalLoader.class, getLibGraalLoader());
         if (loader != null) {
             /* If we have a LibGraalLoader, register its classes to the image builder */
+            GuestTypes guestTypes = imageClassLoader.guestTypes;
             for (String fqn : loader.getClassModuleMap().keySet()) {
                 try {
                     var clazz = ((ClassLoader) loader).loadClass(fqn);
-                    imageClassLoader.registerType(GraalAccess.lookupType(clazz));
+                    imageClassLoader.registerClass(clazz);
+                    guestTypes.registerType(guestTypes.getGuestAccess().lookupType(clazz));
                 } catch (ClassNotFoundException e) {
                     throw GraalError.shouldNotReachHere(e, loader + " could not load class " + fqn);
                 }
@@ -431,21 +537,15 @@ public final class NativeImageClassLoaderSupport {
         }
     }
 
-    private String createOptionStr(HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> option) {
-        ValueWithOrigin<String> layerCreateValue = option.getValue(getParsedHostedOptions()).lastValueWithOrigin().orElseThrow();
-        String layerCreateArgument = SubstrateOptionsParser.commandArgument(option, layerCreateValue.value());
-        return "specified with '%s' from %s".formatted(layerCreateArgument, layerCreateValue.origin());
-    }
-
     private HostedOptionParser hostedOptionParser;
     private OptionValues parsedHostedOptions;
+    private List<AddExportsAndOpensAndReadsFormatValue> imageExports = List.of();
+    private List<AddExportsAndOpensAndReadsFormatValue> imageOpens = List.of();
+    private List<AddExportsAndOpensAndReadsFormatValue> imageReads = List.of();
     private List<String> remainingArguments;
 
-    public void setupHostedOptionParser(List<String> arguments) {
-        var optionParser = new HostedOptionParser(getClassLoader(), arguments);
-        // Explicitly set the default value of Optimize as it can modify the default values of other
-        // options
-        SubstrateOptions.Optimize.update(optionParser.getHostedValues(), SubstrateOptions.Optimize.getDefaultValue());
+    public HostedOptionParser setupHostedOptionParser(List<String> arguments, Predicate<OptionDescriptors> builderOptionFilter) {
+        var optionParser = new HostedOptionParser(getClassLoader(), arguments, builderOptionFilter);
         remainingArguments = Collections.unmodifiableList((optionParser.parse()));
 
         /*
@@ -472,6 +572,7 @@ public final class NativeImageClassLoaderSupport {
             }
         }
         this.hostedOptionParser = optionParser;
+        return optionParser;
     }
 
     public HostedOptionParser getHostedOptionParser() {
@@ -484,18 +585,6 @@ public final class NativeImageClassLoaderSupport {
 
     public OptionValues getParsedHostedOptions() {
         return parsedHostedOptions;
-    }
-
-    public EconomicSet<String> classes(URI container) {
-        return classes.get(container, emptySet);
-    }
-
-    public EconomicSet<String> packages(URI container) {
-        return packages.get(container, emptySet);
-    }
-
-    public boolean noEntryForURI(EconomicSet<String> set) {
-        return set == emptySet;
     }
 
     /**
@@ -531,7 +620,7 @@ public final class NativeImageClassLoaderSupport {
 
     private static void adjustBootLayerQualifiedExports(ModuleLayer layer) {
         /*
-         * For all qualified exports packages of modules in the the boot layer we check if layer
+         * For all qualified exports packages of modules in the boot layer we check if layer
          * contains modules that satisfy such qualified exports. If we find a match we perform a
          * addExports.
          */
@@ -575,6 +664,54 @@ public final class NativeImageClassLoaderSupport {
         return imagemp;
     }
 
+    /**
+     * Computes the system modules that are transitively read by application modules passed via
+     * {@code -imagemp}.
+     *
+     * @param configuration module graph resolved from the image module path
+     * @param applicationModuleNames module names discovered directly from the image module path
+     * @return names of system modules read transitively by application modules
+     */
+    private Set<String> computeImageModulePathRequiredSystemModules(Configuration configuration, Set<String> applicationModuleNames) {
+        Set<ResolvedModule> applicationModules = applicationModuleNames.stream()
+                        .map(configuration::findModule)
+                        .flatMap(Optional::stream)
+                        .filter(module -> !hasFileLocation(module, imageProvidedJars::contains))
+                        .collect(Collectors.toSet());
+        Set<String> requiredSystemModules = transitiveReads(applicationModules).stream()
+                        .map(ResolvedModule::name)
+                        .filter(moduleName -> upgradeAndSystemModuleFinder.find(moduleName).isPresent())
+                        .collect(Collectors.toUnmodifiableSet());
+        return requiredSystemModules;
+    }
+
+    /**
+     * Returns the transitive closure of {@link ResolvedModule#reads()} for {@code modules}.
+     */
+    private static Set<ResolvedModule> transitiveReads(Collection<ResolvedModule> modules) {
+        Set<ResolvedModule> reads = new LinkedHashSet<>();
+        Deque<ResolvedModule> worklist = modules.stream()
+                        .flatMap(module -> module.reads().stream())
+                        .collect(Collectors.toCollection(ArrayDeque::new));
+        while (!worklist.isEmpty()) {
+            ResolvedModule module = worklist.removeFirst();
+            if (reads.add(module)) {
+                module.reads().forEach(worklist::add);
+            }
+        }
+        return Set.copyOf(reads);
+    }
+
+    /**
+     * Tests whether {@code module} has a {@code file:} location accepted by {@code matches}.
+     */
+    private static boolean hasFileLocation(ResolvedModule module, Predicate<Path> matches) {
+        return module.reference().location().stream()
+                        .filter(uri -> "file".equalsIgnoreCase(uri.getScheme()))
+                        .map(Path::of)
+                        .anyMatch(matches);
+    }
+
     public Optional<Module> findModule(String moduleName) {
         return moduleLayerForImageBuild.findModule(moduleName);
     }
@@ -585,42 +722,36 @@ public final class NativeImageClassLoaderSupport {
             processListModulesOption(moduleLayerForImageBuild);
         }
 
-        processOption(NativeImageClassLoaderOptions.AddExports).forEach(val -> {
-            if (val.module.getPackages().contains(val.packageName)) {
-                if (val.targetModules.isEmpty()) {
-                    Modules.addExportsToAllUnnamed(val.module, val.packageName);
-                } else {
-                    for (Module targetModule : val.targetModules) {
-                        Modules.addExports(val.module, val.packageName, targetModule);
-                    }
-                }
+        imageExports = processOption(NativeImageClassLoaderOptions.AddExports).filter(NativeImageClassLoaderSupport::hasPackage).toList();
+        for (var export : imageExports) {
+            if (export.targetModules.isEmpty()) {
+                Modules.addExportsToAllUnnamed(export.module, export.packageName);
             } else {
-                warn("package " + val.packageName + " not in " + val.module.getName());
-            }
-        });
-        processOption(NativeImageClassLoaderOptions.AddOpens).forEach(val -> {
-            if (val.module.getPackages().contains(val.packageName)) {
-                if (val.targetModules.isEmpty()) {
-                    Modules.addOpensToAllUnnamed(val.module, val.packageName);
-                } else {
-                    for (Module targetModule : val.targetModules) {
-                        Modules.addOpens(val.module, val.packageName, targetModule);
-                    }
-                }
-            } else {
-                warn("package " + val.packageName + " not in " + val.module.getName());
-            }
-        });
-        processOption(NativeImageClassLoaderOptions.AddReads).forEach(val -> {
-            if (val.targetModules.isEmpty()) {
-                ReflectionUtil.invokeMethod(implAddReadsAllUnnamed, val.module);
-            } else {
-                for (Module targetModule : val.targetModules) {
-                    Modules.addReads(val.module, targetModule);
+                for (Module target : export.targetModules) {
+                    Modules.addExports(export.module, export.packageName, target);
                 }
             }
-        });
-        NativeImageClassLoaderOptions.EnableNativeAccess.getValue(parsedHostedOptions).values().stream().flatMap(m -> Arrays.stream(SubstrateUtil.split(m, ","))).forEach(moduleName -> {
+        }
+        imageOpens = processOption(NativeImageClassLoaderOptions.AddOpens).filter(NativeImageClassLoaderSupport::hasPackage).toList();
+        for (var open : imageOpens) {
+            if (open.targetModules.isEmpty()) {
+                Modules.addOpensToAllUnnamed(open.module, open.packageName);
+            } else {
+                for (Module target : open.targetModules) {
+                    Modules.addOpens(open.module, open.packageName, target);
+                }
+            }
+        }
+        imageReads = processOption(NativeImageClassLoaderOptions.AddReads).toList();
+        for (var read : imageReads) {
+            if (read.allUnnamed) {
+                ReflectionUtil.invokeMethod(implAddReadsAllUnnamed, read.module);
+            }
+            for (Module targetModule : read.targetModules) {
+                Modules.addReads(read.module, targetModule);
+            }
+        }
+        NativeImageClassLoaderOptions.EnableNativeAccess.getValue(parsedHostedOptions).values().forEach(moduleName -> {
             if (ALL_UNNAMED.equals(moduleName)) {
                 ReflectionUtil.invokeMethod(implAddEnableNativeAccessToAllUnnamed, null);
             } else {
@@ -635,7 +766,9 @@ public final class NativeImageClassLoaderSupport {
      */
     private static void warn(String message) {
         // Checkstyle: Allow raw info or warning printing - begin
+        // Checkstyle: allow System.err (for JDK compatibility)
         System.err.println("WARNING: " + message);
+        // Checkstyle: disallow System.err
         // Checkstyle: Allow raw info or warning printing - end
     }
 
@@ -730,31 +863,36 @@ public final class NativeImageClassLoaderSupport {
 
     public void setupLibGraalClassLoader() {
         var className = SubstrateOptions.LibGraalClassLoader.getValue(parsedHostedOptions);
+        var guestAccess = GuestAccess.get();
+        JavaConstant nativeImageClassLoader = getGuestClassLoader();
         if (!className.isEmpty()) {
             String nameOption = SubstrateOptionsParser.commandArgument(SubstrateOptions.LibGraalClassLoader, className);
+            JavaConstant loaderClass;
             try {
-                Class<?> loaderClass = Class.forName(className, true, classLoader);
-                if (!LibGraalLoader.class.isAssignableFrom(loaderClass)) {
-                    throw VMError.shouldNotReachHere("Class named by " + nameOption + " does not implement " + LibGraalLoader.class + '.');
-                }
-                libGraalLoader = (LibGraalLoader) ReflectionUtil.newInstance(loaderClass);
-                classLoaders = List.of((ClassLoader) libGraalLoader, getClassLoader());
-            } catch (ClassNotFoundException e) {
-                throw VMError.shouldNotReachHere("Class named by " + nameOption + " could not be found.", e);
+                loaderClass = guestAccess.invokeStatic(guestAccess.elements.java_lang_Class_forName,
+                                guestAccess.asGuestString(className), JavaConstant.forBoolean(true), nativeImageClassLoader);
+            } catch (InvocationException e) {
+                throw VMError.shouldNotReachHere("Class named by " + nameOption + " could not be loaded.", e);
             }
+            var loaderType = guestAccess.getProviders().getConstantReflection().asJavaType(loaderClass);
+            if (!guestAccess.lookupType(LibGraalLoader.class).isAssignableFrom(loaderType)) {
+                throw VMError.shouldNotReachHere("Class named by " + nameOption + " does not implement " + LibGraalLoader.class + '.');
+            }
+            libGraalLoader = guestAccess.invoke(JVMCIReflectionUtil.getDeclaredConstructor(false, loaderType), null);
+            classLoaders = List.of(libGraalLoader, nativeImageClassLoader);
         } else {
-            libGraalLoader = null;
-            classLoaders = List.of(getClassLoader());
+            libGraalLoader = JavaConstant.NULL_POINTER;
+            classLoaders = List.of(nativeImageClassLoader);
         }
     }
 
     public void allClassesLoaded() {
         if (loadClassHandler != null) {
-            loadClassHandler.validatePackageInclusionRequests(loadClassHandler.includePackages, LayeredImageOptions.LayerCreate);
-            loadClassHandler.validatePackageInclusionRequests(loadClassHandler.preservePackages, SubstrateOptions.Preserve);
+            GuestTypes guestTypes = loadClassHandler.imageClassLoader.guestTypes;
+            guestTypes.validatePackageInclusionRequests(loadClassHandler.includePackages, LayeredImageOptions.LayerCreate, getParsedHostedOptions());
+            guestTypes.validatePackageInclusionRequests(loadClassHandler.preservePackages, SubstrateOptions.Preserve, getParsedHostedOptions());
             loadClassHandler = null;
         }
-        reportBuilderClassesInApplication();
     }
 
     public Path getLayerFile() {
@@ -765,8 +903,28 @@ public final class NativeImageClassLoaderSupport {
         this.layerFile = layerFile;
     }
 
-    private record AddExportsAndOpensAndReadsFormatValue(Module module, String packageName,
-                    List<Module> targetModules) {
+    List<AddExportsAndOpensAndReadsFormatValue> getImageExports() {
+        return imageExports;
+    }
+
+    List<AddExportsAndOpensAndReadsFormatValue> getImageOpens() {
+        return imageOpens;
+    }
+
+    List<AddExportsAndOpensAndReadsFormatValue> getImageReads() {
+        return imageReads;
+    }
+
+    private static boolean hasPackage(AddExportsAndOpensAndReadsFormatValue value) {
+        if (value.module.getPackages().contains(value.packageName)) {
+            return true;
+        }
+        warn("package " + value.packageName + " not in " + value.module.getName());
+        return false;
+    }
+
+    record AddExportsAndOpensAndReadsFormatValue(Module module, String packageName,
+                    List<Module> targetModules, boolean allUnnamed) {
     }
 
     private AddExportsAndOpensAndReadsFormatValue asAddExportsAndOpensAndReadsFormatValue(OptionKey<?> option, ValueWithOrigin<String> valueOrigin) {
@@ -824,16 +982,18 @@ public final class NativeImageClassLoaderSupport {
         Module module = findModule(moduleName).orElseThrow(() -> {
             throw userWarningModuleNotFound(option, moduleName);
         });
+        boolean allUnnamed = targetModuleNamesList.contains(ALL_UNNAMED);
         List<Module> targetModules;
-        if (targetModuleNamesList.contains(ALL_UNNAMED)) {
+        if (allUnnamed && !reads) {
             targetModules = Collections.emptyList();
         } else {
             targetModules = targetModuleNamesList.stream()
+                            .filter(mn -> !mn.equals(ALL_UNNAMED))
                             .map(mn -> findModule(mn)
                                             .orElseThrow(() -> userWarningModuleNotFound(option, mn)))
                             .collect(Collectors.toList());
         }
-        return new AddExportsAndOpensAndReadsFormatValue(module, packageName, targetModules);
+        return new AddExportsAndOpensAndReadsFormatValue(module, packageName, targetModules, allUnnamed);
     }
 
     private static UserError.UserException userErrorAddExportsAndOpensAndReads(OptionKey<?> option, OptionOrigin origin, String value, String detailMessage) {
@@ -862,11 +1022,6 @@ public final class NativeImageClassLoaderSupport {
         }
     }
 
-    static Optional<String> getMainClassFromModule(Object module) {
-        assert module instanceof Module : "Argument `module` is not an instance of java.lang.Module";
-        return ((Module) module).getDescriptor().mainClass();
-    }
-
     private static UnmodifiableEconomicSet<Path> parseImageProvidedJarsProperty() {
         EconomicSet<Path> imageProvidedJars = EconomicSet.create();
         String args = System.getProperty(SharedConstants.IMAGE_PROVIDED_JARS_ENV_VARIABLE, "");
@@ -879,6 +1034,35 @@ public final class NativeImageClassLoaderSupport {
         return imageProvidedJars; // unmodifiable
     }
 
+    record PackageRequest(Set<String> requestedPackages,
+                    List<LayerOptionsSupport.PackageOptionValue> requestedPackageWildcards) {
+        public static PackageRequest create(Set<LayerOptionsSupport.PackageOptionValue> javaPackagesToInclude) {
+            Set<String> tempRequestedPackages = new LinkedHashSet<>();
+            List<LayerOptionsSupport.PackageOptionValue> tempRequestedPackageWildcards = new ArrayList<>();
+            for (LayerOptionsSupport.PackageOptionValue value : javaPackagesToInclude) {
+                if (value.isWildcard()) {
+                    tempRequestedPackageWildcards.add(value);
+                } else {
+                    tempRequestedPackages.add(value.name());
+                }
+            }
+            return new PackageRequest(Collections.unmodifiableSet(tempRequestedPackages), List.copyOf(tempRequestedPackageWildcards));
+        }
+
+        public boolean shouldInclude(String packageName) {
+            if (requestedPackages.contains(packageName)) {
+                return true;
+            }
+            for (LayerOptionsSupport.PackageOptionValue requestedPackageWildcard : requestedPackageWildcards) {
+                if (packageName.startsWith(requestedPackageWildcard.name())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+    }
+
     private final class LoadClassHandler {
 
         private final ForkJoinPool executor;
@@ -887,34 +1071,6 @@ public final class NativeImageClassLoaderSupport {
         LongAdder entriesProcessed;
         volatile String currentlyProcessedEntry;
         boolean initialReport;
-
-        record PackageRequest(Set<String> requestedPackages, List<LayerOptionsSupport.PackageOptionValue> requestedPackageWildcards) {
-            public static PackageRequest create(Set<LayerOptionsSupport.PackageOptionValue> javaPackagesToInclude) {
-                Set<String> tempRequestedPackages = new LinkedHashSet<>();
-                List<LayerOptionsSupport.PackageOptionValue> tempRequestedPackageWildcards = new ArrayList<>();
-                for (LayerOptionsSupport.PackageOptionValue value : javaPackagesToInclude) {
-                    if (value.isWildcard()) {
-                        tempRequestedPackageWildcards.add(value);
-                    } else {
-                        tempRequestedPackages.add(value.name());
-                    }
-                }
-                return new PackageRequest(Collections.unmodifiableSet(tempRequestedPackages), List.copyOf(tempRequestedPackageWildcards));
-            }
-
-            public boolean shouldInclude(String packageName) {
-                if (requestedPackages.contains(packageName)) {
-                    return true;
-                }
-                for (LayerOptionsSupport.PackageOptionValue requestedPackageWildcard : requestedPackageWildcards) {
-                    if (packageName.startsWith(requestedPackageWildcard.name())) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-
-        }
 
         PackageRequest includePackages;
         PackageRequest preservePackages;
@@ -931,6 +1087,15 @@ public final class NativeImageClassLoaderSupport {
             preservePackages = PackageRequest.create(preserveSelectors.packages.keySet());
         }
 
+        private enum InitModuleAction {
+            LoadLink,
+            LoadLinkAndRegisterTypes;
+
+            boolean registerTypes() {
+                return this == LoadLinkAndRegisterTypes;
+            }
+        }
+
         private void run() {
             ScheduledExecutorService scheduledExecutor = Executors.newSingleThreadScheduledExecutor();
             try {
@@ -942,34 +1107,81 @@ public final class NativeImageClassLoaderSupport {
                     System.out.println("Total processed entries: " + entriesProcessed.longValue() + ", current entry: " + currentlyProcessedEntry);
                 }, 5, 1, TimeUnit.MINUTES);
 
-                var requiresInit = EconomicSet.create(List.of(
-                                "jdk.internal.vm.ci",
-                                "jdk.graal.compiler",
-                                "com.oracle.graal.graal_enterprise",
-                                "org.graalvm.nativeimage",
-                                "org.graalvm.truffle",
-                                "org.graalvm.truffle.runtime",
-                                "org.graalvm.truffle.compiler",
-                                "com.oracle.truffle.enterprise",
-                                "org.graalvm.jniutils",
-                                "org.graalvm.nativebridge"));
+                /*
+                 * Modules for which LoadClassHandler.initModule must be called explicitly. The
+                 * reasons differ by module, so each entry must document why the initModule
+                 * processing is needed.
+                 */
+                EconomicMap<String, InitModuleAction> modulesRequiringInitModule = EconomicMap.create();
+                /*
+                 * The -H:Preserve=package=... suboption can request packages from java.base, such
+                 * as sun.invoke.util, so initModule must scan java.base for those classes/packages.
+                 */
+                modulesRequiringInitModule.put("java.base", InitModuleAction.LoadLink);
+                /*
+                 * Ensure generated @NodeIntrinsic plugin classes from jdk.graal.compiler are
+                 * eagerly registered before analysis starts parsing code that uses them, e.g.
+                 * BranchProbabilityNode.probability(...) and UnreachableNode.unreachable().
+                 */
+                modulesRequiringInitModule.put("jdk.graal.compiler", InitModuleAction.LoadLinkAndRegisterTypes);
+                /*
+                 * Ensure enterprise nodes, snippets, and lowering code are eagerly available before
+                 * image compilation reaches them, e.g. EE CopyOfSnippets / CopyOfNode lowering.
+                 */
+                modulesRequiringInitModule.put("com.oracle.graal.graal_enterprise", InitModuleAction.LoadLinkAndRegisterTypes);
+                /*
+                 * Word and C interface types such as WordPointer and CCharPointer must be available
+                 * during analysis for native-image hosted intrinsics.
+                 */
+                modulesRequiringInitModule.put("org.graalvm.nativeimage", InitModuleAction.LoadLinkAndRegisterTypes);
+                /*
+                 * libjvmcicompiler analysis reaches JNIUtil and needs the org.graalvm.jniutils
+                 * word-based JNI interfaces eagerly available. A cleaner fix would package jniutils
+                 * only for image builds that need it, but that is blocked by the currently built-in
+                 * org.graalvm.truffle.runtime module depending on org.graalvm.jniutils. Defer that
+                 * packaging cleanup to GR-74275.
+                 */
+                modulesRequiringInitModule.put("org.graalvm.jniutils", InitModuleAction.LoadLinkAndRegisterTypes);
 
-                Set<String> additionalSystemModules = upgradeAndSystemModuleFinder.findAll().stream()
+                upgradeAndSystemModuleFinder.findAll().stream()
                                 .map(v -> v.descriptor().name())
                                 .filter(n -> getJavaModuleNamesToInclude().contains(n) || getJavaModuleNamesToPreserve().contains(n))
-                                .collect(Collectors.toSet());
-                requiresInit.addAll(additionalSystemModules);
+                                .distinct().forEach(mn -> modulesRequiringInitModule.putIfAbsent(mn, InitModuleAction.LoadLinkAndRegisterTypes));
 
-                Set<String> explicitlyAddedModules = ModuleSupport.parseModuleSetModifierProperty(ModuleSupport.PROPERTY_IMAGE_EXPLICITLY_ADDED_MODULES);
+                Set<String> explicitlyAddedModules = HostedModuleSupport.parseModuleSetModifierProperty(HostedModuleSupport.PROPERTY_IMAGE_EXPLICITLY_ADDED_MODULES);
+                for (String moduleName : imageModulePathRequiredSystemModules) {
+                    /*
+                     * Application module-path entries can require system modules that are already
+                     * visible to the builder VM. BootClassRegistry resolves a runtime-loaded boot
+                     * class' package to its jimage module, e.g. javax.xml.namespace.QName to
+                     * java.xml, through the runtime BuiltinClassLoader.packageToModule metadata.
+                     * Load and link these modules so their package descriptors are included in the
+                     * synthesized runtime boot module layer, without registering their classes as
+                     * analysis types.
+                     */
+                    modulesRequiringInitModule.putIfAbsent(moduleName, InitModuleAction.LoadLink);
+                }
 
                 for (ModuleReference moduleReference : upgradeAndSystemModuleFinder.findAll()) {
                     String moduleName = moduleReference.descriptor().name();
-                    boolean moduleRequiresInit = requiresInit.contains(moduleName);
-                    if (moduleRequiresInit || explicitlyAddedModules.contains(moduleName)) {
-                        initModule(moduleReference, moduleRequiresInit);
+                    InitModuleAction action = modulesRequiringInitModule.get(moduleName);
+                    if (explicitlyAddedModules.contains(moduleName) && action == null) {
+                        /*
+                         * Make sure --add-modules can be used to make -H:Preserve=package= work for
+                         * built-in modules other than java.base.
+                         */
+                        action = InitModuleAction.LoadLink;
+                    }
+                    if (action != null) {
+                        initModule(moduleReference, action.registerTypes());
                     }
                 }
+
                 for (ModuleReference moduleReference : modulepathModuleFinder.findAll()) {
+                    /*
+                     * For all modules on the imageMP we need tracking so that e.g.
+                     * -H:Preserve=package= works for them.
+                     */
                     initModule(moduleReference, true);
                 }
 
@@ -979,47 +1191,46 @@ public final class NativeImageClassLoaderSupport {
             }
         }
 
-        /* Report package inclusion requests that did not have any effect. */
-        void validatePackageInclusionRequests(PackageRequest request, HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> optionString) {
-            List<LayerOptionsSupport.PackageOptionValue> unusedRequests = new ArrayList<>();
-            for (String requestedPackage : request.requestedPackages) {
-                if (!NativeImageClassLoaderSupport.this.includedJavaPackages.contains(requestedPackage)) {
-                    unusedRequests.add(new LayerOptionsSupport.PackageOptionValue(requestedPackage, false));
+        /**
+         * Determines if {@code moduleReference} refers to a module that is visible to the guest
+         * context. This is a temporary measure for Terminus to limit scanning of classes to only
+         * those visible to the guest context when it differs from the host context.
+         */
+        private boolean isVisibleToGuest(ModuleReference moduleReference) {
+            if (!imageClassLoader.guestTypes.getGuestAccess().isFullyIsolated()) {
+                // Guest and host see the same paths
+                return true;
+            }
+            URI uri = moduleReference.location().get();
+            for (var jar : imageProvidedJars) {
+                if (jar.toUri().equals(uri)) {
+                    return true;
                 }
             }
-            var unusedWildcardRequests = new LinkedHashSet<>(request.requestedPackageWildcards);
-            if (!unusedWildcardRequests.isEmpty()) {
-                for (String includedPackage : NativeImageClassLoaderSupport.this.includedJavaPackages) {
-                    unusedWildcardRequests.removeIf(wildcardRequest -> includedPackage.startsWith(wildcardRequest.name()));
-                }
-            }
-            if (!(unusedRequests.isEmpty() && unusedWildcardRequests.isEmpty())) {
-                var requestsStrings = Stream.concat(unusedRequests.stream(), unusedWildcardRequests.stream())
-                                .map(packageOptionValue -> '\'' + packageOptionValue.toString() + '\'')
-                                .toList();
-                boolean plural = requestsStrings.size() > 1;
-                String pluralS = plural ? "s" : "";
-                throw UserError.abort("Package request%s (package=...) %s %s could not find requested package%s. " +
-                                "Provide a class/module-path that contains the package%s or remove %s from option.",
-                                pluralS, String.join(", ", requestsStrings), createOptionStr(optionString), pluralS,
-                                pluralS, plural ? "entries" : "entry");
-            }
+            return false;
         }
 
-        private void initModule(ModuleReference moduleReference, boolean moduleRequiresInit) {
+        private void initModule(ModuleReference moduleReference, boolean registerTypes) {
             String moduleReferenceLocation = moduleReference.location().map(URI::toString).orElse("UnknownModuleReferenceLocation");
             currentlyProcessedEntry = moduleReferenceLocation;
             Optional<Module> optionalModule = findModule(moduleReference.descriptor().name());
             if (optionalModule.isEmpty()) {
                 return;
             }
+
+            boolean visibleToGuest = isVisibleToGuest(moduleReference);
+            if (!visibleToGuest && !registerTypes) {
+                return;
+            }
+
             try (ModuleReader moduleReader = moduleReference.open()) {
                 Module module = optionalModule.get();
                 final boolean includeUnconditionally = layerSelectors.moduleNames().contains(module.getName());
                 final boolean preserveModule = preserveSelectors.moduleNames().contains(module.getName());
                 var container = moduleReference.location().orElseThrow();
-                if (ModuleLayer.boot().equals(module.getLayer())) {
-                    builderURILocations.add(container);
+                final boolean isBuilderContainer = ModuleLayer.boot().equals(module.getLayer());
+                if (isBuilderContainer) {
+                    imageClassLoader.guestTypes.builderURILocations.add(container);
                 }
                 final boolean isInImageModulePathOfLayeredBuild = pathDigests != null && pathDigests.mpDigests.containsKey(container);
                 final boolean isJar = ClasspathUtils.isJar(Path.of(container));
@@ -1029,7 +1240,13 @@ public final class NativeImageClassLoaderSupport {
                         String className = extractClassName(moduleResource, fileSystemSeparatorChar);
                         if (className != null) {
                             currentlyProcessedEntry = moduleReferenceLocation + fileSystemSeparatorChar + moduleResource;
-                            executor.execute(() -> handleClassFileName(container, module, className, includeUnconditionally, moduleRequiresInit, preserveModule));
+                            if (visibleToGuest) {
+                                executor.execute(() -> handleClassFileName(container, module, className, includeUnconditionally, registerTypes, preserveModule, isBuilderContainer));
+                            } else {
+                                executor.execute(() -> {
+                                    handleBuilderModuleClassFileName(module, className, registerTypes);
+                                });
+                            }
                         }
                         if (isInImageModulePathOfLayeredBuild) {
                             executor.execute(() -> PathDigests.storePathFileDigest(container, moduleResource, isJar, pathDigests.mpDigests));
@@ -1047,11 +1264,10 @@ public final class NativeImageClassLoaderSupport {
          * the given {@link ModuleReader} corresponds to a
          * {@code jdk.internal.module.ModuleReferences$ExplodedModuleReader} (i.e.,
          * {@code container} is a directory which contains the contents of the module).
-         *
-         * Classloaders (e.g., {@link NativeImageClassLoader#findResource(String, String)}) can load
-         * resources pointed to by a symlink present on the modulepath, meaning the extension below
-         * is necessary if we want to keep track of such resources (e.g., for digest computation in
-         * layered builds).
+         * <p>
+         * Class loaders can load resources pointed to by a symlink present on the modulepath,
+         * meaning the extension below is necessary if we want to keep track of such resources
+         * (e.g., for digest computation in layered builds).
          */
         @SuppressWarnings("resource")
         private Stream<String> moduleReaderListFollowSymlinks(ModuleReader reader, URI container) throws IOException {
@@ -1126,7 +1342,7 @@ public final class NativeImageClassLoaderSupport {
                     String className = extractClassName(fileName, fileSystemSeparatorChar);
                     if (className != null) {
                         currentlyProcessedEntry = file.toUri().toString();
-                        executor.execute(() -> handleClassFileName(container, null, className, includeUnconditionally, true, includeAllMetadata));
+                        executor.execute(() -> handleClassFileName(container, null, className, includeUnconditionally, true, includeAllMetadata, false));
                     }
                     if (isInImageClassPathOfLayeredBuild) {
                         executor.execute(() -> PathDigests.storePathFileDigest(container, fileName, isJar, pathDigests.cpDigests));
@@ -1213,51 +1429,57 @@ public final class NativeImageClassLoaderSupport {
             return strippedClassFileName.equals("module-info") ? null : strippedClassFileName.replace(fileSystemSeparatorChar, '.');
         }
 
-        private void handleClassFileName(URI container, Module module, String className, boolean includeUnconditionally, boolean classRequiresInit, boolean preserveReflectionMetadata) {
-            if (classRequiresInit) {
-                synchronized (classes) {
-                    EconomicSet<String> classNames = classes.get(container);
-                    if (classNames == null) {
-                        classNames = EconomicSet.create();
-                        classes.put(container, classNames);
-                    }
-                    classNames.add(className);
-                }
-                synchronized (packages) {
-                    EconomicSet<String> packageNames = packages.get(container);
-                    if (packageNames == null) {
-                        packageNames = EconomicSet.create();
-                        packages.put(container, packageNames);
-                    }
-                    packageNames.add(packageName(className));
-                }
-            }
+        /**
+         * Processes the name of a class discovered while scanning a classpath or module-path
+         * origin.
+         */
+        private void handleClassFileName(URI container, Module module, String className, boolean includeUnconditionally, boolean registerTypes, boolean preserveReflectionMetadata,
+                        boolean isBuilderContainer) {
+            handleClassFileNameInBuilderContext(module, className, registerTypes);
 
-            ResolvedJavaType type = null;
+            imageClassLoader.guestTypes.handleClassFileName(container,
+                            module,
+                            className,
+                            packageName(className),
+                            includeUnconditionally,
+                            registerTypes,
+                            preserveReflectionMetadata,
+                            isBuilderContainer,
+                            includePackages,
+                            preservePackages);
+
+            imageClassLoader.watchdog.recordActivity();
+        }
+
+        private void handleClassFileNameInBuilderContext(Module module, String className, boolean registerTypes) {
+            Class<?> clazz = null;
             try {
-                type = imageClassLoader.typeForName(className);
+                clazz = imageClassLoader.forName(className, module);
             } catch (AssertionError error) {
                 VMError.shouldNotReachHere(error);
-            } catch (ClassNotFoundException | LinkageError t) {
-                if (preserveReflectionMetadata) {
-                    classNamesToPreserve.add(className);
-                }
+            } catch (ClassNotFoundException | SecurityException | LinkageError t) {
                 LinkageError le = t instanceof LinkageError l ? l : (LinkageError) new NoClassDefFoundError(className).initCause(t);
-                ImageClassLoader.handleClassLoadingError(le, "resolving class %s in %s", className, module);
+                ImageClassLoader.handleClassLoadingError(le, "host: resolving class %s in %s", className, module);
             }
 
-            if (type != null) {
-                String packageName = JVMCIReflectionUtil.getPackageName(type);
-                includedJavaPackages.add(packageName);
-                if (includeUnconditionally || includePackages.shouldInclude(packageName)) {
-                    classesToIncludeUnconditionally.add(type);
-                }
-                if (classRequiresInit) {
-                    imageClassLoader.registerType(type);
-                }
-                if (preserveReflectionMetadata || preservePackages.shouldInclude(packageName)) {
-                    classesToPreserve.add(type);
-                }
+            if (clazz != null && registerTypes) {
+                imageClassLoader.registerClass(clazz);
+            }
+        }
+
+        private void handleBuilderModuleClassFileName(Module module, String className, boolean registerTypes) {
+            Class<?> clazz = null;
+            try {
+                clazz = imageClassLoader.forName(className, module);
+            } catch (AssertionError error) {
+                VMError.shouldNotReachHere(error);
+            } catch (ClassNotFoundException | SecurityException | LinkageError t) {
+                LinkageError le = t instanceof LinkageError l ? l : (LinkageError) new NoClassDefFoundError(className).initCause(t);
+                ImageClassLoader.handleClassLoadingError(le, "host: resolving class %s in %s", className, module);
+            }
+
+            if (clazz != null && registerTypes) {
+                imageClassLoader.registerBuilderClass(clazz);
             }
             imageClassLoader.watchdog.recordActivity();
         }
@@ -1266,39 +1488,6 @@ public final class NativeImageClassLoaderSupport {
     private static String packageName(String className) {
         int packageSep = className.lastIndexOf('.');
         return packageSep > 0 ? className.substring(0, packageSep) : "";
-    }
-
-    public void reportBuilderClassesInApplication() {
-        EconomicMap<URI, EconomicSet<String>> builderClasses = EconomicMap.create();
-        EconomicMap<URI, EconomicSet<String>> applicationClasses = EconomicMap.create();
-        MapCursor<URI, EconomicSet<String>> classesEntries = classes.getEntries();
-        while (classesEntries.advance()) {
-            var destinationMap = builderURILocations.contains(classesEntries.getKey()) ? builderClasses : applicationClasses;
-            destinationMap.put(classesEntries.getKey(), classesEntries.getValue());
-        }
-        boolean tolerateViolations = SubstrateOptions.AllowDeprecatedBuilderClassesOnImageClasspath.getValue(parsedHostedOptions);
-        MapCursor<URI, EconomicSet<String>> applicationClassesEntries = applicationClasses.getEntries();
-        while (applicationClassesEntries.advance()) {
-            var applicationClassContainer = applicationClassesEntries.getKey();
-            for (String applicationClass : applicationClassesEntries.getValue()) {
-                MapCursor<URI, EconomicSet<String>> builderClassesEntries = builderClasses.getEntries();
-                while (builderClassesEntries.advance()) {
-                    var builderClassContainer = builderClassesEntries.getKey();
-                    if (builderClassesEntries.getValue().contains(applicationClass)) {
-                        String message = String.format("Class-path entry %s contains class %s. This class is part of the image builder itself (in %s) and must not be passed via -cp.",
-                                        applicationClassContainer, applicationClass, builderClassContainer);
-                        if (!tolerateViolations) {
-                            String errorMessage = String.join(" ", message,
-                                            "This can be caused by a fat-jar that illegally includes svm.jar (or graal-sdk.jar) due to its build-time dependency on it.",
-                                            "As a workaround, %s allows turning this error into a warning. Note that this option is deprecated and will be removed in a future version.");
-                            throw UserError.abort(errorMessage, SubstrateOptionsParser.commandArgument(SubstrateOptions.AllowDeprecatedBuilderClassesOnImageClasspath, "+"));
-                        } else {
-                            LogUtils.warning(message);
-                        }
-                    }
-                }
-            }
-        }
     }
 
     public Set<String> getJavaModuleNamesToInclude() {
@@ -1317,10 +1506,6 @@ public final class NativeImageClassLoaderSupport {
         return preserveSelectors.classpathEntries();
     }
 
-    public Set<String> getClassNamesToPreserve() {
-        return Collections.unmodifiableSet(classNamesToPreserve);
-    }
-
     public void setPreserveAll(ValueWithOrigin<String> valueWithOrigin) {
         this.preserveAllOrigin = valueWithOrigin;
     }
@@ -1334,18 +1519,6 @@ public final class NativeImageClassLoaderSupport {
             }
         }
         dynamicAccessSelectors.addModule(ALL_UNNAMED, origin);
-    }
-
-    public Stream<ResolvedJavaType> getClassesToIncludeUnconditionally() {
-        return classesToIncludeUnconditionally.stream()
-                        .sorted(Comparator.comparing(ResolvedJavaType::getName));
-    }
-
-    /**
-     * Gets the candidate types to {@linkplain SubstrateOptions#Preserve preserve}.
-     */
-    public Stream<ResolvedJavaType> getClassesToPreserve() {
-        return classesToPreserve.stream();
     }
 
     public class IncludeSelectors {
@@ -1501,6 +1674,31 @@ public final class NativeImageClassLoaderSupport {
     }
 
     /**
+     * Updates the digest without materializing the whole resource in one byte array. The buffer is
+     * filled before each update so the digest does not depend on arbitrary short-read boundaries
+     * from the input stream. This avoids overflowing {@link Integer#MAX_VALUE} for path digest
+     * inputs larger than a single Java byte array can represent.
+     */
+    static void updatePathDigest(DigestBuilder db, InputStream input) throws IOException {
+        byte[] buffer = new byte[PathDigests.FILE_DIGEST_BUFFER_SIZE];
+        int buffered = 0;
+        int bytesRead;
+        while ((bytesRead = input.read(buffer, buffered, buffer.length - buffered)) != -1) {
+            if (bytesRead == 0) {
+                continue;
+            }
+            buffered += bytesRead;
+            if (buffered == buffer.length) {
+                db.update(buffer);
+                buffered = 0;
+            }
+        }
+        if (buffered > 0) {
+            db.update(Arrays.copyOf(buffer, buffered));
+        }
+    }
+
+    /**
      * Stores a collection of individual class/resource file digests that is updated during class
      * loading. In particular, {@code PathDigests} objects store and update two
      * {@link EconomicMap}s, one for class-path entries and the other for module-path entries. Each
@@ -1524,6 +1722,8 @@ public final class NativeImageClassLoaderSupport {
          */
         private final EconomicMap<URI, List<String>> mpDigests = EconomicMap.create();
 
+        private static final int FILE_DIGEST_BUFFER_SIZE = 64 * 1024;
+
         private PathDigests(List<Path> imagecp, List<Path> imagemp) {
             imagecp.stream()
                             .map(Path::toUri)
@@ -1543,26 +1743,28 @@ public final class NativeImageClassLoaderSupport {
          * @param digests where to record the digest
          */
         private static void storePathFileDigest(URI container, String resource, boolean isJar, EconomicMap<URI, List<String>> digests) {
-            byte[] fileContent;
+            DigestBuilder db = new DigestBuilder();
             try {
                 if (isJar) {
                     try (JarFile jarFile = new JarFile(new File(container), true, ZipFile.OPEN_READ, JarFile.runtimeVersion())) {
                         JarEntry jarEntry = jarFile.getJarEntry(resource);
-                        fileContent = jarFile.getInputStream(jarEntry).readAllBytes();
+                        try (InputStream input = jarFile.getInputStream(jarEntry)) {
+                            updatePathDigest(db, input);
+                        }
                     }
                 } else {
                     Path resourcePath = Path.of(container).resolve(resource);
                     if (!resourcePath.toFile().isFile()) {
                         return;
                     }
-                    fileContent = Files.readAllBytes(resourcePath);
+                    try (InputStream input = Files.newInputStream(resourcePath)) {
+                        updatePathDigest(db, input);
+                    }
                 }
             } catch (IOException e) {
                 throw UserError.abort("Image builder cannot read file: " + resource);
             }
 
-            DigestBuilder db = new DigestBuilder();
-            db.update(fileContent);
             db.update(resource.getBytes(StandardCharsets.UTF_8));
             List<String> containerDigests = digests.get(container);
             synchronized (containerDigests) {
@@ -1612,7 +1814,7 @@ public final class NativeImageClassLoaderSupport {
                                 .sorted()
                                 .map(d -> d.getBytes(StandardCharsets.UTF_8))
                                 .forEach(db::update);
-                Path path = Path.of(cursor.getKey().getPath());
+                Path path = Path.of(cursor.getKey());
                 String digest = new String(db.digest(), StandardCharsets.UTF_8);
                 aggregatedDigests.add(new PathDigestEntry(type, digest, path));
             }

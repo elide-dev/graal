@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2009, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2009, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -88,11 +88,25 @@ public abstract class ShiftNode<OP> extends BinaryNode implements ArithmeticOper
         return this;
     }
 
-    @SuppressWarnings("unused")
+    /**
+     * Canonicalizes a shift whose operands are constants or where distributing the shift over a
+     * conditional allows at least one of its values to fold.
+     *
+     * <pre>{@code
+     * (condition ? 4 : value) << 1  ->  condition ? 8 : value << 1
+     * 8 << (condition ? 1 : value)  ->  condition ? 16 : 8 << value
+     * }</pre>
+     *
+     * @return the canonical value, or {@code null} when no canonicalization applies
+     */
     public static <OP> ValueNode canonical(ShiftOp<OP> op, Stamp stamp, ValueNode forX, ValueNode forY, NodeView view) {
         if (forX.isConstant() && forY.isConstant()) {
             Constant amount = forY.asConstant();
             return ConstantNode.forPrimitive(stamp, op.foldConstant(forX.asConstant(), amount));
+        } else if (stamp instanceof IntegerStamp) {
+            return foldConditional(forX, forY, view,
+                            (x, y) -> ConstantNode.forPrimitive(stamp, op.foldConstant(x.asConstant(), y.asConstant())),
+                            (x, y) -> shiftOp(x, y, view, op));
         }
         return null;
     }
@@ -114,6 +128,23 @@ public abstract class ShiftNode<OP> extends BinaryNode implements ArithmeticOper
 
     public int getShiftAmountMask() {
         return getArithmeticOp().getShiftAmountMask(stamp(NodeView.DEFAULT));
+    }
+
+    /// Gets the constant shift distance with the implicit mask of this operation applied, as specified
+    /// in [JLS 15.19 (Shift Operators)](https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.19).
+    ///
+    /// A graph need not be fully canonicalized, so `getY()` can contain a negative or
+    /// oversized constant. Code that interprets that constant must use this method rather than
+    /// read its raw value. For example, an int shift by -1 has distance 31, and an int shift by
+    /// 33 has distance 1 even when the caller performs its calculation in long arithmetic.
+    /// For SIMD shifts by a scalar constant, this method masks the distance according to the width
+    /// of each vector element.
+    ///
+    /// @return the masked distance
+    /// @throws AssertionError if `getY()` is not a Java constant
+    public final int getConstantShiftAmount() {
+        assert getY().isJavaConstant() : getY();
+        return getY().asJavaConstant().asInt() & getShiftAmountMask();
     }
 
     @Override

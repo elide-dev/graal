@@ -24,12 +24,13 @@
  */
 package com.oracle.svm.core.heap;
 
-import com.oracle.svm.core.NeverInline;
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.threadlocal.FastThreadLocalFactory;
-import com.oracle.svm.core.threadlocal.FastThreadLocalObject;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalFactory;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocalObject;
+import com.oracle.svm.shared.util.VMError;
 
 /**
  * Open an instance of this class to prevent the current thread from allocating objects in the Java
@@ -45,6 +46,7 @@ public final class NoAllocationVerifier implements AutoCloseable {
     private static final FastThreadLocalObject<NoAllocationVerifier> openVerifiers = FastThreadLocalFactory.createObject(NoAllocationVerifier.class, "NoAllocationVerifier.openVerifiers");
 
     /** A guard to place before an allocation, giving the call site and the allocation type. */
+    @NeverInline("Keep allocation failure diagnostics out of allocation slow paths.")
     public static RuntimeException exit(final String callSite, final String typeName) {
         Log.log().string("[NoAllocationVerifier detected disallowed allocation: ").string(callSite).string(": ").string(typeName).newline();
         if (openVerifiers.get() != null) {

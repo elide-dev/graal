@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted.imagelayer;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Comparator;
@@ -35,8 +36,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
-import java.util.stream.Stream;
-import java.util.stream.StreamSupport;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageSingletons;
@@ -47,24 +46,20 @@ import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.core.InvalidMethodPointerHandler;
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.snippets.OpenTypeWorldDispatchTableSnippets;
-import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
-import com.oracle.svm.core.meta.MethodOffset;
-import com.oracle.svm.core.meta.MethodRef;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeCompilationAccessImpl;
+import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.code.FactoryMethod;
 import com.oracle.svm.hosted.image.NativeImage;
 import com.oracle.svm.hosted.image.NativeImageCodeCache;
@@ -73,12 +68,23 @@ import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.meta.VTableBuilder;
+import com.oracle.svm.hosted.snapshot.dynamichub.DispatchSlotInfoData;
+import com.oracle.svm.hosted.snapshot.dynamichub.DynamicHubInfoData;
+import com.oracle.svm.hosted.snapshot.elements.PersistedAnalysisMethodData;
+import com.oracle.svm.hosted.snapshot.elements.PersistedHostedMethodData;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.debug.Assertions;
+import jdk.graal.compiler.vmaccess.ResolvedJavaModule;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -97,11 +103,16 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  *
  * We call {@link #recordVirtualCallTarget} to register a virtual call that must be added as a root
  * in a subsequent layer. The logic for installing roots in subsequent layers is performed in
- * {@link #beforeAnalysis}.
+ * {@link #duringSetup}.
  */
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public class LayeredDispatchTableFeature implements InternalFeature {
+    @Override
+    public void onRegistration(OnRegistrationAccess access) {
+        ImageSingletons.add(LayeredDispatchTableFeature.class, this);
+    }
+
     private final boolean buildingSharedLayer = ImageLayerBuildingSupport.buildingSharedLayer();
     private final boolean buildingInitialLayer = buildingSharedLayer && ImageLayerBuildingSupport.buildingInitialLayer();
     private final boolean buildingExtensionLayer = ImageLayerBuildingSupport.buildingExtensionLayer();
@@ -134,9 +145,9 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     final BitSet addressesToPatchInHeapRelocs = new BitSet();
 
     /**
-     * Cache of builderModules. Set in {@link #beforeCompilation}.
+     * Cache of coreModules. Set in {@link #beforeCompilation}.
      */
-    private Set<Module> builderModules;
+    private Set<ResolvedJavaModule> coreModules;
 
     static final int INVALID_HOSTED_METHOD_INDEX = -1;
 
@@ -148,30 +159,67 @@ public class LayeredDispatchTableFeature implements InternalFeature {
     }
 
     @Override
-    public void beforeAnalysis(Feature.BeforeAnalysisAccess access) {
-        wordSize = ConfigurationValues.getTarget().wordSize;
+    public void duringSetup(Feature.DuringSetupAccess a) {
         if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
-            var config = (FeatureImpl.BeforeAnalysisAccessImpl) access;
-            getPriorVirtualCallTargets().forEach(aMethod -> {
-                config.registerAsRoot(aMethod, false, "in prior layer dispatch table");
-            });
+            Map<Integer, List<Integer>> priorVirtualCallTargetsMap = getPriorVirtualCallTargetsByDeclaringType();
+            DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
+            access.registerOnTypeCreatedCallback(type -> registerInstantiatedCallbackForCurrentLayerType(type, priorVirtualCallTargetsMap));
         }
+    }
+
+    @Override
+    public void beforeAnalysis(Feature.BeforeAnalysisAccess access) {
+        wordSize = SubstrateTarget.getWordSize();
         LayeredImageHooks.singleton().registerDynamicHubWrittenCallback(this::onDynamicHubWritten);
         LayeredImageHooks.singleton().registerPatchedWordWrittenCallback(this::onPatchedWordWritten);
+    }
+
+    private static Map<Integer, List<Integer>> getPriorVirtualCallTargetsByDeclaringType() {
+        var buildingSupport = HostedImageLayerBuildingSupport.singleton();
+        var loader = buildingSupport.getLoader();
+        Map<Integer, List<Integer>> result = new HashMap<>();
+        /* Inherited interface methods may not have a locally declared dispatch slot. */
+        for (PersistedAnalysisMethodData.Loader method : buildingSupport.getSnapshot().getMethods()) {
+            PersistedHostedMethodData.Loader hostedMethod = loader.getHostedMethodData(method.getHostedMethodIndex());
+            if (hostedMethod.getIsVirtualCallTarget()) {
+                result.computeIfAbsent(method.getDeclaringTypeId(), _ -> new ArrayList<>()).add(method.getId());
+            }
+        }
+        return result;
+    }
+
+    private static void registerInstantiatedCallbackForCurrentLayerType(AnalysisType type, Map<Integer, List<Integer>> priorVirtualCallTargetsMap) {
+        type.registerInstantiatedCallback(access -> registerPriorVirtualCallTargetsForInstantiatedType(access, type, priorVirtualCallTargetsMap));
+    }
+
+    private static void registerPriorVirtualCallTargetsForInstantiatedType(Feature.DuringAnalysisAccess access, AnalysisType type, Map<Integer, List<Integer>> priorVirtualCallTargetsMap) {
+        var config = (FeatureImpl.DuringAnalysisAccessImpl) access;
+        var loader = HostedImageLayerBuildingSupport.singleton().getLoader();
+        type.forAllSuperTypes(superType -> {
+            if (superType.isInSharedLayer()) {
+                List<Integer> methodIds = priorVirtualCallTargetsMap.get(superType.getId());
+                if (methodIds != null) {
+                    for (int methodId : methodIds) {
+                        AnalysisMethod method = loader.getAnalysisMethodForBaseLayerId(methodId);
+                        config.registerAsRoot(method, false, "in prior layer dispatch table");
+                    }
+                }
+            }
+        });
     }
 
     @Override
     public void beforeCompilation(Feature.BeforeCompilationAccess a) {
         BeforeCompilationAccessImpl access = (BeforeCompilationAccessImpl) a;
         hUniverse = access.getUniverse();
-        installBuilderModules(access.getImageClassLoader().getBuilderModules());
+        installCoreGuestModules(access.getImageClassLoader().getCoreGuestModules());
     }
 
     private PriorDispatchMethod createPriorDispatchMethodInfo(int index) {
         return priorDispatchMethodCache.computeIfAbsent(index, i -> {
             var loader = HostedImageLayerBuildingSupport.singleton().getLoader();
             var reader = loader.getHostedMethodData(i);
-            return new PriorDispatchMethod(reader.getMethodId(), reader.getSymbolName().toString(), reader.getVTableIndex(), reader.getIsVirtualCallTarget());
+            return new PriorDispatchMethod(reader.getMethodId(), reader.getSymbolName(), reader.getVTableIndex(), reader.getIsVirtualCallTarget());
         });
     }
 
@@ -196,7 +244,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
                     resolvedMethod = createPriorDispatchMethodInfo(slotInfo.getResolvedHostedMethodIndex());
                 }
                 SlotResolutionStatus status = SlotResolutionStatus.values()[slotInfo.getResolutionStatus()];
-                String slotSymbolName = slotInfo.getSlotSymbolName().toString();
+                String slotSymbolName = slotInfo.getSlotSymbolName();
                 var dispatchSlot = new PriorDispatchSlot(declaredMethod, resolvedMethod, slotInfo.getSlotIndex(), status, slotSymbolName);
                 dispatchSlots[i] = dispatchSlot;
             }
@@ -223,7 +271,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
                 var dispatchSlots = hubInfo.getDispatchTableSlotValues();
                 for (var slotInfo : dispatchSlots) {
                     SlotResolutionStatus status = SlotResolutionStatus.values()[slotInfo.getResolutionStatus()];
-                    String slotSymbolName = slotInfo.getSlotSymbolName().toString();
+                    String slotSymbolName = slotInfo.getSlotSymbolName();
                     if (status == SlotResolutionStatus.UNRESOLVED || status == SlotResolutionStatus.NOT_COMPILED) {
                         assert !slotSymbolName.equals(PriorDispatchSlot.INVALID_SYMBOL_NAME);
                         unresolvedSymbols.add(slotSymbolName);
@@ -234,32 +282,24 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         return unresolvedSymbols;
     }
 
-    static Stream<AnalysisMethod> getPriorVirtualCallTargets() {
-        var loader = HostedImageLayerBuildingSupport.singleton().getLoader();
-        var methods = loader.getHostedMethods();
-        return StreamSupport.stream(methods.spliterator(), false).filter(SharedLayerSnapshotCapnProtoSchemaHolder.PersistedHostedMethod.Reader::getIsVirtualCallTarget).map(data -> {
-            assert data.getMethodId() != PriorDispatchMethod.UNPERSISTED_METHOD_ID;
-            return loader.getAnalysisMethodForBaseLayerId(data.getMethodId());
-        });
-    }
-
     public static LayeredDispatchTableFeature singleton() {
         return ImageSingletons.lookup(LayeredDispatchTableFeature.class);
     }
 
-    void installBuilderModules(Set<Module> newCoreTypes) {
-        assert builderModules == null : builderModules;
-        builderModules = newCoreTypes;
+    void installCoreGuestModules(Set<ResolvedJavaModule> newCoreModules) {
+        assert coreModules == null : coreModules;
+        coreModules = newCoreModules;
     }
 
     /**
      * Registers a virtual call target which will be added as a root in subsequent layers. Currently
-     * we filter our all calls either originating from or targeting a {@link #builderModules}.
+     * we filter our all calls either originating from or targeting a {@link #coreModules}.
      */
     public void recordVirtualCallTarget(HostedMethod caller, HostedMethod callee) {
-        Module callerModule = caller.getDeclaringClass().getJavaClass().getModule();
-        Module calleeModule = callee.getDeclaringClass().getJavaClass().getModule();
-        if (!(builderModules.contains(callerModule) && !isFactoryMethod(caller)) && !builderModules.contains(calleeModule)) {
+        GuestAccess guestAccess = GuestAccess.get();
+        ResolvedJavaModule callerModule = guestAccess.getModule(OriginalClassProvider.getOriginalType(caller.getDeclaringClass()));
+        ResolvedJavaModule calleeModule = guestAccess.getModule(OriginalClassProvider.getOriginalType(callee.getDeclaringClass()));
+        if (!(coreModules.contains(callerModule) && !isFactoryMethod(caller)) && !coreModules.contains(calleeModule)) {
             virtualCallTargets.add(callee);
         }
     }
@@ -456,7 +496,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
 
     private void onPatchedWordWritten(WordBase word, int offsetInHeap, ImageHeapLayoutInfo heapLayout) {
         if (word instanceof MethodOffset methodOffset) {
-            ResolvedJavaMethod method = methodOffset.getMethod();
+            ResolvedJavaMethod method = MethodRefSupport.getMethod(methodOffset);
             HostedMethod target = (method instanceof HostedMethod hm) ? hm : hUniverse.lookup(method);
             if (target.isCompiledInPriorLayer()) {
                 /*
@@ -556,7 +596,17 @@ public class LayeredDispatchTableFeature implements InternalFeature {
                      */
                     symbol = computeUnresolvedMethodSymbol(slotInfo, deduplicatedMethodMap, symbolNameSupplier);
                     if (unresolvedVTableSymbolNames.add(symbol)) {
-                        objectFile.createUndefinedSymbol(symbol, true);
+                        if (objectFile.getFormat() == ObjectFile.Format.PECOFF) {
+                            /*
+                             * On Windows (PE/COFF), DLLs cannot have unresolved external symbols.
+                             * Define unresolved vtable symbols as placeholder entries at offset 0
+                             * in the text section. The extension/application layer will resolve
+                             * them to actual methods or InvalidMethodPointerHandler at runtime.
+                             */
+                            objectFile.createDefinedSymbol(symbol, textSection, 0, 0, true, true, false);
+                        } else {
+                            objectFile.createUndefinedSymbol(symbol, true);
+                        }
                     }
                 }
             } else {
@@ -597,7 +647,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
             CompilationResult result = codeCache.compilationResultFor(method);
 
             final int size = result == null ? 0 : result.getTargetCodeSize();
-            objectFile.createDefinedSymbol(symbol, textSection, method.getCodeAddressOffset(), size, true, true);
+            objectFile.createDefinedSymbol(symbol, textSection, method.getCodeAddressOffset(), size, true, true, true);
         }
 
         /*
@@ -610,7 +660,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
                     CompilationResult result = codeCache.compilationResultFor(invalidMethod);
 
                     final int size = result == null ? 0 : result.getTargetCodeSize();
-                    objectFile.createDefinedSymbol(symbol, textSection, invalidMethod.getCodeAddressOffset(), size, true, true);
+                    objectFile.createDefinedSymbol(symbol, textSection, invalidMethod.getCodeAddressOffset(), size, true, true, true);
                 }
             });
         }
@@ -648,7 +698,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         persistedHostedMethodIndexMap = null;
     }
 
-    public void persistHostedMethod(HostedMethod hMethod, Supplier<SharedLayerSnapshotCapnProtoSchemaHolder.PersistedHostedMethod.Builder> methodInfoBuilderSupplier) {
+    public void persistHostedMethod(HostedMethod hMethod, Supplier<PersistedHostedMethodData.Writer> methodInfoBuilderSupplier) {
         assert persistedHostedMethodIndexMap.containsKey(hMethod);
 
         boolean persistedMethod = hMethod.getWrapped().isTrackedAcrossLayers();
@@ -671,7 +721,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         return persistedHostedMethodIndexMap.get(hMethod);
     }
 
-    public void persistDynamicHubInfo(HostedType hType, Supplier<SharedLayerSnapshotCapnProtoSchemaHolder.DynamicHubInfo.Builder> typeInfoBuilderSupplier) {
+    public void persistDynamicHubInfo(HostedType hType, Supplier<DynamicHubInfoData.Writer> typeInfoBuilderSupplier) {
         var typeInfoBuilder = typeInfoBuilderSupplier.get();
         typeInfoBuilder.setTypeId(hType.getWrapped().getId());
 
@@ -679,7 +729,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         typeInfoBuilder.setTypecheckId(hType.getTypeID());
         typeInfoBuilder.setNumClassTypes(hType.getNumClassTypes());
         typeInfoBuilder.setNumIterableInterfaceTypes(hType.getNumInterfaceTypes());
-        SVMImageLayerWriter.initInts(typeInfoBuilder::initTypecheckSlotValues, Arrays.stream(hType.getOpenTypeWorldTypeCheckSlots()));
+        SnapshotWriters.initInts(typeInfoBuilder::initTypecheckSlotValues, Arrays.stream(hType.getOpenTypeWorldTypeCheckSlots()));
         typeInfoBuilder.setInterfaceId(hType.getInterfaceID());
 
         // dispatch table info
@@ -688,12 +738,12 @@ public class LayeredDispatchTableFeature implements InternalFeature {
             boolean hubInstalled = hDispatchTable.status == HubStatus.INSTALLED_CURRENT_LAYER;
             typeInfoBuilder.setInstalled(hubInstalled);
 
-            SVMImageLayerWriter.initInts(typeInfoBuilder::initLocallyDeclaredSlotsHostedMethodIndexes,
+            SnapshotWriters.initInts(typeInfoBuilder::initLocallyDeclaredSlotsHostedMethodIndexes,
                             Arrays.stream(hDispatchTable.locallyDeclaredSlots).mapToInt(this::getPersistedHostedMethodIndex));
 
             assert !(hDispatchTable.status == HubStatus.UNINITIALIZED && hDispatchTable.slots != null) : hType;
             if (hDispatchTable.slots != null) {
-                SVMImageLayerWriter.initSortedArray(typeInfoBuilder::initDispatchTableSlotValues, hDispatchTable.slots, (dispatchSlot, dispatchSlotInfoSupplier) -> {
+                SnapshotWriters.initSortedArray(typeInfoBuilder::initDispatchTableSlotValues, hDispatchTable.slots, (dispatchSlot, dispatchSlotInfoSupplier) -> {
                     persistDynamicSlot(dispatchSlot, dispatchSlotInfoSupplier, hubInstalled);
                 });
             }
@@ -702,7 +752,7 @@ public class LayeredDispatchTableFeature implements InternalFeature {
         }
     }
 
-    private void persistDynamicSlot(HostedDispatchSlot dispatchSlot, Supplier<SharedLayerSnapshotCapnProtoSchemaHolder.DispatchSlotInfo.Builder> dispatchSlotInfoSupplier, boolean hubInstalled) {
+    private void persistDynamicSlot(HostedDispatchSlot dispatchSlot, Supplier<DispatchSlotInfoData.Writer> dispatchSlotInfoSupplier, boolean hubInstalled) {
         var dispatchSlotBuilder = dispatchSlotInfoSupplier.get();
 
         dispatchSlotBuilder.setSlotIndex(dispatchSlot.slotIndex);

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,8 +26,13 @@ package jdk.graal.compiler.core.test;
 
 import java.util.Optional;
 
+import org.junit.Assert;
+import org.junit.Test;
+
 import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.core.GraalCompiler;
+import jdk.graal.compiler.core.common.type.IntegerStamp;
+import jdk.graal.compiler.core.common.type.Stamp;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.FrameState;
 import jdk.graal.compiler.nodes.GraphState;
@@ -36,17 +41,20 @@ import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ReturnNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.StructuredGraph.AllowAssumptions;
+import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.calc.AndNode;
 import jdk.graal.compiler.nodes.calc.ConditionalNode;
+import jdk.graal.compiler.nodes.calc.IntegerEqualsNode;
+import jdk.graal.compiler.nodes.calc.NotNode;
+import jdk.graal.compiler.nodes.calc.OrNode;
 import jdk.graal.compiler.nodes.calc.XorNode;
 import jdk.graal.compiler.nodes.java.StoreFieldNode;
-import jdk.graal.compiler.phases.common.CanonicalizerPhase;
-import jdk.graal.compiler.nodes.ValueNode;
-import jdk.graal.compiler.nodes.calc.IntegerEqualsNode;
 import jdk.graal.compiler.phases.BasePhase;
+import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 import jdk.graal.compiler.phases.common.FinalCanonicalizerPhase;
 import jdk.graal.compiler.phases.tiers.LowTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
-import org.junit.Test;
+import jdk.vm.ci.code.CodeUtil;
 
 public class IntegerEqualsCanonicalizerTest extends GraalCompilerTest {
 
@@ -223,6 +231,113 @@ public class IntegerEqualsCanonicalizerTest extends GraalCompilerTest {
     }
 
     @Test
+    public void testAndOrEquality() {
+        // (x & y) == (x | y) is equivalent to x == y
+        StructuredGraph g = parseEager("testAndOrEqualsSnippet", AllowAssumptions.NO);
+        CanonicalizerPhase.create().apply(g, getDefaultHighTierContext());
+        Assert.assertEquals(0, g.getNodes().filter(n -> n instanceof AndNode).count());
+        Assert.assertEquals(0, g.getNodes().filter(n -> n instanceof OrNode).count());
+
+        // test graph equivalence to reference snippet
+        test("testAndOrEqualsSnippet", "testAndOrEqualsReference");
+        test("testAndOrEqualsLongSnippet", "testAndOrEqualsLongReference");
+    }
+
+    public static void testAndOrEqualsSnippet(int x, int y) {
+        field = (x & y) == (x | y) ? 1 : 0;
+        field = (x & y) == (y | x) ? 1 : 0;
+        field = (y & x) == (x | y) ? 1 : 0;
+        field = (y & x) == (y | x) ? 1 : 0;
+        field = (x | y) == (x & y) ? 1 : 0;
+        field = (x | y) == (y & x) ? 1 : 0;
+        field = (y | x) == (x & y) ? 1 : 0;
+        field = (y | x) == (y & x) ? 1 : 0;
+    }
+
+    public static void testAndOrEqualsReference(int x, int y) {
+        field = x == y ? 1 : 0;
+        field = x == y ? 1 : 0;
+        field = x == y ? 1 : 0;
+        field = x == y ? 1 : 0;
+        field = x == y ? 1 : 0;
+        field = x == y ? 1 : 0;
+        field = x == y ? 1 : 0;
+        field = x == y ? 1 : 0;
+    }
+
+    public static void testAndOrEqualsLongSnippet(long x, long y) {
+        field = (x & y) == (x | y) ? 1 : 0;
+        field = (x | y) == (y & x) ? 1 : 0;
+    }
+
+    public static void testAndOrEqualsLongReference(long x, long y) {
+        field = x == y ? 1 : 0;
+        field = x == y ? 1 : 0;
+    }
+
+    @Test
+    public void testAndOrDifferentOperands() {
+        // (x & y) == (x | z) must not be simplified, it is not equivalent to y == z
+        StructuredGraph g = parseEager("testAndOrDifferentOperandsSnippet", AllowAssumptions.NO);
+        CanonicalizerPhase.create().apply(g, getDefaultHighTierContext());
+        Assert.assertEquals(1, g.getNodes().filter(n -> n instanceof AndNode).count());
+        Assert.assertEquals(1, g.getNodes().filter(n -> n instanceof OrNode).count());
+    }
+
+    public static void testAndOrDifferentOperandsSnippet(int x, int y, int z) {
+        field = (x & y) == (x | z) ? 1 : 0;
+    }
+
+    @Test
+    public void testXorNotEquality() {
+        // (x ^ y) == ~x is equivalent to y == -1
+        StructuredGraph g = parseEager("testXorNotEqualsSnippet", AllowAssumptions.NO);
+        CanonicalizerPhase.create().apply(g, getDefaultHighTierContext());
+        Assert.assertEquals(0, g.getNodes().filter(n -> n instanceof XorNode).count());
+        Assert.assertEquals(0, g.getNodes().filter(n -> n instanceof NotNode).count());
+
+        test("testXorNotEqualsSnippet", "testXorNotEqualsReference");
+        test("testXorNotEqualsLongSnippet", "testXorNotEqualsLongReference");
+    }
+
+    public static void testXorNotEqualsSnippet(int x, int y) {
+        field = (x ^ y) == ~x ? 1 : 0;
+        field = (y ^ x) == ~x ? 1 : 0;
+        field = ~x == (x ^ y) ? 1 : 0;
+        field = ~x == (y ^ x) ? 1 : 0;
+    }
+
+    public static void testXorNotEqualsReference(@SuppressWarnings("unused") int x, int y) {
+        field = y == -1 ? 1 : 0;
+        field = y == -1 ? 1 : 0;
+        field = y == -1 ? 1 : 0;
+        field = y == -1 ? 1 : 0;
+    }
+
+    public static void testXorNotEqualsLongSnippet(long x, long y) {
+        field = (x ^ y) == ~x ? 1 : 0;
+        field = ~x == (y ^ x) ? 1 : 0;
+    }
+
+    public static void testXorNotEqualsLongReference(@SuppressWarnings("unused") long x, long y) {
+        field = y == -1 ? 1 : 0;
+        field = y == -1 ? 1 : 0;
+    }
+
+    @Test
+    public void testXorNotDifferentOperands() {
+        // (x ^ y) == ~z must not be simplified
+        StructuredGraph g = parseEager("testXorNotDifferentOperandsSnippet", AllowAssumptions.NO);
+        CanonicalizerPhase.create().apply(g, getDefaultHighTierContext());
+        Assert.assertEquals(1, g.getNodes().filter(n -> n instanceof XorNode).count());
+        Assert.assertEquals(1, g.getNodes().filter(n -> n instanceof NotNode).count());
+    }
+
+    public static void testXorNotDifferentOperandsSnippet(int x, int y, int z) {
+        field = (x ^ y) == ~z ? 1 : 0;
+    }
+
+    @Test
     public void testXorNeutral() {
         // (x ^ y) == x is equivalent to y == 0
         StructuredGraph g = parseEager("testXorNeutralSnippet", AllowAssumptions.NO);
@@ -316,6 +431,58 @@ public class IntegerEqualsCanonicalizerTest extends GraalCompilerTest {
         int result = (a == 0 ? 3 : b) == 3 ? 1 : 0;
         GraalDirectives.controlFlowAnchor();
         return result;
+    }
+
+    @Test
+    public void testNegatedEqualitySucceedingStampForX() {
+        Assert.assertEquals(stamp(1, 10), succeedingStampForX(stamp(0, 10), stamp(0)));
+        Assert.assertEquals(stamp(-10, -1), succeedingStampForX(stamp(-10, 0), stamp(0)));
+        Assert.assertEquals(stamp(Integer.MIN_VALUE + 1, Integer.MIN_VALUE + 10),
+                        succeedingStampForX(stamp(Integer.MIN_VALUE, Integer.MIN_VALUE + 10), stamp(Integer.MIN_VALUE)));
+        Assert.assertEquals(stamp(Integer.MAX_VALUE - 10, Integer.MAX_VALUE - 1),
+                        succeedingStampForX(stamp(Integer.MAX_VALUE - 10, Integer.MAX_VALUE), stamp(Integer.MAX_VALUE)));
+        Assert.assertEquals(stampWithoutZero(-10, 10), succeedingStampForX(stamp(-10, 10), stamp(0)));
+
+        assertEmptyStamp(succeedingStampForX(stamp(Integer.MIN_VALUE), stamp(Integer.MIN_VALUE)));
+        assertEmptyStamp(succeedingStampForX(stamp(Integer.MAX_VALUE), stamp(Integer.MAX_VALUE)));
+        Assert.assertNull(succeedingStampForX(stamp(0, 10), stamp(1)));
+        Assert.assertNull(succeedingStampForX(stamp(0, 10), stamp(0, 1)));
+    }
+
+    @Test
+    public void testNegatedEqualitySucceedingStampForY() {
+        Assert.assertEquals(stamp(1, 10), succeedingStampForY(stamp(0), stamp(0, 10)));
+        Assert.assertEquals(stamp(-10, -1), succeedingStampForY(stamp(0), stamp(-10, 0)));
+        Assert.assertEquals(stampWithoutZero(-10, 10), succeedingStampForY(stamp(0), stamp(-10, 10)));
+    }
+
+    private static IntegerStamp stamp(long value) {
+        return stamp(value, value);
+    }
+
+    private static IntegerStamp stamp(long lowerBound, long upperBound) {
+        return IntegerStamp.create(32, lowerBound, upperBound);
+    }
+
+    private static IntegerStamp stampWithoutZero(long lowerBound, long upperBound) {
+        return IntegerStamp.create(32, lowerBound, upperBound, 0, CodeUtil.mask(32), false);
+    }
+
+    private static IntegerEqualsNode newIntegerEqualsNode() {
+        return new IntegerEqualsNode(ConstantNode.forInt(0), ConstantNode.forInt(1));
+    }
+
+    private static Stamp succeedingStampForX(Stamp xStamp, Stamp yStamp) {
+        return newIntegerEqualsNode().getSucceedingStampForX(true, xStamp, yStamp);
+    }
+
+    private static Stamp succeedingStampForY(Stamp xStamp, Stamp yStamp) {
+        return newIntegerEqualsNode().getSucceedingStampForY(true, xStamp, yStamp);
+    }
+
+    private static void assertEmptyStamp(Stamp stamp) {
+        Assert.assertNotNull(stamp);
+        Assert.assertTrue(stamp.toString(), stamp.isEmpty());
     }
 
     private void test(String snippet, String referenceSnippet) {

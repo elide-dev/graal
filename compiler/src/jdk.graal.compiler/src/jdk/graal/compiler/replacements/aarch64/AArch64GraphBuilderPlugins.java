@@ -27,11 +27,13 @@ package jdk.graal.compiler.replacements.aarch64;
 import java.lang.reflect.Type;
 import java.util.Arrays;
 
+import jdk.graal.compiler.core.common.memory.BarrierType;
+
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.Stride;
 import jdk.graal.compiler.core.common.calc.Condition;
-import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.memory.MemoryOrderMode;
+import jdk.graal.compiler.lir.gen.LIRGeneratorTool.ArrayIndexOfVariant;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.NamedLocationIdentity;
 import jdk.graal.compiler.nodes.NodeView;
@@ -49,6 +51,7 @@ import jdk.graal.compiler.nodes.extended.JavaReadNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.ConditionalInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
 import jdk.graal.compiler.nodes.java.ArrayLengthNode;
@@ -67,6 +70,7 @@ import jdk.graal.compiler.replacements.nodes.ArrayFillNode;
 import jdk.graal.compiler.replacements.nodes.ArrayIndexOfNode;
 import jdk.graal.compiler.replacements.nodes.FloatToHalfFloatNode;
 import jdk.graal.compiler.replacements.nodes.HalfFloatToFloatNode;
+import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.meta.DeoptimizationAction;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -119,19 +123,29 @@ public class AArch64GraphBuilderPlugins implements TargetGraphBuilderPlugins {
         registerFMA(r);
         registerMinMax(r);
 
-        r.register(new InvocationPlugin("copySign", float.class, float.class) {
+        r.register(new ConditionalInvocationPlugin("copySign", float.class, float.class) {
 
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode magnitude, ValueNode sign) {
                 b.addPush(JavaKind.Float, new CopySignNode(magnitude, sign));
                 return true;
             }
+
+            @Override
+            public boolean isApplicable(Architecture arch) {
+                return CopySignNode.isSupported(arch);
+            }
         });
-        r.register(new InvocationPlugin("copySign", double.class, double.class) {
+        r.register(new ConditionalInvocationPlugin("copySign", double.class, double.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode magnitude, ValueNode sign) {
                 b.addPush(JavaKind.Double, new CopySignNode(magnitude, sign));
                 return true;
+            }
+
+            @Override
+            public boolean isApplicable(Architecture arch) {
+                return CopySignNode.isSupported(arch);
             }
         });
         r.register(new InvocationPlugin("round", float.class) {
@@ -263,8 +277,8 @@ public class AArch64GraphBuilderPlugins implements TargetGraphBuilderPlugins {
                 //        }
                 //
                 //        // Offset calc. outside of the actual intrinsic.
-                //        Pointer srcPointer = Word.objectToTrackedPointer(src).add(byteArrayBaseOffset(INJECTED)).add(srcIndex * byteArrayIndexScale(INJECTED));
-                //        Pointer destPointer = Word.objectToTrackedPointer(dest).add(byteArrayBaseOffset(INJECTED)).add(destIndex * 2 * byteArrayIndexScale(INJECTED));
+                //        Pointer srcPointer = ObjectAccess.objectToTrackedPointer(src).add(byteArrayBaseOffset(INJECTED)).add(srcIndex * byteArrayIndexScale(INJECTED));
+                //        Pointer destPointer = ObjectAccess.objectToTrackedPointer(dest).add(byteArrayBaseOffset(INJECTED)).add(destIndex * 2 * byteArrayIndexScale(INJECTED));
                 //        StringLatin1InflateNode.inflate(srcPointer, destPointer, len, JavaKind.Byte);
                 // @formatter:on
                 try (InvocationPluginHelper helper = new InvocationPluginHelper(b, targetMethod)) {
@@ -293,8 +307,8 @@ public class AArch64GraphBuilderPlugins implements TargetGraphBuilderPlugins {
                 //        }
                 //
                 //        // Offset calc. outside of the actual intrinsic.
-                //        Pointer srcPointer = Word.objectToTrackedPointer(src).add(byteArrayBaseOffset(INJECTED)).add(srcIndex * byteArrayIndexScale(INJECTED));
-                //        Pointer destPointer = Word.objectToTrackedPointer(dest).add(charArrayBaseOffset(INJECTED)).add(destIndex * charArrayIndexScale(INJECTED));
+                //        Pointer srcPointer = ObjectAccess.objectToTrackedPointer(src).add(byteArrayBaseOffset(INJECTED)).add(srcIndex * byteArrayIndexScale(INJECTED));
+                //        Pointer destPointer = ObjectAccess.objectToTrackedPointer(dest).add(charArrayBaseOffset(INJECTED)).add(destIndex * charArrayIndexScale(INJECTED));
                 //        StringLatin1InflateNode.inflate(srcPointer, destPointer, len, JavaKind.Char);
                 // @formatter:on
                 try (InvocationPluginHelper helper = new InvocationPluginHelper(b, targetMethod)) {
@@ -316,12 +330,24 @@ public class AArch64GraphBuilderPlugins implements TargetGraphBuilderPlugins {
             public SnippetTemplate.SnippetInfo getSnippet(StringLatin1Snippets.Templates templates) {
                 return templates.indexOf;
             }
+
+            @Override
+            public boolean execute(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode[] args) {
+                // The snippet creates ArrayIndexOfNodes directly, bypassing plugin admission.
+                return ArrayIndexOfNode.isSupported(b.getLowerer().getTarget().arch, Stride.S1, ArrayIndexOfVariant.MatchAny) &&
+                                super.execute(b, targetMethod, receiver, args);
+            }
         });
-        r.register(new InvocationPlugin("indexOfChar", byte[].class, int.class, int.class, int.class) {
+        r.register(new ConditionalInvocationPlugin("indexOfChar", byte[].class, int.class, int.class, int.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value, ValueNode ch, ValueNode fromIndex, ValueNode max) {
                 b.addPush(JavaKind.Int, ArrayIndexOfNode.createIndexOfSingle(b, JavaKind.Byte, Stride.S1, value, max, fromIndex, ch));
                 return true;
+            }
+
+            @Override
+            public boolean isApplicable(Architecture arch) {
+                return ArrayIndexOfNode.isSupported(arch, Stride.S1, ArrayIndexOfVariant.MatchAny);
             }
         });
     }
@@ -344,8 +370,8 @@ public class AArch64GraphBuilderPlugins implements TargetGraphBuilderPlugins {
                 //            DeoptimizeNode.deopt(DeoptimizationAction.None, DeoptimizationReason.BoundsCheckException);
                 //        }
                 //
-                //        Pointer srcPointer = Word.objectToTrackedPointer(src).add(byteArrayBaseOffset(INJECTED)).add(srcIndex * charArrayIndexScale(INJECTED));
-                //        Pointer destPointer = Word.objectToTrackedPointer(dest).add(byteArrayBaseOffset(INJECTED)).add(destIndex * byteArrayIndexScale(INJECTED));
+                //        Pointer srcPointer = ObjectAccess.objectToTrackedPointer(src).add(byteArrayBaseOffset(INJECTED)).add(srcIndex * charArrayIndexScale(INJECTED));
+                //        Pointer destPointer = ObjectAccess.objectToTrackedPointer(dest).add(byteArrayBaseOffset(INJECTED)).add(destIndex * byteArrayIndexScale(INJECTED));
                 //        return StringUTF16CompressNode.compress(srcPointer, destPointer, len, JavaKind.Byte);
                 // @formatter:on
 
@@ -374,8 +400,8 @@ public class AArch64GraphBuilderPlugins implements TargetGraphBuilderPlugins {
                 //            DeoptimizeNode.deopt(DeoptimizationAction.None, DeoptimizationReason.BoundsCheckException);
                 //        }
                 //
-                //        Pointer srcPointer = Word.objectToTrackedPointer(src).add(charArrayBaseOffset(INJECTED)).add(srcIndex * charArrayIndexScale(INJECTED));
-                //        Pointer destPointer = Word.objectToTrackedPointer(dest).add(byteArrayBaseOffset(INJECTED)).add(destIndex * byteArrayIndexScale(INJECTED));
+                //        Pointer srcPointer = ObjectAccess.objectToTrackedPointer(src).add(charArrayBaseOffset(INJECTED)).add(srcIndex * charArrayIndexScale(INJECTED));
+                //        Pointer destPointer = ObjectAccess.objectToTrackedPointer(dest).add(byteArrayBaseOffset(INJECTED)).add(destIndex * byteArrayIndexScale(INJECTED));
                 //        return StringUTF16CompressNode.compress(srcPointer, destPointer, len, JavaKind.Char);
                 // @formatter:on
                 try (InvocationPluginHelper helper = new InvocationPluginHelper(b, targetMethod)) {
@@ -397,13 +423,25 @@ public class AArch64GraphBuilderPlugins implements TargetGraphBuilderPlugins {
             public SnippetTemplate.SnippetInfo getSnippet(StringUTF16Snippets.Templates templates) {
                 return templates.indexOfUnsafe;
             }
+
+            @Override
+            public boolean execute(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode[] args) {
+                // The snippet creates ArrayIndexOfNodes directly, bypassing plugin admission.
+                return ArrayIndexOfNode.isSupported(b.getLowerer().getTarget().arch, Stride.S2, ArrayIndexOfVariant.MatchAny) &&
+                                super.execute(b, targetMethod, receiver, args);
+            }
         });
-        r.register(new InvocationPlugin("indexOfChar", byte[].class, int.class, int.class, int.class) {
+        r.register(new ConditionalInvocationPlugin("indexOfChar", byte[].class, int.class, int.class, int.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value, ValueNode ch, ValueNode fromIndex, ValueNode max) {
                 ZeroExtendNode toChar = b.add(new ZeroExtendNode(b.add(new NarrowNode(ch, JavaKind.Char.getBitCount())), JavaKind.Int.getBitCount()));
                 b.addPush(JavaKind.Int, ArrayIndexOfNode.createIndexOfSingle(b, JavaKind.Byte, Stride.S2, value, max, fromIndex, toChar));
                 return true;
+            }
+
+            @Override
+            public boolean isApplicable(Architecture arch) {
+                return ArrayIndexOfNode.isSupported(arch, Stride.S2, ArrayIndexOfVariant.MatchAny);
             }
         });
         Registration r2 = new Registration(plugins, StringUTF16Snippets.class);

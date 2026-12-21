@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,14 +29,14 @@ import java.lang.reflect.Executable;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunctionPointer;
-import org.graalvm.word.Pointer;
 
-import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.jdk.InternalVMMethod;
-import com.oracle.svm.core.meta.MethodRef;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.meta.MethodRef;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.core.meta.MethodRefUtils;
+import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
 
+import jdk.internal.vm.annotation.Hidden;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 @InternalVMMethod
@@ -90,7 +90,7 @@ public abstract class SubstrateAccessor {
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public ResolvedJavaMethod getExpandSignatureMethod() {
-        return expandSignature.getMethod();
+        return MethodRefSupport.getMethod(expandSignature);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -98,24 +98,20 @@ public abstract class SubstrateAccessor {
         return targetMethod;
     }
 
-    @SuppressWarnings("unchecked")
-    protected static <T extends CFunctionPointer> T getCodePointer(MethodRef ref) {
-        Pointer p = (Pointer) ref;
-        if (SubstrateOptions.useRelativeCodePointers() && p.notEqual(0)) {
-            p = p.add(KnownIntrinsics.codeBase());
-        }
-        return (T) p;
-    }
-
     protected final <T extends CFunctionPointer> T getDirectTarget() {
-        return getCodePointer(directTarget);
+        return MethodRefUtils.asCodePointer(directTarget);
     }
 
     protected final <T extends CFunctionPointer> T getExpandSignature() {
-        return getCodePointer(expandSignature);
+        return MethodRefUtils.asCodePointer(expandSignature);
     }
 
-    public Object invokeSpecial(Object obj, Object[] args) {
+    /*
+     * This is @Hidden. This is important as this is called as part of the method handle
+     * implementation where this frame is not expected to appear.
+     */
+    @Hidden
+    public Object methodHandleInvokeSpecial(Object obj, Object[] args) {
         CFunctionPointer target = getDirectTarget();
         if (target.isNull()) {
             throw new IllegalArgumentException("Cannot do invokespecial for an abstract method");

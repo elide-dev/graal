@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -40,7 +40,6 @@
  */
 package com.oracle.truffle.dsl.processor.bytecode.parser;
 
-import static com.oracle.truffle.dsl.processor.java.ElementUtils.firstLetterUpperCase;
 import static com.oracle.truffle.dsl.processor.java.ElementUtils.getSimpleName;
 import static com.oracle.truffle.dsl.processor.java.ElementUtils.isAssignable;
 import static com.oracle.truffle.dsl.processor.java.ElementUtils.typeEqualsAny;
@@ -55,7 +54,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.AnnotationValue;
@@ -87,11 +85,10 @@ import com.oracle.truffle.dsl.processor.bytecode.model.OperationModel.OperationK
 import com.oracle.truffle.dsl.processor.bytecode.model.ShortCircuitInstructionModel;
 import com.oracle.truffle.dsl.processor.bytecode.model.ShortCircuitInstructionModel.Operator;
 import com.oracle.truffle.dsl.processor.bytecode.model.Signature;
-import com.oracle.truffle.dsl.processor.bytecode.parser.SpecializationSignatureParser.SpecializationSignature;
+import com.oracle.truffle.dsl.processor.bytecode.model.Signature.Operand;
 import com.oracle.truffle.dsl.processor.generator.FlatNodeGenFactory;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
 import com.oracle.truffle.dsl.processor.java.model.CodeAnnotationMirror;
-import com.oracle.truffle.dsl.processor.java.model.CodeAnnotationValue;
 import com.oracle.truffle.dsl.processor.java.model.CodeExecutableElement;
 import com.oracle.truffle.dsl.processor.java.model.CodeTypeElement;
 import com.oracle.truffle.dsl.processor.java.model.CodeTypeMirror.ArrayCodeTypeMirror;
@@ -162,6 +159,13 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
 
         TypeElement typeElement = (TypeElement) element;
+        /*
+         * NodeParser processes proxyable nodes first. If it rejected the execute metadata, there is
+         * no valid signature to parse as an operation and a second model would lose those errors.
+         */
+        if (NodeParser.hasInvalidExecutionMetadata(typeElement)) {
+            return null;
+        }
         if (annotationMirrors.size() != 1) {
             throw new IllegalArgumentException(String.format("Expected element %s to have one %s annotation, but %d found.", typeElement.getSimpleName(), annotationType, annotationMirrors.size()));
         }
@@ -185,6 +189,8 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             kind = OperationKind.CUSTOM_INSTRUMENTATION;
         } else if (ElementUtils.typeEquals(mirror.getAnnotationType(), types.Yield)) {
             kind = OperationKind.CUSTOM_YIELD;
+        } else if (ElementUtils.typeEquals(mirror.getAnnotationType(), types.Return)) {
+            kind = OperationKind.CUSTOM_RETURN;
         } else {
             kind = OperationKind.CUSTOM;
         }
@@ -193,6 +199,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         if (customOperation == null) {
             return null;
         }
+        BytecodeDSLParser.validateOperationName(customOperation, null, null, name, isProxy());
 
         AnnotationValue forceCachedValue = ElementUtils.getAnnotationValue(mirror, "forceCached", false);
         if (forceCachedValue != null) {
@@ -212,7 +219,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
 
         OperationModel operation = customOperation.operation;
 
-        validateCustomOperation(customOperation, typeElement, mirror, name);
+        validateCustomOperation(customOperation, typeElement, mirror);
         ConstantOperandsModel constantOperands = getConstantOperands(customOperation, typeElement, mirror);
         operation.constantOperands = constantOperands;
         if (customOperation.hasErrors()) {
@@ -240,7 +247,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             }
         }
 
-        List<SpecializationSignature> signatures = parseSignatures(specializations, customOperation, constantOperands);
+        List<Signature> signatures = parseSpecializationSignatures(specializations, customOperation, constantOperands);
         if (customOperation.hasErrors()) {
             return customOperation;
         }
@@ -262,8 +269,10 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         } else if (ElementUtils.typeEquals(mirror.getAnnotationType(), types.EpilogExceptional)) {
             validateEpilogExceptionalSignature(customOperation, signature, specializations, signatures);
         } else {
-            if (operation.kind == OperationKind.CUSTOM_YIELD) {
+            if (ElementUtils.typeEquals(mirror.getAnnotationType(), types.Yield)) {
                 validateYieldSignature(customOperation, signature);
+            } else if (ElementUtils.typeEquals(mirror.getAnnotationType(), types.Return)) {
+                validateReturnSignature(customOperation, signature);
             }
 
             List<TypeMirror> tags = ElementUtils.getAnnotationValueList(TypeMirror.class, mirror, "tags");
@@ -305,7 +314,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
                                 "@%s.startOffset is not supported for variadic return specifications. It is supported for variadic operands only.",
                                 getSimpleName(types.Variadic));
             }
-            if (!ElementUtils.typeEquals(signature.returnType, context.getType(Object[].class))) {
+            if (!ElementUtils.typeEquals(signature.returnType(), context.getType(Object[].class))) {
                 customOperation.addError(variadicReturn, null,
                                 "@%s annotated operations must return Object[] for all specializations.",
                                 getSimpleName(types.Variadic));
@@ -318,25 +327,21 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             return customOperation;
         }
 
-        operation.isVariadic = signature.isVariadic || isShortCircuit();
-        operation.variadicOffset = signature.variadicOffset;
-        operation.isVoid = signature.isVoid;
+        operation.isVariadic = signature.isVariadic() || isShortCircuit();
+        operation.variadicOffset = signature.variadicOffset();
+        operation.isVoid = operation.kind == OperationKind.CUSTOM_RETURN || signature.isVoid();
 
-        List<List<String>> dynamicOperandNames = collectDynamicOperandNames(signatures, signature);
-        DynamicOperandModel[] dynamicOperands = new DynamicOperandModel[signature.dynamicOperandCount];
-        for (int i = 0; i < dynamicOperands.length; i++) {
-            dynamicOperands[i] = new DynamicOperandModel(dynamicOperandNames.get(i), false, signature.isVariadicParameter(i));
+        DynamicOperandModel[] dynamicOperands = new DynamicOperandModel[signature.dynamicOperandCount()];
+        for (Operand dynamicOperand : signature.dynamicOperands()) {
+            dynamicOperands[dynamicOperand.dynamicIndex()] = new DynamicOperandModel(List.of(dynamicOperand.name()), false, signature.isVariadicOperand(dynamicOperand));
         }
         operation.dynamicOperands = dynamicOperands;
 
         produceConstantOperandWarnings(customOperation, signature, mirror);
-        List<String> constantOperandBeforeNames = mergeConstantOperandNames(customOperation, constantOperands.before(), signatures, 0);
-        List<String> constantOperandAfterNames = mergeConstantOperandNames(customOperation, constantOperands.after(), signatures,
-                        signature.constantOperandsBeforeCount + signature.dynamicOperandCount);
-        operation.constantOperandBeforeNames = constantOperandBeforeNames;
-        operation.constantOperandAfterNames = constantOperandAfterNames;
-        operation.operationBeginArguments = createOperationConstantArguments(constantOperands.before(), constantOperandBeforeNames);
-        operation.operationEndArguments = createOperationConstantArguments(constantOperands.after(), constantOperandAfterNames);
+
+        operation.setOperationBeginArguments(createOperationConstantArguments(customOperation, constantOperands.before(), signatures, 0));
+        operation.setOperationEndArguments(createOperationConstantArguments(customOperation, constantOperands.after(), signatures,
+                        constantOperands.before().size() + signature.dynamicOperandCount()));
 
         createCustomInstruction(customOperation, generatedNode, signature, name);
 
@@ -350,41 +355,72 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
     }
 
     private void parseStoreBytecodeIndex(AnnotationMirror mirror, OperationModel operation) {
-        if (!parent.storeBciInFrame) {
-            return;
-        }
-
         CustomOperationModel custom = operation.customModel;
         if (custom == null) {
             return;
         }
 
+        if (!parent.needsBciSlot()) {
+            if (forProxyValidation || operation.getNodeData() == null) {
+                return;
+            }
+            AnnotationMirror proxyableMirror = resolveProxyableAnnotationMirror(mirror);
+            Boolean explicitStore = proxyableMirror == null ? null : ElementUtils.getAnnotationValue(Boolean.class, proxyableMirror, "storeBytecodeIndex", false);
+            AnnotationValue proxyValue = resolveProxyableAnnotationValue(mirror);
+            boolean proxy = proxyValue != null;
+            String message = "Explicit bytecode index storage has no effect because this interpreter does not allocate a bytecode index frame slot.";
+            boolean annotatedSpecialization = false;
+            for (SpecializationData s : operation.getNodeData().getReachableSpecializations()) {
+                if (s.getMethod() == null) {
+                    continue;
+                }
+                AnnotationMirror store = ElementUtils.findAnnotationMirror(s.getMethod(), types.StoreBytecodeIndex);
+                if (store != null) {
+                    annotatedSpecialization = true;
+                    if (!proxy) {
+                        s.addSuppressableWarning(TruffleSuppressedWarnings.INTERPRETED_PERFORMANCE, store, null, message);
+                    }
+                }
+            }
+            if (proxy && (Boolean.TRUE.equals(explicitStore) || annotatedSpecialization)) {
+                parent.addSuppressableWarning(TruffleSuppressedWarnings.INTERPRETED_PERFORMANCE, mirror, proxyValue, message);
+            } else if (!proxy && Boolean.TRUE.equals(explicitStore)) {
+                custom.addSuppressableWarning(TruffleSuppressedWarnings.INTERPRETED_PERFORMANCE, message);
+            }
+            return;
+        }
+
         if (ElementUtils.typeEquals(mirror.getAnnotationType(), types.Yield)) {
-            // Since the frame escapes, yields always store the bytecode index.
-            custom.setStoreBytecodeIndex(true);
+            // Escaping frames require automatic storage, but MANUAL only stores on request.
+            custom.setStoreBytecodeIndex(parent.bytecodeIndexMode != BytecodeDSLModel.BytecodeIndexMode.MANUAL);
             return;
         }
 
         AnnotationMirror proxyableMirror = resolveProxyableAnnotationMirror(mirror);
-        custom.setStoreBytecodeIndex(ElementUtils.getAnnotationValue(Boolean.class, proxyableMirror, "storeBytecodeIndex", false));
+        Boolean storeBytecodeIndexValue = ElementUtils.getAnnotationValue(Boolean.class, proxyableMirror, "storeBytecodeIndex", false);
+        if (storeBytecodeIndexValue == null && parent.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.MANUAL) {
+            storeBytecodeIndexValue = false;
+        }
+        custom.setStoreBytecodeIndex(storeBytecodeIndexValue);
 
-        if (operation.instruction.nodeData == null) {
+        if (operation.getNodeData() == null) {
             return;
         }
 
         if (forProxyValidation && !custom.isStoreBytecodeIndexSet()) {
             /*
-             * We do not know whether storeBytecodeIndexInFrame is set when we validate nodes
-             * for @OperationProxy.Proxyable. Hence we emit a warning for @OperationProxy if its not
-             * yet set but needed. We then only continue validation if
-             * OperationProxy.Proxyable(storeBytecodeIndex=true|false) is explictly set. This avoids
-             * emitting warnings for all nodes even if they are not used for a root node without
-             * storeBytecodeIndexInFrame.
+             * We do not know the bytecode index mode when we validate nodes for
+             * @OperationProxy.Proxyable. Hence we emit a warning for @OperationProxy if it is not yet
+             * set but needed. We then only continue validation if
+             * OperationProxy.Proxyable(storeBytecodeIndex=true|false) is explicitly set. This
+             * avoids emitting warnings for all nodes even if they are not used by an interpreter
+             * that automatically stores bytecode indices.
              */
             return;
         }
 
-        if (custom.inferStoreBytecodeIndex() && !custom.isStoreBytecodeIndexSet()) {
+        boolean reportOptimizationWarnings = parent.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.FRAME;
+        if (reportOptimizationWarnings && custom.inferStoreBytecodeIndex() && !custom.isStoreBytecodeIndexSet()) {
             MessageContainer targetMessageContainer;
             AnnotationMirror proxyMirror;
             AnnotationValue proxyValue;
@@ -421,14 +457,14 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             return;
         }
 
-        if (custom.isStoreBytecodeIndexSet() && custom.isStoreBytecodeIndex() && !custom.inferStoreBytecodeIndex()) {
+        if (reportOptimizationWarnings && custom.isStoreBytecodeIndexSet() && custom.isStoreBytecodeIndex() && !custom.inferStoreBytecodeIndex()) {
             custom.addSuppressableWarning(
                             TruffleSuppressedWarnings.INTERPRETED_PERFORMANCE,
                             "The attribute @%s(storeBytecodeIndex=true) is set, but the DSL infers that this operation does need an updated bytecode index. Please suppress this warning if the DSL is wrong and the operation does need it.",
                             getSimpleName(custom.getTemplateTypeAnnotation().getAnnotationType()));
         }
 
-        for (SpecializationData s : operation.instruction.nodeData.getReachableSpecializations()) {
+        for (SpecializationData s : operation.getNodeData().getReachableSpecializations()) {
             ExecutableElement method = s.getMethod();
             if (method == null) {
                 continue;
@@ -448,31 +484,6 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
     }
 
-    private static List<List<String>> collectDynamicOperandNames(List<SpecializationSignature> signatures, Signature signature) {
-        List<List<String>> result = new ArrayList<>();
-        for (int i = 0; i < signature.dynamicOperandCount; i++) {
-            result.add(getDynamicOperandNames(signatures, signature.constantOperandsBeforeCount + i));
-        }
-        return result;
-    }
-
-    private static List<String> mergeConstantOperandNames(CustomOperationModel customOperation, List<ConstantOperandModel> constantOperands, List<SpecializationSignature> signatures,
-                    int operandOffset) {
-        List<String> result = new ArrayList<>();
-        for (int i = 0; i < constantOperands.size(); i++) {
-            ConstantOperandModel constantOperand = constantOperands.get(i);
-            List<String> operandNames = getConstantOperandNames(signatures, constantOperand, operandOffset + i);
-            if (operandNames.size() > 1) {
-                customOperation.addWarning(constantOperand.mirror(), null,
-                                "Specializations use multiple different names for this operand (%s). It is recommended to use the same name in each specialization or to explicitly provide a name for the operand.",
-                                operandNames);
-            }
-            // Take the first name.
-            result.add(operandNames.getFirst());
-        }
-        return result;
-    }
-
     private void produceConstantOperandWarnings(CustomOperationModel customOperation, Signature polymorphicSignature, AnnotationMirror mirror) {
         ConstantOperandsModel constantOperands = customOperation.operation.constantOperands;
         for (ConstantOperandModel constantOperand : constantOperands.before()) {
@@ -485,21 +496,13 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
 
     }
 
-    private static List<String> getDynamicOperandNames(List<SpecializationSignature> signatures, int operandIndex) {
-        LinkedHashSet<String> result = new LinkedHashSet<>();
-        for (SpecializationSignature signature : signatures) {
-            result.add(signature.operandNames().get(operandIndex));
-        }
-        return new ArrayList<>(result);
-    }
-
-    private static List<String> getConstantOperandNames(List<SpecializationSignature> signatures, ConstantOperandModel constantOperand, int operandIndex) {
+    private static List<String> getConstantOperandNames(List<Signature> signatures, ConstantOperandModel constantOperand, int operandIndex) {
         if (!constantOperand.name().isEmpty()) {
             return List.of(constantOperand.name());
         }
         LinkedHashSet<String> result = new LinkedHashSet<>();
-        for (SpecializationSignature signature : signatures) {
-            result.add(signature.operandNames().get(operandIndex));
+        for (Signature signature : signatures) {
+            result.add(signature.operands().get(operandIndex).name());
         }
         return new ArrayList<>(result);
     }
@@ -513,7 +516,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             return;
         }
 
-        if (polymorphicSignature.dynamicOperandCount == 0 && constantOperand.specifyAtEnd() != null) {
+        if (polymorphicSignature.dynamicOperandCount() == 0 && constantOperand.specifyAtEnd() != null) {
             customOperation.addWarning(constantOperand.mirror(),
                             ElementUtils.getAnnotationValue(constantOperand.mirror(), "specifyAtEnd"),
                             "The specifyAtEnd attribute is unnecessary. This operation does not take any dynamic operands, so all operands will be provided to a single emit%s method.",
@@ -522,8 +525,8 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
     }
 
     private void validateInstrumentationSignature(CustomOperationModel customOperation, Signature signature) {
-        if (signature.isVoid ^ signature.dynamicOperandCount == 0) {
-            if (signature.isVoid) {
+        if (signature.isVoid() ^ signature.dynamicOperandCount() == 0) {
+            if (signature.isVoid()) {
                 customOperation.addError(String.format("An @%s operation cannot be void and also specify a dynamic operand. " +
                                 "Instrumentations must have transparent stack effects. " + //
                                 "Change the return type or remove the dynamic operand to resolve this.",
@@ -534,12 +537,12 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
                                 "Use void as the return type or specify a single dynamic operand value to resolve this.",
                                 getSimpleName(types.Instrumentation)));
             }
-        } else if (signature.dynamicOperandCount > 1) {
+        } else if (signature.dynamicOperandCount() > 1) {
             customOperation.addError(String.format("An @%s operation cannot have more than one dynamic operand. " +
                             "Instrumentations must have transparent stack effects. " + //
                             "Remove the additional operands to resolve this.",
                             getSimpleName(types.Instrumentation)));
-        } else if (signature.isVariadic) {
+        } else if (signature.isVariadic()) {
             customOperation.addError(String.format("An @%s operation cannot use @%s for its dynamic operand. " +
                             "Instrumentations must have transparent stack effects. " + //
                             "Remove the variadic annotation to resolve this.",
@@ -549,20 +552,87 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
     }
 
     private void validateYieldSignature(CustomOperationModel customOperation, Signature signature) {
-        if (signature.isVoid) {
+        if (signature.isVoid()) {
             customOperation.addError("A @%s cannot be void. It must return a value, which becomes the result yielded to the caller.", getSimpleName(types.Yield));
         }
-        if (signature.dynamicOperandCount > 1) {
-            customOperation.addError("A @%s must take zero or one dynamic operands.", getSimpleName(types.Yield));
+        int dynamicOperandCount = signature.dynamicOperandCount();
+        AnnotationMirror mirror = customOperation.getTemplateTypeAnnotation();
+        AnnotationValue resultOperandIndexValue = ElementUtils.getAnnotationValue(mirror, "resultOperandIndex", false);
+        int resultOperandIndex;
+        if (resultOperandIndexValue == null) {
+            if (dynamicOperandCount > 1) {
+                customOperation.addError(mirror, null,
+                                "A @%s with multiple dynamic operands must specify resultOperandIndex.",
+                                getSimpleName(types.Yield));
+                return;
+            }
+            resultOperandIndex = 0;
+        } else {
+            if (dynamicOperandCount == 0) {
+                customOperation.addError(mirror, resultOperandIndexValue,
+                                "A @%s with no dynamic operands cannot specify resultOperandIndex. Remove resultOperandIndex or add dynamic operands to resolve this error.",
+                                getSimpleName(types.Yield));
+                return;
+            }
+            resultOperandIndex = ElementUtils.resolveAnnotationValue(Integer.class, resultOperandIndexValue);
+            if (resultOperandIndex < 0 || dynamicOperandCount <= resultOperandIndex) {
+                customOperation.addError(mirror, resultOperandIndexValue,
+                                "Invalid resultOperandIndex %s for @%s. The value must be between 0 and %s.",
+                                resultOperandIndex,
+                                getSimpleName(types.Yield),
+                                dynamicOperandCount - 1);
+                return;
+            }
         }
+        customOperation.setResultOperandIndex(resultOperandIndex);
+    }
+
+    private void validateReturnSignature(CustomOperationModel customOperation, Signature signature) {
+        if (signature.isVoid()) {
+            customOperation.addError("A @%s cannot be void. It must return a value, which becomes the value returned from the root node.", getSimpleName(types.Return));
+        }
+        int dynamicOperandCount = signature.dynamicOperandCount();
+        AnnotationMirror mirror = customOperation.getTemplateTypeAnnotation();
+        AnnotationValue resultOperandIndexValue = ElementUtils.getAnnotationValue(mirror, "resultOperandIndex", false);
+        int resultOperandIndex;
+        if (resultOperandIndexValue == null) {
+            if (dynamicOperandCount == 0) {
+                customOperation.addError("A @%s must take at least one dynamic operand for the returned value. Add a dynamic operand to resolve this error.", getSimpleName(types.Return));
+                return;
+            }
+            if (dynamicOperandCount > 1) {
+                customOperation.addError(mirror, null,
+                                "A @%s with multiple dynamic operands must specify resultOperandIndex.",
+                                getSimpleName(types.Return));
+                return;
+            }
+            resultOperandIndex = 0;
+        } else {
+            if (dynamicOperandCount == 0) {
+                customOperation.addError(mirror, resultOperandIndexValue,
+                                "A @%s with no dynamic operands cannot specify resultOperandIndex. Remove resultOperandIndex or add dynamic operands to resolve this error.",
+                                getSimpleName(types.Return));
+                return;
+            }
+            resultOperandIndex = ElementUtils.resolveAnnotationValue(Integer.class, resultOperandIndexValue);
+            if (resultOperandIndex < 0 || dynamicOperandCount <= resultOperandIndex) {
+                customOperation.addError(mirror, resultOperandIndexValue,
+                                "Invalid resultOperandIndex %s for @%s. The value must be between 0 and %s.",
+                                resultOperandIndex,
+                                getSimpleName(types.Return),
+                                dynamicOperandCount - 1);
+                return;
+            }
+        }
+        customOperation.setResultOperandIndex(resultOperandIndex);
     }
 
     private void validatePrologSignature(CustomOperationModel customOperation, Signature signature) {
-        if (signature.dynamicOperandCount > 0) {
+        if (signature.dynamicOperandCount() > 0) {
             customOperation.addError(String.format("A @%s operation cannot have any dynamic operands. " +
                             "Remove the operands to resolve this.",
                             getSimpleName(types.Prolog)));
-        } else if (!signature.isVoid) {
+        } else if (!signature.isVoid()) {
             customOperation.addError(String.format("A @%s operation cannot have a return value. " +
                             "Use void as the return type.",
                             getSimpleName(types.Prolog)));
@@ -570,11 +640,11 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
     }
 
     private void validateEpilogReturnSignature(CustomOperationModel customOperation, Signature signature) {
-        if (signature.dynamicOperandCount != 1) {
+        if (signature.dynamicOperandCount() != 1) {
             customOperation.addError(String.format("An @%s operation must have exactly one dynamic operand for the returned value. " +
                             "Update all specializations to take one operand to resolve this.",
                             getSimpleName(types.EpilogReturn)));
-        } else if (signature.isVoid) {
+        } else if (signature.isVoid()) {
             customOperation.addError(String.format("An @%s operation must have a return value. " +
                             "The result is returned from the root node instead of the original return value. " +
                             "Update all specializations to return a value to resolve this.",
@@ -583,8 +653,8 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
 
     }
 
-    private void validateEpilogExceptionalSignature(CustomOperationModel customOperation, Signature signature, List<ExecutableElement> specializations, List<SpecializationSignature> signatures) {
-        if (signature.dynamicOperandCount != 1) {
+    private void validateEpilogExceptionalSignature(CustomOperationModel customOperation, Signature signature, List<ExecutableElement> specializations, List<Signature> signatures) {
+        if (signature.dynamicOperandCount() != 1) {
             customOperation.addError(String.format("An @%s operation must have exactly one dynamic operand for the exception. " +
                             "Update all specializations to take one operand to resolve this.",
                             getSimpleName(types.EpilogExceptional)));
@@ -592,8 +662,8 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
 
         for (int i = 0; i < signatures.size(); i++) {
-            Signature individualSignature = signatures.get(i).signature();
-            TypeMirror argType = individualSignature.operandTypes.get(0);
+            Signature individualSignature = signatures.get(i);
+            TypeMirror argType = individualSignature.operandTypes().get(0);
             if (!isAssignable(argType, types.AbstractTruffleException)) {
                 customOperation.addError(String.format("The operand type for %s must be %s or a subclass.",
                                 specializations.get(i).getSimpleName(),
@@ -604,21 +674,25 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             return;
         }
 
-        if (!signature.isVoid) {
+        if (!signature.isVoid()) {
             customOperation.addError(String.format("An @%s operation cannot have a return value. " +
                             "Use void as the return type.",
                             getSimpleName(types.EpilogExceptional)));
         }
     }
 
-    private OperationArgument[] createOperationConstantArguments(List<ConstantOperandModel> operands, List<String> operandNames) {
-        if (operands.size() != operandNames.size()) {
-            throw new AssertionError("Operands and operand names have different sizes (%d vs. %d)".formatted(operands.size(), operandNames.size()));
-        }
-        OperationArgument[] arguments = new OperationArgument[operandNames.size()];
-        for (int i = 0; i < operandNames.size(); i++) {
-            ConstantOperandModel constantOperand = operands.get(i);
-            String argumentName = operandNames.get(i);
+    private OperationArgument[] createOperationConstantArguments(CustomOperationModel customOperation, List<ConstantOperandModel> constantOperands, List<Signature> signatures, int operandOffset) {
+        OperationArgument[] arguments = new OperationArgument[constantOperands.size()];
+        for (int i = 0; i < arguments.length; i++) {
+            ConstantOperandModel constantOperand = constantOperands.get(i);
+            List<String> operandNames = getConstantOperandNames(signatures, constantOperand, operandOffset + i);
+            if (operandNames.size() > 1) {
+                customOperation.addWarning(constantOperand.mirror(), null,
+                                "Specializations use multiple different names for this operand (%s). It is recommended to use the same name in each specialization or to explicitly provide a name for the operand.",
+                                operandNames);
+            }
+            // Take the first name.
+            String logicalName = operandNames.getFirst();
             TypeMirror builderType;
             OperationArgument.Encoding encoding;
             // Special cases: local accessors are supplied by BytecodeLocal builder arguments.
@@ -632,7 +706,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
                 builderType = constantOperand.type();
                 encoding = OperationArgument.Encoding.CONSTANT;
             }
-            arguments[i] = new OperationArgument(builderType, encoding, sanitizeConstantArgumentName(argumentName), constantOperand.doc(), Optional.of(constantOperand));
+            arguments[i] = new OperationArgument(builderType, encoding, sanitizeConstantArgumentName(logicalName), logicalName, constantOperand.doc(), Optional.of(constantOperand));
         }
         return arguments;
     }
@@ -652,7 +726,7 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         OperationModel operation = customOperation.operation;
         operation.isVariadic = true;
         operation.isVoid = false;
-        operation.setDynamicOperands(new DynamicOperandModel(List.of("value"), false, false));
+        operation.setDynamicOperands(new DynamicOperandModel(List.of("condition"), false, false));
 
         /*
          * NB: This creates a new operation for the boolean converter (or reuses one if such an
@@ -696,14 +770,14 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             }
         }
 
-        Signature sig = result.operation.instruction.signature;
-        if (!returnsBoolean || sig.dynamicOperandCount != 1 || sig.isVariadic) {
+        Signature sig = result.operation.instruction().signature;
+        if (!returnsBoolean || sig.dynamicOperandCount() != 1 || sig.isVariadic()) {
             parent.addError(mirror, ElementUtils.getAnnotationValue(mirror, "booleanConverter"),
                             "Specializations for boolean converter %s must only take one dynamic operand and return boolean.", getSimpleName(typeElement));
             return null;
         }
 
-        return result.operation.instruction;
+        return result.operation.instruction();
     }
 
     private String getCustomOperationName(TypeElement typeElement, String explicitName) {
@@ -718,12 +792,9 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
     }
 
     /**
-     * Validates the operation specification. Reports any errors on the {@link customOperation}.
+     * Validates the operation specification. Reports any errors on the {@code customOperation}.
      */
-    private void validateCustomOperation(CustomOperationModel customOperation, TypeElement typeElement, AnnotationMirror mirror, String name) {
-        if (name.contains("_")) {
-            customOperation.addError("Operation class name cannot contain underscores.");
-        }
+    private void validateCustomOperation(CustomOperationModel customOperation, TypeElement typeElement, AnnotationMirror mirror) {
         boolean isNode = isAssignable(typeElement.asType(), types.NodeInterface);
         if (isNode) {
             if (isProxy()) {
@@ -828,7 +899,6 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
             Boolean specifyAtEnd = ElementUtils.getAnnotationValue(Boolean.class, constantOperandMirror, "specifyAtEnd", false);
             int dimensions = ElementUtils.getAnnotationValue(Integer.class, constantOperandMirror, "dimensions");
             ConstantOperandModel constantOperand = new ConstantOperandModel(type, kind, operandName, javadoc, specifyAtEnd, dimensions, constantOperandMirror);
-
             if (ElementUtils.isAssignable(type, types.Node) && !ElementUtils.isAssignable(type, types.RootNode)) {
                 // It is probably a bug if the user tries to define a constant Node. It will not be
                 // adopted, and if the root node splits it will not be duplicated.
@@ -852,6 +922,9 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
                 before.add(constantOperand);
             } else {
                 after.add(constantOperand);
+            }
+            if (typeEqualsAny(type, types.LocalAccessor, types.LocalRangeAccessor, types.MaterializedLocalAccessor)) {
+                parent.localAccessorsUsed.add(type);
             }
         }
         return new ConstantOperandsModel(before, after);
@@ -923,33 +996,8 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         } else {
             nodeType = CodeTypeElement.cloneShallow(typeElement);
         }
-        nodeType.getAnnotationMirrors().removeIf(m -> typeEqualsAny(m.getAnnotationType(), types.ExpectErrorTypes));
+        nodeType.getAnnotationMirrors().removeIf(m -> typeEqualsAny(m.getAnnotationType(), types.ExpectErrorAndWarningTypes));
         return nodeType;
-    }
-
-    /**
-     * Adds annotations, methods, etc. to the {@link generatedNode} so that the desired code will be
-     * generated by {@link FlatNodeGenFactory} during code generation.
-     */
-    private void addCustomInstructionNodeMembers(CustomOperationModel customOperation, CodeTypeElement generatedNode, Signature signature) {
-        if (shouldGenerateUncached(customOperation)) {
-            generatedNode.addAnnotationMirror(new CodeAnnotationMirror(types.GenerateUncached));
-        }
-        generatedNode.addAll(createExecuteMethods(customOperation, signature));
-
-        /*
-         * Add @NodeChildren to this node for each argument to the operation. These get used by
-         * FlatNodeGenFactory to synthesize specialization logic. Since we directly execute the
-         * children, we remove the fields afterwards.
-         */
-        CodeAnnotationMirror nodeChildrenAnnotation = new CodeAnnotationMirror(types.NodeChildren);
-        nodeChildrenAnnotation.setElementValue("value",
-                        new CodeAnnotationValue(createNodeChildAnnotations(customOperation, signature).stream().map(CodeAnnotationValue::new).collect(Collectors.toList())));
-        generatedNode.addAnnotationMirror(nodeChildrenAnnotation);
-
-        if (parent.enableSpecializationIntrospection) {
-            generatedNode.addAnnotationMirror(new CodeAnnotationMirror(types.Introspectable));
-        }
     }
 
     private boolean isShortCircuit() {
@@ -964,91 +1012,12 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         return ElementUtils.typeEquals(annotationType, context.getTypes().Operation);
     }
 
-    private List<AnnotationMirror> createNodeChildAnnotations(CustomOperationModel customOperation, Signature signature) {
-        List<AnnotationMirror> result = new ArrayList<>();
-
-        OperationModel operation = customOperation.operation;
-        List<ConstantOperandModel> before = operation.constantOperands.before();
-        for (int i = 0; i < before.size(); i++) {
-            result.add(createNodeChildAnnotation(operation.getConstantOperandBeforeName(i), before.get(i).type()));
-        }
-        for (int i = 0; i < signature.dynamicOperandCount; i++) {
-            result.add(createNodeChildAnnotation("child" + i, signature.getDynamicOperandType(i)));
-        }
-        List<ConstantOperandModel> after = operation.constantOperands.after();
-        for (int i = 0; i < after.size(); i++) {
-            result.add(createNodeChildAnnotation(operation.getConstantOperandAfterName(i), after.get(i).type()));
-        }
-
-        return result;
-    }
-
-    private CodeAnnotationMirror createNodeChildAnnotation(String name, TypeMirror regularReturn, TypeMirror... unexpectedReturns) {
-        CodeAnnotationMirror mir = new CodeAnnotationMirror(types.NodeChild);
-        mir.setElementValue("value", new CodeAnnotationValue(name));
-        mir.setElementValue("type", new CodeAnnotationValue(createNodeChildType(regularReturn, unexpectedReturns).asType()));
-        return mir;
-    }
-
-    private CodeTypeElement createNodeChildType(TypeMirror regularReturn, TypeMirror... unexpectedReturns) {
-        CodeTypeElement c = new CodeTypeElement(Set.of(PUBLIC, ABSTRACT), ElementKind.CLASS, new GeneratedPackageElement(""), "C");
-        c.setSuperClass(types.Node);
-
-        c.add(createNodeChildExecute("execute", regularReturn, false));
-        for (TypeMirror ty : unexpectedReturns) {
-            c.add(createNodeChildExecute("execute" + firstLetterUpperCase(getSimpleName(ty)), ty, true));
-        }
-
-        return c;
-    }
-
-    private CodeExecutableElement createNodeChildExecute(String name, TypeMirror returnType, boolean withUnexpected) {
-        CodeExecutableElement ex = new CodeExecutableElement(Set.of(PUBLIC, ABSTRACT), returnType, name);
-        ex.addParameter(new CodeVariableElement(types.VirtualFrame, "frame"));
-
-        if (withUnexpected) {
-            ex.addThrownType(types.UnexpectedResultException);
-        }
-
-        return ex;
-    }
-
-    private List<CodeExecutableElement> createExecuteMethods(CustomOperationModel customOperation, Signature signature) {
-        List<CodeExecutableElement> result = new ArrayList<>();
-
-        result.add(createExecuteMethod(customOperation, signature, "executeObject", signature.returnType, false, false));
-
-        if (parent.enableUncachedInterpreter) {
-            result.add(createExecuteMethod(customOperation, signature, "executeUncached", signature.returnType, false, true));
-        }
-
-        return result;
-    }
-
-    private CodeExecutableElement createExecuteMethod(CustomOperationModel customOperation, Signature signature, String name, TypeMirror type, boolean withUnexpected, boolean uncached) {
+    private CodeExecutableElement createExecuteMethod(Signature signature, String name, TypeMirror type) {
         CodeExecutableElement ex = new CodeExecutableElement(Set.of(PUBLIC, ABSTRACT), type, name);
-        if (withUnexpected) {
-            ex.addThrownType(types.UnexpectedResultException);
-        }
-
         ex.addParameter(new CodeVariableElement(types.VirtualFrame, "frame"));
-
-        if (uncached) {
-            OperationModel operation = customOperation.operation;
-            List<ConstantOperandModel> before = operation.constantOperands.before();
-            for (int i = 0; i < before.size(); i++) {
-                ex.addParameter(new CodeVariableElement(before.get(i).type(), operation.getConstantOperandBeforeName(i)));
-            }
-            for (int i = 0; i < signature.dynamicOperandCount; i++) {
-                ex.addParameter(new CodeVariableElement(signature.getDynamicOperandType(i), "child" + i + "Value"));
-            }
-            List<ConstantOperandModel> after = operation.constantOperands.after();
-            for (int i = 0; i < after.size(); i++) {
-                ex.addParameter(new CodeVariableElement(after.get(i).type(), operation.getConstantOperandAfterName(i)));
-            }
-
+        for (Operand operand : signature.operands()) {
+            ex.addParameter(new CodeVariableElement(operand.type(), operand.name()));
         }
-
         return ex;
     }
 
@@ -1062,21 +1031,28 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
     private void createCustomInstruction(CustomOperationModel customOperation, CodeTypeElement generatedNode, Signature signature,
                     String operationName) {
 
+        TypeMirror objectType = context.getType(Object.class);
+
         /*
          * We erase all specialized types. Without boxing elimination we cannot specialize any of
-         * the signature types in the instruction. If we introduce the notion of static types in the
-         * future we might be able to use more of the type information.
+         * the signature types in the instruction. Unless types are implicitly casted we keep static
+         * types intact so we can produce more efficient code.
          */
-        Signature erasedSignature = signature;
-        for (int i = 0; i < erasedSignature.getDynamicOperandTypes().size(); i++) {
-            TypeMirror targetType;
-            if (erasedSignature.isVariadicParameter(i)) {
-                targetType = context.getType(Object[].class);
+        Signature erasedSignature = new Signature(signature, signature.operands().stream().map((operand) -> {
+            if (operand.isDynamic()) {
+                if (signature.isVariadicOperand(operand)) {
+                    TypeMirror objectArray = context.getType(Object[].class);
+                    return operand.withType(objectArray, objectArray);
+                } else if (parent.typeSystem != null && parent.typeSystem.hasImplicitSourceTypes(operand.staticType())) {
+                    // explicitly erase static type for implicit source types
+                    return operand.withType(objectType, objectType);
+                } else {
+                    return operand.withType(objectType, operand.staticType());
+                }
             } else {
-                targetType = context.getType(Object.class);
+                return operand;
             }
-            erasedSignature = erasedSignature.specializeDynamicOperandType(i, targetType);
-        }
+        }).toList());
 
         String instructionName = "c." + operationName;
         InstructionModel instr;
@@ -1096,18 +1072,37 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
 
         OperationModel operation = customOperation.operation;
-        List<ConstantOperandModel> constantOperandsBefore = operation.constantOperands.before();
-        for (int i = 0; i < constantOperandsBefore.size(); i++) {
-            instr.addConstantOperandImmediate(constantOperandsBefore.get(i), operation.getConstantOperandBeforeName(i));
+        int operandIndex = 0;
+        for (OperationArgument argument : operation.operationBeginArguments) {
+            if (argument.constantOperand().isEmpty()) {
+                continue;
+            }
+            ConstantOperandModel constantOperand = argument.constantOperand().get();
+            Operand operand = signature.constantOperands().get(operandIndex++);
+            if (!operand.isConstant() || operand.constant() != constantOperand) {
+                throw new AssertionError("Operand should be a constant operand before, but was " + operand);
+            }
+            instr.addConstantOperandImmediate(operand, argument.logicalName());
         }
-        List<ConstantOperandModel> constantOperandsAfter = operation.constantOperands.after();
-        for (int i = 0; i < constantOperandsAfter.size(); i++) {
-            instr.addConstantOperandImmediate(constantOperandsAfter.get(i), operation.getConstantOperandAfterName(i));
+        for (OperationArgument argument : operation.operationEndArguments) {
+            if (argument.constantOperand().isEmpty()) {
+                continue;
+            }
+            ConstantOperandModel constantOperand = argument.constantOperand().get();
+            Operand operand = signature.constantOperands().get(operandIndex++);
+            if (!operand.isConstant() || operand.constant() != constantOperand) {
+                throw new AssertionError("Operand should be a constant operand after, but was " + operand);
+            }
+            instr.addConstantOperandImmediate(operand, argument.logicalName());
         }
 
         if (customOperation.isCustomYield()) {
             // Index of continuation root node.
             instr.addImmediate(ImmediateKind.CONSTANT, "location");
+        }
+
+        if (customOperation.isEpilogExceptional()) {
+            instr.finalizeModel();
         }
     }
 
@@ -1129,7 +1124,15 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
 
         // Add members to the generated node so that the proper node specification is parsed.
-        addCustomInstructionNodeMembers(customOperation, generatedNode, signature);
+        if (shouldGenerateUncached(customOperation)) {
+            generatedNode.addAnnotationMirror(new CodeAnnotationMirror(types.GenerateUncached));
+        }
+        if (parent.enableSpecializationIntrospection) {
+            generatedNode.addAnnotationMirror(new CodeAnnotationMirror(types.Introspectable));
+        }
+
+        // add dummy abstract execute method
+        generatedNode.add(createExecuteMethod(signature, "executeObject", signature.returnType()));
 
         NodeData result;
         try {
@@ -1174,11 +1177,24 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
      * Parses each specialization to a signature. Returns the list of signatures, or null if any of
      * them had errors.
      */
-    public static List<SpecializationSignature> parseSignatures(List<ExecutableElement> specializations, MessageContainer customOperation, ConstantOperandsModel constantOperands) {
-        List<SpecializationSignature> signatures = new ArrayList<>(specializations.size());
+    public static List<Signature> parseSpecializationSignatures(List<ExecutableElement> specializations, NodeData node, ConstantOperandsModel constantOperands) {
+        return parseSpecializationSignatures(specializations, node, constantOperands, node.isBindFrame());
+    }
+
+    public static List<Signature> parseSpecializationSignatures(List<ExecutableElement> specializations, CustomOperationModel customOperation, ConstantOperandsModel constantOperands) {
+        boolean bindFrame = true;
+        AnnotationMirror annotation = ElementUtils.findAnnotationMirror(customOperation.getTemplateType(), types().OperationProxy_Proxyable);
+        if (annotation != null) {
+            bindFrame = ElementUtils.getAnnotationValue(Boolean.class, annotation, "bindFrame");
+        }
+        return parseSpecializationSignatures(specializations, customOperation, constantOperands, bindFrame);
+    }
+
+    private static List<Signature> parseSpecializationSignatures(List<ExecutableElement> specializations, MessageContainer customOperation, ConstantOperandsModel constantOperands, boolean bindFrame) {
+        List<Signature> signatures = new ArrayList<>(specializations.size());
         SpecializationSignatureParser parser = new SpecializationSignatureParser(ProcessorContext.getInstance());
         for (ExecutableElement specialization : specializations) {
-            signatures.add(parser.parse(specialization, customOperation, constantOperands));
+            signatures.add(parser.parse(specialization, customOperation, constantOperands, bindFrame));
         }
         return signatures;
     }

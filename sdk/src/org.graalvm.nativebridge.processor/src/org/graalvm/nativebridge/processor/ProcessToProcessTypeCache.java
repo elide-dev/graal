@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,15 +42,12 @@ package org.graalvm.nativebridge.processor;
 
 import javax.lang.model.type.DeclaredType;
 
-final class ProcessToProcessTypeCache extends AbstractBridgeParser.AbstractTypeCache {
+final class ProcessToProcessTypeCache extends NativeBridgeTypeCache {
 
     final DeclaredType dispatchHandler;
     final DeclaredType generateProcessToProcessBridge;
     final DeclaredType generateProcessToProcessFactory;
-    final DeclaredType hashMap;
     final DeclaredType internalError;
-    final DeclaredType methodHandles;
-    final DeclaredType methodHandlesLookup;
     final DeclaredType noSuchMethodException;
     final DeclaredType processIsolate;
     final DeclaredType processIsolateConfig;
@@ -62,10 +59,7 @@ final class ProcessToProcessTypeCache extends AbstractBridgeParser.AbstractTypeC
         dispatchHandler = processor.getDeclaredType("org.graalvm.nativebridge.DispatchHandler");
         generateProcessToProcessBridge = processor.getDeclaredType(ProcessToProcessServiceParser.GENERATE_FOREIGN_PROCESS_ANNOTATION);
         generateProcessToProcessFactory = processor.getDeclaredType(ProcessToProcessFactoryParser.GENERATE_FOREIGN_PROCESS_ANNOTATION);
-        hashMap = processor.getDeclaredType("java.util.HashMap");
         internalError = processor.getDeclaredType("java.lang.InternalError");
-        methodHandles = processor.getDeclaredType("java.lang.invoke.MethodHandles");
-        methodHandlesLookup = processor.getDeclaredType("java.lang.invoke.MethodHandles.Lookup");
         noSuchMethodException = processor.getDeclaredType("java.lang.NoSuchMethodException");
         processIsolate = processor.getDeclaredType("org.graalvm.nativebridge.ProcessIsolate");
         processIsolateConfig = processor.getDeclaredType("org.graalvm.nativebridge.ProcessIsolateConfig");

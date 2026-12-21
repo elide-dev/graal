@@ -24,21 +24,23 @@
  */
 package com.oracle.svm.core.genscavenge;
 
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.SubstrateGCOptions;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.genscavenge.remset.RememberedSet;
-import com.oracle.svm.core.hub.RuntimeClassLoading;
+import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.SubstrateGCOptions;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.word.Word;
 
 /** Constants and variables for the size and layout of the heap and behavior of the collector. */
 public final class HeapParameters {
@@ -56,45 +58,35 @@ public final class HeapParameters {
     static void initialize() {
         long alignedChunkSize = getAlignedHeapChunkSize().rawValue();
         if (!SubstrateUtil.isPowerOf2(alignedChunkSize)) {
-            throw UserError.abort("AlignedHeapChunkSize (%d) should be a power of 2.", alignedChunkSize);
+            throw UserError.abort("%s (%d) should be a power of 2.", SerialAndEpsilonGCOptions.AlignedHeapChunkSize.getName(), alignedChunkSize);
         }
-        long maxLargeArrayThreshold = alignedChunkSize - RememberedSet.get().getHeaderSizeOfAlignedChunk().rawValue() + 1;
+
+        ObjectLayout layout = ObjectLayout.singleton();
+        long alignedChunkCapacity = AlignedHeapChunk.getUsableSizeForObjects().rawValue();
+        int maxIdentityHashGrowth = layout.isIdentityHashFieldOptional() ? layout.getAlignment() : 0;
+        long maxLargeArrayThreshold = alignedChunkCapacity - maxIdentityHashGrowth + 1;
         if (SerialAndEpsilonGCOptions.AlignedHeapChunkSize.hasBeenSet() && !SerialAndEpsilonGCOptions.LargeArrayThreshold.hasBeenSet()) {
-            throw UserError.abort("When setting AlignedHeapChunkSize, LargeArrayThreshold should be explicitly set to a value between 1 " +
-                            "and the usable size of an aligned chunk + 1 (currently %d).", maxLargeArrayThreshold);
+            throw UserError.abort("When setting %s, explicitly set %s to a value between 1 and %d.", SerialAndEpsilonGCOptions.AlignedHeapChunkSize.getName(),
+                            SerialAndEpsilonGCOptions.LargeArrayThreshold.getName(), maxLargeArrayThreshold);
         }
+
         long largeArrayThreshold = getLargeArrayThreshold().rawValue();
         if (largeArrayThreshold <= 0 || largeArrayThreshold > maxLargeArrayThreshold) {
-            throw UserError.abort("LargeArrayThreshold (set to %d) should be between 1 and the usable size of an aligned chunk + 1 (currently %d).",
-                            largeArrayThreshold, maxLargeArrayThreshold);
+            throw UserError.abort("%s (set to %d) must be between 1 and %d.", SerialAndEpsilonGCOptions.LargeArrayThreshold.getName(), largeArrayThreshold, maxLargeArrayThreshold);
         }
 
-        validateMaxMetaSpaceSize(alignedChunkSize);
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public static Word getProducedHeapChunkZapWord() {
-        return (Word) producedHeapChunkZapWord;
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public static int getProducedHeapChunkZapInt() {
-        return (int) producedHeapChunkZapInt.rawValue();
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public static Word getConsumedHeapChunkZapWord() {
-        return (Word) consumedHeapChunkZapWord;
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public static int getConsumedHeapChunkZapInt() {
-        return (int) consumedHeapChunkZapInt.rawValue();
+        SubstrateGCOptions.validateMaxMetaspaceSize(alignedChunkSize, HeapImpl.getNullRegionSize());
     }
 
     @Fold
     public static int getMaxSurvivorSpaces() {
-        return SerialGCOptions.MaxSurvivorSpaces.getValue();
+        if (SubstrateOptions.useEpsilonGC() || !SerialGCOptions.useRememberedSet()) {
+            return 0;
+        }
+
+        Integer value = SerialGCOptions.ConcealedOptions.MaxSurvivorSpaces.getValue();
+        UserError.guarantee(value == null || value >= 0, "%s value must be greater than or equal to 0", SerialGCOptions.ConcealedOptions.MaxSurvivorSpaces.getName());
+        return (value != null) ? value : AbstractCollectionPolicy.MAX_TENURING_THRESHOLD;
     }
 
     /*
@@ -109,15 +101,15 @@ public final class HeapParameters {
      * the maximum heap size at runtime is not recommended.
      */
     public static void setMaximumHeapSize(UnsignedWord value) {
-        SubstrateGCOptions.MaxHeapSize.update(value.rawValue());
+        SubstrateGCOptions.MaxHeapSize.update(value.rawValue(), Origin.Runtime);
     }
 
     public static void setMinimumHeapSize(UnsignedWord value) {
-        SubstrateGCOptions.MinHeapSize.update(value.rawValue());
+        SubstrateGCOptions.MinHeapSize.update(value.rawValue(), Origin.Runtime);
     }
 
     public static void setMaximumHeapFree(UnsignedWord bytes) {
-        SerialGCOptions.MaxHeapFree.update(bytes.rawValue());
+        SerialGCOptions.MaxHeapFree.update(bytes.rawValue(), Origin.Runtime);
     }
 
     public static UnsignedWord getMaximumHeapFree() {
@@ -161,40 +153,37 @@ public final class HeapParameters {
         return Word.unsigned(SerialAndEpsilonGCOptions.LargeArrayThreshold.getValue());
     }
 
-    @Fold
-    public static boolean getZapProducedHeapChunks() {
+    /*
+     * Zapping
+     */
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static boolean getZapProducedHeapChunks() {
         return SerialAndEpsilonGCOptions.ZapChunks.getValue() || SerialAndEpsilonGCOptions.ZapProducedHeapChunks.getValue();
     }
 
-    @Fold
-    public static boolean getZapConsumedHeapChunks() {
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static boolean getZapConsumedHeapChunks() {
         return SerialAndEpsilonGCOptions.ZapChunks.getValue() || SerialAndEpsilonGCOptions.ZapConsumedHeapChunks.getValue();
     }
 
-    private static void validateMaxMetaSpaceSize(long alignedChunkSize) {
-        long maxMetaspaceSize = SerialAndEpsilonGCOptions.ConcealedOptions.MaxMetaspaceSize.getValue();
-        if (maxMetaspaceSize == 0) {
-            return;
-        }
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static Word getProducedHeapChunkZapWord() {
+        return (Word) producedHeapChunkZapWord;
+    }
 
-        if (!RuntimeClassLoading.isSupported()) {
-            throw UserError.abort("'%s' can only be set if '%s' is enabled.",
-                            SerialAndEpsilonGCOptions.ConcealedOptions.MaxMetaspaceSize.getName(),
-                            RuntimeClassLoading.Options.RuntimeClassLoading.getName());
-        } else if (!SubstrateOptions.SpawnIsolates.getValue()) {
-            throw UserError.abort("'%s' can only be set if '%s' is enabled.",
-                            SerialAndEpsilonGCOptions.ConcealedOptions.MaxMetaspaceSize.getName(),
-                            SubstrateOptions.SpawnIsolates.getName());
-        } else if (maxMetaspaceSize < 0) {
-            throw UserError.abort("The value of '%s' must be greater than or equal to 0.",
-                            SerialAndEpsilonGCOptions.ConcealedOptions.MaxMetaspaceSize.getName());
-        } else if (maxMetaspaceSize % alignedChunkSize != 0) {
-            throw UserError.abort("The value of '%s' (currently '%d') must be a multiple of '%s' (currently '%d').",
-                            SerialAndEpsilonGCOptions.ConcealedOptions.MaxMetaspaceSize.getName(), maxMetaspaceSize,
-                            SerialAndEpsilonGCOptions.AlignedHeapChunkSize.getName(), alignedChunkSize);
-        } else if (HeapImpl.getHeap().getImageHeapOffsetInAddressSpace() < 0) {
-            throw UserError.abort("The value of '%s' is too large.",
-                            SerialAndEpsilonGCOptions.ConcealedOptions.MaxMetaspaceSize.getName());
-        }
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static int getProducedHeapChunkZapInt() {
+        return (int) producedHeapChunkZapInt.rawValue();
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static Word getConsumedHeapChunkZapWord() {
+        return (Word) consumedHeapChunkZapWord;
+    }
+
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static int getConsumedHeapChunkZapInt() {
+        return (int) consumedHeapChunkZapInt.rawValue();
     }
 }

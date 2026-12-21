@@ -35,20 +35,21 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.SignedWord;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.ReservedRegisters;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.code.FrameInfoQueryResult;
 import com.oracle.svm.core.code.FrameInfoQueryResult.ValueType;
-import com.oracle.svm.core.config.ConfigurationValues;
-import com.oracle.svm.core.config.ObjectLayout;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.heap.ReferenceAccess;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.LayoutEncoding;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 
 import jdk.graal.compiler.core.common.util.TypeConversion;
-import jdk.graal.compiler.word.Word;
 import jdk.internal.misc.Unsafe;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.meta.JavaConstant;
@@ -94,6 +95,21 @@ public class DeoptState {
         }
     }
 
+    /**
+     * Reads the value of an entry in this frame - this can be a local, a stack value or a lock.
+     */
+    public JavaConstant readValue(int idx, FrameInfoQueryResult sourceFrame) {
+        if (idx < sourceFrame.getValueInfos().length) {
+            return readValue(sourceFrame.getValueInfos()[idx], sourceFrame);
+        } else {
+            /*
+             * valueInfos can be shorter than {numLocals + numStack + numLocks}: trailing illegal
+             * slots are pruned when frame metadata is encoded.
+             */
+            return JavaConstant.forIllegal();
+        }
+    }
+
     protected JavaConstant readValue(FrameInfoQueryResult.ValueInfo valueInfo, FrameInfoQueryResult sourceFrame) {
         switch (valueInfo.getType()) {
             case Constant:
@@ -133,7 +149,7 @@ public class DeoptState {
     }
 
     private static PrimitiveConstant createWordConstant(WordBase word) {
-        return JavaConstant.forIntegerKind(ConfigurationValues.getWordKind(), word.rawValue());
+        return JavaConstant.forIntegerKind(SubstrateTarget.getWordKind(), word.rawValue());
     }
 
     private Object materializeObject(FrameInfoQueryResult.ValueInfo valueInfo, FrameInfoQueryResult sourceFrame) {
@@ -160,7 +176,7 @@ public class DeoptState {
         DeoptimizationCounters.counters().virtualObjectsCount.inc();
 
         FrameInfoQueryResult.ValueInfo[] encodings = sourceFrame.getVirtualObjects()[virtualObjectId];
-        ObjectLayout objectLayout = ConfigurationValues.getObjectLayout();
+        ObjectLayout objectLayout = ObjectLayout.singleton();
 
         /* The first encoded value is always the hub. */
         DynamicHub hub = (DynamicHub) SubstrateObjectConstant.asObject(readValue(encodings[0], sourceFrame));
@@ -213,7 +229,7 @@ public class DeoptState {
             VectorAPIDeoptimizationSupport.PayloadLayout payloadLayout = deoptSupport.getLayout(DynamicHub.toClass(hub));
             if (payloadLayout != null) {
                 Object payloadArray = deoptSupport.materializePayload(this, payloadLayout, encodings[curIdx], sourceFrame);
-                JavaConstant arrayConstant = SubstrateObjectConstant.forObject(payloadArray, ReferenceAccess.singleton().haveCompressedReferences());
+                JavaConstant arrayConstant = SubstrateObjectConstant.forObject(payloadArray, true);
                 Deoptimizer.writeValueInMaterializedObj(obj, curOffset, arrayConstant, sourceFrame);
                 return obj;
             }
@@ -225,7 +241,7 @@ public class DeoptState {
             JavaKind kind = value.getKind();
             JavaConstant con = readValue(value, sourceFrame);
             Deoptimizer.writeValueInMaterializedObj(obj, curOffset, con, sourceFrame);
-            curOffset = curOffset.add(objectLayout.sizeInBytes(kind));
+            curOffset = curOffset.add(ObjectLayoutCompilerSupport.sizeInBytes(objectLayout, kind));
             curIdx++;
         }
         return obj;
@@ -256,6 +272,10 @@ public class DeoptState {
             default:
                 throw fatalDeoptimizationError("Unexpected constant kind: " + kind, frameInfo);
         }
+    }
+
+    public Pointer getSourceSp() {
+        return sourceSp;
     }
 
 }

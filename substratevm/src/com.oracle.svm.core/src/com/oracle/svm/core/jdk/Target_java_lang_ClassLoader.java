@@ -25,19 +25,23 @@
 package com.oracle.svm.core.jdk;
 
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.net.URL;
 import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 
-import com.oracle.svm.core.SubstrateUtil;
+import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.Inject;
@@ -46,15 +50,15 @@ import com.oracle.svm.core.annotate.RecomputeFieldValue.Kind;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
-import com.oracle.svm.core.hub.ClassForNameSupport;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
-import com.oracle.svm.core.hub.RuntimeClassLoading.ClassDefinitionInfo;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
 import com.oracle.svm.core.hub.registry.AbstractClassRegistry;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
-import com.oracle.svm.core.util.BasedOnJDKFile;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.util.BasedOnJDKFile;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.util.Digest;
@@ -87,6 +91,8 @@ public final class Target_java_lang_ClassLoader {
 
     @Alias private Target_java_lang_ClassLoader parent;
 
+    @Alias public String name;
+
     /**
      * This field can be safely deleted, but that would require substituting the entire constructor
      * of ClassLoader, so we just reset it. The original javadoc mentions: "The classes loaded by
@@ -103,46 +109,94 @@ public final class Target_java_lang_ClassLoader {
     @Alias @RecomputeFieldValue(kind = Kind.Custom, declClass = AssertionLockComputer.class, isFinal = true) // GR-62338
     private Object assertionLock;
 
-    @Delete private static ClassLoader scl;
+    @Alias @RecomputeFieldValue(kind = Kind.Reset)//
+    private boolean defaultAssertionStatus;
+
+    @Alias @RecomputeFieldValue(kind = Kind.Reset)//
+    private Map<String, Boolean> packageAssertionStatus;
+
+    @Alias @RecomputeFieldValue(kind = Kind.Reset)//
+    Map<String, Boolean> classAssertionStatus;
+
+    @Alias @RecomputeFieldValue(kind = Kind.Reset) //
+    @TargetElement(onlyWith = RuntimeClassLoading.WithRuntimeClassLoading.class) //
+    private static ClassLoader scl;
+
+    @Delete @TargetElement(name = "scl", onlyWith = RuntimeClassLoading.NoRuntimeClassLoading.class) //
+    private static ClassLoader deletedSystemClassLoader;
 
     @Inject @RecomputeFieldValue(kind = Kind.Custom, declClass = ClassRegistries.ClassRegistryComputer.class)//
-    @TargetElement(onlyWith = ClassForNameSupport.RespectsClassLoader.class)//
     public volatile AbstractClassRegistry classRegistry;
+
+    @Inject @RecomputeFieldValue(kind = Kind.Custom, declClass = ResourceLoaderIdComputer.class)//
+    public int resourceLoaderId;
+
+    /**
+     * Used to implement
+     * {@linkplain com.oracle.svm.espresso.shared.constraints.LoadingConstraintsShared loading
+     * constraints} in Crema, in such a way that the constraints storage does not prevent collection
+     * of loader or their classes.
+     * <p>
+     * These weak references are registered to the {@link java.lang.ref.ReferenceQueue queue} in
+     * {@link ClassRegistries}{@code .collectedLoaders}, in order to get notified when such a loader
+     * is collected.
+     * <p>
+     * They are attached to the corresponding loader so that there is no need to create multiple
+     * references to a single loader.
+     */
+    @Inject @RecomputeFieldValue(kind = Kind.Custom, declClass = ClassRegistries.WeakSelfComputer.class) //
+    @TargetElement(onlyWith = RuntimeClassLoading.WithRuntimeClassLoading.class) //
+    public volatile WeakReference<Object> weakSelf;
 
     @Alias
     static native ClassLoader getBuiltinAppClassLoader();
 
     @Substitute
     public static ClassLoader getSystemClassLoader() {
-        /*
-         * Setting custom SystemClassLoader via java.system.class.loader system property currently
-         * not supported for native-images.
-         */
+        if (RuntimeClassLoading.isSupported()) {
+            if (Target_jdk_internal_misc_VM.initLevel == 3) {
+                // Preserve the JDK diagnostic for recursive system loader construction.
+                String message = "getSystemClassLoader cannot be called during the system class loader instantiation";
+                throw new IllegalStateException(message);
+            }
+            if (scl != null) {
+                return scl;
+            }
+        }
+        // Startup uses the built-in loader until the custom loader has been instantiated.
         return getBuiltinAppClassLoader();
     }
 
     @Delete
-    private static native ClassLoader initSystemClassLoader();
+    @TargetElement(name = "initSystemClassLoader", onlyWith = RuntimeClassLoading.NoRuntimeClassLoading.class)
+    private static native ClassLoader deletedInitSystemClassLoader();
 
     @Alias
-    public native Enumeration<URL> findResources(String name);
+    @TargetElement(onlyWith = RuntimeClassLoading.WithRuntimeClassLoading.class)
+    static native ClassLoader initSystemClassLoader();
+
+    @Alias
+    public native Enumeration<URL> findResources(String resourceName);
 
     @Substitute
-    private Enumeration<URL> getResources(String name) {
+    @TargetElement(onlyWith = ClassRegistries.IgnoresClassLoader.class)
+    private Enumeration<URL> getResources(String resourceName) {
         /* Every class loader sees every resource, so we still need this substitution (GR-19998). */
-        Enumeration<URL> urls = ResourcesHelper.nameToResourceEnumerationURLs(name);
-        return urls.hasMoreElements() ? urls : findResources(name);
+        Enumeration<URL> urls = ResourcesHelper.nameToResourceEnumerationURLs(resourceName);
+        return urls.hasMoreElements() ? urls : findResources(resourceName);
     }
 
     @Substitute
+    @TargetElement(onlyWith = ClassRegistries.IgnoresClassLoader.class)
     @SuppressWarnings("unused")
-    static NativeLibrary loadLibrary(Class<?> fromClass, String name) {
-        NativeLibrarySupport.singleton().loadLibraryRelative(name);
+    static NativeLibrary loadLibrary(Class<?> fromClass, String libraryName) {
+        NativeLibrarySupport.singleton().loadLibraryRelative(libraryName);
         // We don't use the JDK's NativeLibraries or NativeLibrary implementations
         return null;
     }
 
     @Substitute
+    @TargetElement(onlyWith = ClassRegistries.IgnoresClassLoader.class)
     @SuppressWarnings("unused")
     static NativeLibrary loadLibrary(Class<?> fromClass, File file) {
         NativeLibrarySupport.singleton().loadLibraryAbsolute(file);
@@ -151,28 +205,31 @@ public final class Target_java_lang_ClassLoader {
     }
 
     @Alias
+    public static native long findNative(ClassLoader loader, Class<?> clazz, String entryName, String javaName);
+
+    @Alias
     public native String nameAndId();
 
     @Alias
-    protected native Class<?> findLoadedClass(String name);
+    protected native Class<?> findLoadedClass(String className);
 
     @Alias
-    protected native Class<?> findClass(String name);
+    protected native Class<?> findClass(String className);
 
     @Substitute
-    @TargetElement(onlyWith = ClassForNameSupport.IgnoresClassLoader.class)
+    @TargetElement(onlyWith = ClassRegistries.IgnoresClassLoader.class)
     @SuppressWarnings("unused")
-    Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-        Class<?> clazz = findLoadedClass(name);
+    Class<?> loadClass(String className, boolean resolve) throws ClassNotFoundException {
+        Class<?> clazz = findLoadedClass(className);
         if (clazz != null) {
             return clazz;
         }
         if (!PredefinedClassesSupport.hasBytecodeClasses()) {
-            throw new ClassNotFoundException(name);
+            throw new ClassNotFoundException(className);
         }
         if (parent != null) {
             try {
-                clazz = parent.loadClass(name, resolve);
+                clazz = parent.loadClass(className, resolve);
                 if (clazz != null) {
                     return clazz;
                 }
@@ -180,31 +237,35 @@ public final class Target_java_lang_ClassLoader {
                 // not found in parent loader
             }
         }
-        return findClass(name);
+        return findClass(className);
     }
 
-    // JDK-8265605
-    @Delete
-    @TargetElement(name = "findBootstrapClassOrNull", onlyWith = ClassForNameSupport.IgnoresClassLoader.class)
-    static native Class<?> findBootstrapClassOrNullDeleted(String name);
-
-    @Substitute //
+    @Substitute
+    @TargetElement(onlyWith = RuntimeClassLoading.NoRuntimeClassLoading.class)
     @SuppressWarnings("unused")
-    Class<?> loadClass(Module module, String name) {
-        /* The module system is not supported for now, therefore the module parameter is ignored. */
+    Class<?> loadClass(Module module, String className) {
+        /*
+         * When runtime class loading is disabled, named-module lookups still need to resolve
+         * classes already linked into the image. Unlike the JDK, which searches only the given
+         * module via findClass(String, String), this delegates through the regular loader
+         * hierarchy. The lookup can therefore find a class of another module, e.g., one of a
+         * parent loader, so the result must be filtered by module like the JDK does.
+         */
+        Class<?> clazz;
         try {
-            return loadClass(name, false);
+            clazz = loadClass(className, false);
         } catch (ClassNotFoundException e) {
             return null;
         }
+        return clazz != null && clazz.getModule() == module ? clazz : null;
     }
 
     @Substitute //
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L320-L329")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L1056-L1096")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L320-L329")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L1056-L1096")
     @SuppressWarnings({"unused"}) //
-    private Class<?> findLoadedClass0(String name) {
-        if (name == null) {
+    private Class<?> findLoadedClass0(String className) {
+        if (className == null) {
             return null;
         }
 
@@ -212,12 +273,8 @@ public final class Target_java_lang_ClassLoader {
          * HotSpot supports both dot- and slash-names here as well as array types The only caller
          * (findLoadedClass) errors out on slash-names and array types so we assume dot-names
          */
-        assert !name.contains("/") && !name.startsWith("[");
-        if (ClassForNameSupport.respectClassLoader()) {
-            return ClassRegistries.findLoadedClass(name, SubstrateUtil.cast(this, ClassLoader.class));
-        } else {
-            return ClassForNameSupport.forNameOrNull(name, SubstrateUtil.cast(this, ClassLoader.class));
-        }
+        assert !className.contains("/") && !className.startsWith("[");
+        return ClassRegistries.findLoadedClass(className, SubstrateUtil.cast(this, ClassLoader.class));
     }
 
     /**
@@ -226,6 +283,18 @@ public final class Target_java_lang_ClassLoader {
      */
     @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = ClassLoaderValueMapFieldValueTransformer.class)//
     volatile ConcurrentHashMap<?, ?> classLoaderValueMap;
+
+    /// The packages defined in this class loader. A package is defined in this class
+    /// loader when a class in the package is loaded by this class loader.
+    ///
+    /// During image building, `ClassLoaderFeature` transforms this field to only contain packages
+    /// for reachable build-time classes. See `ClassLoaderFeature.PackageMapTransformer` for
+    /// more detail.
+    @Alias //
+    ConcurrentHashMap<String, Target_java_lang_NamedPackage> packages;
+
+    @Alias
+    native Target_java_lang_NamedPackage getNamedPackage(String pn, Module m);
 
     /**
      * This substitution is a temporary workaround for GR-33896 until GR-36494 is merged.
@@ -248,41 +317,17 @@ public final class Target_java_lang_ClassLoader {
     @Alias
     native Stream<Package> packages();
 
-    /*
-     * The assertion status of classes is fixed at image build time because it is baked into the AOT
-     * compiled code. All methods that modify the assertion status are substituted to throw an
-     * error.
-     *
-     * Note that the assertion status can be queried at run time, see the relevant method in
-     * DynamicHub.
-     */
-
     @Substitute
-    @SuppressWarnings({"unused"})
-    private void setDefaultAssertionStatus(boolean enabled) {
-        throw VMError.unsupportedFeature("The assertion status of classes is fixed at image build time.");
+    private static Target_java_lang_AssertionStatusDirectives retrieveDirectives() {
+        AssertionsSupport.ClassLoaderAssertionStatusDirectives assertionSupport = AssertionsSupport.singleton().createClassLoaderAssertionStatusDirectives();
+        Target_java_lang_AssertionStatusDirectives directives = new Target_java_lang_AssertionStatusDirectives();
+        directives.classes = assertionSupport.classes();
+        directives.classEnabled = assertionSupport.classEnabled();
+        directives.packages = assertionSupport.packages();
+        directives.packageEnabled = assertionSupport.packageEnabled();
+        directives.deflt = assertionSupport.deflt();
+        return directives;
     }
-
-    @Substitute
-    @SuppressWarnings({"unused"})
-    private void setPackageAssertionStatus(String packageName, boolean enabled) {
-        throw VMError.unsupportedFeature("The assertion status of classes is fixed at image build time.");
-    }
-
-    @Substitute
-    @SuppressWarnings({"unused"})
-    private void setClassAssertionStatus(String className, boolean enabled) {
-        throw VMError.unsupportedFeature("The assertion status of classes is fixed at image build time.");
-    }
-
-    @Substitute
-    @SuppressWarnings({"unused"})
-    private void clearAssertionStatus() {
-        throw VMError.unsupportedFeature("The assertion status of classes is fixed at image build time.");
-    }
-
-    @Delete
-    private native void initializeJavaAssertionMaps();
 
     /*
      * We are defensive and also handle private native methods by marking them as deleted. If they
@@ -295,44 +340,44 @@ public final class Target_java_lang_ClassLoader {
 
     @Substitute
     @SuppressWarnings({"unused", "static-method"})
-    @TargetElement(onlyWith = ClassForNameSupport.IgnoresClassLoader.class)
-    private Class<?> defineClass(String name, byte[] b, int off, int len, ProtectionDomain protectionDomain) {
-        return RuntimeClassLoading.defineClass(SubstrateUtil.cast(this, ClassLoader.class), name, b, off, len, new ClassDefinitionInfo(protectionDomain));
+    @TargetElement(onlyWith = ClassRegistries.IgnoresClassLoader.class)
+    private Class<?> defineClass(String className, byte[] b, int off, int len, ProtectionDomain protectionDomain) {
+        return RuntimeClassLoading.defineClass(SubstrateUtil.cast(this, ClassLoader.class), className, b, off, len, new ClassDefinitionInfo(protectionDomain));
     }
 
     @Substitute
     @SuppressWarnings({"unused", "static-method"})
-    @TargetElement(onlyWith = ClassForNameSupport.IgnoresClassLoader.class)
-    private Class<?> defineClass(String name, java.nio.ByteBuffer b, ProtectionDomain protectionDomain) {
-        return defineClass2(SubstrateUtil.cast(this, ClassLoader.class), name, b, b.position(), b.remaining(), protectionDomain, null);
+    @TargetElement(onlyWith = ClassRegistries.IgnoresClassLoader.class)
+    private Class<?> defineClass(String className, java.nio.ByteBuffer b, ProtectionDomain protectionDomain) {
+        return defineClass2(SubstrateUtil.cast(this, ClassLoader.class), className, b, b.position(), b.remaining(), protectionDomain, null);
     }
 
     @Delete
-    @TargetElement(name = "defineClass1", onlyWith = ClassForNameSupport.IgnoresClassLoader.class)
+    @TargetElement(name = "defineClass1", onlyWith = ClassRegistries.IgnoresClassLoader.class)
     @SuppressWarnings("unused")
-    private static native Class<?> defineClass1Deleted(ClassLoader loader, String name, byte[] b, int off, int len, ProtectionDomain pd, String source);
+    private static native Class<?> defineClass1Deleted(ClassLoader loader, String className, byte[] b, int off, int len, ProtectionDomain pd, String source);
 
     @Delete
-    @TargetElement(name = "defineClass2", onlyWith = ClassForNameSupport.IgnoresClassLoader.class)
-    private static native Class<?> defineClass2Deleted(ClassLoader loader, String name, java.nio.ByteBuffer b, int off, int len, ProtectionDomain pd, String source);
+    @TargetElement(name = "defineClass2", onlyWith = ClassRegistries.IgnoresClassLoader.class)
+    private static native Class<?> defineClass2Deleted(ClassLoader loader, String className, java.nio.ByteBuffer b, int off, int len, ProtectionDomain pd, String source);
 
     @Substitute
-    @TargetElement(onlyWith = ClassForNameSupport.RespectsClassLoader.class)
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L71-L151")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L1051-L1054")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L857-L896")
-    private static Class<?> defineClass1(ClassLoader loader, String name, byte[] b, int off, int len, ProtectionDomain pd, @SuppressWarnings("unused") String source) {
-        // Note that if name is not null, it is a binary name in either / or .-form
-        return RuntimeClassLoading.defineClass(loader, name, b, off, len, new ClassDefinitionInfo(pd));
+    @TargetElement(onlyWith = ClassRegistries.RespectsClassLoader.class)
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L71-L151")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L1051-L1054")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L857-L896")
+    private static Class<?> defineClass1(ClassLoader loader, String className, byte[] b, int off, int len, ProtectionDomain pd, String source) {
+        // Note that if className is not null, it is a binary name in either / or .-form
+        return RuntimeClassLoading.defineClass(loader, className, b, off, len, new ClassDefinitionInfo(pd, source));
     }
 
     @Substitute
-    @TargetElement(onlyWith = ClassForNameSupport.RespectsClassLoader.class)
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L153-L213")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L1051-L1054")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L857-L896")
-    private static Class<?> defineClass2(ClassLoader loader, String name, java.nio.ByteBuffer b, int off, int len, ProtectionDomain pd, @SuppressWarnings("unused") String source) {
-        // Note that if name is not null, it is a binary name in either / or .-form
+    @TargetElement(onlyWith = ClassRegistries.RespectsClassLoader.class)
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L153-L213")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L1051-L1054")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L857-L896")
+    private static Class<?> defineClass2(ClassLoader loader, String className, java.nio.ByteBuffer b, int off, int len, ProtectionDomain pd, String source) {
+        // Note that if className is not null, it is a binary name in either / or .-form
         // only bother extracting the bytes if it has a chance to work
         if (PredefinedClassesSupport.hasBytecodeClasses() || RuntimeClassLoading.isSupported()) {
             byte[] array;
@@ -345,21 +390,21 @@ public final class Target_java_lang_ClassLoader {
                 b.get(off, array);
                 offset = 0;
             }
-            return RuntimeClassLoading.defineClass(loader, name, array, offset, len, new ClassDefinitionInfo(pd));
+            return RuntimeClassLoading.defineClass(loader, className, array, offset, len, new ClassDefinitionInfo(pd, source));
         }
-        throw RuntimeClassLoading.throwNoBytecodeClasses(name);
+        throw RuntimeClassLoading.throwNoBytecodeClasses(className);
     }
 
     @Substitute
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L215-L283")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L1039-L1049")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L909-L1022")
-    private static Class<?> defineClass0(ClassLoader loader, Class<?> lookup, String name, byte[] b, int off, int len, ProtectionDomain pd,
-                    @SuppressWarnings("unused") boolean initialize, int flags, Object classData) {
-        // Note that if name is not null, it is a binary name in either / or .-form
-        String actualName = name;
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L215-L283")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L1039-L1049")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L909-L1022")
+    private static Class<?> defineClass0(ClassLoader loader, Class<?> lookup, String className, byte[] b, int off, int len, ProtectionDomain pd,
+                    boolean initialize, int flags, Object classData) {
+        // Note that if className is not null, it is a binary name in either / or .-form
+        String actualName = className;
         assert !(PredefinedClassesSupport.hasBytecodeClasses() && RuntimeClassLoading.isSupported());
-        if (!RuntimeClassLoading.isSupported() && LambdaUtils.isLambdaClassName(name)) {
+        if (!RuntimeClassLoading.isSupported() && LambdaUtils.isLambdaClassName(className)) {
             actualName += Digest.digest(b);
         }
         boolean isNestMate = (flags & ClassLoaderHelper.NESTMATE_CLASS) != 0;
@@ -391,32 +436,44 @@ public final class Target_java_lang_ClassLoader {
             }
             info = new ClassDefinitionInfo(pd);
         }
-        return RuntimeClassLoading.defineClass(loader, actualName, b, off, len, info);
+        Class<?> cls = RuntimeClassLoading.defineClass(loader, actualName, b, off, len, info);
+        DynamicHub hub = DynamicHub.fromClass(cls);
+        if (initialize) {
+            hub.ensureInitialized();
+        } else {
+            hub.getClassInitializationInfo().ensureLinked(hub);
+        }
+        return cls;
     }
 
-    // JDK-8265605
-    @Delete
-    @TargetElement(name = "findBootstrapClass", onlyWith = ClassForNameSupport.IgnoresClassLoader.class)
-    private static native Class<?> findBootstrapClassDeleted(String name);
-
     @Substitute
-    @TargetElement(onlyWith = ClassForNameSupport.RespectsClassLoader.class)
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L288-L328")
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L780-L800")
-    static Class<?> findBootstrapClass(String name) {
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/java.base/share/native/libjava/ClassLoader.c#L288-L328")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+16/src/hotspot/share/prims/jvm.cpp#L780-L800")
+    static Class<?> findBootstrapClass(String className) {
         /*
          * HotSpot supports both dot- and slash-names here as well as array types The only caller
          * (findBootstrapClassOrNull) errors out on slash-names and array types.
          */
-        assert !name.contains("/") && !name.startsWith("[");
-        return ClassRegistries.findBootstrapClass(name);
+        assert !className.contains("/") && !className.startsWith("[");
+        return ClassRegistries.findBootstrapClass(className);
     }
 
-    @Delete
-    private static native Target_java_lang_AssertionStatusDirectives retrieveDirectives();
 }
 
 final class ClassLoaderHelper {
+    /// Initializes the runtime system loader after the boot module layer has been configured.
+    static void initializeSystemClassLoader() {
+        if (RuntimeClassLoading.isSupported()) {
+            // The JDK implementation checks this level and rejects recursive loader initialization.
+            Target_jdk_internal_misc_VM.initLevel = 3;
+            try {
+                Thread.currentThread().setContextClassLoader(Target_java_lang_ClassLoader.initSystemClassLoader());
+            } finally {
+                Target_jdk_internal_misc_VM.initLevel = 4;
+            }
+        }
+    }
+
     static final int NESTMATE_CLASS;
     static final int HIDDEN_CLASS;
     static final int STRONG_LOADER_LINK;
@@ -432,6 +489,11 @@ final class ClassLoaderHelper {
 
 @TargetClass(className = "java.lang.AssertionStatusDirectives") //
 final class Target_java_lang_AssertionStatusDirectives {
+    @Alias String[] classes;
+    @Alias boolean[] classEnabled;
+    @Alias String[] packages;
+    @Alias boolean[] packageEnabled;
+    @Alias boolean deflt;
 }
 
 @TargetClass(className = "java.lang.NamedPackage") //
@@ -451,5 +513,13 @@ final class AssertionLockComputer implements FieldValueTransformer {
     public Object transform(Object receiver, Object originalValue) {
         assert receiver != null;
         return receiver;
+    }
+}
+
+@Platforms(Platform.HOSTED_ONLY.class)
+final class ResourceLoaderIdComputer implements FieldValueTransformer {
+    @Override
+    public Object transform(Object receiver, Object originalValue) {
+        return ResourceLoaderKeys.hosted().getResourceLoaderId((ClassLoader) receiver);
     }
 }

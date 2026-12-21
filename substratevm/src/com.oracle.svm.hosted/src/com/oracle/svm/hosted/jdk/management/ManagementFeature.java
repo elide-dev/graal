@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2020, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -35,7 +35,6 @@ import java.lang.management.PlatformManagedObject;
 import java.lang.management.RuntimeMXBean;
 import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Type;
-import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,55 +44,30 @@ import javax.management.openmbean.OpenType;
 
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.hosted.Feature;
-import org.graalvm.nativeimage.hosted.RuntimeClassInitialization;
 import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.jdk.JNIRegistrationUtil;
-import com.oracle.svm.core.jdk.RuntimeSupportFeature;
 import com.oracle.svm.core.jdk.management.ManagementSupport;
 import com.oracle.svm.core.jdk.management.SubstrateRuntimeMXBean;
 import com.oracle.svm.core.jdk.management.SubstrateThreadMXBean;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonLoader;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonWriter;
-import com.oracle.svm.core.layeredimagesingleton.LayeredPersistFlags;
 import com.oracle.svm.core.thread.ThreadListenerSupport;
-import com.oracle.svm.core.thread.ThreadListenerSupportFeature;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacksSupplier;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTrait;
-import com.oracle.svm.core.traits.SingletonTraitKind;
-import com.oracle.svm.core.traits.SingletonTraits;
 import com.oracle.svm.hosted.FeatureImpl;
-import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
-import com.oracle.svm.hosted.imagelayer.LayeredImageUtils;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.hosted.imagelayer.CrossLayerConstantRegistry;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 /** See {@link ManagementSupport} for documentation. */
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = ManagementFeature.LayeredCallbacks.class, layeredInstallationKind = Independent.class)
 public final class ManagementFeature extends JNIRegistrationUtil implements InternalFeature {
-    private static final int EMPTY_ID = -1;
-    private static final int TO_PROCESS = -2;
-
     @SuppressWarnings({"unchecked", "rawtypes"}) //
     private static final Class<? extends PlatformManagedObject>[] MANAGED_OBJECT_REPLACEMENT_CANDIDATES = new Class[]{ClassLoadingMXBean.class,
                     CompilationMXBean.class, RuntimeMXBean.class,
                     ThreadMXBean.class, OperatingSystemMXBean.class, MemoryMXBean.class};
-
-    private int[] manageObjectReplacementConstantIds = new int[]{EMPTY_ID, EMPTY_ID, EMPTY_ID, EMPTY_ID, EMPTY_ID, EMPTY_ID};
-
-    @Override
-    public List<Class<? extends Feature>> getRequiredFeatures() {
-        return Arrays.asList(RuntimeSupportFeature.class, ThreadListenerSupportFeature.class);
-    }
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
@@ -115,17 +89,15 @@ public final class ManagementFeature extends JNIRegistrationUtil implements Inte
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             Map<PlatformManagedObject, PlatformManagedObject> platformManagedObjectReplacements = new IdentityHashMap<>();
             var managementSupport = ManagementSupport.getSingleton();
-            for (int i = 0; i < MANAGED_OBJECT_REPLACEMENT_CANDIDATES.length; i++) {
-                var clazz = MANAGED_OBJECT_REPLACEMENT_CANDIDATES[i];
+            for (var clazz : MANAGED_OBJECT_REPLACEMENT_CANDIDATES) {
                 PlatformManagedObject source = ManagementFactory.getPlatformMXBean(clazz);
                 PlatformManagedObject target = managementSupport.getPlatformMXBeanRaw(clazz);
                 if (source != null && target != null) {
                     platformManagedObjectReplacements.put(source, target);
-                    /*
-                     * Mark slots corresponding to objects which need to be installed in the initial
-                     * layer.
-                     */
-                    manageObjectReplacementConstantIds[i] = TO_PROCESS;
+                    if (ImageLayerBuildingSupport.buildingInitialLayer()) {
+                        /* Retain replacement beans even when only a later layer references them. */
+                        CrossLayerConstantRegistry.singletonOrNull().registerHeapConstant(replacementKey(clazz), target);
+                    }
                 }
             }
 
@@ -147,37 +119,46 @@ public final class ManagementFeature extends JNIRegistrationUtil implements Inte
             });
         } else {
             /*
-             * All beans were created in the initial layer. In subsequent layers we must ensure
-             * these objects are again properly linked.
+             * All VM beans were created in the initial layer. The registry carries their keys
+             * through intermediate shared layers, so every extension layer links to the same
+             * initial-layer objects. Do not register new bean replacements in intermediate layers.
              */
-            Map<PlatformManagedObject, ImageHeapConstant> priorLayerPlatformManagedObjectReplacements = new IdentityHashMap<>();
-            var loader = HostedImageLayerBuildingSupport.singleton().getLoader();
-            for (int i = 0; i < manageObjectReplacementConstantIds.length; i++) {
-                int objectId = manageObjectReplacementConstantIds[i];
-                if (objectId != EMPTY_ID) {
-                    var clazz = MANAGED_OBJECT_REPLACEMENT_CANDIDATES[i];
+            Map<PlatformManagedObject, String> priorLayerPlatformManagedObjectReplacements = new IdentityHashMap<>();
+            var registry = CrossLayerConstantRegistry.singletonOrNull();
+            for (var clazz : MANAGED_OBJECT_REPLACEMENT_CANDIDATES) {
+                String key = replacementKey(clazz);
+                if (registry.constantExists(key)) {
                     PlatformManagedObject source = ManagementFactory.getPlatformMXBean(clazz);
                     assert source != null;
-                    priorLayerPlatformManagedObjectReplacements.put(source, loader.getOrCreateConstant(objectId));
+                    priorLayerPlatformManagedObjectReplacements.put(source, key);
                 }
             }
 
-            ((FeatureImpl.DuringSetupAccessImpl) access).registerObjectToConstantReplacer(source -> {
+            var accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
+            var hostedValuesProvider = accessImpl.getUniverse().getHostedValuesProvider();
+            // JVMCI migration blocked by GR-80269: Migrate ManagementFeature object replacement to Terminus
+            accessImpl.registerJVMCIObjectToConstantReplacer(constant -> {
+                Object source = hostedValuesProvider.asObject(Object.class, constant);
                 if (source instanceof PlatformManagedObject) {
-                    return priorLayerPlatformManagedObjectReplacements.get(source);
+                    String key = priorLayerPlatformManagedObjectReplacements.get(source);
+                    if (key != null) {
+                        /* Reconstruct constants after all substitution processors are installed. */
+                        return (ImageHeapConstant) registry.getConstant(key);
+                    }
                 }
                 return null;
             });
         }
 
-        RuntimeClassInitialization.initializeAtBuildTime("com.sun.jmx.mbeanserver.DefaultMXBeanMappingFactory");
-        RuntimeClassInitialization.initializeAtBuildTime("com.sun.jmx.mbeanserver.DefaultMXBeanMappingFactory$Mappings");
-        RuntimeClassInitialization.initializeAtBuildTime("com.sun.jmx.mbeanserver.DefaultMXBeanMappingFactory$IdentityMapping");
-        RuntimeClassInitialization.initializeAtBuildTime("com.sun.jmx.mbeanserver.DescriptorCache");
-        RuntimeClassInitialization.initializeAtBuildTime("com.sun.jmx.remote.util.ClassLogger");
+        JVMCIRuntimeClassInitializationSupport rci = JVMCIRuntimeClassInitializationSupport.singleton();
+        rci.initializeAtBuildTime("com.sun.jmx.mbeanserver.DefaultMXBeanMappingFactory");
+        rci.initializeAtBuildTime("com.sun.jmx.mbeanserver.DefaultMXBeanMappingFactory$Mappings");
+        rci.initializeAtBuildTime("com.sun.jmx.mbeanserver.DefaultMXBeanMappingFactory$IdentityMapping");
+        rci.initializeAtBuildTime("com.sun.jmx.mbeanserver.DescriptorCache");
+        rci.initializeAtBuildTime("com.sun.jmx.remote.util.ClassLogger");
 
-        RuntimeClassInitialization.initializeAtRunTime("sun.management.MemoryImpl");
-        RuntimeClassInitialization.initializeAtRunTime("com.sun.management.internal.PlatformMBeanProviderImpl");
+        rci.initializeAtRunTime("sun.management.MemoryImpl");
+        rci.initializeAtRunTime("com.sun.management.internal.PlatformMBeanProviderImpl");
     }
 
     @Override
@@ -189,25 +170,6 @@ public final class ManagementFeature extends JNIRegistrationUtil implements Inte
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             assert verifyMemoryManagerBeans();
             assert ManagementSupport.getSingleton().verifyNoOverlappingMxBeans();
-
-            if (ImageLayerBuildingSupport.buildingInitialLayer()) {
-                /*
-                 * When building an initial layer, we must ensure that all beans potentially
-                 * referred to by later layers are seen during heap scanning. In addition, we must
-                 * collect their constant ids so that we can access them in later layers.
-                 */
-                var managementSupport = ManagementSupport.getSingleton();
-                var universe = ((FeatureImpl.BeforeAnalysisAccessImpl) access).getUniverse();
-                for (int i = 0; i < manageObjectReplacementConstantIds.length; i++) {
-                    int objectId = manageObjectReplacementConstantIds[i];
-                    if (objectId != EMPTY_ID) {
-                        assert objectId == TO_PROCESS : objectId;
-                        var clazz = MANAGED_OBJECT_REPLACEMENT_CANDIDATES[i];
-                        PlatformManagedObject target = managementSupport.getPlatformMXBeanRaw(clazz);
-                        manageObjectReplacementConstantIds[i] = LayeredImageUtils.registerObjectAsEmbeddedRoot(universe, target);
-                    }
-                }
-            }
         }
     }
 
@@ -263,26 +225,7 @@ public final class ManagementFeature extends JNIRegistrationUtil implements Inte
         }
     }
 
-    /**
-     * We must track the replaced objects so that all object replacements refer to the correct
-     * object.
-     */
-    static class LayeredCallbacks extends SingletonLayeredCallbacksSupplier {
-
-        @Override
-        public SingletonTrait getLayeredCallbacksTrait() {
-            return new SingletonTrait(SingletonTraitKind.LAYERED_CALLBACKS, new SingletonLayeredCallbacks<ManagementFeature>() {
-                @Override
-                public LayeredPersistFlags doPersist(ImageSingletonWriter writer, ManagementFeature singleton) {
-                    writer.writeIntList("objectIds", Arrays.stream(singleton.manageObjectReplacementConstantIds).boxed().toList());
-                    return LayeredPersistFlags.CALLBACK_ON_REGISTRATION;
-                }
-
-                @Override
-                public void onSingletonRegistration(ImageSingletonLoader loader, ManagementFeature singleton) {
-                    singleton.manageObjectReplacementConstantIds = loader.readIntList("objectIds").stream().mapToInt(Integer::intValue).toArray();
-                }
-            });
-        }
+    private static String replacementKey(Class<? extends PlatformManagedObject> clazz) {
+        return "ManagementFeature#" + clazz.getName();
     }
 }

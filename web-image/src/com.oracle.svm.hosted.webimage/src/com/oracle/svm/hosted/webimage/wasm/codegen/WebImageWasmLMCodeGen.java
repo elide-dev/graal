@@ -33,11 +33,12 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
 
 import com.oracle.objectfile.ObjectFile;
-import com.oracle.svm.core.c.CGlobalData;
-import com.oracle.svm.core.graal.code.CGlobalDataReference;
+import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.core.graal.code.CGlobalDataDirectReference;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
-import com.oracle.svm.core.image.ImageHeapLayouter.ImageHeapLayouterCallback;
-import com.oracle.svm.core.meta.MethodPointer;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.guest.staging.SubstrateGuestOptions;
+import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.image.NativeImageHeapWriter;
 import com.oracle.svm.hosted.image.RelocatableBuffer;
@@ -45,7 +46,6 @@ import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.webimage.WebImageCodeCache;
 import com.oracle.svm.hosted.webimage.WebImageHostedConfiguration;
 import com.oracle.svm.hosted.webimage.codegen.WebImageProviders;
-import com.oracle.svm.hosted.webimage.wasm.WebImageWasmOptions;
 import com.oracle.svm.hosted.webimage.wasm.ast.Data;
 import com.oracle.svm.hosted.webimage.wasm.ast.Export;
 import com.oracle.svm.hosted.webimage.wasm.ast.Global;
@@ -69,9 +69,9 @@ import jdk.vm.ci.meta.VMConstant;
 
 public class WebImageWasmLMCodeGen extends WebImageWasmCodeGen {
 
-    public WebImageWasmLMCodeGen(WebImageCodeCache codeCache, List<HostedMethod> hostedEntryPoints, HostedMethod mainEntryPoint, WebImageProviders providers, DebugContext debug,
-                    WebImageHostedConfiguration config) {
-        super(codeCache, hostedEntryPoints, mainEntryPoint, providers, debug, config);
+    public WebImageWasmLMCodeGen(WebImageCodeCache codeCache, ImageHeapLayoutInfo heapLayout, List<HostedMethod> hostedEntryPoints, HostedMethod mainEntryPoint,
+                    WebImageProviders providers, DebugContext debug, WebImageHostedConfiguration config) {
+        super(codeCache, heapLayout, hostedEntryPoints, mainEntryPoint, providers, debug, config);
     }
 
     /**
@@ -91,22 +91,17 @@ public class WebImageWasmLMCodeGen extends WebImageWasmCodeGen {
      */
     @Override
     protected void writeImageHeap() {
-        ImageHeapLayoutInfo layout = codeCache.nativeImageHeap.getLayouter().layout(codeCache.nativeImageHeap, WasmUtil.PAGE_SIZE, ImageHeapLayouterCallback.NONE);
-        setLayout(layout);
-
-        afterHeapLayout();
-
-        NativeImageHeapWriter writer = new NativeImageHeapWriter(codeCache.nativeImageHeap, layout);
-
-        RelocatableBuffer heapSectionBuffer = new RelocatableBuffer(layout.getSize(), WasmUtil.BYTE_ORDER);
+        assert BuildPhaseProvider.isHeapLayoutFinished();
+        NativeImageHeapWriter writer = new NativeImageHeapWriter(codeCache.nativeImageHeap, heapLayout);
+        RelocatableBuffer heapSectionBuffer = new RelocatableBuffer(heapLayout.getSize(), WasmUtil.BYTE_ORDER);
         codeCache.writeConstants(writer, heapSectionBuffer);
         writer.writeHeap(debug, heapSectionBuffer);
         long heapStart = MemoryLayout.HEAP_BASE.rawValue();
         assert heapStart % 8 == 0 : heapStart;
-        int imageHeapSize = (int) layout.getSize();
+        int imageHeapSize = (int) heapLayout.getSize();
 
         EconomicMap<CGlobalData<?>, UnsignedWord> globalData = EconomicMap.create();
-        int memorySize = MemoryLayout.constructLayout(globalData, imageHeapSize, WebImageWasmOptions.StackSize.getValue());
+        int memorySize = MemoryLayout.constructLayout(globalData, imageHeapSize, getNumStackPages());
 
         processRelocations(heapSectionBuffer, heapStart, globalData);
         module.addActiveData(heapStart, heapSectionBuffer.getBackingArray());
@@ -117,6 +112,15 @@ public class WebImageWasmLMCodeGen extends WebImageWasmCodeGen {
         module.setMemory(new Memory(memId, Limit.withoutMax(NumUtil.divideAndRoundUp(memorySize, WasmUtil.PAGE_SIZE)), null));
     }
 
+    private static int getNumStackPages() {
+        long stackSize = SubstrateGuestOptions.StackSize.getValue();
+        if (stackSize <= 0) {
+            return 16;
+        }
+
+        return NumUtil.divideAndRoundUp(NumUtil.safeToIntAE(stackSize), WasmUtil.PAGE_SIZE);
+    }
+
     @Override
     protected void genWasmModule() {
         super.genWasmModule();
@@ -125,22 +129,21 @@ public class WebImageWasmLMCodeGen extends WebImageWasmCodeGen {
     }
 
     /**
-     * Replaces all relocations in the image heap ({@link RelocatableBuffer#getSortedRelocations()})
-     * and the AST ({@link Relocation}) with a concrete value.
+     * Replaces all relocations in the image heap ({@link RelocatableBuffer#forEachRelocation}) and
+     * the AST ({@link Relocation}) with a concrete value.
      * <p>
      * <ul>
      * <li>Object references are replaced with their address in the image heap.</li>
      * <li>Method pointers populate a function table and are replaced with their index in that
      * table.</li>
-     * <li>{@link CGlobalDataReference}s are looked up in the passed {@code globalData} map</li>
+     * <li>{@link CGlobalDataDirectReference}s are looked up in the passed {@code globalData}
+     * map</li>
      * </ul>
      *
      * @param heapStart The address of the first byte in the image heap.
      */
     private void processRelocations(RelocatableBuffer buffer, long heapStart, UnmodifiableEconomicMap<CGlobalData<?>, UnsignedWord> globalData) {
-        for (var entry : buffer.getSortedRelocations()) {
-            int offset = entry.getKey();
-            RelocatableBuffer.Info info = entry.getValue();
+        buffer.forEachRelocation((info, offset) -> {
             ObjectFile.RelocationKind relocationKind = info.getRelocationKind();
             Object targetObject = info.getTargetObject();
 
@@ -163,7 +166,7 @@ public class WebImageWasmLMCodeGen extends WebImageWasmCodeGen {
             long relocationAddend = relocatedValue + info.getAddend();
 
             buffer.getByteBuffer().putLong(offset, relocationAddend);
-        }
+        });
 
         // Resolve all relocations in the AST
         new WasmRelocationVisitor() {
@@ -188,9 +191,9 @@ public class WebImageWasmLMCodeGen extends WebImageWasmCodeGen {
                     } else {
                         throw GraalError.unimplemented("Unsupported constant relocation: " + constant); // ExcludeFromJacocoGeneratedReport
                     }
-                } else if (targetRef instanceof CGlobalDataReference) {
+                } else if (targetRef instanceof CGlobalDataDirectReference) {
                     // CGlobalDataReferences are replaced with the value in the globalData map.
-                    CGlobalData<?> globalDataReference = ((CGlobalDataReference) targetRef).getDataInfo().getData();
+                    CGlobalData<?> globalDataReference = ((CGlobalDataDirectReference) targetRef).getDataInfo().getData();
                     GraalError.guarantee(globalData.containsKey(globalDataReference), "CGlobalData was referenced but not defined: %s", globalDataReference);
                     relocation.setValue(Instruction.Const.forWord(globalData.get(globalDataReference)));
                 }

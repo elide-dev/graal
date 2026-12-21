@@ -36,11 +36,12 @@ import org.graalvm.nativeimage.VMRuntime;
 import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.nativeimage.c.type.CTypeConversion;
 import org.graalvm.word.PointerBase;
+import org.graalvm.word.impl.Word;
 import org.graalvm.word.WordBase;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateSegfaultHandler;
-import com.oracle.svm.core.c.function.CEntryPointOptions;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
 import com.oracle.svm.core.c.function.IsolateSupportImpl;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
 import com.oracle.svm.core.graal.isolated.ClientHandle;
@@ -49,12 +50,12 @@ import com.oracle.svm.core.graal.isolated.CompilerIsolateThread;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileClient;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileContext;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
-import com.oracle.svm.core.handles.PrimitiveArrayView;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.option.RuntimeOptionKey;
-import com.oracle.svm.core.option.RuntimeOptionValues;
+import com.oracle.svm.guest.staging.core.handles.PrimitiveArrayView;
+import com.oracle.svm.guest.staging.log.Log;
+import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.core.os.MemoryProtectionProvider;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.graal.SubstrateGraalUtils;
 import com.oracle.svm.graal.meta.SubstrateMethod;
@@ -66,7 +67,6 @@ import jdk.graal.compiler.debug.DebugOptions;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionsParser;
 import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.code.InstalledCode;
 
 public final class IsolatedGraalUtils {
@@ -124,7 +124,7 @@ public final class IsolatedGraalUtils {
 
     private static void appendOptionsRelevantForCompilationIsolates(CreateIsolateParameters.Builder builder) {
         /* Append all native image options that are relevant for the compilation isolate. */
-        var cur = RuntimeOptionValues.singleton().getMap().getEntries();
+        var cur = RuntimeOptionValues.singleton().get().getMap().getEntries();
         while (cur.advance()) {
             if (cur.getKey() instanceof RuntimeOptionKey<?> runtimeOptionKey && runtimeOptionKey.shouldCopyToCompilationIsolate()) {
                 appendArgument(builder, runtimeOptionKey, cur.getValue());
@@ -135,8 +135,8 @@ public final class IsolatedGraalUtils {
         appendArgument(builder, SubstrateOptions.ConcealedOptions.AutomaticReferenceHandling, false);
 
         /* Disable signal handling for compilation isolates. */
-        appendArgument(builder, SubstrateOptions.EnableSignalHandling, false);
-        appendArgument(builder, SubstrateSegfaultHandler.Options.InstallSegfaultHandler, false);
+        appendArgument(builder, SubstrateOptions.ConcealedOptions.EnableSignalHandling, false);
+        appendArgument(builder, SubstrateSegfaultHandler.ConcealedOptions.InstallSegfaultHandler, false);
     }
 
     private static void appendOptionsExplicitlySetForCompilationIsolates(CreateIsolateParameters.Builder builder) {
@@ -246,7 +246,7 @@ public final class IsolatedGraalUtils {
 
         SubstrateMethod method = ImageHeapObjects.deref(methodRef);
         RuntimeConfiguration runtimeConfiguration = RuntimeCompilationSupport.getRuntimeConfig();
-        DebugContext debug = new Builder(RuntimeOptionValues.singleton(), new GraalDebugHandlersFactory(runtimeConfiguration.getProviders().getSnippetReflection())).build();
+        DebugContext debug = new Builder(RuntimeOptionValues.singleton().get(), new GraalDebugHandlersFactory(runtimeConfiguration.getProviders().getSnippetReflection())).build();
         CompilationResult compilationResult = SubstrateGraalUtils.doCompile(debug, RuntimeCompilationSupport.getRuntimeConfig(),
                         RuntimeCompilationSupport.getLIRSuites(), method);
         ClientHandle<SubstrateInstalledCode> installedCodeHandle = IsolatedRuntimeCodeInstaller.installInClientIsolate(methodRef, compilationResult, installedCodeFactoryHandle);
@@ -267,7 +267,7 @@ public final class IsolatedGraalUtils {
             }
         } else {
             RuntimeConfiguration runtimeConfiguration = RuntimeCompilationSupport.getRuntimeConfig();
-            try (DebugContext debug = new Builder(RuntimeOptionValues.singleton(), new GraalDebugHandlersFactory(runtimeConfiguration.getProviders().getSnippetReflection())).build()) {
+            try (DebugContext debug = new Builder(RuntimeOptionValues.singleton().get(), new GraalDebugHandlersFactory(runtimeConfiguration.getProviders().getSnippetReflection())).build()) {
                 SubstrateGraalUtils.compile(debug, method);
             }
         }
@@ -282,7 +282,7 @@ public final class IsolatedGraalUtils {
         // The context is cleared in the CEntryPointOptions.epilogue (also in case of an exception)
 
         RuntimeConfiguration runtimeConfiguration = RuntimeCompilationSupport.getRuntimeConfig();
-        try (DebugContext debug = new Builder(RuntimeOptionValues.singleton(), new GraalDebugHandlersFactory(runtimeConfiguration.getProviders().getSnippetReflection())).build()) {
+        try (DebugContext debug = new Builder(RuntimeOptionValues.singleton().get(), new GraalDebugHandlersFactory(runtimeConfiguration.getProviders().getSnippetReflection())).build()) {
             SubstrateGraalUtils.doCompile(debug, RuntimeCompilationSupport.getRuntimeConfig(), RuntimeCompilationSupport.getLIRSuites(),
                             ImageHeapObjects.deref(methodRef));
         }
@@ -292,7 +292,7 @@ public final class IsolatedGraalUtils {
 
     private static byte[] encodeNonNativeImageRuntimeOptionValues() {
         EconomicMap<OptionKey<?>, Object> result = EconomicMap.create();
-        var cur = RuntimeOptionValues.singleton().getMap().getEntries();
+        var cur = RuntimeOptionValues.singleton().get().getMap().getEntries();
         while (cur.advance()) {
             OptionKey<?> optionKey = cur.getKey();
             if (!(optionKey instanceof RuntimeOptionKey)) {
@@ -305,7 +305,7 @@ public final class IsolatedGraalUtils {
          * of users. Always setting the DumpPath option in the compilation isolates is the easiest
          * way to achieve that.
          */
-        result.put(DebugOptions.DumpPath, DebugOptions.getDumpDirectoryName(RuntimeOptionValues.singleton()));
+        result.put(DebugOptions.DumpPath, DebugOptions.getDumpDirectoryName(RuntimeOptionValues.singleton().get()));
         return OptionValuesEncoder.encode(result);
     }
 
@@ -319,7 +319,7 @@ public final class IsolatedGraalUtils {
 
         EconomicMap<OptionKey<?>, Object> options = OptionValuesEncoder.decode(encodedOptions);
         options.replaceAll((k, v) -> OptionsParser.parseOptionValue(k.getDescriptor(), v));
-        RuntimeOptionValues.singleton().update(options);
+        RuntimeOptionValues.singleton().update(options, RuntimeOptionValues.Origin.Runtime);
     }
 
     public static int getNullableArrayLength(Object array) {

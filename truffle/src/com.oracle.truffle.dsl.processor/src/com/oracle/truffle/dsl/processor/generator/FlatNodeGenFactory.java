@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -297,11 +297,17 @@ public class FlatNodeGenFactory {
                 int dimensions = 0;
                 if (pruneInternalClasses) {
                     if (ElementUtils.isAssignable(type, types.Node)) {
-                        type = types.Node;
+                        if (!isPublicInlineFieldType(type)) {
+                            type = types.Node;
+                        }
                     } else if (ElementUtils.isAssignable(type, types.NodeInterface)) {
-                        type = types.NodeInterface;
+                        if (!isPublicInlineFieldType(type)) {
+                            type = types.NodeInterface;
+                        }
                     } else if (isNodeArray(type)) {
-                        type = new ArrayCodeTypeMirror(types.Node);
+                        if (!isPublicInlineFieldType(((ArrayType) type).getComponentType())) {
+                            type = new ArrayCodeTypeMirror(types.Node);
+                        }
                     } else if (type.getKind() == TypeKind.ARRAY) {
                         type = context.getType(Object[].class);
                         AnnotationMirror annotationMirror = ElementUtils.findAnnotationMirror(var, types.CompilerDirectives_CompilationFinal);
@@ -320,6 +326,26 @@ public class FlatNodeGenFactory {
         this.nodeConstants = savedConstants;
         return fields;
 
+    }
+
+    private static boolean isPublicInlineFieldType(TypeMirror type) {
+        if (type instanceof GeneratedTypeMirror) {
+            return false;
+        } else if (type.getKind() == TypeKind.ARRAY) {
+            return isPublicInlineFieldType(((ArrayType) type).getComponentType());
+        }
+        TypeElement typeElement = ElementUtils.castTypeElement(type);
+        if (typeElement == null) {
+            return false;
+        }
+        Element current = typeElement;
+        while (current instanceof TypeElement) {
+            if (ElementUtils.getVisibility(current.getModifiers()) != Modifier.PUBLIC) {
+                return false;
+            }
+            current = current.getEnclosingElement();
+        }
+        return true;
     }
 
     static boolean isImplicitCastUsed(ExecutableTypeData executable, Collection<SpecializationData> usedSpecializations, TypeGuard guard) {
@@ -496,7 +522,7 @@ public class FlatNodeGenFactory {
         if (specialization.hasMultipleInstances()) {
             return false;
         }
-        if (specialization.isGuardBindsExclusiveCache() && FlatNodeGenFactory.usesExclusiveInstanceField(specialization)) {
+        if (specialization.isGuardBindsExclusiveCache() && FlatNodeGenFactory.usesSeparateCacheFieldInDuplicateCheck(specialization)) {
             return false;
         }
         return !FlatNodeGenFactory.shouldUseSpecializationClassBySize(specialization);
@@ -513,12 +539,12 @@ public class FlatNodeGenFactory {
                 return true;
             }
 
-            if (specialization.isGuardBindsExclusiveCache() && usesExclusiveInstanceField(specialization)) {
+            if (specialization.isGuardBindsExclusiveCache() && usesSeparateCacheFieldInDuplicateCheck(specialization)) {
                 /*
-                 * For specializations that bind cached values in guards that use instance fields we
-                 * need to use specialization classes because the duplication check is not reliable
-                 * otherwise. E.g. NeverDefaultTest#testSingleInstancePrimitiveCacheNode fails
-                 * without this check.
+                 * The duplicate-flag path uses the specialization-active state as its publication
+                 * marker. If duplicate detection also reads a separately stored cache field, the
+                 * active state may become visible before that field. Use a specialization class to
+                 * publish the cache fields through the existing volatile/CAS protocol.
                  */
                 return true;
             }
@@ -543,9 +569,9 @@ public class FlatNodeGenFactory {
         }
     }
 
-    private static boolean usesExclusiveInstanceField(SpecializationData s) {
-        for (CacheExpression cache : s.getCaches()) {
-            if (usesExclusiveInstanceField(cache)) {
+    private static boolean usesSeparateCacheFieldInDuplicateCheck(SpecializationData specialization) {
+        for (CacheExpression cache : specialization.getCaches()) {
+            if (usesSeparateCacheFieldInDuplicateCheck(cache)) {
                 return true;
             }
         }
@@ -672,6 +698,10 @@ public class FlatNodeGenFactory {
     }
 
     public CodeTypeElement create(CodeTypeElement clazz) {
+        return create(clazz, true);
+    }
+
+    public CodeTypeElement create(CodeTypeElement clazz, boolean generateUncached) {
         TypeMirror genericReturnType = node.getPolymorphicExecutable().getReturnType();
 
         List<ExecutableTypeData> executableTypes = filterExecutableTypes(node.getExecutableTypes(), node.getReachableSpecializations());
@@ -713,7 +743,6 @@ public class FlatNodeGenFactory {
 
         if (node.isGenerateCached()) {
             if (primaryNode) {
-
                 for (NodeChildData child : node.getChildren()) {
                     clazz.addOptional(createAccessChildMethod(child, false));
                 }
@@ -951,7 +980,7 @@ public class FlatNodeGenFactory {
             clazz.add(specializationClass);
         }
 
-        if (node.isUncachable() && node.isGenerateUncached()) {
+        if (node.isUncachable() && node.isGenerateUncached() && generateUncached) {
             CodeTypeElement uncached = GeneratorUtils.createClass(node, null, modifiers(PRIVATE, STATIC, FINAL), "Uncached", node.getTemplateType().asType());
             uncached.getEnclosedElements().addAll(createUncachedFields());
             uncached.addAnnotationMirror(new CodeAnnotationMirror(types.DenyReplace));
@@ -1627,6 +1656,13 @@ public class FlatNodeGenFactory {
                     builder.startBlock();
                 }
 
+                int cachedCount = 0;
+                for (CacheExpression cache : specialization.getCaches()) {
+                    if (!cache.isAlwaysInitialized()) {
+                        cachedCount++;
+                    }
+                }
+
                 builder.startStatement().startCall("cached", "add");
                 builder.startStaticCall(context.getType(Arrays.class), "<Object>asList");
                 for (CacheExpression cache : specialization.getCaches()) {
@@ -1638,6 +1674,14 @@ public class FlatNodeGenFactory {
                         builder.staticReference(createLibraryConstant(constants, cache.getParameter().getType()));
                         builder.startCall(".getUncached").end();
                     } else {
+                        if (cachedCount == 1 && isAssignable(cache.getParameter().getType(), context.getType(Object[].class))) {
+                            /*
+                             * A single reference array cache must be passed as an Object, otherwise
+                             * Arrays.asList is resolved as a non-varargs call and spreads the array
+                             * contents.
+                             */
+                            builder.cast(context.getType(Object.class));
+                        }
                         builder.tree(createCacheAccess(innerFrameState, specialization, cache, null));
                     }
                     builder.end();
@@ -1793,6 +1837,12 @@ public class FlatNodeGenFactory {
         if (specialization.hasMultipleInstances()) {
             return true;
         } else if (specialization.isGuardBindsExclusiveCache()) {
+            return true;
+        } else if (useSpecializationClass(specialization) && hasExclusiveWeakReferenceCache(specialization)) {
+            /*
+             * Duplication checking reuses a live referent and counts a collected referent towards
+             * the single-instance limit.
+             */
             return true;
         }
         return false;
@@ -2021,11 +2071,11 @@ public class FlatNodeGenFactory {
 
                     CodeVariableElement inlinedCacheField;
                     if (isAssignable(type, types().Node)) {
-                        inlinedCacheField = createNodeField(Modifier.PRIVATE, types.Node, inlinedFieldName, types().Node_Child);
+                        inlinedCacheField = createNodeField(Modifier.PRIVATE, type, inlinedFieldName, types().Node_Child);
                     } else if (isAssignable(type, types().NodeInterface)) {
-                        inlinedCacheField = createNodeField(Modifier.PRIVATE, types.NodeInterface, inlinedFieldName, types().Node_Child);
+                        inlinedCacheField = createNodeField(Modifier.PRIVATE, type, inlinedFieldName, types().Node_Child);
                     } else if (isNodeArray(type)) {
-                        inlinedCacheField = createNodeField(Modifier.PRIVATE, new ArrayCodeTypeMirror(types.Node), inlinedFieldName, types().Node_Children);
+                        inlinedCacheField = createNodeField(Modifier.PRIVATE, type, inlinedFieldName, types().Node_Children);
                     } else {
                         inlinedCacheField = createNodeField(Modifier.PRIVATE, type, inlinedFieldName, null);
                         addCompilationFinalAnnotation(inlinedCacheField, field.getDimensions());
@@ -2548,7 +2598,7 @@ public class FlatNodeGenFactory {
         return compatible;
     }
 
-    public CodeExecutableElement createExecuteMethod(CodeTypeElement clazz, CodeExecutableElement baseMethod,
+    public CodeExecutableElement emitExecuteMethod(CodeTypeElement clazz, CodeExecutableElement baseMethod,
                     List<SpecializationData> specializations, boolean skipStateChecks) {
         int signatureSize = node.getPolymorphicExecutable().getSignatureParameters().size();
         ExecutableTypeData type = new ExecutableTypeData(node, baseMethod, signatureSize, List.of(node.getFrameType()), false, true);
@@ -2565,6 +2615,30 @@ public class FlatNodeGenFactory {
         SpecializationGroup group = SpecializationGroup.create(specializations);
         frameState.setSkipStateChecks(skipStateChecks);
         builder.tree(createFastPath(builder, specializations, group, type, frameState));
+
+        if (!group.hasFallthrough() && skipStateChecks) {
+            boolean removeUnexpectedResult = true;
+            for (SpecializationData specialization : specializations) {
+                SpecializationData overload = specialization.lookupBoxingOverload(type);
+                if (overload != null && overload.hasUnexpectedResultRewrite()) {
+                    removeUnexpectedResult = false;
+                    break;
+                }
+                if (specialization.hasUnexpectedResultRewrite()) {
+                    removeUnexpectedResult = false;
+                    break;
+                }
+                if (!specialization.getExceptions().isEmpty()) {
+                    removeUnexpectedResult = false;
+                    break;
+                }
+            }
+
+            if (removeUnexpectedResult) {
+                removeThrownException(method, types.UnexpectedResultException);
+            }
+        }
+
         return method;
     }
 
@@ -2623,6 +2697,12 @@ public class FlatNodeGenFactory {
             parameterTypes.add(parameter.getType());
         }
         ExecutableTypeData forType = new ExecutableTypeData(node, returnType, "uncached", null, parameterTypes);
+        return createUncachedExecute(forType);
+    }
+
+    public CodeExecutableElement createUncachedExecute(CodeExecutableElement baseMethod) {
+        int signatureSize = node.getPolymorphicExecutable().getSignatureParameters().size();
+        ExecutableTypeData forType = new ExecutableTypeData(node, baseMethod, signatureSize, List.of(node.getFrameType()), false, true);
         return createUncachedExecute(forType);
     }
 
@@ -2941,11 +3021,14 @@ public class FlatNodeGenFactory {
         if (requiresCacheCheck) {
             executable.addParameter(new CodeVariableElement(getType(int.class), OLD_CACHE_COUNT));
         }
+        for (VariableElement arg : plugs.additionalArguments()) {
+            executable.addParameter(arg);
+        }
 
         CodeTreeBuilder builder = executable.createBuilder();
 
+        builder.tree(multiState.createLoad(frameState, specializationActive, specializationExcluded));
         if (reportPolymorphismAction.polymorphism) {
-            builder.tree(multiState.createLoad(frameState, specializationActive, specializationExcluded));
             for (BitSet s : relevantSets) {
                 builder.declaration(s.getType(), getSetNewName(s), s.createMaskedReference(frameState, specializationActive, specializationExcluded));
             }
@@ -2987,11 +3070,7 @@ public class FlatNodeGenFactory {
         }
         builder.end(); // if
         builder.startBlock().startStatement();
-        if (inlined) {
-            builder.tree(frameState.getValue(INLINED_NODE_INDEX).createReference());
-        } else {
-            builder.string("this");
-        }
+        builder.tree(plugs.createPolymorphismReportingNode(this, frameState));
         builder.string(".");
         builder.startCall(REPORT_POLYMORPHIC_SPECIALIZE).end();
 
@@ -3068,6 +3147,7 @@ public class FlatNodeGenFactory {
         if (requiresCacheCheck(reportPolymorphismAction)) {
             builder.string(OLD_CACHE_COUNT);
         }
+        builder.variables(plugs.additionalArguments());
         builder.end().end().end(); // call, statement, block
     }
 
@@ -3492,7 +3572,7 @@ public class FlatNodeGenFactory {
                     builder.declaration(sType, localName, CodeTreeBuilder.createBuilder().defaultValue(sType).build());
 
                     CodeTreeBuilder accessBuilder = builder.create();
-                    accessBuilder.startParantheses();
+                    accessBuilder.startParentheses();
 
                     CodeTree containsOnly = multiState.createContainsOnly(frameState, originalSourceTypes.indexOf(sType), 1,
                                     StateQuery.create(ImplicitCastState.class, typeGuard),
@@ -3863,6 +3943,14 @@ public class FlatNodeGenFactory {
             }
             values.add(createParameterReference(frameLocal, method.getMethod(), 0));
         }
+        if (method.getBytecodeNodeParameter() != null) {
+            LocalVariable bytecodeNode = frameState.get(ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME);
+            values.add(createParameterReference(bytecodeNode, method.getMethod(), method.getBytecodeNodeParameterIndex()));
+        }
+        if (method.getBytecodeIndexParameter() != null) {
+            LocalVariable bytecodeIndex = frameState.get(ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME);
+            values.add(createParameterReference(bytecodeIndex, method.getMethod(), method.getBytecodeIndexParameterIndex()));
+        }
 
         int evaluatedIndex = 0;
         for (int executionIndex = 0; executionIndex < node.getExecutionCount(); executionIndex++) {
@@ -3988,7 +4076,15 @@ public class FlatNodeGenFactory {
             for (VariableElement var : executable.getParameters()) {
                 ((CodeVariableElement) var).getAnnotationMirrors().clear();
             }
-            executable.renameArguments(FRAME_VALUE);
+            if (executedType.getFrameParameter() != null) {
+                ((CodeVariableElement) executable.getParameters().get(0)).setName(FRAME_VALUE);
+            }
+            if (executedType.getBytecodeNodeParameter() != null) {
+                ((CodeVariableElement) executable.getParameters().get(executedType.getBytecodeNodeParameterIndex())).setName(ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME);
+            }
+            if (executedType.getBytecodeIndexParameter() != null) {
+                ((CodeVariableElement) executable.getParameters().get(executedType.getBytecodeIndexParameterIndex())).setName(ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME);
+            }
             if (executable.isVarArgs()) {
                 ((CodeVariableElement) executable.getParameters().get(executable.getParameters().size() - 1)).setName(VARARGS_NAME);
             }
@@ -4000,18 +4096,22 @@ public class FlatNodeGenFactory {
             executable.addParameter(arg);
         }
 
-        DeclaredType unexpectedResult = types.UnexpectedResultException;
+        removeThrownException(executable, types.UnexpectedResultException);
+
+        if (needsUnexpectedResultException(executedType)) {
+            executable.getThrownTypes().add(types.UnexpectedResultException);
+        }
+
+        return executable;
+    }
+
+    private static void removeThrownException(CodeExecutableElement executable, DeclaredType unexpectedResult) {
         Iterator<TypeMirror> thrownTypes = executable.getThrownTypes().iterator();
         while (thrownTypes.hasNext()) {
             if (typeEquals(unexpectedResult, thrownTypes.next())) {
                 thrownTypes.remove();
             }
         }
-        if (needsUnexpectedResultException(executedType)) {
-            executable.getThrownTypes().add(unexpectedResult);
-        }
-
-        return executable;
     }
 
     private void renameOriginalParameters(ExecutableTypeData executedType, CodeExecutableElement executable, FrameState frameState) {
@@ -4943,16 +5043,6 @@ public class FlatNodeGenFactory {
                 setCacheInitialized(frameState, specialization, cache, true);
             }
 
-            // need to ensure that we update the implicit cast specializations on duplicates
-            if (updateImplicitCast != null) {
-                builder.startElseBlock();
-                stateTransaction = new StateTransaction();
-                builder.tree(createUpdateImplicitCastState(builder, frameState, stateTransaction, specialization));
-                builder.tree(multiState.createSet(frameState, stateTransaction, StateQuery.create(SpecializationActive.class, specialization), true, false));
-                builder.tree(multiState.persistTransaction(innerFrameState, stateTransaction));
-                builder.end();
-            }
-
             builder.startIf();
             if (useDuplicateFlag) {
                 builder.string(duplicateFoundName);
@@ -4960,6 +5050,36 @@ public class FlatNodeGenFactory {
                 builder.string(createSpecializationLocalName(specialization), " != null");
             }
             builder.end().startBlock();
+
+            /*
+             * Specialization data is published separately from the node state. A racy state write
+             * can erase activation after publication. Previously, generated duplicate reuse was:
+             *
+             * if (s0_ != null) {
+             *     return doCached(...);
+             * }
+             *
+             * Restore the activation state before reuse, generating:
+             *
+             * if (s0_ != null) {
+             *     int state_0_previous = state_0;
+             *     state_0 |= SPECIALIZATION_ACTIVE;
+             *     if (state_0_previous != state_0) {
+             *         persist(state_0);
+             *     }
+             *     return doCached(...);
+             * }
+             *
+             * Implicit-cast state updates use the same conditional transaction.
+             */
+            stateTransaction = new StateTransaction();
+            CodeTreeBuilder stateUpdates = builder.create();
+            CodeTree duplicateImplicitCastUpdate = createUpdateImplicitCastState(stateUpdates, frameState, stateTransaction, specialization);
+            if (duplicateImplicitCastUpdate != null) {
+                stateUpdates.tree(duplicateImplicitCastUpdate);
+            }
+            stateUpdates.tree(multiState.createSet(frameState, stateTransaction, StateQuery.create(SpecializationActive.class, specialization), true, false));
+            builder.tree(multiState.persistTransactionIfChanged(frameState, stateTransaction, stateUpdates.build()));
 
             builder.tree(createCallSpecialization(builder, frameState, executeAndSpecializeType, specialization));
             builder.end();
@@ -4986,20 +5106,24 @@ public class FlatNodeGenFactory {
 
     private static void validateDuplicateFlagUsage(SpecializationData specialization) throws AssertionError {
         for (CacheExpression cache : specialization.getCaches()) {
-            if (usesExclusiveInstanceField(cache)) {
-                throw new AssertionError("Using duplicate flag with cached reference fields is not thread-safe. " + specialization + ": " + cache);
+            if (usesSeparateCacheFieldInDuplicateCheck(cache)) {
+                throw new AssertionError("Using duplicate flag with a separately stored cached field is not thread-safe. " + specialization + ": " + cache);
             }
         }
     }
 
-    static boolean usesExclusiveInstanceField(CacheExpression cache) {
+    /*
+     * Returns whether duplicate detection checks cache initialization through a field that is
+     * stored separately from the specialization-active state. Always and eagerly initialized
+     * caches require no such check. Encoded enums are stored in the active-state bit set, and
+     * inlined caches manage their own state.
+     */
+    static boolean usesSeparateCacheFieldInDuplicateCheck(CacheExpression cache) {
         if (cache.isAlwaysInitialized()) {
             return false;
         } else if (cache.isEagerInitialize()) {
             return false;
         } else if (cache.isEncodedEnum()) {
-            return false;
-        } else if (cache.getSharedGroup() != null) {
             return false;
         } else if (cache.getInlinedNode() != null) {
             return false;
@@ -5893,9 +6017,13 @@ public class FlatNodeGenFactory {
             if (useSpecializationClass) {
                 method.addParameter(new CodeVariableElement(specializationType, specializationLocalName));
             }
+            for (VariableElement arg : plugs.additionalArguments()) {
+                method.addParameter(arg);
+            }
             CodeTreeBuilder builder = method.createBuilder();
             if (!useSpecializationClass || !specialization.hasMultipleInstances()) {
                 // single instance remove
+                builder.tree(multiState.createForceLoad(frameState, StateQuery.create(SpecializationActive.class, specialization)));
                 builder.tree((multiState.createSet(frameState, null, StateQuery.create(SpecializationActive.class, specialization), false, true)));
                 plugs.notifySpecialize(this, builder, frameState, specialization);
                 if (useSpecializationClass) {
@@ -5920,7 +6048,7 @@ public class FlatNodeGenFactory {
                 builder.statement("update = cur.next_");
                 builder.end().startElseBlock();
                 if (specializedIsNode) {
-                    builder.statement("update = original.remove(this, ", specializationLocalName, ")");
+                    builder.startStatement().string("update = original.remove(").tree(createNodeAccess(frameState)).string(", ").string(specializationLocalName).string(")").end();
                 } else {
                     builder.statement("update = original.remove(", specializationLocalName, ")");
                 }
@@ -5963,6 +6091,9 @@ public class FlatNodeGenFactory {
         if (useSpecializationClass) {
             builder.string(specializationLocalName);
         }
+        for (VariableElement arg : plugs.additionalArguments()) {
+            builder.variable(arg);
+        }
         builder.end().end();
         builder.tree(createCallExecuteAndSpecialize(builder, forType, frameState));
         return builder.build();
@@ -5987,6 +6118,14 @@ public class FlatNodeGenFactory {
             } else {
                 bindings.add(parameterLocal.createReference());
             }
+        }
+        if (targetType.getBytecodeNodeParameter() != null) {
+            LocalVariable parameterLocal = frameState.get(ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME);
+            bindings.add(parameterLocal.createReference());
+        }
+        if (targetType.getBytecodeIndexParameter() != null) {
+            LocalVariable parameterLocal = frameState.get(ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME);
+            bindings.add(parameterLocal.createReference());
         }
 
         for (int i = 0; i < sourceTypes.size(); i++) {
@@ -6138,14 +6277,14 @@ public class FlatNodeGenFactory {
             triples.addAll(initializeCasts(innerFrameState, group, guard.getExpression(), mode));
             IfTriple.materialize(builder, triples, true);
 
-            builder.startStatement();
-            builder.tree(stateRef.reference).string(" = ");
-            builder.tree(stateRef.bitSet.createSetExpression(stateRef.reference, query, true));
-            builder.end();
-
-            innerTriples.addAll(persistSpecializationClass(innerFrameState, group.getSpecialization(), false));
-
             if (useSpecializationClass(specialization)) {
+                builder.startStatement();
+                builder.tree(stateRef.reference).string(" = ");
+                builder.tree(stateRef.bitSet.createSetExpression(stateRef.reference, query, true));
+                builder.end();
+
+                innerTriples.addAll(persistSpecializationClass(innerFrameState, group.getSpecialization(), false));
+
                 CodeTreeBuilder b;
                 if (needsDuplicationCheck(specialization)) {
                     b = builder.create();
@@ -6181,6 +6320,12 @@ public class FlatNodeGenFactory {
                 b.end();
 
                 innerTriples.add(new IfTriple(null, null, b.build()));
+            } else {
+                /*
+                 * Node-level guard state is not published with a specialization class. Persist it
+                 * before evaluating the guard so every subsequent slow-path exit can use it.
+                 */
+                builder.tree(stateRef.bitSet.createSet(innerFrameState, query, true, true));
             }
 
             IfTriple.materialize(builder, innerTriples, true);
@@ -6553,6 +6698,16 @@ public class FlatNodeGenFactory {
             b.tree(createCacheAccess(frameState, specialization, cache, null));
 
             useValue = b.build();
+        } else if (mode.isSlowPath() && cache.isWeakReference() && isExclusiveWeakReferenceCache(specialization, cache) && !needsDuplicationCheck(specialization)) {
+            /*
+             * A non-null weak-reference field represents a consumed single-instance cache slot,
+             * even after its referent was collected. Reuse the wrapper so the synthetic get()
+             * cache can reject a collected referent instead of initializing a new slot.
+             */
+            builder.declaration(type, refName, createCacheAccess(frameState, specialization, cache, null));
+            builder.startIf().string(refName).string(" == null").end().startBlock();
+            builder.startStatement().string(refName, " = ").tree(useValue).end();
+            builder.end();
         } else if (cache.isAlwaysInitialized() && frameState.getMode().isSlowPath()) {
             builder.startStatement().string(refName, " = ").tree(useValue).end();
         } else {
@@ -6564,6 +6719,24 @@ public class FlatNodeGenFactory {
         List<IfTriple> triples = new ArrayList<>();
         triples.add(new IfTriple(builder.build(), null, null));
         return triples;
+    }
+
+    private static boolean hasExclusiveWeakReferenceCache(SpecializationData specialization) {
+        for (CacheExpression cache : specialization.getCaches()) {
+            if (cache.isWeakReference() && isExclusiveWeakReferenceCache(specialization, cache)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isExclusiveWeakReferenceCache(SpecializationData specialization, CacheExpression weakReferenceCache) {
+        for (CacheExpression cache : specialization.getCaches()) {
+            if (cache.isWeakReferenceGet() && specialization.getBoundCaches(cache.getDefaultExpression(), true).contains(weakReferenceCache)) {
+                return cache.getSharedGroup() == null && cache.getDisabledSharingGroup() == null;
+            }
+        }
+        throw new AssertionError("Weak-reference get cache not found for " + weakReferenceCache);
     }
 
     private static boolean cacheNeedsSpecializationClass(FrameState frameState, SpecializationData specialization, CacheExpression cache) {
@@ -6831,7 +7004,7 @@ public class FlatNodeGenFactory {
                 targetType = variable.getResolvedType();
             }
             if (!isAssignable(sourceType, targetType)) {
-                resolved = CodeTreeBuilder.createBuilder().startParantheses().cast(targetType, resolved).end().build();
+                resolved = CodeTreeBuilder.createBuilder().startParentheses().cast(targetType, resolved).end().build();
             }
             resolvedBindings.put(variable, resolved);
         }
@@ -7281,10 +7454,12 @@ public class FlatNodeGenFactory {
 
         NodeExecutionData execution = node.getChildExecutions().get(signatureIndex);
         CodeTreeBuilder castBuilder = prepareBuilder.create();
+        TypeMirror sourceType = value.getTypeMirror();
 
-        List<ImplicitCastData> sourceTypes = typeSystem.lookupByTargetType(targetType);
+        List<ImplicitCastData> implicitCasts = typeSystem.lookupByTargetType(targetType);
+        List<TypeMirror> sourceTypes = List.copyOf(typeSystem.lookupSourceTypes(targetType));
         CodeTree valueReference = value.createReference();
-        if (sourceTypes.isEmpty()) {
+        if (implicitCasts.isEmpty()) {
             checkBuilder.tree(TypeSystemCodeGenerator.check(typeSystem, targetType, valueReference));
             castBuilder.tree(TypeSystemCodeGenerator.cast(typeSystem, targetType, valueReference));
         } else {
@@ -7295,21 +7470,62 @@ public class FlatNodeGenFactory {
             }
 
             if (specializationExecution.isFastPath() || specializationExecution.isGuardFallback() || specializationExecution.isUncached()) {
+                ImplicitCastData singleCast = null;
+                for (ImplicitCastData cast : implicitCasts) {
+                    if (ElementUtils.typeEquals(cast.getSourceType(), sourceType)) {
+                        if (singleCast != null) {
+                            throw new AssertionError("A concrete type must directly select an implicit cast.");
+                        }
+                        singleCast = cast;
+                    }
+                }
                 CodeTree implicitState;
                 if (specializationExecution.isGuardFallback() || specializationExecution.isUncached()) {
                     implicitState = null;
                 } else {
-                    implicitState = multiState.createExtractInteger(frameState, StateQuery.create(ImplicitCastState.class, typeGuard));
+                    StateQuery query = StateQuery.create(ImplicitCastState.class, typeGuard);
+                    BitSet set = multiState.findSet(query);
+                    /*
+                     * There is a special case within the bytecode dsl where it is expected that the
+                     * state is not loaded for quickened variants. This indicates that the state
+                     * does not need to be checked in such a case.
+                     */
+                    if (set.isLoaded(frameState)) {
+                        implicitState = multiState.createExtractInteger(frameState, StateQuery.create(ImplicitCastState.class, typeGuard));
+                    } else {
+                        implicitState = null;
+                    }
                 }
-                checkBuilder.tree(TypeSystemCodeGenerator.implicitCheckFlat(typeSystem, targetType, valueReference, implicitState));
-                castBuilder.tree(TypeSystemCodeGenerator.implicitCastFlat(typeSystem, targetType, valueReference, implicitState));
+
+                if (singleCast != null || ElementUtils.typeEquals(sourceType, targetType)) {
+
+                    /*
+                     * Depending on the source type the target type implicit cast can be known. We
+                     * can then directly invoke it without a check.
+                     */
+                    if (implicitState != null) {
+                        int castIndex = sourceTypes.indexOf(sourceType);
+                        checkBuilder.string("((").tree(implicitState).string(") & 0b" + Integer.toBinaryString(1 << castIndex) + ") != 0");
+                    }
+
+                    if (singleCast != null) {
+                        castBuilder.startStaticCall(singleCast.getMethod());
+                        castBuilder.tree(valueReference);
+                        castBuilder.end();
+                    } else {
+                        castBuilder.tree(valueReference);
+                    }
+                } else {
+                    checkBuilder.tree(TypeSystemCodeGenerator.implicitCheckFlat(typeSystem, targetType, valueReference, implicitState));
+                    castBuilder.tree(TypeSystemCodeGenerator.implicitCastFlat(typeSystem, targetType, valueReference, implicitState));
+                }
             } else {
                 Parameter parameter = parameters.get(0);
                 String implicitStateName = createImplicitTypeStateLocalName(parameter);
                 CodeTree defaultValue = null;
                 prepareBuilder.declaration(context.getType(int.class), implicitStateName, defaultValue);
                 CodeTree specializeCall = TypeSystemCodeGenerator.implicitSpecializeFlat(typeSystem, targetType, valueReference);
-                checkBuilder.startParantheses();
+                checkBuilder.startParentheses();
                 checkBuilder.string(implicitStateName, " = ").tree(specializeCall);
                 checkBuilder.end();
                 checkBuilder.string(" != 0");
@@ -7456,7 +7672,7 @@ public class FlatNodeGenFactory {
             ArrayType objectArray = new ArrayCodeTypeMirror(context.getType(Object.class));
             builder.startIf().startCall("isTracingEnabled").end(2);
             builder.startBlock().startStatement().startCall("traceOnEnter").startNewArray(objectArray, null);
-            frameState.addReferencesTo(builder);
+            frameState.addEvaluatedReferencesTo(builder);
             builder.end(4);  // new array, call traceOnEnter, statement, block
         }
     }
@@ -7644,6 +7860,14 @@ public class FlatNodeGenFactory {
             } else {
                 set(FRAME_VALUE, new LocalVariable(frame, FRAME_VALUE, null));
             }
+            TypeMirror bytecodeNode = executedType.getBytecodeNodeParameter();
+            if (bytecodeNode != null) {
+                set(ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME, new LocalVariable(bytecodeNode, ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME, null));
+            }
+            TypeMirror bytecodeIndex = executedType.getBytecodeIndexParameter();
+            if (bytecodeIndex != null) {
+                set(ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME, new LocalVariable(bytecodeIndex, ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME, null));
+            }
             for (NodeFieldData field : factory.node.getFields()) {
                 String fieldName = fieldValueName(field);
                 CodeTree lookupValue;
@@ -7778,23 +8002,37 @@ public class FlatNodeGenFactory {
                     builder.tree(local.createReference());
                 }
             }
-
-            List<NodeExecutionData> executions = factory.node.getChildExecutions();
-            for (NodeExecutionData execution : executions) {
-                LocalVariable var = getValue(execution);
-                if (var != null) {
-                    builder.startGroup().tree(var.createReference()).end();
+            for (String name : new String[]{ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME, ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME}) {
+                LocalVariable local = values.get(name);
+                if (local != null) {
+                    builder.tree(local.createReference());
                 }
             }
+            addEvaluatedReferencesTo(builder);
 
             for (VariableElement arg : factory.plugs.additionalArguments()) {
                 builder.variable(arg);
             }
         }
 
+        private void addEvaluatedReferencesTo(CodeTreeBuilder builder) {
+            for (NodeExecutionData execution : factory.node.getChildExecutions()) {
+                LocalVariable var = getValue(execution);
+                if (var != null) {
+                    builder.startGroup().tree(var.createReference()).end();
+                }
+            }
+        }
+
         public void addParametersTo(CodeExecutableElement targetMethod, int varArgsThreshold, String... optionalNames) {
             for (String var : optionalNames) {
                 LocalVariable local = values.get(var);
+                if (local != null) {
+                    targetMethod.addParameter(local.createParameter());
+                }
+            }
+            for (String name : new String[]{ExecutableTypeData.BYTECODE_NODE_PARAMETER_NAME, ExecutableTypeData.BYTECODE_INDEX_PARAMETER_NAME}) {
+                LocalVariable local = values.get(name);
                 if (local != null) {
                     targetMethod.addParameter(local.createParameter());
                 }

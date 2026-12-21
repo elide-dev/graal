@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,13 +24,16 @@
  */
 package com.oracle.graal.pointsto.flow;
 
+import java.util.List;
+
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.api.HostVM;
 import com.oracle.graal.pointsto.infrastructure.GraphProvider.Purpose;
+import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.phases.SubstrateIntrinsicGraphBuilder;
 import com.oracle.graal.pointsto.util.AnalysisError;
-import com.oracle.svm.util.ClassUtil;
+import com.oracle.svm.shared.util.ClassUtil;
 
 import jdk.graal.compiler.api.runtime.GraalJVMCICompiler;
 import jdk.graal.compiler.bytecode.Bytecode;
@@ -39,6 +42,7 @@ import jdk.graal.compiler.core.common.PermanentBailoutException;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.DebugContext.Builder;
 import jdk.graal.compiler.debug.DebugContext.Description;
+import jdk.graal.compiler.debug.DebugOptions;
 import jdk.graal.compiler.debug.Indent;
 import jdk.graal.compiler.nodes.EncodedGraph;
 import jdk.graal.compiler.nodes.GraphDecoder;
@@ -127,18 +131,56 @@ public final class AnalysisParsedGraph {
         HOST_ARCHITECTURE = compiler.getGraalRuntime().getCapability(RuntimeProvider.class).getHostBackend().getTarget().arch;
     }
 
-    private static final AnalysisParsedGraph EMPTY = new AnalysisParsedGraph(null, false);
+    /**
+     * Immutable metadata captured for one parsed graph, retained with its encoding so subsequent
+     * parsing of the same method cannot replace it. Closed-field writes describe field write effects
+     * resolved at the collection boundary, including Unsafe stores and atomic updates with symbolic
+     * field offsets, and effects eliminated before encoding. They conservatively retain validation
+     * obligations rather than describing only the encoded graph's remaining effects.
+     *
+     * @param closedFieldWrites always-closed fields written before optimizations can remove their
+     *            effects; this is validation metadata for later layers and does not mark fields as
+     *            written in the analysis
+     */
+    public record GraphMetadata(List<AnalysisField> closedFieldWrites) {
+        private static final GraphMetadata EMPTY = new GraphMetadata(List.of());
+
+        public GraphMetadata {
+            closedFieldWrites = List.copyOf(closedFieldWrites);
+        }
+
+        /** Collects metadata during one parsing operation, before publishing the encoded graph. */
+        public static final class Builder {
+            private List<AnalysisField> closedFieldWrites = List.of();
+
+            public void setClosedFieldWrites(List<AnalysisField> closedFieldWrites) {
+                this.closedFieldWrites = List.copyOf(closedFieldWrites);
+            }
+
+            public GraphMetadata build() {
+                return closedFieldWrites.isEmpty() ? EMPTY : new GraphMetadata(closedFieldWrites);
+            }
+        }
+    }
+
+    private static final AnalysisParsedGraph EMPTY = new AnalysisParsedGraph(null, false, GraphMetadata.EMPTY);
 
     private final EncodedGraph encodedGraph;
     private final boolean isIntrinsic;
+    private final GraphMetadata metadata;
 
-    public AnalysisParsedGraph(EncodedGraph encodedGraph, boolean isIntrinsic) {
+    public AnalysisParsedGraph(EncodedGraph encodedGraph, boolean isIntrinsic, GraphMetadata metadata) {
         this.isIntrinsic = isIntrinsic;
         this.encodedGraph = encodedGraph;
+        this.metadata = metadata;
     }
 
     public EncodedGraph getEncodedGraph() {
         return encodedGraph;
+    }
+
+    public GraphMetadata getMetadata() {
+        return metadata;
     }
 
     public boolean isIntrinsic() {
@@ -155,7 +197,9 @@ public final class AnalysisParsedGraph {
             throw AnalysisError.shouldNotReachHere("BigBang object required for parsing method " + method.format("%H.%p(%n)"));
         }
 
-        OptionValues options = bb.getOptions();
+        // Persisted analysis graphs do not consume the structured optimization log, so avoid
+        // capturing its debug-only state in encoded graphs.
+        OptionValues options = bb.getOptions().derive(DebugOptions.OptimizationLog, null);
         Description description = new Description(method, ClassUtil.getUnqualifiedName(method.getClass()) + ":" + method.getId());
         DebugContext debug = new Builder(options, new GraalDebugHandlersFactory(bb.getSnippetReflectionProvider())).description(description).build();
 
@@ -248,12 +292,16 @@ public final class AnalysisParsedGraph {
         return optimizeAndEncode(bb, method, decodeParsedGraph(bb, method, stage1Graph), stage1Graph.isIntrinsic, Stage.OPTIMIZATIONS_APPLIED);
     }
 
+    /** Decode a non-empty parsed graph without inlining or applying optimizations. */
     @SuppressWarnings("try")
     private static StructuredGraph decodeParsedGraph(BigBang bb, AnalysisMethod method, AnalysisParsedGraph analysisParsedGraph) {
+        // Persisted analysis graphs do not consume the structured optimization log, so avoid
+        // recreating it while decoding a graph for re-encoding.
+        OptionValues options = bb.getOptions().derive(DebugOptions.OptimizationLog, null);
         DebugContext.Description description = new DebugContext.Description(method, ClassUtil.getUnqualifiedName(method.getClass()) + ":" + method.getId());
-        DebugContext debug = new DebugContext.Builder(bb.getOptions(), new GraalDebugHandlersFactory(bb.getSnippetReflectionProvider())).description(description).build();
+        DebugContext debug = new DebugContext.Builder(options, new GraalDebugHandlersFactory(bb.getSnippetReflectionProvider())).description(description).build();
 
-        StructuredGraph result = new StructuredGraph.Builder(bb.getOptions(), debug, bb.getHostVM().allowAssumptions(method))
+        StructuredGraph result = new StructuredGraph.Builder(options, debug, bb.getHostVM().allowAssumptions(method))
                         .method(method)
                         .trackNodeSourcePosition(analysisParsedGraph.encodedGraph.trackNodeSourcePosition())
                         .recordInlinedMethods(analysisParsedGraph.encodedGraph.isRecordingInlinedMethods())
@@ -275,13 +323,14 @@ public final class AnalysisParsedGraph {
              * Must be called before any other thread can access the graph, i.e., before the graph
              * is published.
              */
+            GraphMetadata.Builder metadata = new GraphMetadata.Builder();
             switch (stage) {
                 case BYTECODE_PARSED -> bb.getHostVM().methodAfterBytecodeParsedHook(bb, method, graph);
-                case OPTIMIZATIONS_APPLIED -> bb.getHostVM().methodAfterParsingHook(bb, method, graph);
+                case OPTIMIZATIONS_APPLIED -> bb.getHostVM().methodAfterParsingHook(bb, method, graph, metadata);
             }
 
             EncodedGraph encodedGraph = GraphEncoder.encodeSingleGraph(graph, HOST_ARCHITECTURE);
-            return new AnalysisParsedGraph(encodedGraph, isIntrinsic);
+            return new AnalysisParsedGraph(encodedGraph, isIntrinsic, metadata.build());
         } catch (Throwable e) {
             throw graph.getDebug().handle(e);
         }

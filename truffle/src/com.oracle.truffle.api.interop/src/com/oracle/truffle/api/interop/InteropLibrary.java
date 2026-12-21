@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -157,6 +157,7 @@ import com.oracle.truffle.api.utilities.TriState;
  * <li>{@link #hasExceptionCause(Object) exception cause}
  * <li>{@link #hasExceptionStackTrace(Object) exception stack trace}
  * <li>{@link #hasIterator(Object) iterator}
+ * <li>{@link #hasBytecodeIndex(Object) bytecode index}
  * </ul>
  * <h3>Naive and aware dates and times</h3>
  * <p>
@@ -289,6 +290,7 @@ public abstract class InteropLibrary extends Library {
      * Returns executable name of the receiver. Throws {@code UnsupportedMessageException} when the
      * receiver is has no {@link #hasExecutableName(Object) executable name}. The return value is an
      * interop value that is guaranteed to return <code>true</code> for {@link #isString(Object)}.
+     * This method must not cause any observable side-effects.
      *
      * @see #hasExecutableName(Object)
      * @since 20.3
@@ -691,6 +693,45 @@ public abstract class InteropLibrary extends Library {
     @Abstract(ifExported = {"getMembers", "isMemberReadable", "readMember", "isMemberModifiable", "isMemberInsertable", "writeMember", "isMemberRemovable", "removeMember", "isMemberInvocable",
                     "invokeMember", "isMemberInternal", "hasMemberReadSideEffects", "hasMemberWriteSideEffects", "isScope"})
     public boolean hasMembers(Object receiver) {
+        return false;
+    }
+
+    /**
+     * Determines whether the given receiver provides a bytecode index. For example, a stack frame
+     * object may provide a bytecode index. Calling this message does not produce any observable
+     * side effects. The default implementation returns {@code false}.
+     *
+     * @see #getBytecodeIndex(Object)
+     * @since 25.1
+     */
+    @Abstract(ifExported = {"getBytecodeIndex"})
+    public boolean hasBytecodeIndex(Object receiver) {
+        return false;
+    }
+
+    /**
+     * Returns bytecode index of the receiver. Throws {@code UnsupportedMessageException} when the
+     * receiver does not provide a {@link #hasBytecodeIndex(Object) bytecode index} or has no
+     * bytecode index.
+     *
+     * @see #hasBytecodeIndex(Object)
+     * @since 25.1
+     */
+    @Abstract(ifExported = {"hasBytecodeIndex"})
+    public int getBytecodeIndex(Object receiver) throws UnsupportedMessageException {
+        throw UnsupportedMessageException.create();
+    }
+
+    /**
+     * Determines whether the given receiver represents an internal object. For example, a stack
+     * frame object may be marked as internal so that it can be excluded from a stack trace shown to
+     * the user. Calling this message does not produce any observable side effects. The default
+     * implementation returns {@code false}.
+     *
+     * @see #getLanguageId(Object)
+     * @since 25.1
+     */
+    public boolean isInternal(Object receiver) {
         return false;
     }
 
@@ -2019,13 +2060,20 @@ public abstract class InteropLibrary extends Library {
     }
 
     /**
-     * Returns <code>true</code> if the receiver value represents a throwable exception/error}.
+     * Returns <code>true</code> if the receiver value represents a throwable exception/error.
      * Invoking this message does not cause any observable side-effects. Returns <code>false</code>
      * by default.
      * <p>
      * Objects must only return <code>true</code> if they support {@link #throwException} as well.
      * If this method is implemented then also {@link #throwException(Object)} must be implemented.
-     *
+     * <p>
+     * Note that a receiver that {@linkplain #isHostObject(Object) is also a host object} may have
+     * {@link #asHostObject(Object)} return an object that is <em>not</em> a {@link Throwable}. This
+     * is the case when a guest exception wraps an arbitrary host object (or
+     * {@linkplain ExportLibrary#delegateTo() delegates to} another object for that matter), so
+     * {@link #isHostObject(Object)} returns true and {@link #asHostObject(Object)} returns the
+     * underlying host object, whereas {@link #throwException(Object)} throws the guest exception.
+     * <p>
      * The following simplified {@code TryCatchNode} shows how the exceptions should be handled by
      * languages.
      *
@@ -2154,11 +2202,12 @@ public abstract class InteropLibrary extends Library {
 
     /**
      * Returns the internal cause of the receiver. Throws {@code UnsupportedMessageException} when
-     * the receiver is not an {@link #isException(Object) exception} or has no internal cause. The
-     * return value of this message is guaranteed to return <code>true</code> for
-     * {@link #isException(Object)}.
-     *
-     *
+     * the receiver is not an {@link #isException(Object) exception} or if the exception does not
+     * support an exception cause. The returned value of this message is guaranteed to represent
+     * either an {@link #isException(Object) exception} or an {@link #isNull(Object) null} object.
+     * An null object is returned if the exception supports a cause but the cause itself is
+     * {@code null}.
+     * 
      * @see #isException(Object)
      * @see #hasExceptionCause(Object)
      * @since 20.3
@@ -2251,7 +2300,7 @@ public abstract class InteropLibrary extends Library {
     public Object getExceptionStackTrace(Object receiver) throws UnsupportedMessageException {
         // A workaround for missing inheritance feature for default exports.
         if (InteropAccessor.EXCEPTION.isException(receiver)) {
-            return InteropAccessor.EXCEPTION.getExceptionStackTrace(receiver, null);
+            return InteropAccessor.EXCEPTION.getExceptionStackTrace((Throwable) receiver, null);
         } else {
             throw UnsupportedMessageException.create();
         }
@@ -2478,7 +2527,7 @@ public abstract class InteropLibrary extends Library {
     }
 
     /**
-     * Returns the the original language of the receiver value. The returned language class must be
+     * Returns the original language of the receiver value. The returned language class must be
      * non-null and represent a valid {@link Registration registered} language class. For more
      * details see {@link #hasLanguage(Object)}.
      * <p>
@@ -2865,7 +2914,7 @@ public abstract class InteropLibrary extends Library {
     }
 
     /**
-     * Returns <code>true</code> if two values represent the the identical value, else
+     * Returns <code>true</code> if two values represent the identical value, else
      * <code>false</code>. Two values are identical if and only if they have specified identity
      * semantics in the target language and refer to the identical instance.
      * <p>
@@ -4950,7 +4999,7 @@ public abstract class InteropLibrary extends Library {
             try {
                 Object result = delegate.getExceptionCause(receiver);
                 assert wasHasExceptionCause : violationInvariant(receiver);
-                assert assertException(receiver, result);
+                assert assertExceptionOrNull(receiver, result);
                 assert validInteropReturn(receiver, result);
                 return result;
             } catch (InteropException e) {
@@ -4960,9 +5009,9 @@ public abstract class InteropLibrary extends Library {
             }
         }
 
-        private static boolean assertException(Object receiver, Object exception) {
+        private static boolean assertExceptionOrNull(Object receiver, Object exception) {
             InteropLibrary uncached = InteropLibrary.getUncached(exception);
-            assert uncached.isException(exception) : violationPost(receiver, exception);
+            assert uncached.isException(exception) || uncached.isNull(exception) : violationPost(receiver, exception);
             return true;
         }
 
@@ -5734,6 +5783,36 @@ public abstract class InteropLibrary extends Library {
                 assert e instanceof HeapIsolationException : violationInvariant(receiver);
                 throw e;
             }
+        }
+
+        @Override
+        public boolean hasBytecodeIndex(Object receiver) {
+            assert preCondition(receiver);
+            return delegate.hasBytecodeIndex(receiver);
+        }
+
+        @Override
+        public int getBytecodeIndex(Object receiver) throws UnsupportedMessageException {
+            if (CompilerDirectives.inCompiledCode()) {
+                return delegate.getBytecodeIndex(receiver);
+            }
+            assert preCondition(receiver);
+            boolean wasHasBytecodeIndex = delegate.hasBytecodeIndex(receiver);
+            try {
+                int result = delegate.getBytecodeIndex(receiver);
+                assert wasHasBytecodeIndex : violationInvariant(receiver);
+                return result;
+            } catch (InteropException e) {
+                assert e instanceof UnsupportedMessageException : violationInvariant(receiver);
+                assert !wasHasBytecodeIndex : violationInvariant(receiver);
+                throw e;
+            }
+        }
+
+        @Override
+        public boolean isInternal(Object receiver) {
+            assert preCondition(receiver);
+            return delegate.isInternal(receiver);
         }
     }
 }

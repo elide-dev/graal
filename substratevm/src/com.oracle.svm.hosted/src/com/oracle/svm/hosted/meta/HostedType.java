@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,16 +28,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
+import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import org.graalvm.word.WordBase;
 
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaType;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
-import com.oracle.svm.core.meta.SharedType;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.jvmci.shared.meta.SharedType;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.debug.Assertions;
@@ -50,7 +53,7 @@ import jdk.vm.ci.meta.ResolvedJavaRecordComponent;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.UnresolvedJavaType;
 
-public abstract class HostedType extends HostedElement implements SharedType, WrappedJavaType, OriginalClassProvider {
+public abstract class HostedType extends HostedElement implements SharedType, DynamicHubProvider, WrappedJavaType, OriginalClassProvider {
 
     public static final int INVALID_TYPECHECK_ID = -1;
 
@@ -153,6 +156,8 @@ public abstract class HostedType extends HostedElement implements SharedType, Wr
 
     // endregion open-world only fields
 
+    public static final Object UNINITIALIZED = new Object();
+
     /**
      * The unique implementor of this type that can replace it in stamps as an exact type.
      * <p>
@@ -163,20 +168,24 @@ public abstract class HostedType extends HostedElement implements SharedType, Wr
      * In open-world analysis the field is set to {@code null} for non-leaf types since we have to
      * assume that there may be some instantiated subtypes that we haven't seen yet.
      */
-    protected HostedType uniqueConcreteImplementation;
+    protected Object uniqueConcreteImplementation = UNINITIALIZED;
 
     /**
      * A more precise subtype that can replace this type as the declared type of values.
      * <p>
-     * A {@code null} value means that this type is never instantiated and does not have any
-     * instantiated subtype, i.e., no value of this type can ever exist and the code using this type
-     * is unreachable. It is set to this type if this type is itself instantiated or has more than
-     * one instantiated direct subtype, i.e, this type cannot be strengthened.
+     * A {@code null} value means that no non-null value of this type or any subtype can exist,
+     * including through permitted extensions. Graph strengthening can then replace a nullable
+     * stamp with an always-null stamp or a non-null stamp with an empty stamp. The field is set to
+     * this type itself when no narrower bound can be justified.
      * <p>
      * In open-world analysis the field is set to this type itself for non-leaf types since we have
      * to assume that there may be some instantiated subtypes that we haven't seen yet.
+     * Uninstantiated non-core types with object storage also retain this type: even a final type
+     * can receive its first instance in a later layer. A complete subtype hierarchy does not
+     * establish a complete set of allocations. Preserving this bound does not mark the type as
+     * instantiated in analysis.
      */
-    protected HostedType strengthenStampType;
+    protected Object strengthenStampType = UNINITIALIZED;
 
     public HostedType(HostedUniverse universe, AnalysisType wrapped, JavaKind kind, JavaKind storageKind, HostedClass superClass, HostedInterface[] interfaces) {
         this.universe = universe;
@@ -189,7 +198,8 @@ public abstract class HostedType extends HostedElement implements SharedType, Wr
     }
 
     public HostedType getStrengthenStampType() {
-        return strengthenStampType;
+        VMError.guarantee(strengthenStampType != UNINITIALIZED, "The strengthenStampType field not initialized for %s", this);
+        return (HostedType) strengthenStampType;
     }
 
     public HostedType[] getSubTypes() {
@@ -225,6 +235,18 @@ public abstract class HostedType extends HostedElement implements SharedType, Wr
         return RuntimeClassLoading.isSupported() ? getCremaOpenTypeWorldDispatchTables() : getVTable();
     }
 
+    public int getInterpreterClassVTableLength() {
+        if (itableStartingOffsets != null && itableStartingOffsets.length > 0) {
+            return itableStartingOffsets[0];
+        }
+        /*
+         * i-table offsets are only initialized for open-world dispatch tables. Otherwise the
+         * interpreter dispatch table is just the class vtable, so its full length is correct.
+         */
+        assert SubstrateOptions.useClosedTypeWorldHubLayout() || itableStartingOffsets != null : this;
+        return getInterpreterDispatchTable().length;
+    }
+
     @Override
     public int getTypeID() {
         assert typeID != INVALID_TYPECHECK_ID;
@@ -250,6 +272,12 @@ public abstract class HostedType extends HostedElement implements SharedType, Wr
     public short getTypeCheckStart() {
         assert SubstrateOptions.useClosedTypeWorldHubLayout();
         return typeCheckStart;
+    }
+
+    @Override
+    public TypeCheckInfo getTypeCheckInfo() {
+        assert SubstrateOptions.useClosedTypeWorldHubLayout();
+        return new TypeCheckInfo(typeCheckStart, typeCheckRange, typeCheckSlot);
     }
 
     public short getTypeCheckRange() {
@@ -354,6 +382,11 @@ public abstract class HostedType extends HostedElement implements SharedType, Wr
     @Override
     public final String getName() {
         return wrapped.getName();
+    }
+
+    @Override
+    public String toClassName() {
+        return wrapped.toClassName();
     }
 
     @Override
@@ -490,7 +523,8 @@ public abstract class HostedType extends HostedElement implements SharedType, Wr
 
     @Override
     public HostedType getSingleImplementor() {
-        return uniqueConcreteImplementation;
+        VMError.guarantee(uniqueConcreteImplementation != UNINITIALIZED, "The uniqueConcreteImplementation field not initialized for %s", this);
+        return (HostedType) uniqueConcreteImplementation;
     }
 
     @Override
@@ -664,5 +698,10 @@ public abstract class HostedType extends HostedElement implements SharedType, Wr
          * trivially statically bound.
          */
         return null;
+    }
+
+    @Override
+    public boolean isInternalVMMethods() {
+        return GuestAnnotationAccess.isAnnotationPresent(this, InternalVMMethod.class);
     }
 }

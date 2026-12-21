@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,7 +42,6 @@ package com.oracle.truffle.regex.tregex.string;
 
 import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.strings.TruffleString;
-import com.oracle.truffle.regex.charset.CharMatchers;
 import com.oracle.truffle.regex.charset.CodePointSet;
 import com.oracle.truffle.regex.charset.Constants;
 import com.oracle.truffle.regex.tregex.buffer.CompilationBuffer;
@@ -194,13 +193,33 @@ public enum Encoding {
                 return !(min < 0x80 && max >= 0x80 || min < 0x800 && max >= 0x800 || min < 0x10000 && max >= 0x10000);
             }
             case UTF_16, UTF_16BE -> {
-                return !(min < 0x10000 && max > 0x10000);
+                return !(min < 0x10000 && max >= 0x10000);
             }
             default -> {
                 assert this != UTF_16_RAW || max <= 0xffff : set;
                 return true;
             }
         }
+    }
+
+    /**
+     * Returns {@code true} if the given code point set can be represented as a literal and a bit
+     * mask without matching any additional code points.
+     */
+    public boolean canBeMatchedWithMask(CodePointSet set) {
+        if (set.matchesSingleChar()) {
+            return true;
+        }
+        if (!set.matches2CharsWith1BitDifference() || !isFixedCodePointWidth(set)) {
+            return false;
+        }
+        if (isUTF16() && set.getMin() > Character.MAX_VALUE) {
+            int c1 = set.getMin();
+            int c2 = set.getMax();
+            return Integer.bitCount(Character.highSurrogate(c1) ^ Character.highSurrogate(c2)) +
+                            Integer.bitCount(Character.lowSurrogate(c1) ^ Character.lowSurrogate(c2)) == 1;
+        }
+        return true;
     }
 
     public boolean isUnicode() {
@@ -240,7 +259,7 @@ public enum Encoding {
     public void createMatcher(Builder matchersBuilder, int i, CodePointSet cps, CompilationBuffer compilationBuffer) {
         assert cps.getMax() <= getMaxValue();
         switch (this) {
-            case LATIN_1, ASCII, BYTES -> matchersBuilder.getBuffer(0).set(i, CharMatchers.createMatcher(cps, compilationBuffer));
+            case LATIN_1, ASCII, BYTES -> matchersBuilder.getBuffer(0).set(i, matchersBuilder.getMatcherBuilder().getOrCreateMatcher(cps, compilationBuffer));
             default -> matchersBuilder.createSplitMatcher(i, cps, compilationBuffer, switch (this) {
                 case UTF_8 -> SPLIT_RANGES_UTF_8;
                 case UTF_16, UTF_16BE -> SPLIT_RANGES_UTF_16;
@@ -249,16 +268,6 @@ public enum Encoding {
                 default -> throw CompilerDirectives.shouldNotReachHere();
             });
         }
-    }
-
-    public SequentialMatchers toMatchers(Builder mb) {
-        return switch (this) {
-            case UTF_8 -> new SequentialMatchers.UTF8SequentialMatchers(mb.materialize(0), mb.materialize(1), mb.materialize(2), mb.materialize(3), mb.getNoMatchSuccessor());
-            case UTF_16, UTF_16BE, UTF_32, UTF_32BE ->
-                new SequentialMatchers.UTF16Or32SequentialMatchers(mb.materialize(0), mb.materialize(1), mb.materialize(2), mb.materialize(3), mb.getNoMatchSuccessor());
-            case UTF_16_RAW -> new SequentialMatchers.UTF16RawSequentialMatchers(mb.materialize(0), mb.materialize(1), mb.materialize(2), mb.getNoMatchSuccessor());
-            case LATIN_1, BYTES, ASCII -> new SequentialMatchers.SimpleSequentialMatchers(mb.materialize(0), mb.getNoMatchSuccessor());
-        };
     }
 
     @Override

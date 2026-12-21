@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -25,28 +25,31 @@
 
 package com.oracle.svm.core.posix.debug;
 
-import java.util.List;
-
 import org.graalvm.nativeimage.ImageSingletons;
-import org.graalvm.nativeimage.hosted.Feature;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.objectfile.debugentry.CompiledMethodEntry;
-import com.oracle.svm.core.code.InstalledCodeObserver;
 import com.oracle.svm.core.code.InstalledCodeObserverSupport;
-import com.oracle.svm.core.code.InstalledCodeObserverSupportFeature;
 import com.oracle.svm.core.debug.SubstrateDebugInfoInstaller;
 import com.oracle.svm.core.debug.SubstrateDebugInfoProvider;
 import com.oracle.svm.core.debug.SubstrateDebugInfoWriter;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
-import com.oracle.svm.core.jdk.RuntimeSupport;
+import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.core.posix.debug.jitdump.JitdumpProvider;
+import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
 import jdk.graal.compiler.debug.DebugContext;
-import jdk.graal.compiler.word.Word;
 
 public class PosixPerfSubstrateDebugInfoWriter implements SubstrateDebugInfoWriter {
+    @Override
+    public boolean isEnabled() {
+        return JitdumpProvider.canWriteRecords();
+    }
 
     /**
      * Add a debug info record and a code load record to a jitdump file. Returns a
@@ -59,7 +62,7 @@ public class PosixPerfSubstrateDebugInfoWriter implements SubstrateDebugInfoWrit
      * @return a null pointer as no handle is needed
      */
     @Override
-    public InstalledCodeObserver.InstalledCodeObserverHandle writeDebugInfo(DebugContext debug, SubstrateDebugInfoProvider debugInfoProvider) {
+    public InstalledCodeObserverHandle writeDebugInfo(DebugContext debug, SubstrateDebugInfoProvider debugInfoProvider) {
         /* Fetch the compiled method entry for the run-time compiled method. */
         CompiledMethodEntry compiledMethodEntry = debugInfoProvider.lookupCompiledMethodEntry(debugInfoProvider.getMethod(), debugInfoProvider.getCompilation());
 
@@ -72,16 +75,12 @@ public class PosixPerfSubstrateDebugInfoWriter implements SubstrateDebugInfoWrit
 }
 
 @AutomaticallyRegisteredFeature
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 class PosixPerfSubstrateDebugInfoFeature implements InternalFeature {
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
         return SubstrateDebugInfoInstaller.Options.hasRuntimeDebugInfoFormatSupport(SubstrateDebugInfoInstaller.DEBUG_INFO_JITDUMP_NAME);
-    }
-
-    @Override
-    public List<Class<? extends Feature>> getRequiredFeatures() {
-        return List.of(InstalledCodeObserverSupportFeature.class);
     }
 
     @Override
@@ -92,6 +91,6 @@ class PosixPerfSubstrateDebugInfoFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         RuntimeSupport.getRuntimeSupport().addStartupHook(JitdumpProvider.startupHook());
-        RuntimeSupport.getRuntimeSupport().addShutdownHook(JitdumpProvider.shutdownHook());
+        RuntimeSupport.getRuntimeSupport().addTearDownHook(JitdumpProvider.teardownHook());
     }
 }

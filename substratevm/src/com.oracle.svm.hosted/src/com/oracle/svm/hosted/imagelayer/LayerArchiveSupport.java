@@ -39,13 +39,20 @@ import java.util.Properties;
 
 import org.graalvm.nativeimage.Platform;
 
+import com.oracle.svm.core.FutureDefaultsOptions;
 import com.oracle.svm.core.SharedConstants;
 import com.oracle.svm.core.util.ArchiveSupport;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.VMError;
 
 public class LayerArchiveSupport {
+
+    public static final String CLASS_IDENTITY_HASH_CODES_FILE_NAME = "class-identity-hash-codes.bin";
+    public static final String LAYER_FILE_EXTENSION = ".nil";
+
+    protected static final String LAYER_TEMP_DIR_PREFIX = "layerRoot_";
+    protected static final String SHARED_LIB_NAME_PREFIX = "lib";
 
     private static final int LAYER_FILE_FORMAT_VERSION_MAJOR = 0;
     private static final int LAYER_FILE_FORMAT_VERSION_MINOR = 1;
@@ -56,10 +63,6 @@ public class LayerArchiveSupport {
     private static final String SNAPSHOT_GRAPHS_FILE_NAME = "layer-snapshot-graphs.big";
     private static final String BUILD_PATH_DIGESTS_FILE_NAME = "build-path-digests.txt";
     private static final String LAYER_INFO_MESSAGE_PREFIX = "Native Image Layers";
-    protected static final String LAYER_TEMP_DIR_PREFIX = "layerRoot_";
-    protected static final String SHARED_LIB_NAME_PREFIX = "lib";
-
-    public static final String LAYER_FILE_EXTENSION = ".nil";
 
     protected final LayerProperties layerProperties;
     protected final Path layerFile;
@@ -110,6 +113,10 @@ public class LayerArchiveSupport {
         return layerDir;
     }
 
+    public Path getLayerFileDirectory() {
+        return layerFile.getParent();
+    }
+
     public String getSharedLibraryBaseName() {
         return layerProperties.layerName().substring(SHARED_LIB_NAME_PREFIX.length());
     }
@@ -147,6 +154,8 @@ public class LayerArchiveSupport {
         private static final String PROPERTY_KEY_LAYER_FILE_CREATION_TIMESTAMP = "LayerFileCreationTimestamp";
         private static final String PROPERTY_KEY_LAYER_BUILDER_VM_PLATFORM = "BuilderVMPlatform";
         private static final String PROPERTY_KEY_IMAGE_LAYER_NAME = "LayerName";
+
+        private static final String PROPERTY_KEY_XML_RUNTIME_INIT = "XmlInitializedAtRunTime";
 
         private final Map<String, String> properties;
 
@@ -241,7 +250,15 @@ public class LayerArchiveSupport {
             }
         }
 
+        void verifyXmlInitialization(boolean current) {
+            /* Images predating the XML future default initialized XML at build time. */
+            String previous = properties.getOrDefault(PROPERTY_KEY_XML_RUNTIME_INIT, "false");
+            UserError.guarantee(Boolean.toString(current).equals(previous),
+                            "Incompatible run-time-initialize-xml setting: previous layer %s, current layer %s.", previous, current);
+        }
+
         void write(Platform current) {
+            properties.put(PROPERTY_KEY_XML_RUNTIME_INIT, Boolean.toString(FutureDefaultsOptions.xmlInitializedAtRunTime()));
             properties.put(PROPERTY_KEY_LAYER_FILE_CREATION_TIMESTAMP, ArchiveSupport.currentTime());
             properties.put(PROPERTY_KEY_LAYER_BUILDER_VM_PLATFORM, asString(current));
             BuilderVMIdentifier.system().store(properties);

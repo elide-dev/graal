@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -43,6 +43,7 @@ import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.aarch64.AArch64Address;
 import jdk.graal.compiler.asm.aarch64.AArch64Assembler;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler;
+import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.JumpTableOutOfBoundsException;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.ScratchRegister;
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.code.DataSection;
@@ -78,6 +79,7 @@ import jdk.graal.compiler.lir.gen.LIRGeneratorTool;
 import jdk.graal.compiler.lir.gen.MoveFactory;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.spi.NodeLIRBuilderTool;
+import jdk.graal.compiler.phases.PreLIRGraphVerifier;
 import jdk.graal.compiler.vector.lir.VectorLIRGeneratorTool;
 import jdk.graal.compiler.vector.lir.aarch64.AArch64VectorArithmeticLIRGenerator;
 import jdk.graal.compiler.vector.lir.aarch64.AArch64VectorMoveFactory;
@@ -135,6 +137,7 @@ public class AArch64HotSpotBackend extends HotSpotHostBackend implements LIRGene
 
     @Override
     public NodeLIRBuilderTool newNodeLIRBuilder(StructuredGraph graph, LIRGeneratorTool lirGen) {
+        assert PreLIRGraphVerifier.createInstance(graph.getOptions()).verify(graph) : "Graph must verify pre LIR";
         if (lirGen.getArithmetic() instanceof VectorLIRGeneratorTool) {
             return new AArch64HotSpotNodeLIRBuilder(graph, lirGen, new AArch64VectorNodeMatchRules(lirGen));
         } else {
@@ -411,15 +414,33 @@ public class AArch64HotSpotBackend extends HotSpotHostBackend implements LIRGene
 
     @Override
     public void emitCode(CompilationResultBuilder crb, ResolvedJavaMethod installedCodeOwner, EntryPointDecorator entryPointDecorator) {
-        crb.buildLabelOffsets();
-        try {
-            emitCodeHelper(crb, installedCodeOwner, entryPointDecorator);
-        } catch (BranchTargetOutOfBoundsException e) {
-            // A branch estimation was wrong, now retry with conservative label ranges, this
-            // should always work
+        AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+        boolean conservativeBranches = crb.usesConservativeLabelRanges();
+        boolean farJumpTables = false;
+        while (true) { // TERMINATION ARGUMENT: Two fallbacks, each enabled at most once: at most three attempts.
+            if (conservativeBranches) {
+                crb.setConservativeLabelRanges();
+            } else {
+                crb.buildLabelOffsets();
+            }
+            if (farJumpTables) {
+                masm.setUseFarJumpTableAddresses();
+            }
+            try {
+                emitCodeHelper(crb, installedCodeOwner, entryPointDecorator);
+                return;
+            } catch (BranchTargetOutOfBoundsException e) {
+                if (conservativeBranches) {
+                    throw e;
+                }
+                conservativeBranches = true;
+            } catch (JumpTableOutOfBoundsException e) {
+                if (farJumpTables) {
+                    throw e;
+                }
+                farJumpTables = true;
+            }
             crb.resetForEmittingCode();
-            crb.setConservativeLabelRanges();
-            emitCodeHelper(crb, installedCodeOwner, entryPointDecorator);
         }
     }
 

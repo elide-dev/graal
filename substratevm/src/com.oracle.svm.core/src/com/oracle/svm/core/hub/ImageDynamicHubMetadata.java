@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,13 +24,16 @@
  */
 package com.oracle.svm.core.hub;
 
-import static com.oracle.svm.core.reflect.RuntimeMetadataDecoder.NO_DATA;
+import static com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder.NO_DATA;
 
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.BuildPhaseProvider;
-import com.oracle.svm.core.heap.UnknownPrimitiveField;
-import com.oracle.svm.core.reflect.RuntimeMetadataDecoder;
+import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubMetadata;
+import com.oracle.svm.guest.staging.reflect.RuntimeMetadataDecoder;
 
 final class ImageDynamicHubMetadata implements DynamicHubMetadata {
     @UnknownPrimitiveField(availability = BuildPhaseProvider.CompileQueueFinished.class) //
@@ -70,7 +73,7 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
         if (enclosingMethodInfoIndex == NO_DATA) {
             return null;
         }
-        Object[] enclosingMethod = ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseEnclosingMethod(enclosingMethodInfoIndex, declaringClass);
+        Object[] enclosingMethod = ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseEnclosingMethod(enclosingMethodInfoIndex, DynamicHub.toClass(declaringClass));
         if (enclosingMethod != null) {
             PredefinedClassesSupport.throwIfUnresolvable((Class<?>) enclosingMethod[0], declaringClass.getClassLoader0());
         }
@@ -82,7 +85,7 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
         if (signersEncodingIndex == NO_DATA) {
             return null;
         }
-        return ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseObjects(signersEncodingIndex, declaringClass);
+        return ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseObjects(signersEncodingIndex, DynamicHub.toClass(declaringClass));
     }
 
     @Override
@@ -90,7 +93,7 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
         if (annotationsIndex == NO_DATA) {
             return null;
         }
-        return ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseByteArray(annotationsIndex, declaringClass);
+        return ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseByteArray(annotationsIndex, DynamicHub.toClass(declaringClass));
     }
 
     @Override
@@ -98,7 +101,7 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
         if (typeAnnotationsIndex == NO_DATA) {
             return null;
         }
-        return ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseByteArray(typeAnnotationsIndex, declaringClass);
+        return ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseByteArray(typeAnnotationsIndex, DynamicHub.toClass(declaringClass));
     }
 
     @Override
@@ -106,7 +109,7 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
         if (classesEncodingIndex == NO_DATA) {
             return new Class<?>[0];
         }
-        Class<?>[] declaredClasses = ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseClasses(classesEncodingIndex, declaringClass);
+        Class<?>[] declaredClasses = ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseClasses(classesEncodingIndex, DynamicHub.toClass(declaringClass));
         for (Class<?> clazz : declaredClasses) {
             PredefinedClassesSupport.throwIfUnresolvable(clazz, declaringClass.getClassLoader0());
         }
@@ -118,7 +121,7 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
         if (nestMembersEncodingIndex == NO_DATA) {
             return new Class<?>[]{DynamicHub.toClass(declaringClass)};
         }
-        Class<?>[] nestMembers = ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseClasses(nestMembersEncodingIndex, declaringClass);
+        Class<?>[] nestMembers = ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseClasses(nestMembersEncodingIndex, DynamicHub.toClass(declaringClass));
         for (Class<?> clazz : nestMembers) {
             PredefinedClassesSupport.throwIfUnresolvable(clazz, declaringClass.getClassLoader0());
         }
@@ -126,11 +129,21 @@ final class ImageDynamicHubMetadata implements DynamicHubMetadata {
     }
 
     @Override
+    public Class<?> getNestHost(DynamicHub declaringClass) {
+        throw VMError.shouldNotReachHere("Nest host should only be uninitialized for runtime loaded classes.");
+    }
+
+    @Override
+    public void setSigners(DynamicHub declaringClass, Object[] signers) {
+        throw VMError.unsupportedFeature("Class metadata cannot be changed at run time");
+    }
+
+    @Override
     public Class<?>[] getPermittedSubClasses(DynamicHub declaringClass) {
         if (permittedSubclassesEncodingIndex == NO_DATA) {
             return new Class<?>[0];
         }
-        Class<?>[] permittedSubclasses = ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseClasses(permittedSubclassesEncodingIndex, declaringClass);
+        Class<?>[] permittedSubclasses = ImageSingletons.lookup(RuntimeMetadataDecoder.class).parseClasses(permittedSubclassesEncodingIndex, DynamicHub.toClass(declaringClass));
         for (Class<?> clazz : permittedSubclasses) {
             PredefinedClassesSupport.throwIfUnresolvable(clazz, declaringClass.getClassLoader0());
         }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -40,10 +40,9 @@
  */
 package org.graalvm.nativebridge;
 
+import java.util.Arrays;
 import java.util.Collection;
-import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.LongBinaryOperator;
 import java.util.function.LongUnaryOperator;
@@ -52,18 +51,20 @@ import java.util.function.LongUnaryOperator;
  * Represents an isolated heap backed by a native-image in-process isolate. Both the host and the
  * native-image isolate co-exist in the same operating system process but have separated heaps.
  * <p>
- * All foreign objects that have a {@link NativePeer} are associated with exactly one
- * {@code NativeIsolate}, which serves as the anchor for native execution and resource management.
+ * All foreign objects that have a {@link NativePeer} or {@link PanamaNativePeer} are associated
+ * with exactly one {@code NativeIsolate}, which serves as the anchor for native execution and resource
+ * management.
  * </p>
  *
  * @see NativePeer
+ * @see PanamaNativePeer
  * @see NativeIsolateThread
  * @see Isolate
  */
-public final class NativeIsolate extends AbstractIsolate<NativeIsolateThread> {
+public sealed class NativeIsolate extends AbstractIsolate<NativeIsolateThread> permits PanamaNativeIsolate {
 
     private static final long NULL = 0L;
-    private static final Map<Long, NativeIsolate> isolates = new ConcurrentHashMap<>();
+    private static volatile Registry isolates = new Registry(0);
 
     private final long isolateId;
     private final LongUnaryOperator attachThread;
@@ -72,7 +73,7 @@ public final class NativeIsolate extends AbstractIsolate<NativeIsolateThread> {
     final LongBinaryOperator releaseObjectHandle;
     private final Consumer<? super NativeIsolate> onIsolateTearDown;
 
-    private NativeIsolate(long isolateId,
+    NativeIsolate(long isolateId,
                     LongUnaryOperator attachThread,
                     LongUnaryOperator detachThread,
                     LongBinaryOperator tearDown,
@@ -102,7 +103,13 @@ public final class NativeIsolate extends AbstractIsolate<NativeIsolateThread> {
         if (isAttached()) {
             throw new IllegalStateException(String.format("Native thread %s is already attached to isolate %s.", Thread.currentThread(), this));
         }
-        registerForeignThread(new NativeIsolateThread(Thread.currentThread(), this, true, isolateThreadId));
+        NativeIsolateThread isolateThread = createIsolateThread(Thread.currentThread(), true, isolateThreadId);
+        try {
+            registerForeignThread(isolateThread);
+        } catch (RuntimeException | Error e) {
+            isolateThread.releaseResources();
+            throw e;
+        }
     }
 
     /**
@@ -149,13 +156,29 @@ public final class NativeIsolate extends AbstractIsolate<NativeIsolateThread> {
                     LongUnaryOperator detachThread,
                     LongBinaryOperator tearDown,
                     LongBinaryOperator releaseObjectHandle) {
-        NativeIsolate res = new NativeIsolate(isolateId, attachThread, detachThread, tearDown, releaseObjectHandle,
+        NativeIsolate isolate = new NativeIsolate(isolateId, attachThread, detachThread, tearDown, releaseObjectHandle,
                         config.getThreadLocalFactory().get(), config.getOnIsolateTearDownHook());
-        NativeIsolate previous = isolates.put(isolateId, res);
+        return registerIsolate(isolate);
+    }
+
+    static synchronized <T extends NativeIsolate> T registerIsolate(T isolate) {
+        NativeIsolate previous = isolates.get(isolate.getIsolateId());
         if (previous != null && !previous.isDisposed()) {
-            throw new IllegalStateException("NativeIsolate for isolate 0x" + Long.toHexString(isolateId) + " already exists and is not disposed.");
+            throw new IllegalStateException("NativeIsolate for isolate 0x" + Long.toHexString(isolate.getIsolateId()) + " already exists and is not disposed.");
         }
-        return res;
+        isolates = isolates.withChange(previous, isolate);
+        return isolate;
+    }
+
+    private static synchronized void unregisterIsolate(NativeIsolate isolate) {
+        // A new isolate may already have reused the address of the disposed isolate.
+        if (isolates.get(isolate.isolateId) == isolate) {
+            isolates = isolates.withChange(isolate, null);
+        }
+    }
+
+    NativeIsolateThread createIsolateThread(Thread thread, boolean nativeThread, long isolateThreadId) {
+        return new NativeIsolateThread(thread, this, nativeThread, isolateThreadId);
     }
 
     @Override
@@ -164,7 +187,7 @@ public final class NativeIsolate extends AbstractIsolate<NativeIsolateThread> {
         if (isolateThreadAddress == 0L) {
             throw new IsolateDeathException();
         }
-        return new NativeIsolateThread(Thread.currentThread(), this, false, isolateThreadAddress);
+        return createIsolateThread(Thread.currentThread(), false, isolateThreadAddress);
     }
 
     @Override
@@ -174,22 +197,68 @@ public final class NativeIsolate extends AbstractIsolate<NativeIsolateThread> {
 
     @Override
     void callTearDownHook() {
-
+        if (onIsolateTearDown != null) {
+            onIsolateTearDown.accept(this);
+        }
     }
 
     @Override
     boolean doIsolateShutdown(NativeIsolateThread shutdownThread) {
-        if (onIsolateTearDown != null) {
-            onIsolateTearDown.accept(this);
-        }
         boolean success = tearDown.applyAsLong(isolateId, shutdownThread.isolateThread) == 0;
         if (success) {
-            isolates.computeIfPresent(isolateId, (id, nativeIsolate) -> (nativeIsolate == NativeIsolate.this ? null : nativeIsolate));
+            unregisterIsolate(this);
         }
         return success;
     }
 
     static Collection<? extends NativeIsolate> getAllNativeIsolates() {
-        return isolates.values();
+        return Arrays.stream(isolates.entries).filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * Primitive long map that does not require autoboxing allocation, lookup is allocation free.
+     * Autoboxing allocations may cause OutOfMemoryError in guest to host endpoints when host heap is exhausted.
+     * Only registration and teardown build new tables. Once published, a table is never modified, so readers do not need to lock.
+     */
+    private static final class Registry {
+        private final NativeIsolate[] entries;
+        private final int size;
+        private final int shift;
+
+        Registry(int size) {
+            this.size = size;
+            int capacity = 2;
+            while (capacity / 2 < size) {
+                capacity = Math.multiplyExact(capacity, 2);
+            }
+            entries = new NativeIsolate[capacity];
+            shift = Long.SIZE - Integer.numberOfTrailingZeros(capacity);
+        }
+
+        NativeIsolate get(long id) {
+            return entries[findSlot(id)];
+        }
+
+        private int findSlot(long id) {
+            // Use the high product bits because isolate addresses are aligned.
+            int index = (int) ((id * 0x9e3779b97f4a7c15L) >>> shift);
+            while (entries[index] != null && entries[index].isolateId != id) {
+                index = (index + 1) & (entries.length - 1);
+            }
+            return index;
+        }
+
+        Registry withChange(NativeIsolate remove, NativeIsolate add) {
+            Registry next = new Registry(size - (remove == null ? 0 : 1) + (add == null ? 0 : 1));
+            for (NativeIsolate entry : entries) {
+                if (entry != null && entry != remove) {
+                    next.entries[next.findSlot(entry.isolateId)] = entry;
+                }
+            }
+            if (add != null) {
+                next.entries[next.findSlot(add.isolateId)] = add;
+            }
+            return next;
+        }
     }
 }

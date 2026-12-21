@@ -12,6 +12,7 @@ For the following document, we disambiguate between host and guest compilation.
 * Guest compilation is applied to guest language code. This kind of compilation uses Partial Evaluation and Futamura projections to derive optimized code from Truffle ASTs and bytecodes.
 
 This section discusses domain-specific host compilations applied to Truffle AST and bytecode interpreters.
+For guidance on writing interpreter code for guest compilation using partial evaluation, see [Writing Truffle Interpreters for Partial Evaluation](./PartialEvaluation.md).
 
 ## Host Inlining
 
@@ -31,9 +32,12 @@ The source code for this phase can be found in [HostInliningPhase](../../compile
 
 Truffle host inlining is applied when compiling a method annotated with `@HostCompilerDirectives.BytecodeInterpreterSwitch`.
 The maximum node cost for such methods can be configured using `-H:TruffleHostInliningByteCodeInterpreterBudget=100000` for native images and `-Djdk.graal.TruffleHostInliningByteCodeInterpreterBudget=100000` on HotSpot. 
-If a method that is annotated with  `@BytecodeInterpreterSwitch` calls a method with the same annotation then the method is directly inlined as long as the cost of both methods do not exceed the budget.
-In other words, any such method will be treated by the inlining phase just as if they would be part of the root bytecode switch method.
+If a method that is annotated with `@BytecodeInterpreterSwitch` calls a method with the same annotation then the method is directly inlined as long as the cost of both methods do not exceed the budget.
+In other words, any such method will be treated by the inlining phase just as if it were part of the root bytecode switch method.
 This allows bytecode interpreter switches to be composed of multiple methods if needed.
+Helper methods in a split interpreter can also inline back into the root when they carry the same `@BytecodeInterpreterHandlerConfig`.
+When bytecode-handler outlining is enabled, host inlining leaves handler calls intact so they can be outlined.
+When outlining is disabled on HotSpot, a direct call from a configured switch to a `@BytecodeInterpreterHandler` can be inlined if it meets the regular host-inlining heuristics and leaves no calls on the handler's fast path.
 
 Native image, during closed world analysis, computes all methods that are reachable for runtime compilation.
 Any potentially reachable method from `RootNode.execute(...)` is determined as runtime compilable.
@@ -108,7 +112,7 @@ class BytecodeNode extends Node {
                     }
                     break;
                 default:
-                    // propagates transferToInterpeter from within the call
+                    // propagates transferToInterpreter from within the call
                     throw CompilerDirectives.shouldNotReachHere();
             }
         }
@@ -337,7 +341,7 @@ Consider the following example:
 ```
 int execute(int argument) {
 	if (argument == 0) {
-	   CompilerDirectives.transferToInterpeterAndInvalidate();
+	   CompilerDirectives.transferToInterpreterAndInvalidate();
 	   throw new RuntimeException("Invalid zero argument " + argument);
 	}
 	return argument;
@@ -349,7 +353,7 @@ The Java compiler generates bytecode equivalent to the following code:
 ```
 int execute(int argument) {
 	if (argument == 0) {
-	   CompilerDirectives.transferToInterpeterAndInvalidate();
+	   CompilerDirectives.transferToInterpreterAndInvalidate();
 	   throw new RuntimeException(new StringBuilder("Invalid zero argument ").append(argument).build());
 	}
 	return argument;
@@ -363,7 +367,7 @@ It is therefore recommended to extract a single method for the slow-path part of
 ```
 int execute(int argument) {
 	if (argument == 0) {
-	   CompilerDirectives.transferToInterpeterAndInvalidate();
+	   CompilerDirectives.transferToInterpreterAndInvalidate();
 	   throw invalidZeroArgument(argument);
 	}
 	return argument;

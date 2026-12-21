@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -36,11 +36,13 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
 import org.graalvm.word.LocationIdentity;
 
+import com.oracle.truffle.compiler.TruffleCompilable;
 import com.oracle.truffle.compiler.TruffleCompilationTask;
 
 import jdk.graal.compiler.core.common.NumUtil;
@@ -68,10 +70,12 @@ import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.FrameState;
 import jdk.graal.compiler.nodes.InvokeNode;
 import jdk.graal.compiler.nodes.LogicNode;
+import jdk.graal.compiler.nodes.LoopExplosionKeyNode;
 import jdk.graal.compiler.nodes.NamedLocationIdentity;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.PiArrayNode;
 import jdk.graal.compiler.nodes.PiNode;
+import jdk.graal.compiler.nodes.ProfileData.ProfileSource;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.ValuePhiNode;
@@ -94,7 +98,7 @@ import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInline
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
-import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.ResolvedJavaSymbol;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.TypeSymbol;
 import jdk.graal.compiler.nodes.java.InstanceOfDynamicNode;
 import jdk.graal.compiler.nodes.java.LoadFieldNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
@@ -115,12 +119,13 @@ import jdk.graal.compiler.truffle.KnownTruffleTypes;
 import jdk.graal.compiler.truffle.PerformanceInformationHandler;
 import jdk.graal.compiler.truffle.TruffleCompilation;
 import jdk.graal.compiler.truffle.TruffleCompilerOptions.PerformanceWarningKind;
-import jdk.graal.compiler.truffle.TruffleDebugJavaMethod;
+import jdk.graal.compiler.truffle.TruffleGraphContext;
 import jdk.graal.compiler.truffle.nodes.AnyExtendNode;
 import jdk.graal.compiler.truffle.nodes.AnyNarrowNode;
 import jdk.graal.compiler.truffle.nodes.IsCompilationConstantNode;
 import jdk.graal.compiler.truffle.nodes.ObjectLocationIdentity;
 import jdk.graal.compiler.truffle.nodes.TruffleAssumption;
+import jdk.graal.compiler.truffle.nodes.TrufflePreserveFrameStateNode;
 import jdk.graal.compiler.truffle.nodes.asserts.NeverPartOfCompilationNode;
 import jdk.graal.compiler.truffle.nodes.frame.AllowMaterializeNode;
 import jdk.graal.compiler.truffle.nodes.frame.ForceMaterializeNode;
@@ -164,6 +169,8 @@ public class TruffleGraphBuilderPlugins {
         public static final OptionKey<Boolean> TruffleTrustedTypeCast = new OptionKey<>(true);
         @Option(help = "Whether Truffle frame field reads are trusted final.", type = OptionType.Debug) //
         public static final OptionKey<Boolean> TruffleTrustedFinalFrameFields = new OptionKey<>(true);
+        @Option(help = "Whether Truffle DynamicObject property reads are trusted final.", type = OptionType.Debug) //
+        public static final OptionKey<Boolean> TruffleTrustedFinalProperties = new OptionKey<>(true);
 
     }
 
@@ -183,13 +190,25 @@ public class TruffleGraphBuilderPlugins {
         registerBufferPlugins(plugins, types, canDelayIntrinsification);
         registerMemorySegmentPlugins(plugins, types, canDelayIntrinsification);
         registerByteArraySupportPlugins(plugins, canDelayIntrinsification);
-        registerAtomicFieldupdaterPlugins(plugins, types);
+        registerAtomicFieldUpdaterPlugins(plugins, types);
+        registerUnsafePlugins(plugins);
+    }
+
+    private static void registerUnsafePlugins(InvocationPlugins plugins) {
+        /* The JDK warning and deny policy is not needed for trusted Truffle compilations. */
+        Registration r = new Registration(plugins, "sun.misc.Unsafe");
+        r.register(new OptionalInvocationPlugin("beforeMemoryAccess") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                return true;
+            }
+        });
     }
 
     private static void registerTruffleSafepointPlugins(InvocationPlugins plugins, KnownTruffleTypes types, boolean canDelayIntrinsification) {
         final ResolvedJavaType truffleSafepoint = types.TruffleSafepoint;
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(truffleSafepoint));
-        r.register(new RequiredInvocationPlugin("poll", new ResolvedJavaSymbol(types.Node)) {
+        Registration r = new Registration(plugins, new TypeSymbol(truffleSafepoint));
+        r.register(new RequiredInvocationPlugin("poll", new TypeSymbol(types.Node)) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode arg) {
                 if (!TruffleSafepointInsertionPhase.allowsSafepoints(b.getGraph())) {
@@ -232,14 +251,14 @@ public class TruffleGraphBuilderPlugins {
     }
 
     private static void registerObjectsPlugins(InvocationPlugins plugins, KnownTruffleTypes types) {
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(types.Objects));
+        Registration r = new Registration(plugins, new TypeSymbol(types.Objects));
         r.register(new RequireNonNullPlugin(Object.class));
         r.register(new RequireNonNullPlugin(Object.class, String.class));
         r.register(new RequireNonNullPlugin(Object.class, Supplier.class));
     }
 
     public static void registerOptimizedAssumptionPlugins(InvocationPlugins plugins, KnownTruffleTypes types) {
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(types.OptimizedAssumption));
+        Registration r = new Registration(plugins, new TypeSymbol(types.OptimizedAssumption));
         r.register(new RequiredInvocationPlugin("isValid", Receiver.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
@@ -280,7 +299,7 @@ public class TruffleGraphBuilderPlugins {
     }
 
     public static void registerExactMathPlugins(InvocationPlugins plugins, KnownTruffleTypes types) {
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(types.ExactMath));
+        Registration r = new Registration(plugins, new TypeSymbol(types.ExactMath));
         for (JavaKind kind : new JavaKind[]{JavaKind.Int, JavaKind.Long}) {
             Class<?> type = kind.toJavaClass();
             r.register(new InvocationPlugin("multiplyHigh", type, type) {
@@ -316,7 +335,7 @@ public class TruffleGraphBuilderPlugins {
 
     public static void registerHostCompilerDirectivesPlugins(InvocationPlugins plugins, KnownTruffleTypes types) {
         final ResolvedJavaType compilerDirectivesType = types.HostCompilerDirectives;
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(compilerDirectivesType));
+        Registration r = new Registration(plugins, new TypeSymbol(compilerDirectivesType));
         r.register(new RequiredInvocationPlugin("inInterpreterFastPath") {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
@@ -328,7 +347,7 @@ public class TruffleGraphBuilderPlugins {
 
     public static void registerCompilerDirectivesPlugins(InvocationPlugins plugins, KnownTruffleTypes types, boolean canDelayIntrinsification) {
         final ResolvedJavaType compilerDirectivesType = types.CompilerDirectives;
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(compilerDirectivesType));
+        Registration r = new Registration(plugins, new TypeSymbol(compilerDirectivesType));
         r.register(new RequiredInvocationPlugin("inInterpreter") {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
@@ -357,15 +376,22 @@ public class TruffleGraphBuilderPlugins {
                 return true;
             }
         });
+        r.register(new RequiredInvocationPlugin("preserveFrameStateHere") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                b.add(new TrufflePreserveFrameStateNode());
+                return true;
+            }
+        });
         r.register(new RequiredInvocationPlugin("inCompilationRoot") {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                GraphBuilderContext.ExternalInliningContext inliningContext = b.getExternalInliningContext();
-                if (inliningContext != null) {
-                    b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(inliningContext.getInlinedDepth() == 0));
-                    return true;
+                if (canDelayIntrinsification) {
+                    // Delay until PE graph decoding where we have an inlining context.
+                    return false;
                 }
-                return false;
+                b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(!TruffleGraphContext.get(b.getGraph()).isGuestInlining()));
+                return true;
             }
         });
         r.register(new RequiredInvocationPlugin("transferToInterpreter") {
@@ -398,6 +424,13 @@ public class TruffleGraphBuilderPlugins {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode probability, ValueNode condition) {
                 b.addPush(JavaKind.Boolean, new BranchProbabilityNode(probability, condition));
+                return true;
+            }
+        });
+        r.register(new RequiredInvocationPlugin("reportBranchProbability", double.class, boolean.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode probability, ValueNode condition) {
+                b.addPush(JavaKind.Boolean, new BranchProbabilityNode(probability, condition, ProfileSource.PROFILED));
                 return true;
             }
         });
@@ -522,6 +555,16 @@ public class TruffleGraphBuilderPlugins {
                 return true;
             }
         });
+
+        for (JavaKind kind : new JavaKind[]{JavaKind.Int, JavaKind.Long}) {
+            r.register(new RequiredInvocationPlugin("mergeExplodeKey", kind.toJavaClass()) {
+                @Override
+                public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value) {
+                    b.push(kind, b.add(new LoopExplosionKeyNode(value)));
+                    return true;
+                }
+            });
+        }
     }
 
     private static Class<?> getJavaClass(JavaKind kind) {
@@ -530,7 +573,7 @@ public class TruffleGraphBuilderPlugins {
 
     public static void registerCompilerAssertsPlugins(InvocationPlugins plugins, KnownTruffleTypes types, boolean canDelayIntrinsification) {
         final ResolvedJavaType compilerAssertsType = types.CompilerAsserts;
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(compilerAssertsType));
+        Registration r = new Registration(plugins, new TypeSymbol(compilerAssertsType));
         r.register(new PEConstantPlugin(canDelayIntrinsification, Object.class));
         r.register(new PEConstantPlugin(canDelayIntrinsification, int.class));
         r.register(new PEConstantPlugin(canDelayIntrinsification, long.class));
@@ -560,8 +603,8 @@ public class TruffleGraphBuilderPlugins {
 
     public static void registerOptimizedCallTargetPlugins(InvocationPlugins plugins, KnownTruffleTypes types, boolean canDelayIntrinsification) {
         final ResolvedJavaType optimizedCallTargetType = types.OptimizedCallTarget;
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(optimizedCallTargetType));
-        r.register(new RequiredInvocationPlugin("createFrame", new ResolvedJavaSymbol(types.FrameDescriptor), Object[].class) {
+        Registration r = new Registration(plugins, new TypeSymbol(optimizedCallTargetType));
+        r.register(new RequiredInvocationPlugin("createFrame", new TypeSymbol(types.FrameDescriptor), Object[].class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode descriptor, ValueNode args) {
                 if (canDelayIntrinsification) {
@@ -596,9 +639,9 @@ public class TruffleGraphBuilderPlugins {
     }
 
     public static void registerFrameWithoutBoxingPlugins(InvocationPlugins plugins, KnownTruffleTypes types, boolean canDelayIntrinsification) {
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(types.FrameWithoutBoxing));
+        Registration r = new Registration(plugins, new TypeSymbol(types.FrameWithoutBoxing));
         registerFrameMethods(r, types);
-        registerUnsafeLoadStorePlugins(r, canDelayIntrinsification, null, JavaKind.Long, JavaKind.Object);
+        registerUnsafeLoadStorePlugins(r, canDelayIntrinsification, null, JavaKind.Byte, JavaKind.Long, JavaKind.Object);
         registerFrameAccessors(r, types, JavaKind.Object);
         registerFrameAccessors(r, types, JavaKind.Long);
         registerFrameAccessors(r, types, JavaKind.Int);
@@ -608,7 +651,8 @@ public class TruffleGraphBuilderPlugins {
         registerFrameAccessors(r, types, JavaKind.Byte);
 
         int accessTag = types.FrameSlotKind_javaKindToTagIndex.get(JavaKind.Object);
-        registerGet(r, JavaKind.Object, accessTag, "unsafeUncheckedGet" + JavaKind.Object.name(), true);
+        registerGet(r, JavaKind.Object, accessTag, "unsafeUncheckedGet" + JavaKind.Object.name(), int.class, true);
+        registerGet(r, JavaKind.Object, accessTag, "unsafeUncheckedGet" + JavaKind.Object.name(), long.class, true);
 
         registerOSRFrameTransferMethods(r);
 
@@ -639,10 +683,13 @@ public class TruffleGraphBuilderPlugins {
         int accessTag = types.FrameSlotKind_javaKindToTagIndex.get(accessKind);
         String nameSuffix = accessKind.name();
         boolean isPrimitiveAccess = accessKind.isPrimitive();
-        registerGet(r, accessKind, accessTag, "get" + nameSuffix, false);
-        for (String prefix : new String[]{"unsafeGet", "expect", "unsafeExpect"}) {
-            registerGet(r, accessKind, accessTag, prefix + nameSuffix, true);
-        }
+        registerGet(r, accessKind, accessTag, "get" + nameSuffix, int.class, false);
+        registerGet(r, accessKind, accessTag, "expect" + nameSuffix, int.class, true);
+        registerGet(r, accessKind, accessTag, "unsafeGet" + nameSuffix, int.class, true);
+        registerGet(r, accessKind, accessTag, "unsafeExpect" + nameSuffix, int.class, true);
+        registerGet(r, accessKind, accessTag, "unsafeGet" + nameSuffix, long.class, true);
+        registerGet(r, accessKind, accessTag, "unsafeExpect" + nameSuffix, long.class, true);
+
         r.register(new RequiredInvocationPlugin("get" + nameSuffix + "Static", Receiver.class, int.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver frameNode, ValueNode frameSlotNode) {
@@ -656,8 +703,9 @@ public class TruffleGraphBuilderPlugins {
             }
         });
 
-        registerSet(r, accessKind, accessTag, "set" + nameSuffix, false);
-        registerSet(r, accessKind, accessTag, "unsafeSet" + nameSuffix, true);
+        registerSet(r, accessKind, accessTag, "set" + nameSuffix, int.class, false);
+        registerSet(r, accessKind, accessTag, "unsafeSet" + nameSuffix, int.class, true);
+        registerSet(r, accessKind, accessTag, "unsafeSet" + nameSuffix, long.class, true);
         r.register(new RequiredInvocationPlugin("set" + nameSuffix + "Static", Receiver.class, int.class, getJavaClass(accessKind)) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver frameNode, ValueNode frameSlotNode, ValueNode value) {
@@ -683,8 +731,8 @@ public class TruffleGraphBuilderPlugins {
         });
     }
 
-    private static void registerGet(Registration r, JavaKind accessKind, int accessTag, String name, boolean optional) {
-        r.register(new InvocationPlugin(name, Receiver.class, int.class) {
+    private static void registerGet(Registration r, JavaKind accessKind, int accessTag, String name, Class<?> indexType, boolean optional) {
+        r.register(new InvocationPlugin(name, Receiver.class, indexType) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver frameNode, ValueNode frameSlotNode) {
                 int frameSlotIndex = maybeGetConstantNumberedFrameSlotIndex(frameNode, frameSlotNode);
@@ -702,8 +750,8 @@ public class TruffleGraphBuilderPlugins {
         });
     }
 
-    private static void registerSet(Registration r, JavaKind accessKind, int accessTag, String name, boolean optional) {
-        r.register(new InvocationPlugin(name, Receiver.class, int.class, getJavaClass(accessKind)) {
+    private static void registerSet(Registration r, JavaKind accessKind, int accessTag, String name, Class<?> indexType, boolean optional) {
+        r.register(new InvocationPlugin(name, Receiver.class, indexType, getJavaClass(accessKind)) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver frameNode, ValueNode frameSlotNode, ValueNode value) {
                 int frameSlotIndex = maybeGetConstantNumberedFrameSlotIndex(frameNode, frameSlotNode);
@@ -721,8 +769,8 @@ public class TruffleGraphBuilderPlugins {
         });
     }
 
-    private static void registerCopy(Registration r, String name, boolean optional) {
-        r.register(new InvocationPlugin(name, Receiver.class, int.class, int.class) {
+    private static void registerCopy(Registration r, String name, Class<?> indexType, boolean optional) {
+        r.register(new InvocationPlugin(name, Receiver.class, indexType, indexType) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode frameSlot1, ValueNode frameSlot2) {
                 int frameSlot1Index = maybeGetConstantNumberedFrameSlotIndex(receiver, frameSlot1);
@@ -741,8 +789,8 @@ public class TruffleGraphBuilderPlugins {
         });
     }
 
-    private static void registerClear(Registration r, String name, int illegalTag, boolean optional) {
-        r.register(new InvocationPlugin(name, Receiver.class, int.class) {
+    private static void registerClear(Registration r, String name, int illegalTag, Class<?> indexType, boolean optional) {
+        r.register(new InvocationPlugin(name, Receiver.class, indexType) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode frameSlot) {
                 int frameSlotIndex = maybeGetConstantNumberedFrameSlotIndex(receiver, frameSlot);
@@ -807,7 +855,7 @@ public class TruffleGraphBuilderPlugins {
         if (frameSlotNode.isJavaConstant()) {
             if (frameNode.get(false) instanceof NewFrameNode newFrameNode) {
                 if (newFrameNode.getIntrinsifyAccessors()) {
-                    int index = frameSlotNode.asJavaConstant().asInt();
+                    int index = castToInt(frameSlotNode.asJavaConstant());
                     if (newFrameNode.isValidIndexedSlotIndex(index)) {
                         return index;
                     }
@@ -815,6 +863,15 @@ public class TruffleGraphBuilderPlugins {
             }
         }
         return -1;
+    }
+
+    private static int castToInt(JavaConstant constant) {
+        if (constant.getJavaKind() == JavaKind.Long) {
+            long v = constant.asLong();
+            GraalError.guarantee(v == (int) v, "Invalid cast to int.");
+            return (int) v;
+        }
+        return constant.asInt();
     }
 
     private static void registerOSRFrameTransferMethods(Registration r) {
@@ -883,10 +940,12 @@ public class TruffleGraphBuilderPlugins {
             }
         });
 
-        registerCopy(r, "copy", false);
-        registerCopy(r, "unsafeCopy", true);
-        registerClear(r, "clear", illegalTag, false);
-        registerClear(r, "unsafeClear", illegalTag, true);
+        registerCopy(r, "copy", int.class, false);
+        registerCopy(r, "unsafeCopy", int.class, true);
+        registerCopy(r, "unsafeCopy", long.class, true);
+        registerClear(r, "clear", illegalTag, int.class, false);
+        registerClear(r, "unsafeClear", illegalTag, int.class, true);
+        registerClear(r, "unsafeClear", illegalTag, long.class, true);
 
         r.register(new RequiredInvocationPlugin("clearPrimitiveStatic", Receiver.class, int.class) {
             @Override
@@ -1015,7 +1074,7 @@ public class TruffleGraphBuilderPlugins {
 
     public static void registerNodePlugins(InvocationPlugins plugins, KnownTruffleTypes types, MetaAccessProvider metaAccess, boolean canDelayIntrinsification,
                     ConstantReflectionProvider constantReflection) {
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(types.Node));
+        Registration r = new Registration(plugins, new TypeSymbol(types.Node));
         r.register(new RequiredInvocationPlugin("getRootNodeImpl", Receiver.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
@@ -1054,7 +1113,7 @@ public class TruffleGraphBuilderPlugins {
     }
 
     private static void registerBufferPlugins(InvocationPlugins plugins, KnownTruffleTypes types, boolean canDelayIntrinsification) {
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(types.Buffer));
+        Registration r = new Registration(plugins, new TypeSymbol(types.Buffer));
 
         final class CreateExceptionPlugin extends RequiredInvocationPlugin {
             CreateExceptionPlugin(String name, Type... argumentTypes) {
@@ -1080,7 +1139,7 @@ public class TruffleGraphBuilderPlugins {
     private static void registerMemorySegmentPlugins(InvocationPlugins plugins, KnownTruffleTypes types, boolean canDelayIntrinsification) {
         ResolvedJavaType memorySegmentImplType = types.AbstractMemorySegmentImpl;
         if (memorySegmentImplType != null) {
-            Registration r = new Registration(plugins, new ResolvedJavaSymbol(memorySegmentImplType));
+            Registration r = new Registration(plugins, new TypeSymbol(memorySegmentImplType));
             r.register(new OptionalInvocationPlugin("sessionImpl", Receiver.class) {
                 /**
                  * ByteBuffer methods and VarHandles use the following code pattern to get any
@@ -1145,8 +1204,9 @@ public class TruffleGraphBuilderPlugins {
 
         JavaKind[] usedJavaKinds = {JavaKind.Boolean, JavaKind.Byte, JavaKind.Int, JavaKind.Short, JavaKind.Long, JavaKind.Float, JavaKind.Double, JavaKind.Object};
 
-        Registration r = new Registration(plugins, new ResolvedJavaSymbol(types.UnsafeAccess));
+        Registration r = new Registration(plugins, new TypeSymbol(types.UnsafeAccess));
         registerUnsafeLoadStorePlugins(r, canDelayIntrinsification, anyConstant, usedJavaKinds);
+        registerUnsafeLoadFinalPlugins(r, canDelayIntrinsification, types, JavaKind.Int, JavaKind.Long, JavaKind.Double, JavaKind.Object);
         registerUnsafeCast(r, types, canDelayIntrinsification);
         registerBooleanCast(r);
         registerArrayCopy(r);
@@ -1157,8 +1217,8 @@ public class TruffleGraphBuilderPlugins {
     private static void registerDynamicObjectShapePlugins(InvocationPlugins plugins, KnownTruffleTypes types, boolean canDelayIntrinsification) {
         ResolvedJavaType dynamicObjectType = types.DynamicObject;
         ResolvedJavaType shapeType = types.Shape;
-        ResolvedJavaSymbol dynamicObjectSymbol = new ResolvedJavaSymbol(dynamicObjectType);
-        ResolvedJavaSymbol shapeSymbol = new ResolvedJavaSymbol(shapeType);
+        TypeSymbol dynamicObjectSymbol = new TypeSymbol(dynamicObjectType);
+        TypeSymbol shapeSymbol = new TypeSymbol(shapeType);
         Registration r = new Registration(plugins, dynamicObjectSymbol);
         r.register(new RequiredInvocationPlugin("getShapeHelper", shapeSymbol) {
             @Override
@@ -1274,8 +1334,8 @@ public class TruffleGraphBuilderPlugins {
 
     static class CustomizedUnsafeLoadPlugin extends RequiredInvocationPlugin {
 
-        private final JavaKind returnKind;
-        private final boolean canDelayIntrinsification;
+        protected final JavaKind returnKind;
+        protected final boolean canDelayIntrinsification;
 
         CustomizedUnsafeLoadPlugin(JavaKind returnKind, boolean canDelayIntrinsification, String name, Type... argumentTypes) {
             super(name, argumentTypes);
@@ -1309,6 +1369,150 @@ public class TruffleGraphBuilderPlugins {
                 logPerformanceWarningLocationNotConstant(location, targetMethod, load);
                 return true;
             }
+        }
+    }
+
+    private static void registerUnsafeLoadFinalPlugins(Registration r, boolean canDelayIntrinsification, KnownTruffleTypes types, JavaKind... kinds) {
+        Objects.requireNonNull(types);
+        for (JavaKind kind : kinds) {
+            String kindName = kind.getJavaName();
+            kindName = Character.toUpperCase(kindName.charAt(0)) + kindName.substring(1);
+            String getName = "unsafeGetFinal" + kindName;
+            r.register(new CustomizedUnsafeLoadFinalPlugin(kind, canDelayIntrinsification, types,
+                            getName, Object.class, long.class, boolean.class, Object.class,
+                            new TypeSymbol(types.Shape), Object.class));
+        }
+    }
+
+    /**
+     * Like {@link CustomizedUnsafeLoadPlugin}, but tries to constant-fold the value if the
+     * DynamicObject is constant and the provided final assumption is valid.
+     */
+    static class CustomizedUnsafeLoadFinalPlugin extends CustomizedUnsafeLoadPlugin {
+
+        private final KnownTruffleTypes types;
+
+        CustomizedUnsafeLoadFinalPlugin(JavaKind returnKind, boolean canDelayIntrinsification, KnownTruffleTypes types,
+                        String name, Type... argumentTypes) {
+            super(returnKind, canDelayIntrinsification, name, argumentTypes);
+            this.types = types;
+        }
+
+        @Override
+        public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver,
+                        ValueNode object, ValueNode offset, ValueNode condition, ValueNode location, ValueNode expectedShape, ValueNode finalAssumption) {
+            if (canDelayIntrinsification) {
+                return false;
+            }
+            if (Options.TruffleTrustedFinalProperties.getValue(b.getOptions())) {
+                if (tryConstantFold(b, object, offset, location, expectedShape, finalAssumption)) {
+                    return true;
+                }
+            }
+            return super.apply(b, targetMethod, receiver, object, offset, condition, location);
+        }
+
+        private boolean tryConstantFold(GraphBuilderContext b, ValueNode object, ValueNode offset, ValueNode location, ValueNode expectedShape, ValueNode finalAssumption) {
+            if (!offset.isConstant()) {
+                return false;
+            }
+            if (!location.isConstant()) {
+                return false;
+            }
+            if (b.getAssumptions() == null) {
+                return false;
+            }
+            if (!expectedShape.isConstant() || expectedShape.isNullConstant()) {
+                return false;
+            }
+            if (!finalAssumption.isConstant() || finalAssumption.isNullConstant()) {
+                return false;
+            }
+            JavaConstant finalAssumptionConst = finalAssumption.asJavaConstant();
+            /*
+             * "object" is either a DynamicObject (field access) or loading an array field from a
+             * DynamicObject (array access). The DynamicObject needs to be PE-constant (but not the
+             * array) for constant-folding of effectively final properties.
+             */
+            JavaConstant objectConst;
+            ResolvedJavaField arrayField = null;
+            if (object.isConstant()) {
+                objectConst = object.asJavaConstant();
+            } else if (GraphUtil.unproxify(object) instanceof LoadFieldNode loadField && loadField.object().isConstant()) {
+                objectConst = loadField.object().asJavaConstant();
+                arrayField = loadField.field();
+            } else {
+                return false;
+            }
+
+            MetaAccessProvider metaAccess = b.getMetaAccess();
+            ConstantReflectionProvider constantReflection = b.getConstantReflection();
+            JavaConstant isValid = constantReflection.readFieldValue(types.AbstractAssumption_isValid, finalAssumptionConst);
+            if (isValid == null || !isValid.asBoolean()) {
+                return false;
+            }
+
+            long offsetConst = offset.asJavaConstant().asLong();
+            JavaConstant sourceConst; // either DynamicObject or array constant
+            if (arrayField == null) {
+                sourceConst = objectConst;
+                ResolvedJavaType objectType = metaAccess.lookupJavaType(sourceConst);
+                ResolvedJavaField instanceField = objectType.findInstanceFieldWithOffset(offsetConst, returnKind);
+                if (instanceField == null) {
+                    return false;
+                }
+            } else {
+                sourceConst = constantReflection.readFieldValue(arrayField, objectConst);
+                if (sourceConst == null) {
+                    return false;
+                }
+                /*
+                 * Confirm that the constant is indeed an array and check that the array element
+                 * offset is in bounds.
+                 */
+                Integer arrayLength = constantReflection.readArrayLength(sourceConst);
+                if (arrayLength == null) {
+                    return false;
+                }
+                JavaKind arrayKind = metaAccess.lookupJavaType(sourceConst).getComponentType().getJavaKind();
+                int arrayBaseOffset = metaAccess.getArrayBaseOffset(arrayKind);
+                int arrayIndexScale = metaAccess.getArrayIndexScale(arrayKind);
+                int elementSize = Math.max(arrayIndexScale, b.getMetaAccess().getArrayIndexScale(returnKind));
+                long arrayIndex = (offsetConst - arrayBaseOffset + elementSize - 1) / arrayIndexScale;
+                if (Long.compareUnsigned(arrayIndex, arrayLength) >= 0) {
+                    return false;
+                }
+            }
+
+            /*
+             * Check that the object still has the expected shape. While this is not strictly
+             * necessary for correctness since the assumption should suffice as a guarantee, this
+             * ensures we don't attempt to constant-fold values and register assumptions when the
+             * shape check won't succeed anyway, which could cause needless invalidations of the
+             * compiled code. Also helps avoid potential out-of-bounds accesses due to a shape
+             * change.
+             */
+            JavaConstant currentShape = constantReflection.readFieldValue(types.DynamicObject_shape, objectConst);
+            if (currentShape == null || !constantReflection.constantEquals(currentShape, expectedShape.asJavaConstant())) {
+                return false;
+            }
+
+            JavaConstant constant;
+            if (returnKind.isObject()) {
+                constant = constantReflection.getMemoryAccessProvider().readObjectConstant(sourceConst, offsetConst);
+            } else {
+                constant = constantReflection.getMemoryAccessProvider().readPrimitiveConstant(returnKind, sourceConst, offsetConst, returnKind.getBitCount());
+            }
+
+            b.getAssumptions().record(new TruffleAssumption(finalAssumptionConst));
+
+            b.addPush(returnKind, b.add(ConstantNode.forConstant(constant, metaAccess)));
+            return true;
+        }
+
+        @Override
+        public boolean isOptional() {
+            return true;
         }
     }
 
@@ -1358,14 +1562,13 @@ public class TruffleGraphBuilderPlugins {
             StructuredGraph graph = location.graph();
             DebugContext debug = access.getDebug();
             try (DebugContext.Scope s = debug.scope("TrufflePerformanceWarnings", graph)) {
-                TruffleDebugJavaMethod truffleMethod = debug.contextLookup(TruffleDebugJavaMethod.class);
-                if (truffleMethod != null) {    // Never null in compilation but can be null in
-                                                // TruffleCompilerImplTest
+                if (TruffleCompilation.isTruffleCompilation(graph)) { // Can be false in TruffleCompilerImplTest.
+                    TruffleCompilable compilable = TruffleGraphContext.get(graph).getCompilable();
                     Map<String, Object> properties = new LinkedHashMap<>();
                     properties.put("location", location);
                     properties.put("method", targetMethod.format("%h.%n"));
 
-                    PerformanceInformationHandler.logPerformanceWarning(PerformanceWarningKind.VIRTUAL_STORE, truffleMethod.getCompilable(),
+                    PerformanceInformationHandler.logPerformanceWarning(PerformanceWarningKind.VIRTUAL_STORE, compilable,
                                     Collections.singletonList(access),
                                     "location argument not PE-constant", properties);
                     debug.dump(DebugContext.VERBOSE_LEVEL, graph, "perf warn: Location argument is not a partial evaluation constant: %s", location);
@@ -1382,9 +1585,8 @@ public class TruffleGraphBuilderPlugins {
             StructuredGraph graph = type.graph();
             DebugContext debug = type.getDebug();
             try (DebugContext.Scope s = debug.scope("TrufflePerformanceWarnings", graph)) {
-                TruffleDebugJavaMethod truffleMethod = debug.contextLookup(TruffleDebugJavaMethod.class);
-                if (truffleMethod != null) {    // Never null in compilation but can be null in
-                                                // TruffleCompilerImplTest
+                if (TruffleCompilation.isTruffleCompilation(graph)) { // Can be false in TruffleCompilerImplTest.
+                    TruffleCompilable compilable = TruffleGraphContext.get(graph).getCompilable();
                     Map<String, Object> properties = new LinkedHashMap<>();
                     List<ValueNode> nonConstArgs = new ArrayList<>();
                     properties.put("type", type);
@@ -1400,7 +1602,7 @@ public class TruffleGraphBuilderPlugins {
                         nonConstArgs.add(isExactType);
                     }
                     properties.put("method", targetMethod.format("%h.%n"));
-                    PerformanceInformationHandler.logPerformanceWarning(PerformanceWarningKind.VIRTUAL_STORE, truffleMethod.getCompilable(), nonConstArgs,
+                    PerformanceInformationHandler.logPerformanceWarning(PerformanceWarningKind.VIRTUAL_STORE, compilable, nonConstArgs,
                                     "unsafeCast arguments could not reduce to a constant", properties);
                     debug.dump(DebugContext.VERBOSE_LEVEL, graph, "perf warn: unsafeCast arguments could not reduce to a constant: %s, %s, %s", type, nonNull, isExactType);
                 }
@@ -1567,10 +1769,10 @@ public class TruffleGraphBuilderPlugins {
         }
     }
 
-    private static void registerAtomicFieldupdaterPlugins(InvocationPlugins plugins, KnownTruffleTypes types) {
+    private static void registerAtomicFieldUpdaterPlugins(InvocationPlugins plugins, KnownTruffleTypes types) {
         InvocationPlugins.Registration r;
 
-        r = new InvocationPlugins.Registration(plugins, new ResolvedJavaSymbol(types.AtomicIntegerFieldUpdater));
+        r = new InvocationPlugins.Registration(plugins, new TypeSymbol(types.AtomicIntegerFieldUpdater));
         r.register(new RequiredInvocationPlugin("accessCheck", Receiver.class, Object.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode arg) {
@@ -1579,7 +1781,7 @@ public class TruffleGraphBuilderPlugins {
             }
         });
 
-        r = new InvocationPlugins.Registration(plugins, new ResolvedJavaSymbol(types.AtomicLongFieldUpdater));
+        r = new InvocationPlugins.Registration(plugins, new TypeSymbol(types.AtomicLongFieldUpdater));
         r.register(new RequiredInvocationPlugin("accessCheck", Receiver.class, Object.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode arg) {
@@ -1588,7 +1790,7 @@ public class TruffleGraphBuilderPlugins {
             }
         });
 
-        r = new InvocationPlugins.Registration(plugins, new ResolvedJavaSymbol(types.AtomicReferenceFieldUpdater));
+        r = new InvocationPlugins.Registration(plugins, new TypeSymbol(types.AtomicReferenceFieldUpdater));
         r.register(new RequiredInvocationPlugin("accessCheck", Receiver.class, Object.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode arg) {

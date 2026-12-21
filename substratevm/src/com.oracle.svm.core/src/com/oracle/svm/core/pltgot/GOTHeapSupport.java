@@ -24,33 +24,36 @@
  */
 package com.oracle.svm.core.pltgot;
 
-import jdk.graal.compiler.word.Word;
+import java.nio.ByteBuffer;
+
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.type.WordPointer;
 import org.graalvm.word.LocationIdentity;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.SignedWord;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.c.CGlobalData;
-import com.oracle.svm.core.c.CGlobalDataFactory;
-import com.oracle.svm.core.c.function.CEntryPointErrors;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.code.DynamicMethodAddressResolutionHeapSupport;
-import com.oracle.svm.core.os.VirtualMemoryProvider;
-import com.oracle.svm.core.os.VirtualMemoryProvider.Access;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
 import com.oracle.svm.core.util.PointerUtils;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.c.CGlobalData;
+import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
+import com.oracle.svm.guest.staging.c.function.CEntryPointErrors;
+import com.oracle.svm.guest.staging.config.SubstrateGuestTarget;
+import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.nodes.PauseNode;
 
 public abstract class GOTHeapSupport extends DynamicMethodAddressResolutionHeapSupport {
 
+    private static final CGlobalData<Pointer> IMAGE_CODE_SECTION_BEGIN = CGlobalDataFactory.forSymbol("__svm_code_section");
+
     public static final String IMAGE_GOT_END_SYMBOL_NAME = "__svm_got_end";
-    public static final CGlobalData<Pointer> IMAGE_GOT_END = CGlobalDataFactory.forSymbol(IMAGE_GOT_END_SYMBOL_NAME);
     public static final String IMAGE_GOT_BEGIN_SYMBOL_NAME = "__svm_got_begin";
     public static final CGlobalData<Pointer> IMAGE_GOT_BEGIN = CGlobalDataFactory.forSymbol(IMAGE_GOT_BEGIN_SYMBOL_NAME);
 
@@ -59,27 +62,73 @@ public abstract class GOTHeapSupport extends DynamicMethodAddressResolutionHeapS
     private static final CGlobalData<Pointer> GOT_STATUS = CGlobalDataFactory.createWord(GOT_UNINITIALIZED);
     static final CGlobalData<WordPointer> GOT_START_ADDRESS = CGlobalDataFactory.createWord();
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    protected static UnsignedWord getGotSectionSize() {
-        return IMAGE_GOT_END.get().subtract(IMAGE_GOT_BEGIN.get());
+    private static final CGlobalData<Word> NUMBER_OF_GOT_ENTRIES = CGlobalDataFactory.createBytes(GOTHeapSupport::createNumberOfGOTEntriesBytes);
+
+    @Platforms(Platform.HOSTED_ONLY.class) //
+    private long numberOfGOTEntries = -1;
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setNumberOfGOTEntries(long value) {
+        assert numberOfGOTEntries == -1 : String.format("Number of GOT entries was already initialized to %d", numberOfGOTEntries);
+        numberOfGOTEntries = value;
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    protected static UnsignedWord getPageAlignedGotSize() {
-        UnsignedWord gotSectionSize = getGotSectionSize();
-        UnsignedWord pageSize = VirtualMemoryProvider.get().getGranularity();
-        return PointerUtils.roundUp((PointerBase) gotSectionSize, pageSize);
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static byte[] createNumberOfGOTEntriesBytes() {
+        long numberOfEntries = GOTHeapSupport.get().numberOfGOTEntries;
+        assert numberOfEntries >= 0 : "Number of GOT entries was not initialized.";
+        int wordSize = SubstrateGuestTarget.getWordSize();
+        return ByteBuffer.allocate(wordSize).order(SubstrateGuestTarget.getByteOrder()).putLong(numberOfEntries).array();
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    protected static UnsignedWord getGotOffsetFromStartOfMapping() {
-        return getPageAlignedGotSize().subtract(getGotSectionSize());
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    protected static void initializeGOTContent(Pointer got) {
+        Pointer gotSection = IMAGE_GOT_BEGIN.get();
+        Pointer codeSectionBase = IMAGE_CODE_SECTION_BEGIN.get();
+        int entryCount = (int) NUMBER_OF_GOT_ENTRIES.get().readWord(0).rawValue();
+        int wordSize = SubstrateGuestTarget.getWordSize();
+        for (int entry = 0; entry < entryCount; entry++) {
+            int sourceOffset = entry * Integer.BYTES;
+            int destinationOffset = entry * wordSize;
+            Word codeSectionOffset = Word.unsigned(gotSection.readInt(sourceOffset));
+            got.writeWord(destinationOffset, codeSectionBase.add(codeSectionOffset));
+        }
+    }
+
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    protected static UnsignedWord getRuntimeGOTSize() {
+        int wordSize = SubstrateGuestTarget.getWordSize();
+        UnsignedWord numberOfEntries = NUMBER_OF_GOT_ENTRIES.get().readWord(0);
+        return numberOfEntries.multiply(wordSize);
+    }
+
+    /*
+     * An empty Mach-O .svm_got section has one four-byte padding entry for object-file symbol
+     * validity, but its logical entry count remains zero. Runtime code must use this count to decide
+     * whether GOT initialization is needed.
+     */
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static boolean hasGOTEntries() {
+        Word numberOfEntries = NUMBER_OF_GOT_ENTRIES.get().readWord(0);
+        return numberOfEntries.aboveThan(0);
+    }
+
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    protected static UnsignedWord getPageAlignedGOTSize() {
+        UnsignedWord runtimeGOTSize = getRuntimeGOTSize();
+        UnsignedWord pageSize = Word.unsigned(SubstrateOptions.getPageSize());
+        return PointerUtils.roundUp((PointerBase) runtimeGOTSize, pageSize);
+    }
+
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    protected static UnsignedWord getGOTOffsetFromStartOfMapping() {
+        return getPageAlignedGOTSize().subtract(getRuntimeGOTSize());
     }
 
     @Override
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public UnsignedWord getRequiredPreHeapMemoryInBytes() {
-        return getPageAlignedGotSize();
+        return getPageAlignedGOTSize();
     }
 
     @Fold
@@ -87,50 +136,29 @@ public abstract class GOTHeapSupport extends DynamicMethodAddressResolutionHeapS
         return (GOTHeapSupport) ImageSingletons.lookup(DynamicMethodAddressResolutionHeapSupport.class);
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public void makeGOTWritable() {
-        changeGOTMappingProtection(true);
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public void makeGOTReadOnly() {
-        changeGOTMappingProtection(false);
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    protected abstract int mapGot(Pointer address);
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    protected abstract int mapGOT(Pointer address);
 
     @Override
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public int install(Pointer heapBase) {
-        return mapGot(getPreHeapMappingStartAddress(heapBase));
+        if (!hasGOTEntries()) {
+            return CEntryPointErrors.NO_ERROR;
+        }
+        return mapGOT(getPreHeapMappingStartAddress(heapBase));
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    protected Pointer getPreHeapMappingStartAddress() {
-        return getPreHeapMappingStartAddress(KnownIntrinsics.heapBase());
-    }
-
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     protected Pointer getPreHeapMappingStartAddress(PointerBase heapBase) {
         return ((Pointer) heapBase).subtract(getRequiredPreHeapMemoryInBytes());
     }
 
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private static void changeGOTMappingProtection(boolean writable) {
-        Pointer gotMappingStartAddress = GOT_START_ADDRESS.get().read();
-        VMError.guarantee(gotMappingStartAddress.isNonNull());
-        int access = Access.READ;
-        if (writable) {
-            access |= Access.WRITE;
-        }
-        int ret = VirtualMemoryProvider.get().protect(gotMappingStartAddress, getPageAlignedGotSize(), access);
-        VMError.guarantee(ret == 0, "Failed to change GOT protection.");
-    }
-
     @Override
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    @Uninterruptible(reason = "Called during isolate initialization.")
     public int initialize() {
+        if (!hasGOTEntries()) {
+            return CEntryPointErrors.NO_ERROR;
+        }
         boolean isFirstIsolate = GOT_STATUS.get().logicCompareAndSwapWord(0, GOT_UNINITIALIZED, GOT_INITIALIZATION_IN_PROGRESS, LocationIdentity.ANY_LOCATION);
         if (!isFirstIsolate) {
             while (true) {
@@ -148,8 +176,9 @@ public abstract class GOTHeapSupport extends DynamicMethodAddressResolutionHeapS
         // Only the first isolate can reach here.
         int ret = initialize(GOT_START_ADDRESS.get());
         if (ret == CEntryPointErrors.NO_ERROR) {
-            makeGOTReadOnly();
+            ret = GOTAccess.initializeInFirstIsolate();
         }
+
         GOT_STATUS.get().writeWordVolatile(0, Word.signed(ret));
         return ret;
     }

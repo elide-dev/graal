@@ -52,15 +52,24 @@ public class TStringOpsCalcStringAttributesMixedConstantTest extends TStringOpsC
     }
 
     public TStringOpsCalcStringAttributesMixedConstantTest() {
-        super(CalcStringAttributesNode.class, new byte[]{'a', 'b', 'c'}, 0, 3);
+        super(CalcStringAttributesNode.class);
     }
 
     @Test
     public void testMixed() throws Throwable {
+        setTestCase(new Object[]{new byte[]{'a', 'b', 'c'}, 0, 3});
         setConstantArgs(arrayA, offsetA, lengthA);
         runTestMethod(arrayA, offsetA, lengthA, false);
         runTestMethod(arrayA, offsetA, 1, true);
         test("runTestMethod", arrayA, offsetA, lengthA, false);
+    }
+
+    @Test
+    public void testUnalignedUTF16() {
+        // The UTF-16 code unit at offset 1 is zero, but the one at offset 0 is non-ASCII in either byte order.
+        setTestCase(new Object[]{new byte[]{-1, 0, 0}, 1, 1});
+        setConstantArgs(arrayA, offsetA, lengthA);
+        test("runTestMethod", arrayA, offsetA, lengthA, true);
     }
 
     public static long runTestMethod(byte[] array, long offset, int length, boolean condition) throws Throwable {

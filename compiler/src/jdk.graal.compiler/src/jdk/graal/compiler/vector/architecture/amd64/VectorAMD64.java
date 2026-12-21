@@ -76,7 +76,6 @@ public final class VectorAMD64 extends VectorArchitecture {
     public final AMD64 arch;
     private final boolean enabled;
     private final int objectAlignment;
-    private final boolean enableObjectVectorization;
 
     private int maxVectorSize;
 
@@ -89,17 +88,20 @@ public final class VectorAMD64 extends VectorArchitecture {
             return false;
         }
         VectorAMD64 that = (VectorAMD64) o;
-        return enabled == that.enabled && objectAlignment == that.objectAlignment && enableObjectVectorization == that.enableObjectVectorization && maxVectorSize == that.maxVectorSize &&
-                        Objects.equals(arch, that.arch);
+        return enabled == that.enabled && objectAlignment == that.objectAlignment && maxVectorSize == that.maxVectorSize && Objects.equals(arch, that.arch);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), arch, enabled, objectAlignment, enableObjectVectorization, maxVectorSize);
+        return Objects.hash(super.hashCode(), arch, enabled, objectAlignment, maxVectorSize);
     }
 
     public VectorAMD64(AMD64 arch, boolean enabled, int oopVectorStride, boolean useCompressedOops, int objectAlignment) {
-        this(arch, enabled, oopVectorStride, useCompressedOops, objectAlignment, arch.getLargestStorableKind(AMD64.XMM).getSizeInBytes(), true);
+        this(arch, enabled, oopVectorStride, useCompressedOops, objectAlignment, true);
+    }
+
+    public VectorAMD64(AMD64 arch, boolean enabled, int oopVectorStride, boolean useCompressedOops, int objectAlignment, boolean enableObjectVectorization) {
+        this(arch, enabled, oopVectorStride, useCompressedOops, objectAlignment, arch.getLargestStorableKind(AMD64.XMM).getSizeInBytes(), enableObjectVectorization);
     }
 
     public VectorAMD64(AMD64 arch, int oopVectorStride, boolean useCompressedOops, int objectAlignment, int maxVectorSize, boolean enableObjectVectorization) {
@@ -107,12 +109,11 @@ public final class VectorAMD64 extends VectorArchitecture {
     }
 
     private VectorAMD64(AMD64 arch, boolean enabled, int oopVectorStride, boolean useCompressedOops, int objectAlignment, int maxVectorSize, boolean enableObjectVectorization) {
-        super(oopVectorStride, useCompressedOops);
+        super(oopVectorStride, useCompressedOops, enableObjectVectorization);
         this.arch = arch;
         this.enabled = enabled;
         this.objectAlignment = objectAlignment;
         this.maxVectorSize = Math.min(maxVectorSize, maxVectorSizeForArchitecture(arch));
-        this.enableObjectVectorization = enableObjectVectorization;
     }
 
     @Override
@@ -249,6 +250,34 @@ public final class VectorAMD64 extends VectorArchitecture {
     }
 
     @Override
+    public boolean supportsPairwiseMultiplyAdd(Stamp inputElementStamp, Stamp resultElementStamp, int resultLength, ArithmeticOpTable.Op resultOp) {
+        if (!(inputElementStamp instanceof IntegerStamp) || !(resultElementStamp instanceof IntegerStamp)) {
+            return false;
+        }
+        int inputBits = PrimitiveStamp.getBits(inputElementStamp);
+        int resultBits = PrimitiveStamp.getBits(resultElementStamp);
+        boolean supportedOp = (IntegerStamp.OPS.getAdd().equals(resultOp) && inputBits == Short.SIZE && resultBits == Integer.SIZE) ||
+                        (IntegerStamp.OPS.getSAdd().equals(resultOp) && inputBits == Byte.SIZE && resultBits == Short.SIZE);
+        if (!supportedOp) {
+            return false;
+        }
+
+        int inputLength = 2 * resultLength;
+        int vectorBytes = resultLength * getVectorStride(resultElementStamp);
+        /*
+         * The pairwise multiply-add operations match VPMADDWD and VPMADDUBSW.
+         * The XMM forms are available with AVX. The wider YMM and ZMM forms need AVX2 and
+         * AVX512BW, respectively.
+         */
+        if ((vectorBytes > AVXSize.XMM.getBytes() && !arch.getFeatures().contains(CPUFeature.AVX2)) ||
+                        (vectorBytes > AVXSize.YMM.getBytes() && !arch.getFeatures().contains(CPUFeature.AVX512BW))) {
+            return false;
+        }
+        return getSupportedVectorMoveLength(inputElementStamp, inputLength) == inputLength &&
+                        getSupportedVectorMoveLength(resultElementStamp, resultLength) == resultLength;
+    }
+
+    @Override
     public int getSupportedVectorShiftWithScalarCount(Stamp stamp, int maxLength, ArithmeticOpTable.Op op) {
         if (!hasMinimumVectorizationRequirements(maxLength)) {
             return 1;
@@ -277,6 +306,26 @@ public final class VectorAMD64 extends VectorArchitecture {
             };
         }
         return getSupportedVectorLength(stamp, maxLength, result);
+    }
+
+    /**
+     * Returns support for native AVX512 rotate instructions.
+     */
+    @Override
+    public int getSupportedVectorRotateLength(Stamp stamp, int maxLength) {
+        if (!hasMinimumVectorizationRequirements(maxLength)) {
+            return 1;
+        }
+        if (!(stamp instanceof IntegerStamp integerStamp)) {
+            return 1;
+        }
+        int bits = integerStamp.getBits();
+        if (bits != Integer.SIZE && bits != Long.SIZE) {
+            return 1;
+        }
+        int requiredBytes = maxLength * getVectorStride(stamp);
+        AVXSize avxSize = arithOps.getSupportedAVXSize(VectorFeatureAssertion.AVX512F_VL, requiredBytes);
+        return getSupportedVectorLength(stamp, maxLength, avxSize);
     }
 
     @Override
@@ -389,8 +438,8 @@ public final class VectorAMD64 extends VectorArchitecture {
     /**
      * Returns a stamp describing a representative input of the logic node. The bit width of this
      * stamp describes the width of the logic bitmasks produced by the vectorized version of the
-     * logic operation. Returns {@code null} short-circuiting operations that don't produce a simple
-     * result.
+     * logic operation. Returns {@code null} for operations without a representative vector element
+     * stamp.
      */
     private Stamp logicOperationStamp(LogicNode logicNode) {
         /* These cases should remain in sync with getSupportedVectorLogicLengthHelper. */
@@ -398,10 +447,9 @@ public final class VectorAMD64 extends VectorArchitecture {
             return compareNode.getX().stamp(NodeView.DEFAULT);
         } else if (logicNode instanceof IsNullNode) {
             return oopMaskStamp;
-        } else if (logicNode instanceof ShortCircuitOrNode) {
+        } else if (logicNode instanceof ShortCircuitOrNode || logicNode instanceof LogicConstantNode) {
+            /* Logic constants have a VoidStamp, which cannot describe vector elements. */
             return null;
-        } else if (logicNode instanceof LogicConstantNode) {
-            return logicNode.stamp(NodeView.DEFAULT);
         } else if (logicNode instanceof IntegerTestNode testNode) {
             return testNode.getX().stamp(NodeView.DEFAULT);
         } else {
@@ -469,6 +517,8 @@ public final class VectorAMD64 extends VectorArchitecture {
 
     @Override
     public int getSupportedVectorPermuteLength(Stamp elementStamp, int maxLength) {
+        /* We round the length upwards to a power of two, which must not overflow. */
+        GraalError.guarantee(maxLength <= (1 << 30), "Maximum vector length exceeds 1 << 30 elements: %s", maxLength);
         if (!hasMinimumVectorizationRequirements(maxLength)) {
             return 1;
         }
@@ -496,6 +546,8 @@ public final class VectorAMD64 extends VectorArchitecture {
 
     @Override
     public int getSupportedVectorBlendLength(Stamp elementStamp, int maxLength) {
+        /* We round the length upwards to a power of two, which must not overflow. */
+        GraalError.guarantee(maxLength <= (1 << 30), "Maximum vector length exceeds 1 << 30 elements: %s", maxLength);
         if (!hasMinimumVectorizationRequirements(maxLength)) {
             return 1;
         }
@@ -538,7 +590,7 @@ public final class VectorAMD64 extends VectorArchitecture {
      * </ul>
      */
     private int getSupportedVectorLength(Stamp stamp, int maxLength, AVXSize avxSize) {
-        if (stamp instanceof AbstractObjectStamp && !enableObjectVectorization) {
+        if (!supportsObjectVectorization() && stamp instanceof AbstractObjectStamp) {
             /* Only handling primitive values. */
             return 1;
         }
@@ -611,14 +663,27 @@ public final class VectorAMD64 extends VectorArchitecture {
     }
 
     @Override
-    public int getSupportedVectorCompressExpandLength(Stamp elementStamp, int maxLength) {
+    public int getSupportedVectorCompressExpandLength(Stamp elementStamp, int maxLength, CompressExpandOp op) {
         if (!hasMinimumVectorizationRequirements(maxLength)) {
             return 1;
         }
 
         AVXSize avxSize = compressExpandOps.getSupportedAVXSize(elementStamp, maxLength);
         int supportedLength = getSupportedVectorLength(elementStamp, maxLength, avxSize);
+        if (op == CompressExpandOp.COMPRESS && supportedLength == 1 && supportsByteCompressFallback(elementStamp)) {
+            /*
+             * AVX byte-compress fallback: emulate byte compress with shuffle-based code paths.
+             */
+            supportedLength = getSupportedVectorLength(elementStamp, maxLength, getMaxSupportedAVXSize(arch.getFeatures()));
+        }
         return Math.min(supportedLength, maxLength);
+    }
+
+    private boolean supportsByteCompressFallback(Stamp elementStamp) {
+        return elementStamp instanceof IntegerStamp integerStamp &&
+                        integerStamp.getBits() == Byte.SIZE &&
+                        arch.getFeatures().contains(CPUFeature.AVX2) &&
+                        arch.getFeatures().contains(CPUFeature.POPCNT);
     }
 
     @Override
@@ -637,6 +702,38 @@ public final class VectorAMD64 extends VectorArchitecture {
         int maxSupportedAVXBytes = getMaxSupportedAVXSize(arch.getFeatures()).getBytes();
         // XMM into YMM concat or YMM into ZMM concat is supported
         return inputSizeInBytes == 16 && maxSupportedAVXBytes >= 32 || inputSizeInBytes == 32 && maxSupportedAVXBytes >= 64;
+    }
+
+    @Override
+    public boolean supportsVectorInsert(SimdStamp vectorStamp, SimdStamp valueStamp, int offset) {
+        if (!valueStamp.getComponent(0).isCompatible(vectorStamp.getComponent(0))) {
+            return false;
+        } else if (offset < 0 || valueStamp.getVectorLength() + offset > vectorStamp.getVectorLength()) {
+            return false;
+        } else {
+            int elementBytes = getVectorStride(vectorStamp.getComponent(0));
+            int vectorSizeInBytes = vectorStamp.getVectorLength() * elementBytes;
+            int valueSizeInBytes = valueStamp.getVectorLength() * elementBytes;
+            int offsetInBytes = offset * elementBytes;
+            int maxSupportedAVXBytes = getMaxSupportedAVXSize(arch.getFeatures()).getBytes();
+            if (vectorSizeInBytes > maxSupportedAVXBytes) {
+                return false;
+            } else if (valueSizeInBytes == Byte.BYTES || valueSizeInBytes == Short.BYTES || valueSizeInBytes == Integer.BYTES || valueSizeInBytes == Long.BYTES) {
+                /*
+                 * InsertOp can materialize sub-128-bit vector inserts on AMD64 if the insert is
+                 * aligned to the inserted value size and stays within a single XMM lane. Wider
+                 * inserts are lowered to this case lane-by-lane in AMD64VectorLoweringPhase.
+                 */
+                int offsetWithinXmmLane = offsetInBytes % AVXSize.XMM.getBytes();
+                return offsetInBytes % valueSizeInBytes == 0 && offsetWithinXmmLane + valueSizeInBytes <= AVXSize.XMM.getBytes();
+            } else if (valueSizeInBytes == AVXSize.XMM.getBytes()) {
+                return vectorSizeInBytes > AVXSize.XMM.getBytes() && offsetInBytes % AVXSize.XMM.getBytes() == 0;
+            } else if (valueSizeInBytes == AVXSize.YMM.getBytes()) {
+                return vectorSizeInBytes > AVXSize.YMM.getBytes() && maxSupportedAVXBytes >= AVXSize.ZMM.getBytes() && offsetInBytes % AVXSize.YMM.getBytes() == 0;
+            } else {
+                return false;
+            }
+        }
     }
 
     @Override
@@ -864,7 +961,7 @@ public final class VectorAMD64 extends VectorArchitecture {
                                             op(BYTE_BITS, null),
                                             op(WORD_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
                                             op(DWORD_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512F_VL),
-                                            op(QWORD_BITS, VectorFeatureAssertion.AVX512DQ_VL)),
+                                            op(QWORD_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512DQ_VL)),
 
                             entry(IntegerStamp.OPS.getMulHigh(),
                                             op(BYTE_BITS, null),
@@ -936,6 +1033,30 @@ public final class VectorAMD64 extends VectorArchitecture {
 
                             entry(IntegerStamp.OPS.getUMin(),
                                             REGULAR_INTEGER_MINMAX),
+
+                            entry(IntegerStamp.OPS.getSAdd(),
+                                            op(BYTE_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
+                                            op(WORD_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
+                                            op(DWORD_BITS, null),
+                                            op(QWORD_BITS, null)),
+
+                            entry(IntegerStamp.OPS.getSSub(),
+                                            op(BYTE_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
+                                            op(WORD_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
+                                            op(DWORD_BITS, null),
+                                            op(QWORD_BITS, null)),
+
+                            entry(IntegerStamp.OPS.getSUAdd(),
+                                            op(BYTE_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
+                                            op(WORD_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
+                                            op(DWORD_BITS, null),
+                                            op(QWORD_BITS, null)),
+
+                            entry(IntegerStamp.OPS.getSUSub(),
+                                            op(BYTE_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
+                                            op(WORD_BITS, VectorFeatureAssertion.AVX1_AVX2_AVX512BW_VL),
+                                            op(DWORD_BITS, null),
+                                            op(QWORD_BITS, null)),
 
                             entry(IntegerStamp.OPS.getCompress(),
                                             op(BYTE_BITS, null),

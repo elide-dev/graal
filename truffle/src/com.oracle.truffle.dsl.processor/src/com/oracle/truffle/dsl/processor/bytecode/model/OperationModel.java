@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -40,7 +40,10 @@
  */
 package com.oracle.truffle.dsl.processor.bytecode.model;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 
@@ -48,8 +51,8 @@ import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.type.TypeMirror;
 
 import com.oracle.truffle.dsl.processor.bytecode.parser.CustomOperationParser;
-import com.oracle.truffle.dsl.processor.bytecode.parser.SpecializationSignatureParser.SpecializationSignature;
 import com.oracle.truffle.dsl.processor.java.model.CodeVariableElement;
+import com.oracle.truffle.dsl.processor.model.NodeData;
 import com.oracle.truffle.dsl.processor.model.SpecializationData;
 
 public class OperationModel implements PrettyPrintable {
@@ -77,6 +80,9 @@ public class OperationModel implements PrettyPrintable {
         LOAD_NULL,
         LOAD_ARGUMENT,
         LOAD_EXCEPTION,
+        BIND_STACKVALUE,
+        LOAD_STACKVALUE,
+        STORE_STACKVALUE,
         LOAD_LOCAL,
         LOAD_LOCAL_MATERIALIZED,
         STORE_LOCAL,
@@ -86,16 +92,24 @@ public class OperationModel implements PrettyPrintable {
         CUSTOM,
         CUSTOM_SHORT_CIRCUIT,
         CUSTOM_YIELD,
+        CUSTOM_RETURN,
         CUSTOM_INSTRUMENTATION,
     }
 
     /**
      * Models an argument to a begin/emit/end method.
+     *
+     * @param builderType the Java type of the builder method parameter
+     * @param kind the serialization encoding of the argument
+     * @param name the Java variable name used in generated code
+     * @param logicalName the logical operand name, which defaults to {@code name}
+     * @param doc the builder method parameter documentation
+     * @param constantOperand the declared constant operand, if this argument represents one
      */
-    public record OperationArgument(TypeMirror builderType, Encoding kind, String name, String doc, Optional<ConstantOperandModel> constantOperand) {
+    public record OperationArgument(TypeMirror builderType, Encoding kind, String name, String logicalName, String doc, Optional<ConstantOperandModel> constantOperand) {
 
         OperationArgument(TypeMirror builderType, Encoding kind, String name, String doc) {
-            this(builderType, kind, name, doc, Optional.empty());
+            this(builderType, kind, name, name, doc, Optional.empty());
         }
 
         public CodeVariableElement toVariableElement() {
@@ -116,6 +130,7 @@ public class OperationModel implements PrettyPrintable {
             CONSTANT,
             LOCAL,
             LOCAL_ARRAY,
+            STACK_VALUE,
             TAGS,
             LABEL,
             FINALLY_GENERATOR,
@@ -152,25 +167,26 @@ public class OperationModel implements PrettyPrintable {
     public final String javadoc;
 
     /**
-     * Transparent operations do not have their own logic; any value produced by their children is
-     * simply forwarded to the parent operation.
-     *
-     * e.g., blocks do not have their own logic, but are useful to support operation sequencing.
-     * Source position-related operations are also transparent.
+     * Whether this operation forwards its last child's result and bytecode index to its parent.
      */
-    public boolean isTransparent;
+    public boolean forwardsChildResult;
     public boolean isVoid;
     public boolean isVariadic;
     public int variadicOffset = 0;
     public boolean variadicReturn;
 
     /**
-     * Internal operations are generated and used internally by the DSL. They should not be exposed
-     * through the builder and should not be serialized.
+     * Internal operations are generated and used internally by the DSL. They should not be
+     * serialized.
      */
     public boolean isInternal;
+    /**
+     * Private operations should not be exposed to the user through the builder. {@link #isInternal}
+     * implies {@link #isPrivate}.
+     */
+    public boolean isPrivate;
 
-    public InstructionModel instruction;
+    public final List<InstructionModel> instructions = new ArrayList<>();
     public CustomOperationModel customModel;
 
     // The constant operands parsed from {@code @ConstantOperand} annotations.
@@ -179,16 +195,14 @@ public class OperationModel implements PrettyPrintable {
     // Dynamic operand data supplied by builtin specs / parsed from operation specializations.
     public DynamicOperandModel[] dynamicOperands = new DynamicOperandModel[0];
 
-    // Operand names parsed from operation specializations.
-    public List<String> constantOperandBeforeNames;
-    public List<String> constantOperandAfterNames;
-
     public OperationArgument[] operationBeginArguments = EMPTY_ARGUMENTS;
     public OperationArgument[] operationEndArguments = EMPTY_ARGUMENTS;
-    public boolean operationBeginArgumentVarArgs = false;
 
-    // A unique identifier for instrumentation instructions.
-    public int instrumentationIndex;
+    /*
+     * Defines a mapping from constant operand to operation argument. Useful for resolving the
+     * generated Java name of an operation argument from an instruction immediate.
+     */
+    private final Map<ConstantOperandModel, OperationArgument> constantOperandArguments = new HashMap<>();
 
     public OperationModel(BytecodeDSLModel parent, int id, OperationKind kind, String name, String builderName, String javadoc) {
         this.parent = parent;
@@ -211,24 +225,19 @@ public class OperationModel implements PrettyPrintable {
         return isVariadic || numDynamicOperands() > 0;
     }
 
-    public void setInstrumentationIndex(int instrumentationIndex) {
-        this.instrumentationIndex = instrumentationIndex;
-    }
-
-    public SpecializationSignature getSpecializationSignature(SpecializationData specialization) {
+    public Signature getSpecializationSignature(SpecializationData specialization) {
         return getSpecializationSignature(List.of(specialization));
     }
 
-    public SpecializationSignature getSpecializationSignature(List<SpecializationData> specializations) {
+    public Signature getSpecializationSignature(List<SpecializationData> specializations) {
         List<ExecutableElement> methods = specializations.stream().map(s -> s.getMethod()).toList();
-        SpecializationSignature includedSpecializationSignatures = CustomOperationParser.parseSignatures(methods,
+        return CustomOperationParser.parseSpecializationSignatures(methods,
                         specializations.get(0).getNode(),
                         constantOperands).get(0);
-        return includedSpecializationSignatures;
     }
 
-    public OperationModel setTransparent(boolean isTransparent) {
-        this.isTransparent = isTransparent;
+    public OperationModel setForwardsChildResult(boolean forwardsChildResult) {
+        this.forwardsChildResult = forwardsChildResult;
         return this;
     }
 
@@ -238,21 +247,13 @@ public class OperationModel implements PrettyPrintable {
         return this;
     }
 
-    public boolean isTransparent() {
-        return isTransparent;
+    public boolean forwardsChildResult() {
+        return forwardsChildResult;
     }
 
     public OperationModel setVoid(boolean isVoid) {
         this.isVoid = isVoid;
         return this;
-    }
-
-    public String getConstantOperandBeforeName(int i) {
-        return constantOperandBeforeNames.get(i);
-    }
-
-    public String getConstantOperandAfterName(int i) {
-        return constantOperandAfterNames.get(i);
     }
 
     public OperationModel setDynamicOperands(DynamicOperandModel... dynamicOperands) {
@@ -261,7 +262,10 @@ public class OperationModel implements PrettyPrintable {
     }
 
     public OperationModel setInstruction(InstructionModel instruction) {
-        this.instruction = instruction;
+        if (!instructions.isEmpty()) {
+            throw new AssertionError("instruction already set for this operation");
+        }
+        this.instructions.add(instruction);
         if (instruction.operation != null) {
             throw new AssertionError("operation already set");
         }
@@ -269,27 +273,50 @@ public class OperationModel implements PrettyPrintable {
         return this;
     }
 
-    public OperationModel setOperationBeginArgumentVarArgs(boolean varArgs) {
-        this.operationBeginArgumentVarArgs = varArgs;
-        return this;
+    public boolean hasInstruction() {
+        return !instructions.isEmpty();
+    }
+
+    public InstructionModel instruction() {
+        if (instructions.size() != 1) {
+            throw new AssertionError("Expected exactly one instruction for operation %s, but found %s.".formatted(name, instructions));
+        }
+        return instructions.get(0);
+    }
+
+    public NodeData getNodeData() {
+        if (instructions.isEmpty()) {
+            return null;
+        }
+        return instructions.getFirst().nodeData;
     }
 
     public OperationModel setOperationBeginArguments(OperationArgument... operationBeginArguments) {
-        if (this.operationBeginArguments != EMPTY_ARGUMENTS && this.operationBeginArguments.length != operationBeginArguments.length) {
-            throw new AssertionError("Number of begin arguments for %s should not change (was %d, attempted to set to %d).".formatted(name, this.operationBeginArguments.length,
-                            operationBeginArguments.length));
+        if (this.operationBeginArguments != EMPTY_ARGUMENTS) {
+            throw new AssertionError("Operation begin arguments for %s were already set.".formatted(name));
         }
         this.operationBeginArguments = operationBeginArguments;
+        registerConstantOperandArguments(operationBeginArguments);
         return this;
     }
 
     public OperationModel setOperationEndArguments(OperationArgument... operationEndArguments) {
-        if (this.operationEndArguments != EMPTY_ARGUMENTS && this.operationEndArguments.length != operationEndArguments.length) {
-            throw new AssertionError(
-                            "Number of end arguments for %s should not change (was %d, attempted to set to %d).".formatted(name, this.operationEndArguments.length, operationEndArguments.length));
+        if (this.operationEndArguments != EMPTY_ARGUMENTS) {
+            throw new AssertionError("Operation end arguments for %s were already set.".formatted(name));
         }
         this.operationEndArguments = operationEndArguments;
+        registerConstantOperandArguments(operationEndArguments);
         return this;
+    }
+
+    private void registerConstantOperandArguments(OperationArgument[] arguments) {
+        for (OperationArgument argument : arguments) {
+            argument.constantOperand().ifPresent(constantOperand -> constantOperandArguments.put(constantOperand, argument));
+        }
+    }
+
+    public Optional<OperationArgument> resolveOperationArgument(ConstantOperandModel constantOperand) {
+        return Optional.ofNullable(constantOperandArguments.get(constantOperand));
     }
 
     public String getOperationBeginArgumentName(int i) {
@@ -302,6 +329,11 @@ public class OperationModel implements PrettyPrintable {
 
     public OperationModel setInternal() {
         this.isInternal = true;
+        return setPrivate();
+    }
+
+    public OperationModel setPrivate() {
+        this.isPrivate = true;
         return this;
     }
 
@@ -316,15 +348,19 @@ public class OperationModel implements PrettyPrintable {
     }
 
     public boolean isCustom() {
-        return kind == OperationKind.CUSTOM || kind == OperationKind.CUSTOM_YIELD || kind == OperationKind.CUSTOM_SHORT_CIRCUIT || kind == OperationKind.CUSTOM_INSTRUMENTATION;
+        return kind == OperationKind.CUSTOM || kind == OperationKind.CUSTOM_YIELD || kind == OperationKind.CUSTOM_RETURN || kind == OperationKind.CUSTOM_SHORT_CIRCUIT ||
+                        kind == OperationKind.CUSTOM_INSTRUMENTATION;
+    }
+
+    public boolean isCustomVariadic() {
+        return switch (kind) {
+            case CUSTOM, CUSTOM_YIELD, CUSTOM_INSTRUMENTATION -> isVariadic;
+            default -> false;
+        };
     }
 
     public boolean requiresRootOperation() {
         return kind != OperationKind.SOURCE && kind != OperationKind.SOURCE_SECTION;
-    }
-
-    public boolean requiresStackBalancing() {
-        return kind != OperationKind.TAG;
     }
 
     public String getConstantName() {

@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.graal.meta;
 
-import static com.oracle.svm.core.util.VMError.intentionallyUnimplemented;
+import static com.oracle.svm.shared.util.VMError.intentionallyUnimplemented;
 
 import java.lang.reflect.Modifier;
 import java.util.function.Function;
@@ -33,20 +33,21 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.graal.pointsto.meta.AnalysisField;
-import com.oracle.svm.core.BuildPhaseProvider.AfterAnalysis;
-import com.oracle.svm.core.BuildPhaseProvider.AfterCompilation;
+import com.oracle.svm.shared.BuildPhaseProvider.AfterAnalysis;
+import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.heap.UnknownObjectField;
-import com.oracle.svm.core.heap.UnknownPrimitiveField;
-import com.oracle.svm.core.layeredimagesingleton.MultiLayeredImageSingleton;
+import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
+import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.core.meta.DirectSubstrateObjectConstant;
-import com.oracle.svm.core.meta.SharedField;
+import com.oracle.svm.jvmci.shared.meta.SharedField;
 import com.oracle.svm.core.util.HostedStringDeduplication;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
+import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.OriginalFieldProvider;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.PrimitiveConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.annotation.AnnotationsInfo;
@@ -61,7 +62,7 @@ public class SubstrateField implements SharedField {
     private final int modifiers;
     private final int hashCode;
 
-    @UnknownPrimitiveField(availability = AfterCompilation.class) int location;
+    @UnknownPrimitiveField(availability = AfterCompilation.class) private int location;
     @UnknownPrimitiveField(availability = AfterCompilation.class) private boolean isAccessed;
     @UnknownPrimitiveField(availability = AfterCompilation.class) private boolean isWritten;
     @UnknownObjectField(types = {DirectSubstrateObjectConstant.class, PrimitiveConstant.class}, fullyQualifiedTypes = "jdk.vm.ci.meta.NullConstant", //
@@ -95,6 +96,15 @@ public class SubstrateField implements SharedField {
         name = null;
         modifiers = -1;
         hashCode = -1;
+        location = -1;
+    }
+
+    protected SubstrateField(String name, int modifiers, int hashCode, int location) {
+        assert SubstrateOptions.useRistretto() : "Must only be initialized at runtime by ristretto";
+        this.name = name;
+        this.modifiers = modifiers;
+        this.hashCode = hashCode;
+        this.location = location;
     }
 
     public void setLinks(SubstrateType type, SubstrateType declaringClass) {
@@ -136,7 +146,7 @@ public class SubstrateField implements SharedField {
 
     @Override
     public JavaKind getStorageKind() {
-        return getType().getStorageKind();
+        return ((SubstrateType) getType()).getStorageKind();
     }
 
     @Override
@@ -145,7 +155,7 @@ public class SubstrateField implements SharedField {
     }
 
     @Override
-    public SubstrateType getType() {
+    public JavaType getType() {
         return type;
     }
 

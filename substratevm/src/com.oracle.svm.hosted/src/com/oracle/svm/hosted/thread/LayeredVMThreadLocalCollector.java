@@ -31,21 +31,19 @@ import java.util.List;
 import java.util.Map;
 
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonLoader;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonWriter;
-import com.oracle.svm.core.layeredimagesingleton.LayeredPersistFlags;
-import com.oracle.svm.core.threadlocal.FastThreadLocal;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfos;
 import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacksSupplier;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTrait;
-import com.oracle.svm.core.traits.SingletonTraitKind;
-import com.oracle.svm.core.traits.SingletonTraits;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
+import com.oracle.svm.shared.singletons.ImageSingletonLoader;
+import com.oracle.svm.shared.singletons.ImageSingletonWriter;
+import com.oracle.svm.shared.singletons.LayeredPersistFlags;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.debug.Assertions;
 
@@ -59,7 +57,7 @@ import jdk.graal.compiler.debug.Assertions;
  * multi-layered singleton and also {@link VMThreadLocalSupport} to likely be an application layer
  * only image singleton.
  */
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = LayeredVMThreadLocalCollector.LayeredCallbacks.class, layeredInstallationKind = Independent.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = LayeredVMThreadLocalCollector.LayeredCallbacks.class)
 public class LayeredVMThreadLocalCollector extends VMThreadLocalCollector {
 
     record ThreadInfo(int size, int offset) {
@@ -84,9 +82,7 @@ public class LayeredVMThreadLocalCollector extends VMThreadLocalCollector {
 
     @Override
     public Object apply(Object source) {
-        /*
-         * Make sure all names have been assigned in the prior layers
-         */
+        /* Make sure all names have been assigned in the prior layers. */
         if (!initialLayer) {
             if (source instanceof FastThreadLocal threadLocal) {
                 var name = threadLocal.getName();
@@ -97,29 +93,26 @@ public class LayeredVMThreadLocalCollector extends VMThreadLocalCollector {
     }
 
     @Override
-    public int sortAndAssignOffsets() {
+    protected int assignOffsets(ArrayList<VMThreadLocalInfo> tl) {
         if (initialLayer) {
             assert nextOffset == -1 : nextOffset;
-
-            nextOffset = super.sortAndAssignOffsets();
+            nextOffset = super.assignOffsets(tl);
         } else {
             assert nextOffset != -1;
-
-            for (VMThreadLocalInfo info : threadLocals.values()) {
+            /* Use the offsets from the base layer. */
+            for (VMThreadLocalInfo info : tl) {
                 var assignment = threadLocalAssignmentMap.get(info.name);
                 info.offset = assignment.offset();
-                assert assignment.size() == calculateSize(info) : Assertions.errorMessage("Mismatch in computed size: ", assignment.size(), calculateSize(info), info.name);
-                info.sizeInBytes = assignment.size();
+                assert assignment.size() == info.sizeInBytes : Assertions.errorMessage("Mismatch in computed size: ", assignment.size(), info.sizeInBytes, info.name);
             }
         }
-
         return nextOffset;
     }
 
     @Override
-    public int getOffset(FastThreadLocal threadLocal) {
+    public int offsetOf(FastThreadLocal threadLocal) {
         if (initialLayer) {
-            return super.getOffset(threadLocal);
+            return super.offsetOf(threadLocal);
         } else {
             return threadLocalAssignmentMap.get(threadLocal.getName()).offset();
         }
@@ -127,8 +120,8 @@ public class LayeredVMThreadLocalCollector extends VMThreadLocalCollector {
 
     static class LayeredCallbacks extends SingletonLayeredCallbacksSupplier {
         @Override
-        public SingletonTrait getLayeredCallbacksTrait() {
-            return new SingletonTrait(SingletonTraitKind.LAYERED_CALLBACKS, new SingletonLayeredCallbacks<LayeredVMThreadLocalCollector>() {
+        public LayeredCallbacksSingletonTrait getLayeredCallbacksTrait() {
+            return new LayeredCallbacksSingletonTrait(new SingletonLayeredCallbacks<LayeredVMThreadLocalCollector>() {
 
                 @Override
                 public LayeredPersistFlags doPersist(ImageSingletonWriter writer, LayeredVMThreadLocalCollector singleton) {

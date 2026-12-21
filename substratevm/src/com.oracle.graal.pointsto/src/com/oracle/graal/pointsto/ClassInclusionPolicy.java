@@ -28,7 +28,6 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.util.AnalysisError;
-import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.vm.ci.meta.ModifiersProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
@@ -93,6 +92,14 @@ public abstract class ClassInclusionPolicy {
     public boolean isOriginalMethodIncluded(ResolvedJavaMethod method) {
         /* Delegate to host VM for additional checks. */
         return bb.getHostVM().isSupportedOriginalMethod(bb, method);
+    }
+
+    /**
+     * Determines if a native {@code method} needs to be included in the image according to this
+     * policy.
+     */
+    public boolean isOriginalNativeMethodIncluded(ResolvedJavaMethod method) {
+        return isOriginalMethodIncluded(method);
     }
 
     /**
@@ -174,6 +181,9 @@ public abstract class ClassInclusionPolicy {
          */
         @Override
         public boolean isOriginalTypeIncluded(ResolvedJavaType type) {
+            if (!bb.getHostVM().isTypeIncludedInSharedLayer(type)) {
+                return false;
+            }
             if (!super.isOriginalTypeIncluded(type)) {
                 return false;
             }
@@ -203,12 +213,22 @@ public abstract class ClassInclusionPolicy {
 
         @Override
         public boolean isAnalysisMethodIncluded(AnalysisMethod method) {
-            return super.isAnalysisMethodIncluded(method) && isMethodAccessible(method);
+            return bb.getHostVM().isMethodIncludedInSharedLayer(method) && super.isAnalysisMethodIncluded(method) && isMethodAccessible(method);
         }
 
         @Override
         public boolean isOriginalMethodIncluded(ResolvedJavaMethod method) {
-            return super.isOriginalMethodIncluded(method) && isMethodAccessible(method);
+            return bb.getHostVM().isMethodIncludedInSharedLayer(method) && super.isOriginalMethodIncluded(method) && isMethodAccessible(method);
+        }
+
+        @Override
+        public boolean isOriginalNativeMethodIncluded(ResolvedJavaMethod method) {
+            /*
+             * Native methods intentionally bypass the accessibility filter used for Java methods.
+             * Native methods from one statically linked library must stay in the same layer because
+             * splitting them across layers duplicates the library and its C static state.
+             */
+            return bb.getHostVM().isMethodIncludedInSharedLayer(method) && super.isOriginalMethodIncluded(method);
         }
 
         /**
@@ -234,7 +254,7 @@ public abstract class ClassInclusionPolicy {
             /* Protected methods from non-final non-sealed classes should be accessible. */
             AnalysisError.guarantee(method.isProtected());
             ResolvedJavaType declaringClass = method.getDeclaringClass();
-            return !declaringClass.isFinalFlagSet() && !OriginalClassProvider.getJavaClass(declaringClass).isSealed();
+            return !declaringClass.isFinalFlagSet() && !declaringClass.isSealed();
         }
 
         @Override
@@ -244,12 +264,12 @@ public abstract class ClassInclusionPolicy {
 
         @Override
         public boolean isAnalysisFieldIncluded(AnalysisField field) {
-            return super.isAnalysisFieldIncluded(field) && bb.getHostVM().isFieldIncludedInSharedLayer(field);
+            return bb.getHostVM().isFieldIncludedInSharedLayer(field) && super.isAnalysisFieldIncluded(field);
         }
 
         @Override
         public boolean isOriginalFieldIncluded(ResolvedJavaField field) {
-            return super.isOriginalFieldIncluded(field) && bb.getHostVM().isFieldIncludedInSharedLayer(field);
+            return bb.getHostVM().isFieldIncludedInSharedLayer(field) && super.isOriginalFieldIncluded(field);
         }
     }
 

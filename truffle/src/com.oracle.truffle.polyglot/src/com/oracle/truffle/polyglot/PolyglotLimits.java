@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -73,10 +73,18 @@ final class PolyglotLimits {
         this.onEvent = onEvent;
     }
 
+    @Override
+    public String toString() {
+        return "ResourceLimits[statementLimit=" + statementLimit + ", sourceFilter=" + statementLimitSourcePredicate + ", onLimit=" + onEvent + "]";
+    }
+
     static void reset(PolyglotContextImpl context) {
         synchronized (context) {
             context.statementCounter = context.statementLimit;
-            context.volatileStatementCounter.set(context.statementLimit);
+            var counter = context.atomicStatementCounter;
+            if (counter != null) {
+                counter.set(context.statementLimit);
+            }
         }
     }
 
@@ -105,10 +113,10 @@ final class PolyglotLimits {
         protected void onEnter(VirtualFrame frame) {
             PolyglotContextImpl currentContext = getLimitContext();
             long count;
-            if (engine.singleThreadPerContext.isValid()) {
+            if (usePlainStatementCounter()) {
                 count = --currentContext.statementCounter;
             } else {
-                count = currentContext.volatileStatementCounter.decrementAndGet();
+                count = currentContext.getAtomicStatementCounter().decrementAndGet();
             }
             if (count < 0) { // overflowed
                 /*
@@ -125,6 +133,11 @@ final class PolyglotLimits {
                 }
                 notifyStatementLimitReached(currentContext, currentContext.statementLimit - count, currentContext.statementLimit);
             }
+        }
+
+        private boolean usePlainStatementCounter() {
+            // A parent and its inner contexts can execute on different threads and share a counter.
+            return engine.singleThreadPerContext.isValid() && engine.noInnerContexts.isValid();
         }
 
         private PolyglotContextImpl getLimitContext() {
@@ -147,14 +160,15 @@ final class PolyglotLimits {
             boolean limitReached = false;
             synchronized (context) {
                 // reset statement counter
-                if (limits.engine.singleThreadPerContext.isValid()) {
+                if (usePlainStatementCounter()) {
                     if (context.statementCounter < 0) {
                         context.statementCounter = limit;
                         limitReached = true;
                     }
                 } else {
-                    if (context.volatileStatementCounter.get() < 0) {
-                        context.volatileStatementCounter.set(limit);
+                    var counter = context.getAtomicStatementCounter();
+                    if (counter.get() < 0) {
+                        counter.set(limit);
                         limitReached = true;
                     }
                 }

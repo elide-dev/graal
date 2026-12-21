@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.hosted.pltgot;
 
-import com.oracle.svm.core.option.HostedOptionKey;
+import com.oracle.svm.shared.option.HostedOptionKey;
 
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionType;
@@ -36,6 +36,4 @@ public class PLTGOTOptions {
     @Option(help = "Prints the contents of the GOT.", type = OptionType.Debug)//
     public static final HostedOptionKey<Boolean> PrintGOT = new HostedOptionKey<>(false);
 
-    @Option(help = "Prints Infopoint call sites inside methods called through PLT/GOT.", type = OptionType.Debug)//
-    public static final HostedOptionKey<Boolean> PrintPLTGOTCallsInfo = new HostedOptionKey<>(false);
 }

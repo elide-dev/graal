@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2009, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2009, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -237,17 +237,14 @@ import static jdk.graal.compiler.core.common.GraalOptions.StressExplicitExceptio
 import static jdk.graal.compiler.core.common.GraalOptions.StressInvokeWithExceptionNode;
 import static jdk.graal.compiler.core.common.GraalOptions.StrictDeoptInsertionChecks;
 import static jdk.graal.compiler.core.common.GraalOptions.TraceInlining;
-import static jdk.graal.compiler.core.common.NativeImageSupport.inBuildtimeCode;
 import static jdk.graal.compiler.core.common.NativeImageSupport.inRuntimeCode;
 import static jdk.graal.compiler.core.common.type.StampFactory.objectNonNull;
 import static jdk.graal.compiler.debug.GraalError.shouldNotReachHereUnexpectedValue;
-import static jdk.graal.compiler.java.BytecodeParserOptions.InlinePartialIntrinsicExitDuringParsing;
 import static jdk.graal.compiler.java.BytecodeParserOptions.TraceBytecodeParserLevel;
 import static jdk.graal.compiler.java.BytecodeParserOptions.TraceInlineDuringParsing;
 import static jdk.graal.compiler.java.BytecodeParserOptions.TraceParserPlugins;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.EXTREMELY_FAST_PATH_PROBABILITY;
 import static jdk.graal.compiler.nodes.extended.BranchProbabilityNode.EXTREMELY_SLOW_PATH_PROBABILITY;
-import static jdk.graal.compiler.nodes.graphbuilderconf.IntrinsicContext.CompilationContext.INLINE_DURING_PARSING;
 import static jdk.vm.ci.code.BytecodeFrame.UNKNOWN_BCI;
 import static jdk.vm.ci.meta.DeoptimizationAction.InvalidateRecompile;
 import static jdk.vm.ci.meta.DeoptimizationAction.InvalidateReprofile;
@@ -275,7 +272,6 @@ import org.graalvm.word.LocationIdentity;
 
 import jdk.graal.compiler.annotation.AnnotationValueSupport;
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.bytecode.Bytecode;
 import jdk.graal.compiler.bytecode.BytecodeDisassembler;
 import jdk.graal.compiler.bytecode.BytecodeLookupSwitch;
@@ -461,7 +457,6 @@ import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.JavaTypeProfile;
 import jdk.vm.ci.meta.LineNumberTable;
 import jdk.vm.ci.meta.ProfilingInfo;
-import jdk.vm.ci.meta.RawConstant;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -541,23 +536,10 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
      */
     protected static class InliningScope implements AutoCloseable {
         final ResolvedJavaMethod callee;
-        FrameState stateBefore;
+        final FrameState stateBefore;
         final Mark mark;
         final BytecodeParser parser;
         List<ReturnToCallerData> returnDataList;
-
-        /**
-         * Creates a scope for root parsing an intrinsic.
-         *
-         * @param parser the parsing context of the intrinsic
-         */
-        InliningScope(BytecodeParser parser) {
-            this.parser = parser;
-            assert parser.parent == null;
-            assert parser.bci() == 0 : Assertions.errorMessage(parser);
-            mark = null;
-            callee = null;
-        }
 
         /**
          * Creates a scope for graph builder inlining.
@@ -577,6 +559,16 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         @Override
         public void close() {
             processPlaceholderFrameStates();
+            if (stateBefore.isAlive() && stateBefore.hasNoUsages()) {
+                BytecodeParser root = parser;
+                while (root.parent != null) {
+                    root = root.parent;
+                }
+                if (root.unusedInliningStates == null) {
+                    root.unusedInliningStates = new ArrayList<>();
+                }
+                root.unusedInliningStates.add(stateBefore);
+            }
         }
 
         /**
@@ -610,7 +602,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
                                 newFrameState.setNodeSourcePosition(frameState.getNodeSourcePosition());
                                 frameStateBuilder.push(returnKind, tos);
                             } else if (returnKind != JavaKind.Void) {
-                                handleReturnMismatch(graph, frameState);
+                                throw GraalError.shouldNotReachHere("Unexpected return kind mismatch in " + parser.method + " at FS " + frameState); // ExcludeFromJacocoGeneratedReport
                             } else {
                                 // An intrinsic for a void method.
                                 FrameState newFrameState = frameStateBuilder.create(parser.stream.nextBCI(), null);
@@ -619,9 +611,6 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
                             }
                         }
                     } else if (frameState.bci == BytecodeFrame.BEFORE_BCI) {
-                        if (stateBefore == null) {
-                            stateBefore = graph.start().stateAfter();
-                        }
                         if (stateBefore != frameState) {
                             frameState.replaceAndDelete(stateBefore);
                         }
@@ -667,199 +656,6 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
                 }
             }
             graph.getDebug().dump(DebugContext.DETAILED_LEVEL, graph, "After processPlaceholderFrameStates in %s", parser.method);
-        }
-
-        @SuppressWarnings("unused")
-        protected void handleReturnMismatch(StructuredGraph g, FrameState fs) {
-            throw GraalError.shouldNotReachHere("Unexpected return kind mismatch in " + parser.method + " at FS " + fs); // ExcludeFromJacocoGeneratedReport
-        }
-    }
-
-    static class IntrinsicScope extends InliningScope {
-        ArrayList<StateSplit> invalidStateUsers;
-
-        IntrinsicScope(BytecodeParser parser) {
-            super(parser);
-        }
-
-        IntrinsicScope(BytecodeParser parser, ResolvedJavaMethod callee, ValueNode[] args) {
-            super(parser, callee, args);
-        }
-
-        @SuppressWarnings("unlikely-arg-type")
-        @Override
-        public void close() {
-            IntrinsicContext intrinsic = parser.intrinsicContext;
-            if (intrinsic != null && intrinsic.isPostParseInlined()) {
-                return;
-            }
-            processPlaceholderFrameStates();
-            if (invalidStateUsers != null) {
-                JavaKind returnKind = parser.getInvokeReturnType().getJavaKind();
-                ValueNode returnValue = parser.frameState.pop(returnKind);
-                if (invalidStateUsers.size() == 1 && invalidStateUsers.get(0) == parser.lastInstr) {
-                    updateSplitFrameState(invalidStateUsers.get(0), returnKind, returnValue);
-                } else if (parser.lastInstr instanceof MergeNode) {
-                    ValuePhiNode returnValues = null;
-                    MergeNode merge = (MergeNode) parser.lastInstr;
-
-                    if (returnValue instanceof ValuePhiNode && ((ValuePhiNode) returnValue).merge() == parser.lastInstr) {
-                        returnValues = (ValuePhiNode) returnValue;
-                    }
-                    if (invalidStateUsers.remove(merge)) {
-                        updateSplitFrameState(merge, returnKind, returnValue);
-                    }
-                    for (EndNode pred : merge.cfgPredecessors()) {
-                        Node lastPred = pred.predecessor();
-                        if (invalidStateUsers.remove(lastPred)) {
-                            ValueNode predReturnValue = returnValue;
-                            if (returnValues != null) {
-                                int index = merge.phiPredecessorIndex(pred);
-                                predReturnValue = ((ValuePhiNode) returnValue).valueAt(index);
-                            }
-                            updateSplitFrameState((StateSplit) lastPred, returnKind, predReturnValue);
-                        }
-                    }
-                    if (invalidStateUsers.size() != 0) {
-                        throw new GraalError("unexpected StateSplit above merge %s", invalidStateUsers);
-                    }
-                } else {
-                    throw new GraalError("unexpected node between return StateSplit and last instruction %s", parser.lastInstr);
-                }
-                // Restore the original return value
-                parser.frameState.push(returnKind, returnValue);
-            }
-            boolean inlinedIntrinsic = parser.getInvokeReturnType() != null;
-            if (inlinedIntrinsic) {
-                for (Node n : parser.graph.getNewNodes(mark)) {
-                    if (n instanceof FrameState) {
-                        GraalError.guarantee(((FrameState) n).bci != BytecodeFrame.INVALID_FRAMESTATE_BCI,
-                                        "Inlined call to intrinsic (callee %s) produced invalid framestate %s. " +
-                                                        "Such framestates must never be used as deoptimizing targets, thus they cannot be part of a high-tier graph, " +
-                                                        "and must only be used after framestate assignment. A common error is invalid usage of foreign call nodes in method " +
-                                                        "substitutions, which can be avoided by ensuring such calls are either replaced with nodes that are snippet " +
-                                                        "lowered after framestate assignment (see FastNotifyNode.java for example) or by ensuring all foreign use the state after of the " +
-                                                        "original call instruction.",
-                                        callee, n);
-                    }
-                }
-            } else {
-
-                /*
-                 * Special case root compiled method substitutions
-                 *
-                 * Root compiled intrinsics with self recursive calls (partial intrinsic exit) must
-                 * never produce more than one state except the start framestate since we do not
-                 * compile calls to the original method (or inline them) but deopt
-                 *
-                 * See ByteCodeParser::inline and search for compilationRoot
-                 */
-                assert intrinsic == null || verifyIntrinsicRootCompileEffects();
-            }
-        }
-
-        private boolean verifyIntrinsicRootCompileEffects() {
-            int invalidBCIsInRootCompiledIntrinsic = 0;
-            for (Node n : parser.graph.getNewNodes(mark)) {
-                if (n instanceof FrameState) {
-                    if (((FrameState) n).bci == BytecodeFrame.INVALID_FRAMESTATE_BCI) {
-                        invalidBCIsInRootCompiledIntrinsic++;
-                    }
-                }
-            }
-            if (invalidBCIsInRootCompiledIntrinsic > 1) {
-                int invalidBCIsToFind = invalidBCIsInRootCompiledIntrinsic;
-                List<ReturnNode> returns = parser.getGraph().getNodes(ReturnNode.TYPE).snapshot();
-                if (returns.size() > 1) {
-                    outer: for (ReturnNode ret : returns) {
-                        for (FixedNode f : GraphUtil.predecessorIterable(ret)) {
-                            if (f instanceof StateSplit) {
-                                StateSplit split = (StateSplit) f;
-                                if (split.hasSideEffect()) {
-                                    assert ((StateSplit) f).stateAfter() != null;
-                                    if (split.stateAfter().bci == BytecodeFrame.INVALID_FRAMESTATE_BCI) {
-                                        invalidBCIsToFind--;
-                                        continue outer;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    GraalError.guarantee(invalidBCIsToFind == 0, "Root compiled intrinsic with invalid states has more than one return. " +
-                                    "This is allowed, however one path down a sink has more than one state, this is prohibited. " +
-                                    "Intrinsic %s", parser.method);
-                    return true;
-                }
-                ReturnNode ret = returns.get(0);
-                MergeNode merge = null;
-                int mergeCount = parser.graph.getNodes(MergeNode.TYPE).count();
-                if (mergeCount != 1) {
-                    throw new GraalError("Root compiled intrinsic with invalid states %s:Must have exactly one merge node. %d found", parser.method, mergeCount);
-                }
-                if (ret.predecessor() instanceof MergeNode) {
-                    merge = (MergeNode) ret.predecessor();
-                }
-                if (merge == null) {
-                    throw new GraalError("Root compiled intrinsic with invalid state: Unexpected node between return and merge.");
-                }
-                //@formatter:off
-                GraalError.guarantee(invalidBCIsInRootCompiledIntrinsic <= merge.phiPredecessorCount() + 1 /* merge itself */,
-                                "Root compiled intrinsic with invalid states %s must at maximum produce (0,1 or if the last instruction is a merge |merge.predCount|" +
-                                                " invalid BCI state, however %d where found.",
-                                parser.method, invalidBCIsInRootCompiledIntrinsic);
-                //@formatter:on
-                if (merge.stateAfter() != null && merge.stateAfter().bci == BytecodeFrame.INVALID_FRAMESTATE_BCI) {
-                    invalidBCIsToFind--;
-                }
-                for (EndNode pred : merge.cfgPredecessors()) {
-                    Node lastPred = pred.predecessor();
-                    for (FixedNode f : GraphUtil.predecessorIterable((FixedNode) lastPred)) {
-                        if (f instanceof StateSplit) {
-                            StateSplit split = (StateSplit) f;
-                            if (split.hasSideEffect()) {
-                                assert ((StateSplit) f).stateAfter() != null;
-                                if (split.stateAfter().bci == BytecodeFrame.INVALID_FRAMESTATE_BCI) {
-                                    invalidBCIsToFind--;
-                                }
-                            }
-                        }
-                    }
-                }
-                if (invalidBCIsToFind != 0) {
-                    throw new GraalError(
-                                    "Invalid BCI state mismatch: This root compiled method substitution %s " +
-                                                    "uses invalid side-effecting nodes resulting in invalid deoptimization information. " +
-                                                    "Method substitutions must never have more than one state (the after state) for deoptimization." +
-                                                    " Multiple states are only allowed if they are dominated by a control-flow split, there is only" +
-                                                    " a single effect per branch and a post dominating merge with the same invalid_bci state " +
-                                                    "(that must only be different in its return value).",
-                                    parser.method);
-                }
-            }
-            return true;
-        }
-
-        private void updateSplitFrameState(StateSplit split, JavaKind returnKind, ValueNode returnValue) {
-            parser.frameState.push(returnKind, returnValue);
-            FrameState oldState = split.stateAfter();
-            split.setStateAfter(parser.createFrameState(parser.stream.nextBCI(), split));
-            parser.frameState.pop(returnKind);
-            if (oldState.hasNoUsages()) {
-                oldState.safeDelete();
-            }
-        }
-
-        @Override
-        protected void handleReturnMismatch(StructuredGraph g, FrameState fs) {
-            if (invalidStateUsers == null) {
-                invalidStateUsers = new ArrayList<>();
-            }
-            for (Node use : fs.usages()) {
-                if (!(use instanceof StateSplit)) {
-                    throw new GraalError("Expected StateSplit for return mismatch");
-                }
-                invalidStateUsers.add((StateSplit) use);
-            }
         }
     }
 
@@ -973,6 +769,8 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
     protected BytecodeParser(GraphBuilderPhase.Instance graphBuilderInstance, StructuredGraph graph, BytecodeParser parent, ResolvedJavaMethod method,
                     int entryBCI, IntrinsicContext intrinsicContext) {
         super(graphBuilderInstance.providers);
+        GraalError.guarantee(parent == null || intrinsicContext == parent.intrinsicContext,
+                        "Inlined parser must inherit its parent's intrinsic context");
         invocationPluginReceiver = new InvocationPluginReceiver(this);
         this.bytecodeProvider = intrinsicContext == null ? ResolvedJavaMethodBytecodeProvider.INSTANCE : intrinsicContext.getBytecodeProvider();
         this.code = bytecodeProvider.getBytecode(method);
@@ -985,7 +783,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         this.optimisticOpts = graphBuilderInstance.optimisticOpts;
         assert code.getCode() != null : method;
         this.stream = new BytecodeStream(code.getCode());
-        this.profilingInfo = graph.getProfilingInfo(method);
+        this.profilingInfo = parent == null ? graph.getProfilingInfo(graph.getCallerContext(), method) : graph.getProfilingInfo(getCallerPosition(parent), method);
         this.constantPool = code.getConstantPool();
         this.intrinsicContext = intrinsicContext;
         this.entryBCI = entryBCI;
@@ -1018,12 +816,36 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
         /*
          * If some code (via graph builder config) requested to not use allocations with exceptions
-         * or the user explicitly we disable it.
+         * or the user explicitly disables it, keep allocation nodes non-throwing.
          */
         boolean userUseAllocWithException = BytecodeParserOptions.DoNotMoveAllocationsWithOOMEHandlers.getValue(graph.getOptions());
         this.disableExplicitAllocationExceptionEdges = !userUseAllocWithException || graphBuilderConfig.oomeExceptionEdges() == ExplicitOOMEExceptionEdges.DisableOOMEExceptionEdges;
         this.calleeInOOMEBlock = graphBuilderConfig.oomeExceptionEdges() == ExplicitOOMEExceptionEdges.ForceOOMEExceptionEdges;
         assert !disableExplicitAllocationExceptionEdges || !calleeInOOMEBlock : Assertions.errorMessage("Cannot force callee to have exception edges if we explicitly disable them everywhere");
+    }
+
+    private static NodeSourcePosition getCallerPosition(BytecodeParser parent) {
+        BytecodeParser cur = parent;
+        // we use a list here to avoid iterating the call chain multiple times when building the
+        // context
+        List<NodeSourcePosition> callChain = null;
+        while (cur != null) {
+            if (callChain == null) {
+                callChain = new ArrayList<>();
+            }
+            NodeSourcePosition p = new NodeSourcePosition(null, cur.method, cur.bci());
+            callChain.add(p);
+            cur = cur.parent;
+        }
+        if (callChain == null) {
+            return null;
+        }
+        // callChain(0) is the leaf and callChain(size-1) is the start of the call chain
+        NodeSourcePosition toLeaf = callChain.getLast();
+        for (int i = callChain.size() - 2; i >= 0; i--) {
+            toLeaf = callChain.get(i).addCaller(toLeaf);
+        }
+        return toLeaf;
     }
 
     /**
@@ -1068,14 +890,14 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         return this.beforeUnwindNode;
     }
 
-    @SuppressWarnings("try")
+    // States that may become unused during inlining, including their outer state chains.
+    private ArrayList<FrameState> unusedInliningStates;
+
     protected void buildRootMethod() {
         FrameStateBuilder startFrameState = new FrameStateBuilder(this, code, graph, graphBuilderConfig.retainLocalVariables());
         startFrameState.initializeForMethodStart(graph.getAssumptions(), graphBuilderConfig.eagerResolving() || intrinsicContext != null, graphBuilderConfig.getPlugins(), null);
 
-        try (IntrinsicScope s = intrinsicContext != null ? new IntrinsicScope(this) : null) {
-            build(graph.start(), startFrameState);
-        }
+        build(graph.start(), startFrameState);
 
         cleanupFinalGraph();
 
@@ -1111,8 +933,9 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         try (Indent indent = debug.logAndIndent("build graph for %s", method)) {
             if (bytecodeProvider.shouldRecordMethodDependencies()) {
                 assert getParent() != null || method.equals(graph.method());
-                // Record method dependency in the graph
-                graph.recordMethod(method);
+                if (getParent() != null) {
+                    graph.recordInlinedMethod(method);
+                }
             }
 
             // compute the block map, setup exception handlers and get the entrypoint(s)
@@ -1219,6 +1042,19 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
     }
 
     protected void cleanupFinalGraph() {
+        // FrameStateBuilder caches outer states and values outside graph usage lists. Wait until
+        // parsing finishes, and delete only frame states so parser-held values remain alive.
+        if (unusedInliningStates != null) {
+            for (FrameState candidate : unusedInliningStates) {
+                FrameState state = candidate;
+                while (state != null && state.isAlive() && state.hasNoUsages()) {
+                    FrameState outer = state.outerFrameState();
+                    state.safeDelete();
+                    state = outer;
+                }
+            }
+            unusedInliningStates = null;
+        }
         GraphUtil.normalizeLoops(graph);
 
         // Remove dead parameters.
@@ -1248,20 +1084,14 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
     /**
      * Creates the frame state after the start node of a graph for an {@link IntrinsicContext
-     * intrinsic} that is the parse root (either for root compiling or for post-parse inlining).
+     * intrinsic} parsed as a separate graph for later inlining.
      */
     private FrameState createStateAfterStartOfReplacementGraph() {
         assert parent == null;
         assert frameState.getMethod().equals(intrinsicContext.getIntrinsicMethod());
         assert bci() == 0 : bci();
         assert frameState.stackSize() == 0 : Assertions.errorMessage(frameState, frameState.stackSize());
-        FrameState stateAfterStart;
-        if (intrinsicContext.isPostParseInlined()) {
-            stateAfterStart = graph.add(new FrameState(BytecodeFrame.BEFORE_BCI));
-        } else {
-            stateAfterStart = frameState.createInitialIntrinsicFrameState(intrinsicContext.getOriginalMethod());
-        }
-        return stateAfterStart;
+        return graph.add(new FrameState(BytecodeFrame.BEFORE_BCI));
     }
 
     /**
@@ -1305,6 +1135,8 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
     private static final ParserSpeculation UNRESOLVED_CATCH_TYPE = new ParserSpeculation("UnresolvedCatchType", int.class);
 
+    private static final String OUT_OF_MEMORY_ERROR_TYPE_NAME = "Ljava/lang/OutOfMemoryError;";
+
     /**
      * Returns a speculation object if it's possible to speculate on an unresolved type or field at
      * the current bytecode location.
@@ -1337,6 +1169,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
             case NEW:
             case NEWARRAY:
             case ANEWARRAY:
+            case MULTIANEWARRAY:
                 return;
         }
         throw new GraalError("bytecode %s can't use precise deopts", Bytecodes.nameOf(bytecode));
@@ -1576,7 +1409,12 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
     private void createHandleExceptionTarget(FixedWithNextNode afterExceptionLoaded, int bci, FrameStateBuilder dispatchState) {
         FixedWithNextNode afterInstrumentation = afterExceptionLoaded;
         for (NodePlugin plugin : graphBuilderConfig.getPlugins().getNodePlugins()) {
-            afterInstrumentation = plugin.instrumentExceptionDispatch(graph, afterInstrumentation, () -> dispatchState.create(bci, getNonIntrinsicAncestor(), false, null, null));
+            /*
+             * Run instrumentation before createTarget so plugins can still update the mutable
+             * dispatch state that is used for exception-handler merge construction.
+             */
+            afterInstrumentation = plugin.instrumentExceptionDispatch(graph, bci, afterInstrumentation, dispatchState,
+                            () -> dispatchState.create(bci, getNonIntrinsicAncestor(), false, null, null));
             assert afterInstrumentation.next() == null : "exception dispatch instrumentation will be linked to dispatch block";
         }
 
@@ -1801,7 +1639,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         if (elementKind != JavaKind.Object || StampTool.isPointerAlwaysNull(value) || !needsExplicitStoreCheckException(array, value)) {
             return null;
         }
-        ValueNode arrayClass = genUnique(LoadHubNode.create(array, getStampProvider(), getMetaAccess(), getConstantReflection()));
+        ValueNode arrayClass = genUnique(LoadHubNode.create(array, this));
         ValueNode componentHub = append(LoadArrayComponentHubNode.create(arrayClass, getStampProvider(), getMetaAccess(), getConstantReflection()));
         LogicNode condition = genUnique(InstanceOfDynamicNode.create(graph.getAssumptions(), getConstantReflection(), componentHub, value, true));
         return emitBytecodeExceptionCheck(condition, true, BytecodeExceptionKind.ARRAY_STORE, value);
@@ -1900,7 +1738,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
     /**
      * Creates a frame state for the current parse position.
      */
-    private FrameState createCurrentFrameState() {
+    protected FrameState createCurrentFrameState() {
         return frameState.create(bci(), getNonIntrinsicAncestor(), false, null, null);
     }
 
@@ -1963,6 +1801,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         ValueNode appendixNode = null;
 
         if (appendix != null) {
+            handleDynamicInvokeAppendix(appendix);
             appendixNode = ConstantNode.forConstant(appendix, getMetaAccess(), graph);
 
             frameState.push(JavaKind.Object, appendixNode);
@@ -1978,6 +1817,9 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         }
 
         return true;
+    }
+
+    protected void handleDynamicInvokeAppendix(@SuppressWarnings("unused") JavaConstant appendix) {
     }
 
     protected void genInvokeSpecial(int cpi, int opcode) {
@@ -2000,11 +1842,13 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         final ValueNode[] args;
         final InvokeKind kind;
         final JavaType returnType;
+        final ResolvedJavaType referencedType;
 
-        CurrentInvoke(ValueNode[] args, InvokeKind kind, JavaType returnType) {
+        CurrentInvoke(ValueNode[] args, InvokeKind kind, JavaType returnType, ResolvedJavaType referencedType) {
             this.args = args;
             this.kind = kind;
             this.returnType = returnType;
+            this.referencedType = referencedType;
         }
     }
 
@@ -2044,6 +1888,11 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
     @Override
     public JavaType getInvokeReturnType() {
         return currentInvoke == null ? null : currentInvoke.returnType;
+    }
+
+    @Override
+    public ResolvedJavaType getInvokeReferencedType() {
+        return currentInvoke == null ? null : currentInvoke.referencedType;
     }
 
     private boolean forceInliningEverything;
@@ -2113,7 +1962,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
         InlineInfo inlineInfo = null;
         try {
-            currentInvoke = new CurrentInvoke(args, invokeKind, returnType);
+            currentInvoke = new CurrentInvoke(args, invokeKind, returnType, referencedType);
             Mark pluginMark = graph.getMark();
             if (tryNodePluginForInvocation(args, targetMethod)) {
                 if (TraceParserPlugins.getValue(options)) {
@@ -2153,24 +2002,11 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         if (intrinsicContext != null && intrinsicContext.isCallToOriginal(targetMethod)) {
             partialIntrinsicExit = true;
             ResolvedJavaMethod originalMethod = intrinsicContext.getOriginalMethod();
-            BytecodeParser intrinsicCallSiteParser = getNonIntrinsicAncestor();
-            if (intrinsicCallSiteParser != null) {
-                // When exiting a partial intrinsic, the invoke to the original
-                // must use the same context as the call to the intrinsic.
-                invokeBci = intrinsicCallSiteParser.bci();
-                profile = intrinsicCallSiteParser.getProfileForInvoke(invokeKind);
-                edgeAction = intrinsicCallSiteParser.getActionForInvokeExceptionEdge(inlineInfo);
-            } else {
-                // We are parsing the intrinsic for the root compilation or for inlining,
-                // This call is a partial intrinsic exit, and we do not have profile information
-                // for this callsite. We also have to assume that the call needs an exception
-                // edge. Finally, we know that this intrinsic is parsed for late inlining,
-                // so the bci must be set to unknown, so that the inliner patches it later.
-                assert intrinsicContext.isPostParseInlined();
-                invokeBci = UNKNOWN_BCI;
-                profile = null;
-                edgeAction = getReplacements().isSnippet(graph.method()) ? ExceptionEdgeAction.OMIT : ExceptionEdgeAction.INCLUDE_AND_HANDLE;
-            }
+            // The call site is supplied when this replacement graph is inlined.
+            assert getNonIntrinsicAncestor() == null;
+            invokeBci = UNKNOWN_BCI;
+            profile = null;
+            edgeAction = getReplacements().isSnippet(graph.method()) ? ExceptionEdgeAction.OMIT : ExceptionEdgeAction.INCLUDE_AND_HANDLE;
 
             if (originalMethod.isStatic()) {
                 invokeKind = InvokeKind.Static;
@@ -2182,7 +2018,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
             Signature sig = originalMethod.getSignature();
             returnType = sig.getReturnType(method.getDeclaringClass());
             resultType = sig.getReturnKind();
-            assert intrinsicContext.allowPartialIntrinsicArgumentMismatch() || checkPartialIntrinsicExit(intrinsicCallSiteParser == null ? null : intrinsicCallSiteParser.currentInvoke.args, args);
+            assert intrinsicContext.allowPartialIntrinsicArgumentMismatch() || checkPartialIntrinsicExit(args);
             targetMethod = originalMethod;
         }
         Invoke invoke = createNonInlinedInvoke(edgeAction, invokeBci, args, targetMethod, invokeKind, resultType, returnType, profile);
@@ -2256,22 +2092,13 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
      * A partial intrinsic exits by (effectively) calling the intrinsified method. This call must
      * use exactly the arguments to the call being intrinsified.
      *
-     * @param originalArgs arguments of original call to intrinsified method
      * @param recursiveArgs arguments of recursive call to intrinsified method
      */
-    private static boolean checkPartialIntrinsicExit(ValueNode[] originalArgs, ValueNode[] recursiveArgs) {
-        if (originalArgs != null) {
-            for (int i = 0; i < originalArgs.length; i++) {
-                ValueNode arg = GraphUtil.unproxify(recursiveArgs[i]);
-                ValueNode icArg = GraphUtil.unproxify(originalArgs[i]);
-                assert arg == icArg : String.format("argument %d of call denoting partial intrinsic exit should be %s, not %s", i, icArg, arg);
-            }
-        } else {
-            for (int i = 0; i < recursiveArgs.length; i++) {
-                ValueNode arg = GraphUtil.unproxify(recursiveArgs[i]);
-                assert arg instanceof ParameterNode && ((ParameterNode) arg).index() == i : String.format("argument %d of call denoting partial intrinsic exit should be a %s with index %d, not %s",
-                                i, ParameterNode.class.getSimpleName(), i, arg);
-            }
+    private static boolean checkPartialIntrinsicExit(ValueNode[] recursiveArgs) {
+        for (int i = 0; i < recursiveArgs.length; i++) {
+            ValueNode arg = GraphUtil.unproxify(recursiveArgs[i]);
+            assert arg instanceof ParameterNode && ((ParameterNode) arg).index() == i : String.format("argument %d of call denoting partial intrinsic exit should be a %s with index %d, not %s",
+                            i, ParameterNode.class.getSimpleName(), i, arg);
         }
         return true;
     }
@@ -2427,7 +2254,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         if (returnStamp == null) {
             returnStamp = StampFactory.forDeclaredType(getAssumptions(), returnType, false);
         }
-        ValueNode node = new PluginReplacementNode(returnStamp.getTrustedStamp(), args, replacementFunction, plugin.getClass().getSimpleName());
+        ValueNode node = new PluginReplacementNode(returnStamp.getTrustedStamp(), args, replacementFunction, targetMethod, plugin.getClass().getSimpleName());
         if (returnType.getJavaKind() == JavaKind.Void) {
             add(node);
         } else {
@@ -2590,7 +2417,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         }
 
         if (forceInliningEverything) {
-            if (inline(targetMethod, targetMethod, null, args)) {
+            if (inline(targetMethod, targetMethod, args)) {
                 return SUCCESSFULLY_INLINED;
             } else {
                 return null;
@@ -2601,7 +2428,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
             InlineInfo inlineInfo = plugin.shouldInlineInvoke(this, targetMethod, args);
             if (inlineInfo != null) {
                 if (inlineInfo.allowsInlining()) {
-                    if (inline(targetMethod, inlineInfo.getMethodToInline(), inlineInfo.getIntrinsicBytecodeProvider(), args)) {
+                    if (inline(targetMethod, inlineInfo.getMethodToInline(), args)) {
                         return SUCCESSFULLY_INLINED;
                     }
                     inlineInfo = null;
@@ -2615,7 +2442,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         // to inline. If we're parsing an intrinsic, then we need to enforce the
         // invariant here that methods are always force inlined in intrinsics/snippets.
         if (parsingIntrinsic()) {
-            if (inline(targetMethod, targetMethod, this.bytecodeProvider, args)) {
+            if (inline(targetMethod, targetMethod, args)) {
                 return SUCCESSFULLY_INLINED;
             }
         }
@@ -2642,6 +2469,8 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
                     ValueNode receiver = invocationPluginReceiver.init(targetMethod, args).get(true);
                     ResolvedJavaField resolvedField = (ResolvedJavaField) field;
                     try (DebugCloseable context = openNodeContext(targetMethod, 1)) {
+                        // A nested BytecodeParser would record this dependency in build().
+                        graph.recordInlinedMethod(targetMethod);
                         genGetField(resolvedField, receiver);
                         notifyBeforeInline(targetMethod);
                         String reason = "inline accessor method (bytecode parsing)";
@@ -2659,10 +2488,10 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         return false;
     }
 
-    private boolean inline(ResolvedJavaMethod targetMethod, ResolvedJavaMethod inlinedMethod, BytecodeProvider intrinsicBytecodeProvider, ValueNode[] args) {
+    private boolean inline(ResolvedJavaMethod targetMethod, ResolvedJavaMethod inlinedMethod, ValueNode[] args) {
         InliningLog inliningLog = graph.getInliningLog();
         try (InliningLog.RootScope scope = inliningLog == null ? null : inliningLog.openRootScope(method, targetMethod, bci())) {
-            IntrinsicContext intrinsic = this.intrinsicContext;
+            IntrinsicContext intrinsic = intrinsicContext;
 
             if (intrinsic == null && !graphBuilderConfig.insertFullInfopoints() &&
                             targetMethod.equals(inlinedMethod) &&
@@ -2675,53 +2504,27 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
             boolean logInliningDecision = logInliningInvokable != null;
 
             if (intrinsic != null && intrinsic.isCallToOriginal(targetMethod)) {
-                if (intrinsic.getOriginalMethod().isNative()) {
-                    printInlining(targetMethod, inlinedMethod, false, "native method (bytecode parsing)");
-                    if (logInliningDecision) {
-                        graph.notifyInliningDecision(logInliningInvokable, false, "GraphBuilderPhase", null, null, null, inlinedMethod, "native method");
-                    }
-                    return false;
+                String reason = intrinsic.getOriginalMethod().isNative() ? "native method" : "partial intrinsic exit";
+                printInlining(targetMethod, inlinedMethod, false, reason + " (bytecode parsing)");
+                if (logInliningDecision) {
+                    graph.notifyInliningDecision(logInliningInvokable, false, "GraphBuilderPhase", null, null, null, inlinedMethod, reason);
                 }
-                if (canInlinePartialIntrinsicExit()) {
-                    // Otherwise inline the original method. Any frame state created
-                    // during the inlining will exclude frame(s) in the
-                    // intrinsic method (see FrameStateBuilder.create(int bci)).
-                    notifyBeforeInline(inlinedMethod);
-                    printInlining(targetMethod, inlinedMethod, true, "partial intrinsic exit (bytecode parsing)");
-                    if (logInliningDecision) {
-                        graph.notifyInliningDecision(logInliningInvokable, true, "GraphBuilderPhase", null, null, null, inlinedMethod, "partial intrinsic exit");
-                    }
-                    parseAndInlineCallee(intrinsic.getOriginalMethod(), args, null);
-                    notifyAfterInline(inlinedMethod);
-                    return true;
-                } else {
-                    printInlining(targetMethod, inlinedMethod, false, "partial intrinsic exit (bytecode parsing)");
-                    if (logInliningDecision) {
-                        graph.notifyInliningDecision(logInliningInvokable, false, "GraphBuilderPhase", null, null, null, inlinedMethod, "partial intrinsic exit");
-                    }
-                    return false;
+                return false;
+            }
+            if (inlinedMethod.hasBytecodes()) {
+                notifyBeforeInline(inlinedMethod);
+                printInlining(targetMethod, inlinedMethod, true, "inline method (bytecode parsing)");
+                if (logInliningDecision) {
+                    graph.notifyInliningDecision(logInliningInvokable, true, "GraphBuilderPhase", null, null, null, inlinedMethod, "inline method");
                 }
+                parseAndInlineCallee(inlinedMethod, args);
+                notifyAfterInline(inlinedMethod);
             } else {
-                boolean isIntrinsic = intrinsicBytecodeProvider != null;
-                if (intrinsic == null && isIntrinsic) {
-                    assert !inlinedMethod.equals(targetMethod);
-                    intrinsic = new IntrinsicContext(targetMethod, inlinedMethod, intrinsicBytecodeProvider, INLINE_DURING_PARSING);
+                printInlining(targetMethod, inlinedMethod, false, "no bytecodes (abstract or native) (bytecode parsing)");
+                if (logInliningDecision) {
+                    graph.notifyInliningDecision(logInliningInvokable, false, "GraphBuilderPhase", null, null, null, inlinedMethod, "no bytecodes (abstract or native)");
                 }
-                if (inlinedMethod.hasBytecodes()) {
-                    notifyBeforeInline(inlinedMethod);
-                    printInlining(targetMethod, inlinedMethod, true, "inline method (bytecode parsing)");
-                    if (logInliningDecision) {
-                        graph.notifyInliningDecision(logInliningInvokable, true, "GraphBuilderPhase", null, null, null, inlinedMethod, "inline method");
-                    }
-                    parseAndInlineCallee(inlinedMethod, args, intrinsic);
-                    notifyAfterInline(inlinedMethod);
-                } else {
-                    printInlining(targetMethod, inlinedMethod, false, "no bytecodes (abstract or native) (bytecode parsing)");
-                    if (logInliningDecision) {
-                        graph.notifyInliningDecision(logInliningInvokable, false, "GraphBuilderPhase", null, null, null, inlinedMethod, "no bytecodes (abstract or native)");
-                    }
-                    return false;
-                }
+                return false;
             }
             return true;
         }
@@ -2737,16 +2540,6 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         for (InlineInvokePlugin plugin : graphBuilderConfig.getPlugins().getInlineInvokePlugins()) {
             plugin.notifyAfterInline(inlinedMethod);
         }
-    }
-
-    /**
-     * Determines if a partial intrinsic exit (i.e., a call to the original method within an
-     * intrinsic) can be inlined.
-     */
-    protected boolean canInlinePartialIntrinsicExit() {
-        assert !inRuntimeCode();
-        return InlinePartialIntrinsicExitDuringParsing.getValue(options) && !inBuildtimeCode() &&
-                        AnnotationValueSupport.getAnnotationValue(method, Snippet.class) == null;
     }
 
     private void printInlining(ResolvedJavaMethod targetMethod, ResolvedJavaMethod inlinedMethod, boolean success, String msg) {
@@ -2801,14 +2594,13 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         throw res;
     }
 
-    protected void parseAndInlineCallee(ResolvedJavaMethod targetMethod, ValueNode[] args, IntrinsicContext calleeIntrinsicContext) {
+    protected void parseAndInlineCallee(ResolvedJavaMethod targetMethod, ValueNode[] args) {
         FixedWithNextNode calleeBeforeUnwindNode = null;
         ValueNode calleeUnwindValue = null;
+        int invokeBci = bci();
 
-        try (InliningScope s = parsingIntrinsic() ? null
-                        : (calleeIntrinsicContext != null ? new IntrinsicScope(this, targetMethod, args)
-                                        : new InliningScope(this, targetMethod, args))) {
-            BytecodeParser parser = graphBuilderInstance.createBytecodeParser(graph, this, targetMethod, INVOCATION_ENTRY_BCI, calleeIntrinsicContext);
+        try (InliningScope s = parsingIntrinsic() ? null : new InliningScope(this, targetMethod, args)) {
+            BytecodeParser parser = graphBuilderInstance.createBytecodeParser(graph, this, targetMethod, INVOCATION_ENTRY_BCI, intrinsicContext);
             if (currentBlockCatchesOOME()) {
                 parser.calleeInOOMEBlock = true;
             }
@@ -2845,13 +2637,24 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
          * corresponding exception dispatch block in the caller. In the case where it wires to the
          * caller's unwind block, any FrameState created meanwhile, e.g., FrameState for
          * LoopExitNode, would be instantiated with AFTER_EXCEPTION_BCI. Such frame states should
-         * not be fixed by IntrinsicScope.close, as they denote the states of the caller. Thus, the
-         * following code should be placed outside the IntrinsicScope, so that correctly created
+         * not be fixed by InliningScope.close, as they denote the states of the caller. Thus, the
+         * following code should be placed outside the InliningScope, so that correctly created
          * FrameStates are not replaced.
          */
         if (calleeBeforeUnwindNode != null) {
-            calleeBeforeUnwindNode.setNext(handleException(calleeUnwindValue, bci(), false));
+            calleeBeforeUnwindNode.setNext(handleInlinedCalleeException(calleeUnwindValue, invokeBci));
         }
+    }
+
+    /**
+     * Handles an exception edge produced while parsing an inlined callee.
+     *
+     * @param calleeUnwindValue the value thrown by the inlined callee
+     * @param invokeBci the bytecode index of the call site in the caller
+     * @return the begin node for the caller-side exception dispatch
+     */
+    protected AbstractBeginNode handleInlinedCalleeException(ValueNode calleeUnwindValue, int invokeBci) {
+        return handleException(calleeUnwindValue, invokeBci, false);
     }
 
     private ValueNode processCalleeReturn(ResolvedJavaMethod targetMethod, InliningScope inliningScope, List<ReturnToCallerData> calleeReturnDataList) {
@@ -3177,8 +2980,8 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         throw new JsrNotSupportedBailout(msg);
     }
 
-    private ConstantNode getJsrConstant(long bci) {
-        JavaConstant nextBciConstant = new RawConstant(bci);
+    private ConstantNode getJsrConstant(int bci) {
+        JavaConstant nextBciConstant = JavaConstant.forInt(bci);
         Stamp nextBciStamp = StampFactory.forConstant(nextBciConstant);
         ConstantNode nextBciNode = new ConstantNode(nextBciConstant, nextBciStamp);
         return graph.unique(nextBciNode);
@@ -3770,7 +3573,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
             // Create phi functions for all local variables and operand stack slots.
             try (DebugCloseable context = openNodeContext()) {
-                frameState.insertLoopPhis(liveness, block.loopId, loopBegin, forceLoopPhis() || this.graphBuilderConfig.replaceLocalsWithConstants(), stampFromValueForForcedPhis());
+                frameState.insertLoopPhis(liveness, block.loopId, loopBegin, forceLoopPhis(), stampFromValueForForcedPhis());
             }
             loopBegin.setStateAfter(createFrameState(block.startBci, loopBegin));
 
@@ -3974,7 +3777,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
         BranchProbabilityData profileData = null;
         if (condition instanceof IntegerEqualsNode) {
-            profileData = extractInjectedProbability((IntegerEqualsNode) condition);
+            profileData = extractBranchProbability((IntegerEqualsNode) condition);
         }
         if (profileData == null) {
             profileData = getProfileData(canonicalizedCondition.mustNegate());
@@ -4009,10 +3812,9 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
     }
 
     /**
-     * Propagate injected branch probability if any. Returns {@code null} if no injected probability
-     * is present in the condition's inputs.
+     * Returns the explicit branch profile, or {@code null} if the condition does not supply one.
      */
-    private BranchProbabilityData extractInjectedProbability(IntegerEqualsNode condition) {
+    private BranchProbabilityData extractBranchProbability(IntegerEqualsNode condition) {
         IntegerEqualsNode equalsNode = condition;
         BranchProbabilityNode probabilityNode = null;
         ValueNode other = null;
@@ -4026,8 +3828,8 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
         if (probabilityNode != null && probabilityNode.getProbability().isConstant() && other != null && other.isConstant()) {
             double probabilityValue = clampProbability(probabilityNode.getProbability().asJavaConstant().asDouble());
-            BranchProbabilityData injectedProbability = BranchProbabilityData.injected(probabilityValue);
-            return other.asJavaConstant().asInt() == 0 ? injectedProbability.negated() : injectedProbability;
+            BranchProbabilityData profile = probabilityNode.getProfileData(probabilityValue);
+            return other.asJavaConstant().asInt() == 0 ? profile.negated() : profile;
         }
         return null;
     }
@@ -4116,25 +3918,6 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
             this.controlFlowSplit = true;
             FixedNode falseSuccessor = createTarget(falseBlock, frameState, false, false);
             FixedNode trueSuccessor = createTarget(trueBlock, frameState, false, true);
-
-            if (this.graphBuilderConfig.replaceLocalsWithConstants() && condition instanceof CompareNode) {
-                CompareNode compareNode = (CompareNode) condition;
-                if (compareNode.condition() == CanonicalCondition.EQ) {
-                    ValueNode constantNode = null;
-                    ValueNode nonConstantNode = null;
-                    if (compareNode.getX() instanceof ConstantNode) {
-                        constantNode = compareNode.getX();
-                        nonConstantNode = compareNode.getY();
-                    } else if (compareNode.getY() instanceof ConstantNode) {
-                        constantNode = compareNode.getY();
-                        nonConstantNode = compareNode.getX();
-                    }
-
-                    if (constantNode != null && nonConstantNode != null) {
-                        this.getEntryState(trueBlock).replaceValue(nonConstantNode, constantNode);
-                    }
-                }
-            }
 
             ValueNode ifNode = genIfNode(condition, trueSuccessor, falseSuccessor, profileData);
             postProcessIfNode(ifNode);
@@ -5068,9 +4851,11 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
     }
 
     /**
-     * Note that we only handle {@link OutOfMemoryError} catch blocks here and no subclasses.
-     * JVMS-6.3 states that virtual machine errors only include OutOfMemoryError for allocation
-     * failures.
+     * Returns whether the current parse position is protected by a handler that can observe an
+     * {@link OutOfMemoryError}. This currently covers only direct {@code OutOfMemoryError} catch
+     * clauses. Broader catch clauses such as {@code Error}, {@code VirtualMachineError}, or
+     * {@code Throwable}, and bytecode-level catch-all/finally entries, are intentionally not used
+     * for automatic allocation OOME edges.
      */
     @Override
     public boolean currentBlockCatchesOOME() {
@@ -5080,17 +4865,43 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
         if (calleeInOOMEBlock) {
             return true;
         }
-        boolean inOOMETry = false;
-        if (currentBlock.exceptionDispatchBlock() != null) {
-            ExceptionDispatchBlock edb = (ExceptionDispatchBlock) currentBlock.exceptionDispatchBlock();
-            ExceptionHandler handler = edb.handler;
-            if (handler != null) {
-                JavaType catchType = handler.getCatchType();
-                // catch type can be null for java.lang.Throwable which catches everything
-                inOOMETry = catchType != null && catchType.getName().equals("Ljava/lang/OutOfMemoryError;");
+        if (currentBlock != null) {
+            BciBlock dispatchBlock = currentBlock.exceptionDispatchBlock();
+            while (dispatchBlock instanceof ExceptionDispatchBlock edb) {
+                ExceptionHandler handler = edb.handler;
+                if (handler != null && catchTypeIncludesOOME(handler)) {
+                    return true;
+                }
+                dispatchBlock = edb.getSuccessorCount() > 1 ? edb.getSuccessor(1) : null;
             }
         }
-        return inOOMETry;
+        return false;
+    }
+
+    private boolean catchTypeIncludesOOME(ExceptionHandler handler) {
+        JavaType catchType = resolveCatchType(handler);
+        return isDirectOutOfMemoryErrorCatch(catchType);
+    }
+
+    /**
+     * Returns true only for a direct {@code catch (OutOfMemoryError)}. Broader catch clauses and
+     * bytecode catch-all entries are intentionally not used for automatic allocation OOME edges.
+     */
+    public static boolean isDirectOutOfMemoryErrorCatch(JavaType catchType) {
+        return catchType != null && catchType.getName().equals(OUT_OF_MEMORY_ERROR_TYPE_NAME);
+    }
+
+    private JavaType resolveCatchType(ExceptionHandler handler) {
+        JavaType catchType = handler.getCatchType();
+        if (catchType == null && handler.catchTypeCPI() != 0) {
+            /*
+             * Some bytecode providers expose only the catch-type CPI. Resolve just that declared
+             * handler type so the OOME classifier can still distinguish typed catches from
+             * catch-all/finally entries.
+             */
+            catchType = lookupType(handler.catchTypeCPI(), INSTANCEOF);
+        }
+        return catchType;
     }
 
     private void createNewInstance(ResolvedJavaType resolvedType) {
@@ -5960,11 +5771,7 @@ public abstract class BytecodeParser extends CoreProvidersDelegate implements Gr
 
     @Override
     public BytecodeParser getNonIntrinsicAncestor() {
-        BytecodeParser ancestor = parent;
-        while (ancestor != null && ancestor.parsingIntrinsic()) {
-            ancestor = ancestor.parent;
-        }
-        return ancestor;
+        return parsingIntrinsic() ? null : parent;
     }
 
     static String nSpaces(int n) {

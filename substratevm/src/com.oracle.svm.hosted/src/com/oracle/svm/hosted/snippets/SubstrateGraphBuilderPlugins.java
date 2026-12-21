@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -30,6 +30,7 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Objects;
@@ -40,6 +41,7 @@ import java.util.stream.Stream;
 
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.IsolateThread;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.StackValue;
 import org.graalvm.nativeimage.c.function.CodePointer;
@@ -51,19 +53,19 @@ import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 
 import com.oracle.graal.pointsto.AbstractAnalysisEngine;
+import com.oracle.graal.pointsto.infrastructure.UniverseMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.core.ArenaIntrinsics;
-import com.oracle.svm.core.FrameAccess;
+import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.MissingRegistrationSupport;
-import com.oracle.svm.core.NeverInline;
 import com.oracle.svm.core.ParsingReason;
-import com.oracle.svm.core.RuntimeAssertionsSupport;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.encoder.SymbolEncoder;
-import com.oracle.svm.core.graal.jdk.SubstrateObjectCloneWithExceptionNode;
 import com.oracle.svm.core.graal.nodes.DeoptEntryNode;
 import com.oracle.svm.core.graal.nodes.FarReturnNode;
 import com.oracle.svm.core.graal.nodes.FieldOffsetNode;
@@ -73,51 +75,68 @@ import com.oracle.svm.core.graal.nodes.SubstrateCompressionNode;
 import com.oracle.svm.core.graal.nodes.SubstrateNarrowOopStamp;
 import com.oracle.svm.core.graal.nodes.SubstrateReflectionGetCallerClassNode;
 import com.oracle.svm.core.graal.nodes.TestDeoptimizeNode;
+import com.oracle.svm.core.graal.nodes.WriteCurrentVMThreadNode;
+import com.oracle.svm.core.graal.snippets.SubstrateSharedGraphBuilderPlugins;
 import com.oracle.svm.core.graal.stackvalue.LateStackValueNode;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
-import com.oracle.svm.core.graal.stackvalue.UnsafeLateStackValue;
-import com.oracle.svm.core.graal.stackvalue.UnsafeStackValue;
-import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.heap.ReferenceAccessImpl;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.identityhashcode.SubstrateIdentityHashCodeNode;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.core.imagelayer.AccessImageSingletonFactory;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.imagelayer.LoadImageSingletonFactory;
+import com.oracle.svm.core.jdk.SimdSortSupport;
+import com.oracle.svm.core.jdk.SimdSortSupport.Variant;
 import com.oracle.svm.core.jdk.proxy.DynamicProxyRegistry;
-import com.oracle.svm.core.layeredimagesingleton.LayeredImageSingletonSupport;
+import com.oracle.svm.core.nodes.CodeSynchronizationNode;
 import com.oracle.svm.core.nodes.foreign.MemoryArenaValidInScopeNode;
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.snippets.KnownIntrinsics;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind;
-import com.oracle.svm.core.traits.SingletonTraitKind;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.graal.MemoryBarriers;
+import com.oracle.svm.guest.staging.core.graal.MemoryBarriers.BarrierKind;
+import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeLateStackValue;
+import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
+import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
+import com.oracle.svm.guest.staging.util.UnsignedMath;
 import com.oracle.svm.hosted.AbstractAnalysisMetadataTrackingNode;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.ReachabilityCallbackNode;
 import com.oracle.svm.hosted.SharedArenaSupport;
+import com.oracle.svm.hosted.c.NativeLibraries;
+import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.dynamicaccessinference.DynamicAccessInferenceLog;
 import com.oracle.svm.hosted.dynamicaccessinference.StrictDynamicAccessInferenceFeature;
+import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.nodes.DeoptProxyNode;
 import com.oracle.svm.hosted.nodes.ReadReservedRegister;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.SharedIntrinsics;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;
+import com.oracle.svm.shared.singletons.traits.LayeredInstallationKindSingletonTrait;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
-import com.oracle.svm.util.ReflectionUtil;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
 import jdk.graal.compiler.core.common.CompressEncoding;
-import jdk.graal.compiler.core.common.LibGraalSupport;
 import jdk.graal.compiler.core.common.NativeImageSupport;
+import jdk.graal.compiler.core.common.calc.Condition;
 import jdk.graal.compiler.core.common.type.AbstractObjectStamp;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.StampFactory;
+import jdk.graal.compiler.core.common.type.TypeReference;
 import jdk.graal.compiler.java.BytecodeParser;
 import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.nodes.AbstractBeginNode;
 import jdk.graal.compiler.nodes.BeginNode;
+import jdk.graal.compiler.nodes.CallTargetNode.InvokeKind;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.DynamicPiNode;
 import jdk.graal.compiler.nodes.FieldLocationIdentity;
@@ -126,27 +145,30 @@ import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.FullInfopointNode;
 import jdk.graal.compiler.nodes.LogicNode;
 import jdk.graal.compiler.nodes.NodeView;
+import jdk.graal.compiler.nodes.PauseNode;
 import jdk.graal.compiler.nodes.PiNode;
 import jdk.graal.compiler.nodes.ValueNode;
-import jdk.graal.compiler.nodes.calc.ConditionalNode;
 import jdk.graal.compiler.nodes.calc.NarrowNode;
 import jdk.graal.compiler.nodes.calc.ZeroExtendNode;
 import jdk.graal.compiler.nodes.extended.BytecodeExceptionNode;
-import jdk.graal.compiler.nodes.extended.ClassIsArrayNode;
 import jdk.graal.compiler.nodes.extended.LoadHubNode;
+import jdk.graal.compiler.nodes.extended.MembarNode;
+import jdk.graal.compiler.nodes.extended.MembarNode.FenceKind;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
-import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.OptionalInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.Receiver;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInlineOnlyInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugin.RequiredInvocationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.Registration;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins.TypeSymbol;
+import jdk.graal.compiler.nodes.java.ArrayLengthNode;
 import jdk.graal.compiler.nodes.java.DynamicNewInstanceNode;
 import jdk.graal.compiler.nodes.java.DynamicNewInstanceWithExceptionNode;
+import jdk.graal.compiler.nodes.java.FinalFieldBarrierNode;
 import jdk.graal.compiler.nodes.java.InstanceOfDynamicNode;
 import jdk.graal.compiler.nodes.java.NewArrayNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
-import jdk.graal.compiler.nodes.java.ValidateNewInstanceClassNode;
 import jdk.graal.compiler.nodes.spi.ArrayLengthProvider;
 import jdk.graal.compiler.nodes.type.NarrowOopStamp;
 import jdk.graal.compiler.nodes.type.StampTool;
@@ -155,11 +177,18 @@ import jdk.graal.compiler.nodes.virtual.AllocatedObjectNode;
 import jdk.graal.compiler.nodes.virtual.CommitAllocationNode;
 import jdk.graal.compiler.nodes.virtual.VirtualArrayNode;
 import jdk.graal.compiler.nodes.virtual.VirtualObjectNode;
+import jdk.graal.compiler.options.LibGraalSupport;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.replacements.StandardGraphBuilderPlugins;
 import jdk.graal.compiler.replacements.StandardGraphBuilderPlugins.AllocateUninitializedArrayPlugin;
+import jdk.graal.compiler.replacements.StandardGraphBuilderPlugins.IntegerPolynomialAssignPlugin;
+import jdk.graal.compiler.replacements.StandardGraphBuilderPlugins.IntegerPolynomialP256MontgomeryMultPlugin;
+import jdk.graal.compiler.replacements.StandardGraphBuilderPlugins.Poly1305ProcessBlocksPlugin;
 import jdk.graal.compiler.replacements.StandardGraphBuilderPlugins.ReachabilityFencePlugin;
+import jdk.graal.compiler.replacements.ReplacementsUtil;
 import jdk.graal.compiler.replacements.nodes.AESNode;
+import jdk.graal.compiler.replacements.nodes.CountLeadingZerosNode;
+import jdk.graal.compiler.replacements.nodes.CountTrailingZerosNode;
 import jdk.graal.compiler.replacements.nodes.MacroNode.MacroParams;
 import jdk.graal.compiler.word.WordCastNode;
 import jdk.internal.foreign.MemorySessionImpl;
@@ -199,8 +228,12 @@ public class SubstrateGraphBuilderPlugins {
         registerSerializationPlugins(loader, plugins, parsingReason);
         registerAtomicUpdaterPlugins(plugins);
         registerObjectPlugins(plugins);
+        registerSharedIntrinsicsPlugins(plugins);
         registerUnsafePlugins(plugins);
         registerKnownIntrinsicsPlugins(plugins);
+        registerDynamicHubUtilsPlugins(plugins);
+        registerMemoryBarriersPlugins(plugins);
+        registerUninterruptibleUtilsPlugins(plugins);
         registerStackValuePlugins(plugins);
         registerArrayPlugins(plugins);
         registerClassPlugins(plugins);
@@ -209,10 +242,63 @@ public class SubstrateGraphBuilderPlugins {
         registerSizeOfPlugins(plugins);
         registerReferencePlugins(plugins, parsingReason);
         registerReferenceAccessPlugins(plugins);
+        registerGuestUnsignedMathPlugins(plugins);
+        registerDualPivotQuicksortPlugins(plugins, parsingReason);
         if (supportsStubBasedPlugins) {
             registerAESPlugins(plugins);
             registerArraysSupportPlugins(plugins);
+            registerPoly1305Plugin(plugins);
+            registerIntegerPolynomialPlugins(plugins);
         }
+    }
+
+    private static void registerSharedIntrinsicsPlugins(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, new TypeSymbol(GuestAccess.get().lookupType(SharedIntrinsics.class)));
+        r.register(new RequiredInlineOnlyInvocationPlugin("inIntrinsic") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(b.parsingIntrinsic()));
+                return true;
+            }
+        });
+
+        r.register(new RequiredInlineOnlyInvocationPlugin("dynamicAssert", boolean.class, String.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode condition, ValueNode message) {
+                if (!b.parsingIntrinsic()) {
+                    return false;
+                }
+                ResolvedJavaMethod dynamicAssertMethod = b.getMetaAccess().lookupJavaMethod(
+                                ReflectionUtil.lookupMethod(ReplacementsUtil.class, "dynamicAssert", boolean.class, String.class));
+                b.handleReplacedInvoke(InvokeKind.Static, dynamicAssertMethod, new ValueNode[]{condition, message}, true);
+                return true;
+            }
+        });
+    }
+
+    private static void registerUninterruptibleUtilsPlugins(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, UninterruptibleUtils.Integer.class);
+        r.register(new RequiredInlineOnlyInvocationPlugin("numberOfLeadingZeros", int.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value) {
+                b.addPush(JavaKind.Int, CountLeadingZerosNode.create(value));
+                return true;
+            }
+        });
+
+        r = new Registration(plugins, UninterruptibleUtils.Long.class);
+        r.register(new RequiredInlineOnlyInvocationPlugin("countTrailingZeros", long.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value) {
+                b.addPush(JavaKind.Int, CountTrailingZerosNode.create(value));
+                return true;
+            }
+        });
+    }
+
+    private static void registerGuestUnsignedMathPlugins(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, UnsignedMath.class);
+        r.register(new StandardGraphBuilderPlugins.UnsignedMathPlugin(Condition.AE, "aboveOrEqual", int.class, int.class));
     }
 
     private static void registerArenaPlugins(InvocationPlugins plugins) {
@@ -380,27 +466,7 @@ public class SubstrateGraphBuilderPlugins {
     }
 
     private static void registerSystemPlugins(InvocationPlugins plugins) {
-        Registration r = new Registration(plugins, System.class);
-        if (SubstrateOptions.FoldSecurityManagerGetter.getValue()) {
-            r.register(new RequiredInvocationPlugin("getSecurityManager") {
-                @Override
-                public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                    /* System.getSecurityManager() always returns null. */
-                    b.addPush(JavaKind.Object, ConstantNode.forConstant(JavaConstant.NULL_POINTER, b.getMetaAccess(), b.getGraph()));
-                    return true;
-                }
-            });
-        }
-
-        r.register(new RequiredInvocationPlugin("identityHashCode", Object.class) {
-
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode object) {
-                b.addPush(JavaKind.Int, SubstrateIdentityHashCodeNode.create(object, b.bci(), b));
-                return true;
-            }
-
-        });
+        SubstrateSharedGraphBuilderPlugins.registerSystemPlugins(plugins);
     }
 
     private static void registerReflectionPlugins(InvocationPlugins plugins) {
@@ -653,7 +719,8 @@ public class SubstrateGraphBuilderPlugins {
              * It is possible that the returned class is a substitution class, e.g., DynamicHub
              * returned for a Class.class constant. Get the target class of the substitution class.
              */
-            result[index] = annotationSubstitutions == null ? clazz : annotationSubstitutions.getTargetClass(clazz);
+            result[index] = annotationSubstitutions == null ? clazz
+                            : OriginalClassProvider.getJavaClass(annotationSubstitutions.getTargetType(GuestAccess.get().lookupType(clazz)));
         }
         return true;
     }
@@ -765,24 +832,7 @@ public class SubstrateGraphBuilderPlugins {
     }
 
     private static void registerObjectPlugins(InvocationPlugins plugins) {
-        Registration r = new Registration(plugins, Object.class);
-        r.register(new RequiredInvocationPlugin("clone", Receiver.class) {
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                ValueNode object = receiver.get(true);
-                b.addPush(JavaKind.Object, new SubstrateObjectCloneWithExceptionNode(MacroParams.of(b, targetMethod, object)));
-                return true;
-            }
-        });
-
-        r.register(new RequiredInvocationPlugin("hashCode", Receiver.class) {
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                ValueNode object = receiver.get(true);
-                b.addPush(JavaKind.Int, SubstrateIdentityHashCodeNode.create(object, b.bci(), b));
-                return true;
-            }
-        });
+        SubstrateSharedGraphBuilderPlugins.registerObjectPlugins(plugins);
     }
 
     private static void registerUnsafePlugins(InvocationPlugins plugins) {
@@ -841,36 +891,19 @@ public class SubstrateGraphBuilderPlugins {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode fieldNode) {
                 Field targetField = asConstantObject(b, Field.class, fieldNode);
-                if (targetField != null) {
-                    ResolvedJavaField resolvedJavaField = b.getMetaAccess().lookupJavaField(targetField);
-                    return processFieldOffset(b, receiver, isSunMiscUnsafe, resolvedJavaField);
+                if (targetField == null) {
+                    /* The field is either null or unknown at build time. */
+                    return false;
                 }
-                /* A NullPointerException will be thrown at run time for this call. */
-                return false;
+                if (Modifier.isStatic(targetField.getModifiers())) {
+                    /* Let objectFieldOffset(Field) reject the static field. */
+                    return false;
+                }
+                ResolvedJavaField resolvedJavaField = b.getMetaAccess().lookupJavaField(targetField);
+                return processFieldOffset(b, receiver, isSunMiscUnsafe, resolvedJavaField);
             }
         });
-        r.register(new RequiredInvocationPlugin("allocateInstance", Receiver.class, Class.class) {
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unsafe, ValueNode clazz) {
-                /* Emits a null-check for the otherwise unused receiver. */
-                unsafe.get(true);
-                /*
-                 * The allocated class must be null-checked already before the class initialization
-                 * check.
-                 */
-                ValueNode clazzNonNull = b.nullCheckedValue(clazz, DeoptimizationAction.None);
-                EnsureClassInitializedNode ensureInitialized = b.append(new EnsureClassInitializedNode(clazzNonNull));
-                ensureInitialized.setStateAfter(b.getInvocationPluginBeforeState());
-
-                ValidateNewInstanceClassNode clazzLegal = b.add(new ValidateNewInstanceClassNode(clazzNonNull));
-                if (b.currentBlockCatchesOOME()) {
-                    b.addPush(JavaKind.Object, new DynamicNewInstanceWithExceptionNode(clazzLegal, true, true));
-                } else {
-                    b.addPush(JavaKind.Object, new DynamicNewInstanceNode(clazzLegal, true, true));
-                }
-                return true;
-            }
-        });
+        SubstrateSharedGraphBuilderPlugins.registerUnsafeAllocateInstancePlugin(r);
     }
 
     private static boolean processFieldOffset(GraphBuilderContext b, Receiver receiver, boolean isSunMiscUnsafe, ResolvedJavaField resolvedJavaField) {
@@ -925,7 +958,8 @@ public class SubstrateGraphBuilderPlugins {
                  */
                 Class<?> clazz = asConstantObject(b, Class.class, clazzNode);
                 int dimensionCount = asConstantIntegerOrMinusOne(GraphUtil.arrayLength(dimensionsNode, ArrayLengthProvider.FindLengthMode.SEARCH_ONLY, b.getConstantReflection()));
-                if (clazz != null && dimensionCount > 0) {
+                /* void.class has no corresponding array type, so leave it to the regular method implementation. */
+                if (clazz != null && clazz != void.class && dimensionCount > 0) {
                     AnalysisType type = (AnalysisType) b.getMetaAccess().lookupJavaType(clazz);
                     for (int i = 0; i < dimensionCount && type.getArrayDimension() < 255; i++) {
                         type = type.getArrayClass();
@@ -938,6 +972,7 @@ public class SubstrateGraphBuilderPlugins {
     }
 
     private static void registerKnownIntrinsicsPlugins(InvocationPlugins plugins) {
+        registerPiCastNonNullPlugin(plugins);
         Registration r = new Registration(plugins, KnownIntrinsics.class);
         r.register(new RequiredInvocationPlugin("heapBase") {
             @Override
@@ -951,6 +986,18 @@ public class SubstrateGraphBuilderPlugins {
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
                 b.addPush(JavaKind.Object, ReadReservedRegister.createReadCodeBaseNode(b.getGraph()));
                 return true;
+            }
+        });
+        r.register(new RequiredInlineOnlyInvocationPlugin("readArrayLikeLength", Object.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode object) {
+                return ArrayLengthNode.intrinsify(b, object);
+            }
+        });
+        r.register(new RequiredInlineOnlyInvocationPlugin("ensureClassInitialized", Class.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode clazz) {
+                return EnsureClassInitializedNode.intrinsify(b, clazz);
             }
         });
         r.register(new RequiredInvocationPlugin("readHub", Object.class) {
@@ -1035,8 +1082,140 @@ public class SubstrateGraphBuilderPlugins {
             }
         });
         r.register(StandardGraphBuilderPlugins.newArrayPlugin("unvalidatedNewArray"));
+        r.register(new RequiredInvocationPlugin("pause") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                b.add(new PauseNode());
+                return true;
+            }
+        });
+        r.register(new RequiredInvocationPlugin("writeCurrentVMThread", IsolateThread.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode thread) {
+                b.add(new WriteCurrentVMThreadNode(thread));
+                return true;
+            }
+        });
+        r.register(new RequiredInvocationPlugin("synchronizeCode") {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
+                b.add(new CodeSynchronizationNode());
+                return true;
+            }
+        });
 
         registerCastExact(r);
+    }
+
+    /** Registers the invocation plugin for {@link KnownIntrinsics#piCastNonNull}. */
+    private static void registerPiCastNonNullPlugin(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, KnownIntrinsics.class);
+        r.register(new RequiredInvocationPlugin("piCastNonNull", Object.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value) {
+                b.addPush(JavaKind.Object, PiNode.create(value, (ValueNode) null));
+                return true;
+            }
+        });
+    }
+
+    private static void registerDynamicHubUtilsPlugins(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, DynamicHubUtils.class);
+        r.register(new RequiredInvocationPlugin("asInterpreterType", DynamicHubProvider.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode value) {
+                var type = TypeReference.createTrustedWithoutAssumptions(b.getMetaAccess().lookupJavaType(ResolvedJavaType.class));
+                b.addPush(JavaKind.Object, PiNode.create(value, StampFactory.object(type)));
+                return true;
+            }
+        });
+    }
+
+    /** Registers the guest-facing memory-barrier intrinsics. */
+    private static void registerMemoryBarriersPlugins(InvocationPlugins plugins) {
+        assert verifyEnumMapping(FenceKind.class, GuestAccess.get().lookupType(BarrierKind.class));
+        Registration r = new Registration(plugins, MemoryBarriers.class);
+        r.register(new RequiredInvocationPlugin("memoryBarrier", BarrierKind.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode kindNode) {
+                if (!kindNode.isConstant()) {
+                    throw b.bailout("parameter kind is not a compile time constant for call to " + targetMethod.format("%H.%n(%p)") + " in " +
+                                    b.getMethod().asStackTraceElement(b.bci()));
+                }
+                JavaConstant kindConstant = kindNode.asJavaConstant();
+                if (kindConstant.isNull()) {
+                    throw b.bailout("parameter kind is null for call to " + targetMethod.format("%H.%n(%p)") + " in " +
+                                    b.getMethod().asStackTraceElement(b.bci()));
+                }
+                FenceKind fenceKind;
+                try {
+                    fenceKind = asBuilderEnum(b, kindConstant, FenceKind.class);
+                } catch (IllegalArgumentException ex) {
+                    throw b.bailout("parameter kind is invalid for call to " + targetMethod.format("%H.%n(%p)") + " in " +
+                                    b.getMethod().asStackTraceElement(b.bci()) + ": " + ex.getMessage());
+                }
+                b.add(new MembarNode(fenceKind));
+                return true;
+            }
+        });
+        r.register(new RequiredInlineOnlyInvocationPlugin("finalFieldBarrier", Object.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode object) {
+                b.add(new FinalFieldBarrierNode(object));
+                return true;
+            }
+        });
+    }
+
+    /**
+     * Converts {@code guestValue} to an instance of {@code builderEnum}. Although the
+     * constant semantically represents a guest enum value, its representation belongs to the
+     * current {@link GraphBuilderContext} provider stack. It must therefore be inspected through
+     * that context rather than through {@link GuestAccess}.
+     */
+    private static <B extends Enum<B>> B asBuilderEnum(GraphBuilderContext b, JavaConstant guestValue, Class<B> builderEnum) {
+        ResolvedJavaType enumType = b.getMetaAccess().lookupJavaType(guestValue);
+        if (!enumType.isEnum()) {
+            throw new IllegalArgumentException("Guest value does not represent enum " + builderEnum);
+        }
+        ResolvedJavaField nameField = JVMCIReflectionUtil.getUniqueDeclaredField(enumType.getSuperclass(), "name");
+        JavaConstant nameConstant = b.getConstantReflection().readFieldValue(nameField, guestValue);
+        if (nameConstant == null) {
+            throw new IllegalArgumentException("Cannot read the name of guest enum " + enumType.toJavaName());
+        }
+        String name = b.getSnippetReflection().asObject(String.class, nameConstant);
+        if (name == null) {
+            throw new IllegalArgumentException("Cannot convert the name of guest enum " + enumType.toJavaName());
+        }
+        return Enum.valueOf(builderEnum, name);
+    }
+
+    /**
+     * Verifies that every constant in {@code guestEnum} has an exact-name counterpart in
+     * {@code builderEnum}. Values and names from {@code guestEnum} are obtained exclusively through
+     * JVMCI.
+     */
+    private static <B extends Enum<B>> boolean verifyEnumMapping(Class<B> builderEnum, ResolvedJavaType guestEnum) {
+        assert guestEnum.isEnum() : "Guest type is not an enum: " + guestEnum.toJavaName();
+        GuestAccess access = GuestAccess.get();
+        ResolvedJavaMethod valuesMethod = access.lookupMethod(guestEnum, "values");
+        assert valuesMethod != null : "Cannot find values() for guest enum " + guestEnum.toJavaName();
+        ResolvedJavaMethod nameMethod = access.elements.java_lang_Enum_name;
+        JavaConstant guestValues = access.invokeStatic(valuesMethod);
+        var constantReflection = access.getProviders().getConstantReflection();
+        Integer length = constantReflection.readArrayLength(guestValues);
+        assert length != null : "Cannot read constants of guest enum " + guestEnum.toJavaName();
+        for (int i = 0; i < length; i++) {
+            JavaConstant guestValue = constantReflection.readArrayElement(guestValues, i);
+            assert guestValue != null : "Cannot read constant " + i + " of guest enum " + guestEnum.toJavaName();
+            String name = access.asHostString(access.invoke(nameMethod, guestValue));
+            try {
+                Enum.valueOf(builderEnum, name);
+            } catch (IllegalArgumentException ex) {
+                assert false : "Guest enum " + guestEnum.toJavaName() + " constant " + name + " has no counterpart in builder enum " + builderEnum.getName();
+            }
+        }
+        return true;
     }
 
     public static void registerCastExact(Registration r) {
@@ -1057,7 +1236,7 @@ public class SubstrateGraphBuilderPlugins {
     }
 
     private static void checkNeverInline(GraphBuilderContext b) {
-        if (!AnnotationUtil.isAnnotationPresent(b.getMethod(), NeverInline.class)) {
+        if (!GuestAnnotationAccess.isAnnotationPresent(b.getMethod(), NeverInline.class)) {
             throw VMError.shouldNotReachHere("Accessing the stack pointer or instruction pointer of the caller frame is only safe and deterministic if the method is not inlined. " +
                             "Therefore, the method " + b.getMethod().format("%H.%n(%p)") + " must be annotated with @" + NeverInline.class.getSimpleName());
         }
@@ -1069,7 +1248,16 @@ public class SubstrateGraphBuilderPlugins {
 
     private static void registerStackValuePlugins(InvocationPlugins plugins) {
         registerStackValuePlugins(new Registration(plugins, StackValue.class), true);
-        registerStackValuePlugins(new Registration(plugins, UnsafeStackValue.class), false);
+        Registration unsafeStackValue = new Registration(plugins, UnsafeStackValue.class);
+        registerStackValuePlugins(unsafeStackValue, false);
+        unsafeStackValue.register(new RequiredInvocationPlugin("getShared", int.class) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode sizeNode) {
+                long size = longValue(b, targetMethod, sizeNode, "size");
+                b.addPush(JavaKind.Object, StackValueNode.createShared(1, size, b, false));
+                return true;
+            }
+        });
 
         Registration unsafeLateStackValue = new Registration(plugins, UnsafeLateStackValue.class);
         unsafeLateStackValue.register(new RequiredInvocationPlugin("get", int.class) {
@@ -1123,62 +1311,25 @@ public class SubstrateGraphBuilderPlugins {
     }
 
     private static void registerClassPlugins(InvocationPlugins plugins) {
-        Registration r = new Registration(plugins, Class.class);
         SymbolEncoder encoder = SymbolEncoder.singleton();
-        /*
-         * The field DynamicHub.name cannot be final, so we ensure early constant folding using an
-         * invocation plugin.
-         */
-        r.register(new InvocationPlugin.InlineOnlyInvocationPlugin("getName", Receiver.class) {
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                JavaConstant constantReceiver = receiver.get(false).asJavaConstant();
-                if (constantReceiver != null) {
-                    ResolvedJavaType type = b.getConstantReflection().asJavaType(constantReceiver);
-                    if (type != null) {
-                        /*
-                         * Class names must be interned according to the Java specification. This
-                         * also ensures we get the same String instance that is stored in
-                         * DynamicHub.name without having a dependency on DynamicHub.
-                         */
-                        String className = encoder.encodeClass(type.toClassName()).intern();
-                        b.addPush(JavaKind.Object, ConstantNode.forConstant(b.getConstantReflection().forString(className), b.getMetaAccess()));
-                        return true;
-                    }
-                }
-                return false;
-            }
-        });
-        r.register(new InvocationPlugin("isArray", Receiver.class) {
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                LogicNode isArray = b.add(ClassIsArrayNode.create(b.getConstantReflection(), receiver.get(true)));
-                b.addPush(JavaKind.Boolean, ConditionalNode.create(isArray, NodeView.DEFAULT));
-                return true;
-            }
-        });
-
-        registerClassDesiredAssertionStatusPlugin(plugins);
+        SubstrateSharedGraphBuilderPlugins.registerClassPlugins(plugins, encoder::encodeClass, SubstrateGraphBuilderPlugins::hostedDesiredAssertionStatus);
     }
 
-    public static void registerClassDesiredAssertionStatusPlugin(InvocationPlugins plugins) {
-        Registration r = new Registration(plugins, Class.class);
-        r.register(new RequiredInvocationPlugin("desiredAssertionStatus", Receiver.class) {
-            @Override
-            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                Object clazzOrHub = asConstantObject(b, Object.class, receiver.get(false));
-                boolean desiredAssertionStatus;
-                if (clazzOrHub instanceof Class<?> clazz) {
-                    desiredAssertionStatus = RuntimeAssertionsSupport.singleton().desiredAssertionStatus(clazz);
-                } else if (clazzOrHub instanceof DynamicHub hub) {
-                    desiredAssertionStatus = hub.desiredAssertionStatus();
-                } else {
-                    return false;
-                }
-                b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(desiredAssertionStatus));
-                return true;
-            }
-        });
+    /// Gets a hosted assertion status only when the class status is fixed during image building.
+    private static Boolean hostedDesiredAssertionStatus(Object clazzOrHub) {
+        Class<?> clazz;
+        if (clazzOrHub instanceof Class<?> javaClass) {
+            clazz = javaClass;
+        } else if (clazzOrHub instanceof DynamicHub hub) {
+            clazz = hub.getHostedJavaClass();
+        } else {
+            return null;
+        }
+        if (clazz == null) {
+            return null;
+        }
+        ResolvedJavaType type = GuestAccess.get().lookupType(clazz);
+        return ClassInitializationSupport.singleton().shouldFoldAssertionStatus(type) ? AssertionsSupport.singleton().desiredAssertionStatus(type) : null;
     }
 
     protected static long longValue(GraphBuilderContext b, ResolvedJavaMethod targetMethod, ValueNode node, String name) {
@@ -1195,53 +1346,44 @@ public class SubstrateGraphBuilderPlugins {
         boolean extensionLayer = ImageLayerBuildingSupport.buildingExtensionLayer();
         LayeredImageSingletonSupport layeredSingletonSupport = LayeredImageSingletonSupport.singleton();
 
+        // GR-83041: Resolve guest-owned singletons in the guest registry for both contains and lookup.
+        // These plugins run in the builder, whose registry is separate in isolated builds.
         Registration r = new Registration(plugins, ImageSingletons.class);
         r.register(new RequiredInvocationPlugin("contains", Class.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused, ValueNode classNode) {
                 Class<?> key = constantObjectParameter(b, targetMethod, 0, Class.class, classNode);
-                boolean result = ImageSingletons.contains(key);
-                if (!result && imageLayer) {
-                    var trait = layeredSingletonSupport.getTraitForUninstalledSingleton(key, SingletonTraitKind.LAYERED_INSTALLATION_KIND);
-                    if (trait != null && SingletonLayeredInstallationKind.getInstallationKind(trait) == SingletonLayeredInstallationKind.InstallationKind.MULTI_LAYER) {
+                boolean present = ImageSingletons.contains(key);
+                var installationKind = getLayeredInstallationKind(key, present, imageLayer, layeredSingletonSupport);
+
+                if (sharedLayer && installationKind == SingletonLayeredInstallationKind.APP_LAYER_ONLY) {
+                    /*
+                     * Emit a runtime check against the application-layer singleton table.
+                     * Creating the node also reserves the singleton slot for the application layer.
+                     */
+                    b.addPush(JavaKind.Boolean, AccessImageSingletonFactory.containsApplicationOnlyImageSingleton(key));
+                    return true;
+                }
+
+                if (!present) {
+                    if (installationKind == SingletonLayeredInstallationKind.MULTI_LAYER) {
                         /*
                          * The array representation of a MultiLayeredImageSingleton will only be
-                         * created in the final layer. However, we assume they exist in all layers.
-                         * If lookup/getAllLayers is called on this key, then our infrastructure
-                         * will ensure it is either created in the application layer or produce a
-                         * buildtime error.
+                         * created in the final layer. However, we assume they exist in all
+                         * layers. If lookup/getAllLayers is called on this key, then our
+                         * infrastructure will ensure it is either created in the application
+                         * layer or produce a buildtime error.
                          */
-                        result = true;
-                    } else {
-                        if (trait != null) {
-                            if (sharedLayer) {
-                                /*
-                                 * Application layer only singletons will only be created in the
-                                 * final layer. However, we assume they exist in all layers. Since
-                                 * this method is called, our infrastructure will ensure it is
-                                 * either created in the application layer or produce a buildtime
-                                 * error.
-                                 */
-                                if (SingletonLayeredInstallationKind.getInstallationKind(trait) == SingletonLayeredInstallationKind.InstallationKind.APP_LAYER_ONLY) {
-                                    /*
-                                     * Ensure application only image singleton is marked as being
-                                     * required to be installed in the application layer.
-                                     */
-                                    LoadImageSingletonFactory.loadApplicationOnlyImageSingleton(key, b.getMetaAccess());
-                                    result = true;
-                                }
-                            }
-                            if (!result && extensionLayer) {
-                                /*
-                                 * Initial layer only image singletons are installed in the initial
-                                 * layer, but can be accessed from all extension layers.
-                                 */
-                                result = SingletonLayeredInstallationKind.getInstallationKind(trait) == SingletonLayeredInstallationKind.InstallationKind.INITIAL_LAYER_ONLY;
-                            }
-                        }
+                        present = true;
+                    } else if (extensionLayer && installationKind == SingletonLayeredInstallationKind.INITIAL_LAYER_ONLY) {
+                        /*
+                         * Initial layer only image singletons are installed in the initial
+                         * layer, but can be accessed from all extension layers.
+                         */
+                        present = true;
                     }
                 }
-                b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(result));
+                b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(present));
                 return true;
             }
         });
@@ -1249,32 +1391,23 @@ public class SubstrateGraphBuilderPlugins {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver unused, ValueNode classNode) {
                 Class<?> key = constantObjectParameter(b, targetMethod, 0, Class.class, classNode);
+                boolean present = ImageSingletons.contains(key);
+                var installationKind = getLayeredInstallationKind(key, present, imageLayer, layeredSingletonSupport);
 
-                if (imageLayer && !ImageSingletons.contains(key)) {
-                    var trait = layeredSingletonSupport.getTraitForUninstalledSingleton(key, SingletonTraitKind.LAYERED_INSTALLATION_KIND);
-                    if (trait != null) {
-                        if (sharedLayer) {
-                            if (SingletonLayeredInstallationKind.getInstallationKind(trait) == SingletonLayeredInstallationKind.InstallationKind.APP_LAYER_ONLY) {
-                                /*
-                                 * This singleton is only installed in the application layer heap.
-                                 * All other layers looks refer to this singleton.
-                                 */
-                                b.addPush(JavaKind.Object, LoadImageSingletonFactory.loadApplicationOnlyImageSingleton(key, b.getMetaAccess()));
-                                return true;
-                            }
-                        }
-                        if (extensionLayer) {
-                            if (SingletonLayeredInstallationKind.getInstallationKind(trait) == SingletonLayeredInstallationKind.InstallationKind.INITIAL_LAYER_ONLY) {
-                                /*
-                                 * This singleton is only installed in the initial layer heap. When
-                                 * allowed, all other layers lookups refer to this singleton.
-                                 */
-                                JavaConstant initialSingleton = layeredSingletonSupport.getInitialLayerOnlyImageSingleton(key);
-                                b.addPush(JavaKind.Object, ConstantNode.forConstant(initialSingleton, b.getMetaAccess(), b.getGraph()));
-                                return true;
-                            }
-                        }
-                    }
+                if (sharedLayer && installationKind == SingletonLayeredInstallationKind.APP_LAYER_ONLY) {
+                    /* See the corresponding ImageSingletons.contains plugin above. */
+                    b.addPush(JavaKind.Object, AccessImageSingletonFactory.loadApplicationOnlyImageSingleton(key, b.getMetaAccess()));
+                    return true;
+                }
+                if (!present && extensionLayer && installationKind == SingletonLayeredInstallationKind.INITIAL_LAYER_ONLY) {
+                    /*
+                     * This singleton is only installed in the initial layer heap. When
+                     * allowed, all other layers lookups refer to this singleton.
+                     */
+                    var loader = HostedImageLayerBuildingSupport.singleton().getSingletonLoader();
+                    JavaConstant initialSingleton = loader.loadInitialLayerOnlyImageSingleton(key);
+                    b.addPush(JavaKind.Object, ConstantNode.forConstant(initialSingleton, b.getMetaAccess(), b.getGraph()));
+                    return true;
                 }
 
                 Object singleton = layeredSingletonSupport.lookup(key, true, false);
@@ -1284,14 +1417,32 @@ public class SubstrateGraphBuilderPlugins {
         });
     }
 
+    /** Resolves the layered handling needed for an ImageSingletons access. */
+    private static SingletonLayeredInstallationKind getLayeredInstallationKind(Class<?> key, boolean present, boolean imageLayer, LayeredImageSingletonSupport singletonSupport) {
+        if (!imageLayer) {
+            return null;
+        }
+
+        if (present) {
+            /* An installed hosted value needs special treatment only when it is APP_LAYER_ONLY. */
+            return singletonSupport.getKeysWithTrait(SingletonLayeredInstallationKind.APP_LAYER_ONLY).contains(key) ? SingletonLayeredInstallationKind.APP_LAYER_ONLY : null;
+        }
+
+        var trait = singletonSupport.getTraitForUninstalledSingleton(key, LayeredInstallationKindSingletonTrait.class);
+        return trait == null ? null : trait.metadata();
+    }
+
+    /** Folds platform-group membership using the original guest types, without materializing a builder Class. */
     private static void registerPlatformPlugins(InvocationPlugins plugins) {
+        ResolvedJavaType targetPlatform = GuestAccess.get().lookupType(ImageSingletons.lookup(Platform.class).getClass());
         Registration r = new Registration(plugins, Platform.class);
         r.register(new RequiredInvocationPlugin("includedIn", Class.class) {
-            @SuppressWarnings("unchecked")
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode classNode) {
-                Class<? extends Platform> platform = constantObjectParameter(b, targetMethod, 0, Class.class, classNode);
-                boolean result = Platform.includedIn(platform);
+                checkParameterUsage(classNode.isConstant(), b, targetMethod, 0, "parameter is not a compile time constant");
+                ResolvedJavaType group = asConstantType(b, classNode);
+                checkParameterUsage(group != null, b, targetMethod, 0, "parameter is null");
+                boolean result = OriginalClassProvider.getOriginalType(group).isAssignableFrom(targetPlatform);
                 b.addPush(JavaKind.Boolean, ConstantNode.forBoolean(result));
                 return true;
             }
@@ -1338,14 +1489,10 @@ public class SubstrateGraphBuilderPlugins {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode objectNode) {
                 receiver.get(true);
-                if (ReferenceAccess.singleton().haveCompressedReferences()) {
-                    ValueNode compressedObj = SubstrateCompressionNode.compress(b.getGraph(), objectNode, ImageSingletons.lookup(CompressEncoding.class));
-                    JavaKind compressedIntKind = JavaKind.fromWordSize(ConfigurationValues.getObjectLayout().getReferenceSize());
-                    ValueNode compressedValue = b.add(WordCastNode.narrowOopToUntrackedWord(compressedObj, compressedIntKind));
-                    b.addPush(JavaKind.Object, ZeroExtendNode.convertUnsigned(compressedValue, FrameAccess.getWordStamp(), NodeView.DEFAULT));
-                } else {
-                    b.addPush(JavaKind.Object, WordCastNode.objectToUntrackedPointer(objectNode, ConfigurationValues.getWordKind()));
-                }
+                ValueNode compressedObj = SubstrateCompressionNode.compress(b.getGraph(), objectNode, ImageSingletons.lookup(CompressEncoding.class));
+                JavaKind compressedIntKind = JavaKind.fromWordSize(ObjectLayout.singleton().getReferenceSize());
+                ValueNode compressedValue = b.add(WordCastNode.narrowOopToUntrackedWord(compressedObj, compressedIntKind));
+                b.addPush(JavaKind.Object, ZeroExtendNode.convertUnsigned(compressedValue, SubstrateTarget.getWordStamp(), NodeView.DEFAULT));
                 return true;
             }
         });
@@ -1353,16 +1500,12 @@ public class SubstrateGraphBuilderPlugins {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode wordNode) {
                 receiver.get(true);
-                if (ReferenceAccess.singleton().haveCompressedReferences()) {
-                    CompressEncoding encoding = ImageSingletons.lookup(CompressEncoding.class);
-                    JavaKind compressedIntKind = JavaKind.fromWordSize(ConfigurationValues.getObjectLayout().getReferenceSize());
-                    NarrowOopStamp compressedStamp = (NarrowOopStamp) SubstrateNarrowOopStamp.compressed((AbstractObjectStamp) StampFactory.object(), encoding);
-                    ValueNode narrowNode = b.add(NarrowNode.convertUnsigned(wordNode, StampFactory.forKind(compressedIntKind), NodeView.DEFAULT));
-                    WordCastNode compressedObj = b.add(WordCastNode.wordToNarrowObject(narrowNode, compressedStamp));
-                    b.addPush(JavaKind.Object, SubstrateCompressionNode.uncompress(b.getGraph(), compressedObj, encoding));
-                } else {
-                    b.addPush(JavaKind.Object, WordCastNode.wordToObject(wordNode, ConfigurationValues.getWordKind()));
-                }
+                CompressEncoding encoding = ImageSingletons.lookup(CompressEncoding.class);
+                JavaKind compressedIntKind = JavaKind.fromWordSize(ObjectLayout.singleton().getReferenceSize());
+                NarrowOopStamp compressedStamp = (NarrowOopStamp) SubstrateNarrowOopStamp.compressed((AbstractObjectStamp) StampFactory.object(), encoding);
+                ValueNode narrowNode = b.add(NarrowNode.convertUnsigned(wordNode, StampFactory.forKind(compressedIntKind), NodeView.DEFAULT));
+                WordCastNode compressedObj = b.add(WordCastNode.wordToNarrowObject(narrowNode, compressedStamp));
+                b.addPush(JavaKind.Object, SubstrateCompressionNode.uncompress(b.getGraph(), compressedObj, encoding));
                 return true;
             }
         });
@@ -1372,6 +1515,92 @@ public class SubstrateGraphBuilderPlugins {
         InvocationPlugins.Registration r = new InvocationPlugins.Registration(plugins, "jdk.internal.util.ArraysSupport");
         r.register(new StandardGraphBuilderPlugins.VectorizedMismatchInvocationPlugin());
         r.register(new StandardGraphBuilderPlugins.VectorizedHashCodeInvocationPlugin());
+    }
+
+    private static void registerDualPivotQuicksortPlugins(InvocationPlugins plugins, ParsingReason parsingReason) {
+        if (parsingReason != ParsingReason.PointsToAnalysis && parsingReason != ParsingReason.AOTCompilation) {
+            return;
+        }
+        Variant variant = SimdSortSupport.getSupportedVariant();
+        if (variant == Variant.NONE || !NativeLibraries.singleton().hasStaticLibrary("simdsort")) {
+            return;
+        }
+
+        GuestAccess guestAccess = GuestAccess.get();
+        ResolvedJavaType simdSortSupport = guestAccess.lookupType(SimdSortSupport.class);
+        ResolvedJavaMethod sortWrapper = guestAccess.lookupMethod(simdSortSupport, variant.sortWrapperName(), Object.class, int.class, int.class, int.class, Object.class);
+        ResolvedJavaMethod partitionWrapper = guestAccess.lookupMethod(simdSortSupport, variant.partitionWrapperName(), Object.class, int.class, int.class, int.class, int.class, int.class,
+                        Object.class);
+
+        Registration r = new Registration(plugins, "java.util.DualPivotQuicksort");
+        r.register(new OptionalInvocationPlugin("sort", Class.class, Object.class, long.class, int.class, int.class,
+                        new TypeSymbol("java.util.DualPivotQuicksort$SortOperation")) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode elementType, ValueNode array,
+                            ValueNode offset, ValueNode low, ValueNode high, ValueNode sortOperation) {
+                JavaKind elementKind = getSimdSortElementKind(b, variant, elementType, offset);
+                if (elementKind == null) {
+                    return false;
+                }
+                ValueNode arrayNonNull = b.nullCheckedValue(array);
+                ValueNode jvmType = b.add(ConstantNode.forInt(SimdSortSupport.toJVMType(elementKind)));
+                ResolvedJavaMethod wrapper = lookupInCurrentUniverse(b.getMetaAccess(), sortWrapper);
+                b.handleReplacedInvoke(InvokeKind.Static, wrapper, new ValueNode[]{arrayNonNull, jvmType, low, high, sortOperation}, false);
+                return true;
+            }
+        });
+        r.register(new OptionalInvocationPlugin("partition", Class.class, Object.class, long.class, int.class, int.class, int.class, int.class,
+                        new TypeSymbol("java.util.DualPivotQuicksort$PartitionOperation")) {
+            @Override
+            public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode elementType, ValueNode array,
+                            ValueNode offset, ValueNode low, ValueNode high, ValueNode pivotIndex1, ValueNode pivotIndex2, ValueNode partitionOperation) {
+                JavaKind elementKind = getSimdSortElementKind(b, variant, elementType, offset);
+                if (elementKind == null) {
+                    return false;
+                }
+                ValueNode arrayNonNull = b.nullCheckedValue(array);
+                ValueNode jvmType = b.add(ConstantNode.forInt(SimdSortSupport.toJVMType(elementKind)));
+                ResolvedJavaMethod wrapper = lookupInCurrentUniverse(b.getMetaAccess(), partitionWrapper);
+                b.handleReplacedInvoke(InvokeKind.Static, wrapper, new ValueNode[]{arrayNonNull, jvmType, low, high, pivotIndex1, pivotIndex2, partitionOperation}, false);
+                return true;
+            }
+        });
+    }
+
+    private static ResolvedJavaMethod lookupInCurrentUniverse(MetaAccessProvider metaAccess, ResolvedJavaMethod method) {
+        if (metaAccess instanceof UniverseMetaAccess universeMetaAccess) {
+            ResolvedJavaMethod wrappedMethod = lookupInCurrentUniverse(universeMetaAccess.getWrapped(), method);
+            return universeMetaAccess.getUniverse().lookup(wrappedMethod);
+        }
+        return method;
+    }
+
+    private static JavaKind getSimdSortElementKind(GraphBuilderContext b, Variant variant, ValueNode elementType, ValueNode offset) {
+        if (!elementType.isConstant()) {
+            return null;
+        }
+        JavaKind elementKind = SimdSortSupport.getSupportedJavaKind(variant, b.getConstantReflection().asJavaType(elementType.asJavaConstant()));
+        if (elementKind == null) {
+            return null;
+        }
+        if (!offset.isJavaConstant() || offset.asJavaConstant().asLong() != ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), elementKind)) {
+            /* The native routines expect indices relative to the first array element. */
+            return null;
+        }
+        return elementKind;
+    }
+
+    private static void registerPoly1305Plugin(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, "com.sun.crypto.provider.Poly1305");
+        r.register(new Poly1305ProcessBlocksPlugin());
+    }
+
+    private static void registerIntegerPolynomialPlugins(InvocationPlugins plugins) {
+        Registration r = new Registration(plugins, "sun.security.util.math.intpoly.MontgomeryIntegerPolynomialP256");
+        r.register(new IntegerPolynomialP256MontgomeryMultPlugin());
+
+        r = new Registration(plugins, "sun.security.util.math.intpoly.IntegerPolynomial");
+        r.register(new IntegerPolynomialAssignPlugin());
     }
 
     public static class SubstrateCipherBlockChainingCryptPlugin extends StandardGraphBuilderPlugins.CipherBlockChainingCryptPlugin {
@@ -1389,6 +1618,55 @@ public class SubstrateGraphBuilderPlugins {
         protected ResolvedJavaType getTypeAESCrypt(MetaAccessProvider metaAccess, ResolvedJavaType context) throws ClassNotFoundException {
             Class<?> classAESCrypt = ReflectionUtil.lookupClass("com.sun.crypto.provider.AESCrypt");
             return metaAccess.lookupJavaType(classAESCrypt);
+        }
+    }
+
+    public static class SubstrateElectronicCodeBookCryptPlugin extends StandardGraphBuilderPlugins.ElectronicCodeBookCryptPlugin {
+
+        public SubstrateElectronicCodeBookCryptPlugin(AESNode.CryptMode mode) {
+            super(mode);
+        }
+
+        @Override
+        protected boolean canApply(GraphBuilderContext b) {
+            return b instanceof BytecodeParser;
+        }
+
+        @Override
+        protected ResolvedJavaType getTypeAESCrypt(MetaAccessProvider metaAccess, ResolvedJavaType context) throws ClassNotFoundException {
+            Class<?> classAESCrypt = ReflectionUtil.lookupClass("com.sun.crypto.provider.AESCrypt");
+            return metaAccess.lookupJavaType(classAESCrypt);
+        }
+    }
+
+    public static class SubstrateGaloisCounterModeCryptPlugin extends StandardGraphBuilderPlugins.GaloisCounterModeCryptPlugin {
+
+        @Override
+        protected boolean canApply(GraphBuilderContext b) {
+            return b instanceof BytecodeParser;
+        }
+
+        @Override
+        protected ResolvedJavaType getTypeAESCrypt(MetaAccessProvider metaAccess, ResolvedJavaType context) throws ClassNotFoundException {
+            Class<?> classAESCrypt = ReflectionUtil.lookupClass("com.sun.crypto.provider.AESCrypt");
+            return metaAccess.lookupJavaType(classAESCrypt);
+        }
+
+        @Override
+        protected ResolvedJavaType getTypeGCTR(MetaAccessProvider metaAccess, ResolvedJavaType context) throws ClassNotFoundException {
+            Class<?> classGCTR = ReflectionUtil.lookupClass("com.sun.crypto.provider.GCTR");
+            return metaAccess.lookupJavaType(classGCTR);
+        }
+
+        @Override
+        protected ResolvedJavaType getTypeGHASH(MetaAccessProvider metaAccess, ResolvedJavaType context) throws ClassNotFoundException {
+            Class<?> classGHASH = ReflectionUtil.lookupClass("com.sun.crypto.provider.GHASH");
+            return metaAccess.lookupJavaType(classGHASH);
+        }
+
+        @Override
+        public boolean isRuntimeChecked(Architecture arch) {
+            return false;
         }
     }
 
@@ -1432,6 +1710,23 @@ public class SubstrateGraphBuilderPlugins {
                 return false;
             }
         });
+
+        r = new Registration(plugins, "com.sun.crypto.provider.ElectronicCodeBook");
+        r.register(new SubstrateElectronicCodeBookCryptPlugin(AESNode.CryptMode.ENCRYPT) {
+            @Override
+            public boolean isRuntimeChecked(Architecture arch) {
+                return false;
+            }
+        });
+        r.register(new SubstrateElectronicCodeBookCryptPlugin(AESNode.CryptMode.DECRYPT) {
+            @Override
+            public boolean isRuntimeChecked(Architecture arch) {
+                return false;
+            }
+        });
+
+        r = new Registration(plugins, "com.sun.crypto.provider.GaloisCounterMode");
+        r.register(new SubstrateGaloisCounterModeCryptPlugin());
     }
 
     private static <T> T constantObjectParameter(GraphBuilderContext b, ResolvedJavaMethod targetMethod, int parameterIndex, Class<T> declaredType, ValueNode classNode) {
@@ -1461,4 +1756,5 @@ public class SubstrateGraphBuilderPlugins {
 
         throw UserError.abort("%s: parameter %s of call to %s in %s", message, parameterName, targetMethod, b.getMethod().asStackTraceElement(b.bci()));
     }
+
 }

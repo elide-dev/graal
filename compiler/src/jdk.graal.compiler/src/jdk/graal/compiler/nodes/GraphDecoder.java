@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2015, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2015, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,6 +24,7 @@
  */
 package jdk.graal.compiler.nodes;
 
+import static jdk.graal.compiler.debug.GraalError.guarantee;
 import static jdk.graal.compiler.debug.GraalError.shouldNotReachHere;
 
 import java.util.ArrayDeque;
@@ -36,13 +37,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.stream.IntStream;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 
 import jdk.graal.compiler.core.common.Fields;
+import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.PermanentBailoutException;
+import jdk.graal.compiler.core.common.type.StampFactory;
+import jdk.graal.compiler.core.common.util.CompilationAlarm;
+import jdk.graal.compiler.core.common.util.IntList;
 import jdk.graal.compiler.core.common.util.TypeReader;
 import jdk.graal.compiler.core.common.util.UnsafeArrayTypeReader;
 import jdk.graal.compiler.debug.Assertions;
@@ -60,18 +66,37 @@ import jdk.graal.compiler.graph.NodeList;
 import jdk.graal.compiler.graph.NodeSourcePosition;
 import jdk.graal.compiler.graph.NodeSuccessorList;
 import jdk.graal.compiler.nodes.GraphDecoder.MethodScope;
+import jdk.graal.compiler.nodes.calc.NarrowNode;
 import jdk.graal.compiler.nodes.extended.IntegerSwitchNode;
 import jdk.graal.compiler.nodes.extended.SwitchNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin;
+import jdk.graal.compiler.nodes.java.AllocateWithExceptionNode;
+import jdk.graal.compiler.nodes.java.DynamicNewArrayNode;
+import jdk.graal.compiler.nodes.java.DynamicNewArrayWithExceptionNode;
+import jdk.graal.compiler.nodes.java.DynamicNewInstanceNode;
+import jdk.graal.compiler.nodes.java.DynamicNewInstanceWithExceptionNode;
+import jdk.graal.compiler.nodes.java.ExceptionObjectNode;
+import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
+import jdk.graal.compiler.nodes.java.NewArrayNode;
+import jdk.graal.compiler.nodes.java.NewArrayWithExceptionNode;
+import jdk.graal.compiler.nodes.java.NewInstanceNode;
+import jdk.graal.compiler.nodes.java.NewInstanceWithExceptionNode;
+import jdk.graal.compiler.nodes.java.NewMultiArrayNode;
+import jdk.graal.compiler.nodes.java.NewMultiArrayWithExceptionNode;
+import jdk.graal.compiler.nodes.virtual.EscapeObjectState;
+import jdk.graal.compiler.nodes.virtual.MaterializedObjectState;
+import jdk.graal.compiler.nodes.virtual.VirtualObjectNode;
+import jdk.graal.compiler.nodes.virtual.VirtualObjectState;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.phases.util.ValueMergeUtil;
 import jdk.graal.compiler.replacements.nodes.MethodHandleWithExceptionNode;
 import jdk.vm.ci.code.Architecture;
+import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.meta.Assumptions;
 import jdk.vm.ci.meta.DeoptimizationAction;
 import jdk.vm.ci.meta.DeoptimizationReason;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
-import jdk.vm.ci.meta.PrimitiveConstant;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
@@ -83,10 +108,412 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  */
 public class GraphDecoder {
 
+    /**
+     * Selects optional adaptations while decoding an encoded graph. {@link #DEFAULT} recreates the
+     * encoded graph as-is; other values are explicit opt-ins for callers that know the decoded graph
+     * must be adapted before it is used.
+     * <p>
+     * OOME edge repair is intentionally performed while an encoded graph is decoded for a particular
+     * inline site, before the invoke boundary is removed by inlining. If an encoded callee contains a
+     * plain allocation and is inlined into a caller whose invoke can catch {@link OutOfMemoryError},
+     * the inlinee must expose an unwind before inlining so the existing inlining machinery can connect
+     * that unwind to the caller's concrete exception successor. A later generic compiler phase would
+     * have to reconstruct the correct handler instance after inlining from bytecode metadata, frame
+     * states, or source positions, which is not reliable for duplicated inline scopes. The
+     * SVM-specific policy that selects this context is documented in
+     * {@code com.oracle.svm.hosted.phases.OOMEExceptionEdgePolicy}.
+     */
+    public enum DecodeContext {
+        /** Decode the encoded graph without changing its shape. */
+        DEFAULT,
+        /**
+         * Restore explicit OOME exception edges for allocation nodes. This is used when an encoded
+         * graph is materialized for inlining into a call site whose caller can catch an escaping
+         * {@link OutOfMemoryError}.
+         */
+        OOME_EXCEPTION_EDGES
+    }
+
+    /**
+     * Per-{@link MethodScope} state used by a {@link DecodePolicy}. The default policy does not need
+     * any state, but non-default policies can use this object to carry information across hooks while
+     * a single encoded method is being decoded.
+     */
+    protected static class DecodeScopeData {
+        protected boolean isOOMEPolicyScope() {
+            return false;
+        }
+    }
+
+    /**
+     * Defines optional graph-shape adaptations performed while an encoded graph is decoded.
+     * <p>
+     * The base policy is deliberately a no-op and preserves the encoded graph shape. Subclasses
+     * customize only the decode points where the encoded shape can be insufficient for the caller
+     * context:
+     * <ul>
+     * <li>invokes, after their call target has been decoded but before successors are connected,</li>
+     * <li>exception edges, when a {@link WithExceptionNode} successor is materialized, and</li>
+     * <li>fixed nodes, before subclass-specific simplification sees the decoded node.</li>
+     * </ul>
+     * Policies must preserve the order-id mapping for any node they replace, because later decode
+     * steps and inlining cleanup use those ids to reconnect control and data flow.
+     */
+    protected class DecodePolicy {
+        /**
+         * Creates decode-policy state for {@code methodScope}. If the new method is decoded as part
+         * of an existing policy scope, {@code inheritedScopeData} gives the policy a chance to share
+         * state across nested decoded methods.
+         */
+        protected DecodeScopeData createScopeData(@SuppressWarnings("unused") MethodScope methodScope, @SuppressWarnings("unused") DecodeScopeData inheritedScopeData) {
+            return null;
+        }
+
+        /**
+         * Gives the policy a chance to replace or annotate an invoke before normal and exceptional
+         * successors are connected.
+         *
+         * @param callTarget the decoded call target, or {@code null} in paths where the caller has not
+         *            materialized the call-target node yet
+         * @return the invoke data to use for the rest of invoke decoding
+         */
+        protected InvokeData prepareInvoke(@SuppressWarnings("unused") MethodScope methodScope, @SuppressWarnings("unused") LoopScope loopScope, InvokeData invokeData,
+                        @SuppressWarnings("unused") CallTargetNode callTarget) {
+            return invokeData;
+        }
+
+        /**
+         * Connects the exception edge for a decoded {@link WithExceptionNode}. The default expects an
+         * encoded exception successor and is therefore only valid for exception edges that were already
+         * present in the encoded graph.
+         */
+        protected void prepareExceptionEdge(MethodScope methodScope, LoopScope loopScope, WithExceptionNode withException, int exceptionOrderId, NodeSourcePosition sourcePosition) {
+            if (exceptionOrderId <= GraphEncoder.NULL_ORDER_ID) {
+                throw GraalError.shouldNotReachHere(Assertions.errorMessage(methodScope, loopScope, withException, exceptionOrderId, sourcePosition));
+            }
+            withException.setExceptionEdge((AbstractBeginNode) makeStubNode(methodScope, loopScope, exceptionOrderId));
+        }
+
+        /**
+         * Prepares a decoded fixed node before subclass-specific fixed-node handling. Policies may
+         * return a replacement node. Callers that continue processing the node must use the returned
+         * value.
+         */
+        protected FixedNode prepareFixedNode(@SuppressWarnings("unused") MethodScope methodScope, @SuppressWarnings("unused") LoopScope loopScope, @SuppressWarnings("unused") int nodeOrderId,
+                        FixedNode node) {
+            return node;
+        }
+
+        /**
+         * Performs policy-specific cleanup after all nodes in the root scope have been decoded.
+         */
+        protected void cleanupGraph(@SuppressWarnings("unused") MethodScope methodScope) {
+        }
+    }
+
+    /**
+     * Policy used by {@link DecodeContext#OOME_EXCEPTION_EDGES}. It restores the exception-edge
+     * structure that an encoded graph may have lost for allocation OOMEs.
+     * <p>
+     * The policy intentionally does not affect default decoding. When selected for a particular
+     * materialization site, it converts plain allocation nodes to their {@link AllocateWithExceptionNode}
+     * variants, synthesizes an exception object and unwind exit for OOME paths, and converts decoded
+     * plain invokes to {@link InvokeWithExceptionNode}s when a non-inlined child call must also be able
+     * to throw through the caller's OOME handler.
+     * <p>
+     * The restored allocation node keeps a normal {@code stateBefore}. The actual exceptional state
+     * is carried by the synthetic {@link ExceptionObjectNode}, and the synthetic unwind/merge state
+     * is created from that exception value.
+     */
+    protected final class OOMEDecodePolicy extends DecodePolicy {
+        /**
+         * Owner for synthetic OOME exits created while decoding one scope. A decoder can explicitly
+         * pass inherited scope data to share this owner with nested scopes. PE inlining normally lets
+         * each decoded inlinee own its synthetic exits and forwards them during inline cleanup, which
+         * preserves intermediate OOME handlers.
+         */
+        private final class OOMEOwnerData {
+            final MethodScope methodScope;
+            OOMEExceptionExit exceptionExit;
+
+            OOMEOwnerData(MethodScope methodScope) {
+                this.methodScope = methodScope;
+            }
+        }
+
+        /**
+         * Scope-local policy state. Multiple scopes can point at the same {@link OOMEOwnerData} when a
+         * caller deliberately provides inherited OOME scope data.
+         */
+        private final class OOMEScopeData extends DecodeScopeData {
+            final OOMEOwnerData owner;
+
+            OOMEScopeData(MethodScope methodScope) {
+                this.owner = new OOMEOwnerData(methodScope);
+            }
+
+            OOMEScopeData(OOMEOwnerData owner) {
+                this.owner = owner;
+            }
+
+            @Override
+            protected boolean isOOMEPolicyScope() {
+                return true;
+            }
+        }
+
+        /**
+         * The synthetic OOME exit for an owner scope. The first restored OOME edge can connect
+         * directly to {@link #unwind}; subsequent edges lazily introduce {@link #merge} and
+         * {@link #exceptionPhi}.
+         */
+        private final class OOMEExceptionExit {
+            UnwindNode unwind;
+            MergeNode merge;
+            ValuePhiNode exceptionPhi;
+            FrameState exceptionState;
+        }
+
+        /**
+         * Inherit the owner only when the embedding decoder explicitly supplies inherited OOME scope
+         * data. Otherwise, the current scope owns its synthetic OOME exits.
+         */
+        @Override
+        protected DecodeScopeData createScopeData(MethodScope methodScope, DecodeScopeData inheritedScopeData) {
+            if (inheritedScopeData instanceof OOMEScopeData oomeScopeData) {
+                return new OOMEScopeData(oomeScopeData.owner);
+            }
+            return new OOMEScopeData(methodScope);
+        }
+
+        /**
+         * A decoded invoke in an OOME-protected context must be a real exception split if it is not
+         * inlined later. Marking the invoke as in-OOME-try is useful for propagation, but the
+         * exception successor is what lets exceptions from a non-inlined child call reach the caller's
+         * handler.
+         */
+        @Override
+        protected InvokeData prepareInvoke(MethodScope methodScope, LoopScope loopScope, InvokeData invokeData, CallTargetNode callTarget) {
+            invokeData.invoke.setInOOMETry(true);
+            if (invokeData.invoke instanceof InvokeNode invokeNode && (callTarget == null || callTarget instanceof MethodCallTargetNode)) {
+                CallTargetNode replacementCallTarget = callTarget != null && callTarget.isAlive() ? callTarget : null;
+                return invokeData.copyWithInvoke(createInvokeWithException(loopScope, invokeData, replacementCallTarget, invokeNode));
+            }
+            return invokeData;
+        }
+
+        /**
+         * Encoded allocation nodes normally do not have an exception successor. In OOME mode, missing
+         * exception successors are repaired by adding a synthetic exception object and unwind.
+         */
+        @Override
+        protected void prepareExceptionEdge(MethodScope methodScope, LoopScope loopScope, WithExceptionNode withException, int exceptionOrderId, NodeSourcePosition sourcePosition) {
+            if (exceptionOrderId <= GraphEncoder.NULL_ORDER_ID) {
+                addSyntheticExceptionEdge(methodScope, loopScope, withException, sourcePosition);
+            } else {
+                super.prepareExceptionEdge(methodScope, loopScope, withException, exceptionOrderId, sourcePosition);
+            }
+        }
+
+        /**
+         * Restores allocation OOME modelling for decoded plain allocation nodes. If the node already
+         * has an exception edge, or is not an allocation kind handled by
+         * {@link #createAllocationWithException(FixedNode)}, the encoded node is left unchanged.
+         */
+        @Override
+        protected FixedNode prepareFixedNode(MethodScope methodScope, LoopScope loopScope, int nodeOrderId, FixedNode node) {
+            if (node instanceof WithExceptionNode) {
+                return node;
+            }
+
+            AllocateWithExceptionNode replacement = createAllocationWithException(node);
+            if (replacement == null) {
+                return node;
+            }
+
+            replacement.setNodeSourcePosition(node.getNodeSourcePosition());
+            graph.add(replacement);
+            replaceAllocationNode(methodScope, loopScope, nodeOrderId, (FixedWithNextNode) node, replacement);
+            return replacement;
+        }
+
+        /**
+         * Adds the synthetic exception object for one restored OOME edge and registers it with the
+         * owner unwind path. The exception object's state describes the exceptional value for the
+         * restored OOME path.
+         */
+        private void addSyntheticExceptionEdge(MethodScope methodScope, LoopScope loopScope, WithExceptionNode withException, NodeSourcePosition sourcePosition) {
+            ExceptionObjectNode exceptionObject = createOOMEExceptionObject();
+            exceptionObject.setNodeSourcePosition(sourcePosition);
+            OOMEScopeData scopeData = oomeScopeData(methodScope);
+            exceptionObject.setStateAfter(createOOMEExceptionStateAfter(methodScope, scopeData.owner.methodScope, exceptionObject));
+            withException.setExceptionEdge(exceptionObject);
+            addUnwind(scopeData.owner, loopScope, exceptionObject);
+        }
+
+        /**
+         * Returns the OOME policy state for {@code methodScope}. This is only valid in OOME decode
+         * mode and deliberately asserts that the scope was created with matching policy state.
+         */
+        private OOMEScopeData oomeScopeData(MethodScope methodScope) {
+            assert methodScope.decodeScopeData instanceof OOMEScopeData : Assertions.errorMessage(methodScope, methodScope.decodeContext);
+            return (OOMEScopeData) methodScope.decodeScopeData;
+        }
+
+        /**
+         * Splices {@code replacement} into the normal control-flow path and adds a synthetic
+         * exception path that unwinds to the nearest OOME-catching inline scope.
+         */
+        private void replaceAllocationNode(MethodScope methodScope, LoopScope loopScope, int nodeOrderId, FixedWithNextNode node, AllocateWithExceptionNode replacement) {
+            AbstractBeginNode next = createReplacementNext(node);
+
+            node.replaceAtPredecessor(replacement);
+            replacement.setNext(next);
+            addSyntheticExceptionEdge(methodScope, loopScope, replacement, node.getNodeSourcePosition());
+            node.replaceAtUsagesAndDelete(replacement);
+            registerNode(loopScope, nodeOrderId, replacement, true, false);
+        }
+
+        /**
+         * Detaches the original normal successor and ensures the replacement's normal successor
+         * starts at an {@link AbstractBeginNode}, as required for split nodes with a distinct
+         * exception edge.
+         */
+        private AbstractBeginNode createReplacementNext(FixedWithNextNode node) {
+            FixedNode next = node.next();
+            node.setNext(null);
+            return BeginNode.begin(next);
+        }
+
+        /**
+         * Adds {@code exceptionObject} to a synthetic OOME unwind path. Multiple allocation
+         * exception edges are merged into a single {@link UnwindNode}, matching the shape expected by
+         * graph-copy inlining.
+         */
+        private void addUnwind(OOMEOwnerData ownerData, LoopScope loopScope, ExceptionObjectNode exceptionObject) {
+            OOMEExceptionExit exit = ownerData.exceptionExit;
+            if (exit != null && !isOOMEExceptionExitUsable(exit)) {
+                ownerData.methodScope.returnAndUnwindNodes.remove(exit.unwind);
+                ownerData.exceptionExit = null;
+                exit = null;
+            }
+
+            OOMEExceptionPath exceptionPath = appendOOMELoopExits(loopScope, exceptionObject);
+            if (exit == null) {
+                exit = new OOMEExceptionExit();
+                exit.unwind = graph.add(new UnwindNode(exceptionPath.exceptionValue));
+                exit.exceptionState = exceptionPath.exceptionState;
+                exceptionPath.lastFixed.setNext(exit.unwind);
+                ownerData.exceptionExit = exit;
+                ownerData.methodScope.returnAndUnwindNodes.add(exit.unwind);
+                return;
+            }
+
+            if (exit.merge == null) {
+                UnwindNode unwind = exit.unwind;
+                ValueNode firstException = unwind.exception();
+                FixedWithNextNode beforeUnwind = (FixedWithNextNode) unwind.predecessor();
+                EndNode oldEnd = graph.add(new EndNode());
+                beforeUnwind.setNext(null);
+                beforeUnwind.setNext(oldEnd);
+
+                exit.merge = graph.add(new MergeNode());
+                exit.merge.addForwardEnd(oldEnd);
+                exit.merge.setNext(unwind);
+                exit.exceptionPhi = graph.addWithoutUnique(new ValuePhiNode(firstException.stamp(NodeView.DEFAULT).unrestricted(), exit.merge));
+                exit.exceptionPhi.addInput(firstException);
+                unwind.setException(exit.exceptionPhi);
+                exit.merge.setStateAfter(createOOMEUnwindMergeStateAfter(ownerData, exit.exceptionPhi));
+            }
+
+            EndNode newEnd = graph.add(new EndNode());
+            exceptionPath.lastFixed.setNext(newEnd);
+            exit.exceptionPhi.addInput(exceptionPath.exceptionValue);
+            exit.merge.addForwardEnd(newEnd);
+        }
+
+        /**
+         * Creates the frame state for the merge introduced when several synthetic OOME edges unwind
+         * from the same owner scope.
+         */
+        protected FrameState createOOMEUnwindMergeStateAfter(OOMEOwnerData ownerData, ValueNode exceptionValue) {
+            return ownerData.exceptionExit.exceptionState.duplicateModified(JavaKind.Object, JavaKind.Object, exceptionValue, null);
+        }
+
+        /**
+         * A synthetic OOME exit can become stale while decoding with simplification: the allocation
+         * whose exception edge first created the exit may be canonicalized away immediately after
+         * {@link #prepareFixedNode(MethodScope, LoopScope, int, FixedNode)} returns. In that case
+         * the cached direct unwind no longer has a predecessor, so the next restored OOME edge must
+         * create a fresh exit instead of trying to merge into the detached one.
+         */
+        private boolean isOOMEExceptionExitUsable(OOMEExceptionExit exit) {
+            if (exit.unwind == null || !exit.unwind.isAlive()) {
+                return false;
+            }
+            if (exit.merge == null) {
+                return exit.unwind.predecessor() instanceof FixedWithNextNode;
+            }
+            return exit.merge.isAlive() && exit.exceptionPhi != null && exit.exceptionPhi.isAlive() && exit.unwind.predecessor() == exit.merge;
+        }
+
+        /**
+         * Graph-copy inlining expects an inlinee to have at most one unwind. OOME decoding can add
+         * a synthetic unwind to a graph that already has an encoded unwind, so normalize both to a
+         * single exit before exposing the decoded graph.
+         */
+        @Override
+        protected void cleanupGraph(MethodScope methodScope) {
+            List<UnwindNode> unwinds = new ArrayList<>();
+            for (ControlSinkNode sink : methodScope.returnAndUnwindNodes) {
+                if (sink instanceof UnwindNode unwind && unwind.isAlive()) {
+                    unwinds.add(unwind);
+                }
+            }
+            if (unwinds.size() <= 1) {
+                return;
+            }
+
+            OOMEOwnerData owner = oomeScopeData(methodScope).owner;
+            GraalError.guarantee(owner.exceptionExit != null && owner.exceptionExit.exceptionState != null,
+                            "Multiple unwinds in an OOME decode scope require a synthetic OOME exit");
+            MergeNode merge = graph.add(new MergeNode());
+            ValueNode exception = ValueMergeUtil.mergeUnwindExceptions(merge, unwinds);
+            merge.setStateAfter(owner.exceptionExit.exceptionState.duplicateModified(JavaKind.Object, JavaKind.Object, exception, null));
+            UnwindNode unwind = graph.add(new UnwindNode(exception));
+            merge.setNext(unwind);
+
+            methodScope.returnAndUnwindNodes.removeIf(sink -> sink instanceof UnwindNode);
+            methodScope.returnAndUnwindNodes.add(unwind);
+        }
+    }
+
+    private final DecodePolicy defaultDecodePolicy = new DecodePolicy();
+    private final DecodePolicy oomeDecodePolicy = new OOMEDecodePolicy();
+
+    /**
+     * Maps a public decode context to the policy that implements it. Subclasses should prefer
+     * overriding the policy hooks over adding new conditionals to the main decode loop.
+     */
+    protected DecodePolicy decodePolicy(DecodeContext decodeContext) {
+        return decodeContext == DecodeContext.OOME_EXCEPTION_EDGES ? oomeDecodePolicy : defaultDecodePolicy;
+    }
+
+    /**
+     * Lets subclasses delegate exception-edge creation to the decode policy selected for
+     * {@code methodScope}. The default policy wires encoded exception successors, while specialized
+     * policies can synthesize missing exception exits for context-specific decoding.
+     */
+    protected void prepareExceptionEdge(MethodScope methodScope, LoopScope loopScope, WithExceptionNode withException, int exceptionOrderId,
+                    NodeSourcePosition sourcePosition) {
+        methodScope.decodePolicy.prepareExceptionEdge(methodScope, loopScope, withException, exceptionOrderId, sourcePosition);
+    }
+
     /** Decoding state maintained for each encoded graph. */
     protected class MethodScope {
-        /** The loop that contains the call. Only non-null during method inlining. */
-        public final LoopScope callerLoopScope;
+        /** The method that contains the call. Only non-null during method inlining. */
+        public final MethodScope caller;
+
         /**
          * Mark for nodes that were present before the decoding of this method started. Note that
          * nodes that were decoded after the mark can still be part of an outer method, since
@@ -107,6 +534,27 @@ public class GraphDecoder {
         /** The kind of loop explosion to be performed during decoding. */
         public final LoopExplosionPlugin.LoopExplosionKind loopExplosion;
 
+        /**
+         * The loop iteration currently being processed in this method. Prevents stack overflows by
+         * avoiding recursion.
+         */
+        public LoopScope currentLoopScope;
+
+        /**
+         * Context-sensitive behavior requested for this method materialization. The value is fixed
+         * when the scope is created so all node preparation in the scope uses one coherent policy.
+         */
+        public final DecodeContext decodeContext;
+
+        /** Policy selected from {@link #decodeContext}. */
+        protected final DecodePolicy decodePolicy;
+
+        /**
+         * Policy-owned scope state. The base decoder treats this as opaque and only passes it back to
+         * policy hooks.
+         */
+        protected final DecodeScopeData decodeScopeData;
+
         /** All return nodes encountered during decoding. */
         public final List<ControlSinkNode> returnAndUnwindNodes;
 
@@ -114,11 +562,22 @@ public class GraphDecoder {
         public final EconomicSet<Node> loopExplosionMerges;
 
         /**
+         * Replacement values for recognized key markers. Entries are added only after a marker's
+         * path has been {@linkplain #computeMergeKeyFilter recorded}. Before then,
+         * {@link LoopScope#getNode(int)} must return the marker for path discovery. Afterwards,
+         * this map resolves stale references even if the marker has been deleted.
+         */
+        public final EconomicMap<LoopExplosionKeyNode, ValueNode> loopExplosionKeyReplacements;
+
+        /**
          * The start of explosion, and the merge point for when irreducible loops are detected. Only
          * used when {@link MethodScope#loopExplosion} is
          * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#MERGE_EXPLODE}.
          */
         public MergeNode loopExplosionHead;
+
+        /** Explicit key location used when constructing the irreducible-loop dispatcher. */
+        public LoopExplosionMergeKeyFilter loopExplosionHeadKeyFilter;
 
         /**
          * The decoded inlining log. If this is the root method scope, it
@@ -141,12 +600,25 @@ public class GraphDecoder {
          */
         public InliningLogCodec.InliningLogDecoder inliningLogDecoder;
 
+        protected MethodScope(MethodScope caller, StructuredGraph graph, EncodedGraph encodedGraph, LoopExplosionPlugin.LoopExplosionKind loopExplosion) {
+            this(caller, graph, encodedGraph, loopExplosion, DecodeContext.DEFAULT);
+        }
+
         @SuppressWarnings("unchecked")
-        protected MethodScope(LoopScope callerLoopScope, StructuredGraph graph, EncodedGraph encodedGraph, LoopExplosionPlugin.LoopExplosionKind loopExplosion) {
-            this.callerLoopScope = callerLoopScope;
+        protected MethodScope(MethodScope caller, StructuredGraph graph, EncodedGraph encodedGraph, LoopExplosionPlugin.LoopExplosionKind loopExplosion, DecodeContext decodeContext) {
+            this(caller, graph, encodedGraph, loopExplosion, decodeContext, null);
+        }
+
+        @SuppressWarnings("unchecked")
+        protected MethodScope(MethodScope caller, StructuredGraph graph, EncodedGraph encodedGraph, LoopExplosionPlugin.LoopExplosionKind loopExplosion, DecodeContext decodeContext,
+                        DecodeScopeData inheritedDecodeScopeData) {
+            this.caller = caller;
             this.methodStartMark = graph.getMark();
             this.encodedGraph = encodedGraph;
             this.loopExplosion = loopExplosion;
+            this.decodeContext = decodeContext;
+            this.decodePolicy = decodePolicy(decodeContext);
+            this.decodeScopeData = decodePolicy.createScopeData(this, inheritedDecodeScopeData);
             this.returnAndUnwindNodes = new ArrayList<>(2);
 
             if (encodedGraph != null) {
@@ -154,7 +626,7 @@ public class GraphDecoder {
                 maxFixedNodeOrderId = reader.getUVInt();
                 GraphState.GuardsStage guardsStage = (GraphState.GuardsStage) readObject(this);
                 EnumSet<GraphState.StageFlag> stageFlags = (EnumSet<GraphState.StageFlag>) readObject(this);
-                if (callerLoopScope == null) {
+                if (caller == null) {
                     /**
                      * Only propagate stage flags in non-inlining scenarios. If the caller scope has
                      * not been guard lowered yet (or is a runtime compilation) while we inline
@@ -194,15 +666,22 @@ public class GraphDecoder {
                 orderIdWidth = 0;
             }
 
-            if (loopExplosion.useExplosion()) {
-                loopExplosionMerges = EconomicSet.create(Equivalence.IDENTITY);
-            } else {
-                loopExplosionMerges = null;
-            }
+            loopExplosionMerges = loopExplosion.useExplosion() ? EconomicSet.create(Equivalence.IDENTITY) : null;
+            /* Only registered markers are inserted, so their node IDs provide stable hashes. */
+            loopExplosionKeyReplacements = loopExplosion.mergeLoops() ? EconomicMap.create(Equivalence.IDENTITY) : null;
         }
 
-        public boolean isInlinedMethod() {
-            return false;
+        public final boolean isInlinedMethod() {
+            return caller != null;
+        }
+
+        /**
+         * Returns whether this method scope participates in OOME edge repair. This is intentionally
+         * phrased in terms of policy scope rather than {@link #decodeContext} so inherited policy
+         * state in nested decodes is accounted for.
+         */
+        protected boolean hasOOMEPolicyScope() {
+            return decodeScopeData != null && decodeScopeData.isOOMEPolicyScope();
         }
 
         public NodeSourcePosition getCallerNodeSourcePosition() {
@@ -211,19 +690,6 @@ public class GraphDecoder {
 
         public NodeSourcePosition getNodeSourcePosition(NodeSourcePosition position) {
             return position;
-        }
-
-        /**
-         * Sets the {@link #inliningLog} and {@link #optimizationLog} as the logs of the
-         * {@link #graph} if they are non-null.
-         */
-        public void replaceLogsForDecodedGraph() {
-            if (inliningLog != null) {
-                graph.setInliningLog(inliningLog);
-            }
-            if (optimizationLog != null) {
-                graph.setOptimizationLog(optimizationLog);
-            }
         }
     }
 
@@ -267,7 +733,7 @@ public class GraphDecoder {
     }
 
     /** Decoding state maintained for each loop in the encoded graph. */
-    protected static class LoopScope {
+    protected static final class LoopScope {
         public final MethodScope methodScope;
         public final LoopScope outer;
         public final int loopDepth;
@@ -276,34 +742,14 @@ public class GraphDecoder {
         /**
          * Creation trigger of this particular loop scope, i.e., the reason it was created.
          */
-        final LoopScopeTrigger trigger;
+        public final LoopScopeTrigger trigger;
         /**
-         * Upcoming, not yet processed, loop iterations created in the context of code duplication
-         * along loop exits. Only used when {@link MethodScope#loopExplosion} has
-         * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#duplicateLoopExits()}
-         * enabled.
+         * Unprocessed iteration queue and merge state shared by all iterations of this loop entry.
          */
-        public Deque<LoopScope> nextIterationFromLoopExitDuplication;
+        public final LoopEntryState loopEntryState;
         /**
-         * Same as {@link #nextIterationFromLoopExitDuplication} except that upcoming iterations
-         * have been created because the duplication of loop ends
-         * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#duplicateLoopEnds()}
-         * is enabled.
+         * Node order ID of the LoopBegin that created this loop scope.
          */
-        public Deque<LoopScope> nextIterationFromLoopEndDuplication;
-        /**
-         * Same as {@link #nextIterationFromLoopExitDuplication} except that upcoming iterations
-         * have been created because the unrolling of a loop with constant iteration count
-         * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#unrollLoops()}
-         * is enabled.
-         */
-        public Deque<LoopScope> nextIterationsFromUnrolling;
-        /**
-         * Information about already processed loop iterations for state merging during loop
-         * explosion. Only used when {@link MethodScope#loopExplosion} is
-         * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#MERGE_EXPLODE}.
-         */
-        public final EconomicMap<LoopExplosionState, LoopExplosionState> iterationStates;
         public final int loopBeginOrderId;
         /**
          * The worklist of fixed nodes to process. Since we already the correct processing order
@@ -333,18 +779,14 @@ public class GraphDecoder {
         protected LoopScope(MethodScope methodScope) {
             this.methodScope = methodScope;
             this.outer = null;
-            this.nextIterationFromLoopExitDuplication = methodScope.loopExplosion.duplicateLoopExits() || methodScope.loopExplosion.mergeLoops() ? new ArrayDeque<>(2) : null;
-            this.nextIterationFromLoopEndDuplication = methodScope.loopExplosion.duplicateLoopEnds() ? new ArrayDeque<>(2) : null;
-            this.nextIterationsFromUnrolling = methodScope.loopExplosion.unrollLoops() ? new ArrayDeque<>(2) : null;
             this.loopDepth = 0;
             this.loopIteration = 0;
-            this.iterationStates = null;
-            this.loopBeginOrderId = -1;
-            int nodeCount = methodScope.encodedGraph.nodeStartOffsets.length;
-            this.nodesToProcess = new BitSet(methodScope.maxFixedNodeOrderId);
-            this.createdNodes = new Node[nodeCount];
-            this.initialCreatedNodes = null;
             this.trigger = LoopScopeTrigger.START;
+            this.loopEntryState = new LoopEntryState(methodScope.loopExplosion);
+            this.loopBeginOrderId = -1;
+            this.nodesToProcess = new BitSet(methodScope.maxFixedNodeOrderId);
+            this.createdNodes = new Node[methodScope.encodedGraph.nodeStartOffsets.length];
+            this.initialCreatedNodes = null;
             this.writtenNodes = null;
         }
 
@@ -356,11 +798,8 @@ public class GraphDecoder {
          * created nodes instead of the initial nodes.
          */
         protected LoopScope(MethodScope methodScope, LoopScope outer, int loopDepth, int loopIteration, int loopBeginOrderId, LoopScopeTrigger trigger, Node[] initialCreatedNodes, Node[] createdNodes,
-                        Deque<LoopScope> nextIterationFromLoopExitDuplication,
-                        Deque<LoopScope> nextIterationFromLoopEndDuplication,
-                        Deque<LoopScope> nextIterationsFromUnrolling, EconomicMap<LoopExplosionState, LoopExplosionState> iterationStates) {
-            this(methodScope, outer, loopDepth, loopIteration, loopBeginOrderId, trigger, initialCreatedNodes, createdNodes, nextIterationFromLoopExitDuplication, nextIterationFromLoopEndDuplication,
-                            nextIterationsFromUnrolling, iterationStates, true);
+                        LoopEntryState loopEntryState) {
+            this(methodScope, outer, loopDepth, loopIteration, loopBeginOrderId, trigger, initialCreatedNodes, createdNodes, loopEntryState, true);
         }
 
         /**
@@ -373,19 +812,14 @@ public class GraphDecoder {
          * {@code false}, all read accesses use the created nodes.
          */
         protected LoopScope(MethodScope methodScope, LoopScope outer, int loopDepth, int loopIteration, int loopBeginOrderId, LoopScopeTrigger trigger, Node[] initialCreatedNodes, Node[] createdNodes,
-                        Deque<LoopScope> nextIterationFromLoopExitDuplication,
-                        Deque<LoopScope> nextIterationFromLoopEndDuplication,
-                        Deque<LoopScope> nextIterationsFromUnrolling, EconomicMap<LoopExplosionState, LoopExplosionState> iterationStates,
+                        LoopEntryState loopEntryState,
                         boolean reuseInitialNodes) {
             this.methodScope = methodScope;
             this.outer = outer;
             this.loopDepth = loopDepth;
             this.loopIteration = loopIteration;
             this.trigger = trigger;
-            this.nextIterationFromLoopExitDuplication = nextIterationFromLoopExitDuplication;
-            this.nextIterationFromLoopEndDuplication = nextIterationFromLoopEndDuplication;
-            this.nextIterationsFromUnrolling = nextIterationsFromUnrolling;
-            this.iterationStates = iterationStates;
+            this.loopEntryState = loopEntryState;
             this.loopBeginOrderId = loopBeginOrderId;
             this.nodesToProcess = new BitSet(methodScope.maxFixedNodeOrderId);
             this.initialCreatedNodes = initialCreatedNodes;
@@ -395,21 +829,6 @@ public class GraphDecoder {
             } else {
                 this.writtenNodes = null;
             }
-        }
-
-        /**
-         * Sets a node in the initial nodes of this scope and sets the written status of the node
-         * orderId to {@code false}. Reads of the node orderId after calling this method will access
-         * the initial nodes instead of the created nodes.
-         *
-         * @param nodeOrderId The orderId of the node
-         * @param node The node to be set in the initial nodes
-         */
-        public void clearNode(int nodeOrderId, Node node) {
-            if (writtenNodes != null) {
-                writtenNodes.clear(nodeOrderId);
-            }
-            initialCreatedNodes[nodeOrderId] = node;
         }
 
         /**
@@ -453,12 +872,27 @@ public class GraphDecoder {
          *         the created nodes. Otherwise, it is read form the initial nodes.
          */
         public Node getNode(int nodeOrderId) {
+            Node node;
             if (writtenNodes == null || writtenNodes.get(nodeOrderId)) {
-                return createdNodes[nodeOrderId];
+                node = createdNodes[nodeOrderId];
             } else {
                 assert initialCreatedNodes != null : "Initial nodes not initialized when using written set inside loop scope";
-                return initialCreatedNodes[nodeOrderId];
+                node = initialCreatedNodes[nodeOrderId];
             }
+            /*
+             * Key markers have two phases. Before path discovery, the marker must be returned so
+             * that computeMergeKeyFilter can find it in the loop header frame state. Afterwards,
+             * other loop scopes can still contain the marker in their node arrays, so resolve those
+             * stale references to the cached value. The cached value also remains available if the
+             * marker has already been deleted.
+             */
+            if (node instanceof LoopExplosionKeyNode keyNode && methodScope.loopExplosionKeyReplacements != null) {
+                Node replacement = methodScope.loopExplosionKeyReplacements.get(keyNode);
+                if (replacement != null) {
+                    return replacement;
+                }
+            }
+            return node;
         }
 
         /**
@@ -488,101 +922,595 @@ public class GraphDecoder {
         public String toString() {
             return loopDepth + "," + loopIteration + (loopBeginOrderId == -1 ? "" : "#" + loopBeginOrderId) + " triggered by " + trigger;
         }
+    }
+
+    /**
+     * Unprocessed loop iteration queues and merge state shared by all iterations of one loop entry.
+     * Re-entering a loop creates a new instance, so states from independent loop entries are never
+     * compared for merging.
+     */
+    protected static final class LoopEntryState {
+        /**
+         * Upcoming, not yet processed, loop iterations created in the context of code duplication
+         * along loop exits. Only used when {@link MethodScope#loopExplosion} has
+         * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#duplicateLoopExits()}
+         * enabled.
+         */
+        public final Deque<LoopScope> fromLoopExitDuplication;
 
         /**
-         * Determines if iterations generated when decoding this loop have yet to be processed.
-         *
-         * @return {@code true} if there are iterations to be decoded, {@code false} else
+         * Same as {@link #fromLoopExitDuplication} except that upcoming iterations have been
+         * created because the duplication of loop ends
+         * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#duplicateLoopEnds()}
+         * is enabled.
          */
-        public boolean hasIterationsToProcess() {
-            return nextIterationFromLoopEndDuplication != null && !nextIterationFromLoopEndDuplication.isEmpty() ||
-                            nextIterationFromLoopExitDuplication != null && !nextIterationFromLoopExitDuplication.isEmpty() ||
-                            nextIterationsFromUnrolling != null && !nextIterationsFromUnrolling.isEmpty();
+        public final Deque<LoopScope> fromLoopEndDuplication;
+
+        /**
+         * Same as {@link #fromLoopExitDuplication} except that upcoming iterations have been
+         * created because the unrolling of a loop with constant iteration count
+         * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#unrollLoops()}
+         * is enabled.
+         */
+        public final Deque<LoopScope> fromUnrolling;
+
+        /**
+         * Information about already processed loop iterations for state merging during loop
+         * explosion. Only used when {@link MethodScope#loopExplosion} is
+         * {@link jdk.graal.compiler.nodes.graphbuilderconf.LoopExplosionPlugin.LoopExplosionKind#MERGE_EXPLODE}.
+         */
+        public final EconomicMap<LoopExplosionKey, LoopExplosionState> iterationStates;
+
+        /**
+         * Merge-key locations discovered at loop entry and reused by all iterations. Null when no
+         * explicit merge key is present.
+         */
+        public LoopExplosionMergeKeyFilter loopExplosionMergeKeyFilter;
+
+        public LoopEntryState(LoopExplosionPlugin.LoopExplosionKind loopExplosion) {
+            this.fromLoopExitDuplication = loopExplosion.duplicateLoopExits() || loopExplosion.mergeLoops() ? new ArrayDeque<>(2) : null;
+            this.fromLoopEndDuplication = loopExplosion.duplicateLoopEnds() ? new ArrayDeque<>(2) : null;
+            this.fromUnrolling = loopExplosion.unrollLoops() ? new ArrayDeque<>(2) : null;
+            this.iterationStates = loopExplosion.mergeLoops() ? EconomicMap.create(Equivalence.DEFAULT) : null;
         }
 
         /**
          * Return the next iteration yet to be processed that has been created in the context of
          * decoding this loop scope.
          *
-         * @param remove determines if the query of the next iteration should remove it from the
-         *            list of iterations to be processed
          * @return the next {@link LoopScope} to be processed that has been created in the context
-         *         of decoding this loop scope. Note that the order is not necessarily reflecting
-         *         the number of loop iterations.
+         *         of decoding this loop scope, or null if there is none. Note that the order is not
+         *         necessarily reflecting the number of loop iterations.
          */
-        public LoopScope getNextIterationToProcess(boolean remove) {
-            if (nextIterationFromLoopEndDuplication != null && !nextIterationFromLoopEndDuplication.isEmpty()) {
-                return remove ? nextIterationFromLoopEndDuplication.removeFirst() : nextIterationFromLoopEndDuplication.peekFirst();
+        public LoopScope takeNext() {
+            if (fromLoopEndDuplication != null && !fromLoopEndDuplication.isEmpty()) {
+                return fromLoopEndDuplication.removeFirst();
             }
-            if (nextIterationFromLoopExitDuplication != null && !nextIterationFromLoopExitDuplication.isEmpty()) {
-                return remove ? nextIterationFromLoopExitDuplication.removeFirst() : nextIterationFromLoopExitDuplication.peekFirst();
+            if (fromLoopExitDuplication != null && !fromLoopExitDuplication.isEmpty()) {
+                return fromLoopExitDuplication.removeFirst();
             }
-            if (nextIterationsFromUnrolling != null && !nextIterationsFromUnrolling.isEmpty()) {
-                return remove ? nextIterationsFromUnrolling.removeFirst() : nextIterationsFromUnrolling.peekFirst();
+            if (fromUnrolling != null && !fromUnrolling.isEmpty()) {
+                return fromUnrolling.removeFirst();
             }
             return null;
         }
+
+        /**
+         * Computes the next loop iteration number from either the current loop scope or the one
+         * most recently added to the specified queue.
+         */
+        public static int nextIterationNumber(LoopScope loopScope, Deque<LoopScope> nextIterations) {
+            return nextIterations.isEmpty()
+                            ? loopScope.loopIteration + 1
+                            : nextIterations.getLast().loopIteration + 1;
+        }
     }
 
-    protected static class LoopExplosionState {
-        public final FrameState state;
-        public final MergeNode merge;
-        public final int hashCode;
+    /**
+     * Stores paths to all values that should be considered for explicit merge keys.
+     */
+    protected static final class LoopExplosionMergeKeyFilter {
+        /**
+         * Each entry is a path to a value that should be considered for explicit merge keys. The
+         * first entry in the path is the index of a value in the frame state values. Each
+         * subsequent entry is the index of a value in the virtual object state of the previous
+         * entry.
+         */
+        private final List<int[]> slotPaths;
+        /** Marker nodes corresponding to the paths in {@link #slotPaths}. */
+        private final EconomicSet<LoopExplosionKeyNode> markerNodes;
 
-        protected LoopExplosionState(FrameState state, MergeNode merge) {
-            this.state = state;
-            this.merge = merge;
+        private LoopExplosionMergeKeyFilter(List<int[]> slotPaths, EconomicSet<LoopExplosionKeyNode> markerNodes) {
+            assert !slotPaths.isEmpty();
+            assert slotPaths.stream().allMatch(path -> path.length > 0 && IntStream.of(path).allMatch(i -> i >= 0));
+            this.slotPaths = slotPaths;
+            this.markerNodes = markerNodes;
+        }
 
-            int h = 0;
-            for (ValueNode value : state.values()) {
-                if (value == null) {
-                    h = h * 31 + 1234;
+        static LoopExplosionMergeKeyFilter create(FrameState frameState) {
+            List<int[]> slotPaths = new ArrayList<>();
+            NodeInputList<ValueNode> values = frameState.values();
+            boolean hasVirtualObjects = values.filter(VirtualObjectNode.class).isNotEmpty();
+            EconomicSet<LoopExplosionKeyNode> markerNodes = EconomicSet.create(Equivalence.IDENTITY);
+            if (!hasVirtualObjects) {
+                // fast-path for the case where there are no virtual objects
+                for (int i = 0; i < values.size(); i++) {
+                    if (values.get(i) instanceof LoopExplosionKeyNode keyNode) {
+                        markerNodes.add(keyNode);
+                        slotPaths.add(new int[]{i});
+                    }
+                }
+                return slotPaths.isEmpty() ? null : new LoopExplosionMergeKeyFilter(slotPaths, markerNodes);
+            }
+            EconomicSet<VirtualObjectNode> visitedObjects = EconomicSet.create(Equivalence.IDENTITY);
+            EconomicMap<VirtualObjectNode, EscapeObjectState> virtualObjectStates = createVirtualObjectStateIndex(frameState);
+            IntList path = new IntList(4);
+            for (int i = 0; i < values.size(); i++) {
+                ValueNode value = values.get(i);
+                if (value instanceof VirtualObjectNode || value instanceof LoopExplosionKeyNode) {
+                    path.add(i);
+                    collectMarkerPaths(value, virtualObjectStates, visitedObjects, path, markerNodes, slotPaths);
+                    path.setSize(0);
+                }
+            }
+            return slotPaths.isEmpty() ? null : new LoopExplosionMergeKeyFilter(slotPaths, markerNodes);
+        }
+
+        /**
+         * Records one access path per keyed location reachable from a frame-state value, following
+         * only {@link VirtualObjectNode}s with a corresponding {@link VirtualObjectState}. The path
+         * format is documented in {@link #slotPaths}.
+         * <p>
+         * Each discovered path represents the sequence of slot indexes that leads from the starting
+         * value through nested {@link VirtualObjectState} entries to a key marker. Markers remain
+         * in the graph until decoding is complete because the encoded node can still be referenced
+         * by a lazily decoded frame state in another loop scope. In particular, the marker must
+         * remain visible until the first loop header has recorded its path.
+         * <p>
+         * Each virtual object is visited at most once across all frame-state roots. Aliases and
+         * cycles do not require additional paths: the non-key comparison identifies a keyed field
+         * by its owning virtual object. In particular, do not enumerate all paths through a shared
+         * object graph, which can be exponential in the number of objects. Reuse the path buffer
+         * while descending and backtracking, copying it only when recording a keyed location.
+         * <p>
+         * Markers must remain visible during lazy decoding of the initial loop-header frame state
+         * and path discovery. Only afterwards does {@link GraphDecoder#computeMergeKeyFilter}
+         * populate {@link MethodScope#loopExplosionKeyReplacements}, so
+         * {@link LoopScope#getNode(int)} can resolve stale references even after marker deletion.
+         *
+         * @param value the value to inspect for markers
+         * @param virtualObjectStates virtual-object mappings for the current frame state
+         * @param visitedObjects shared set of virtual objects already visited across all
+         *            frame-state roots, to avoid cycles
+         * @param path reusable path from the frame state to {@code value}; its size is restored on
+         *            return
+         * @param markerNodes set to receive the marker nodes found at keyed locations
+         * @param slotPaths list to receive copies of paths to distinct keyed locations
+         */
+        private static void collectMarkerPaths(ValueNode value, EconomicMap<VirtualObjectNode, EscapeObjectState> virtualObjectStates,
+                        EconomicSet<VirtualObjectNode> visitedObjects, IntList path,
+                        EconomicSet<LoopExplosionKeyNode> markerNodes, List<int[]> slotPaths) {
+            if (value instanceof LoopExplosionKeyNode keyNode) {
+                markerNodes.add(keyNode);
+                int[] slotPath = new int[path.size()];
+                for (int i = 0; i < slotPath.length; i++) {
+                    slotPath[i] = path.get(i);
+                }
+                slotPaths.add(slotPath);
+            } else if (value instanceof VirtualObjectNode object && visitedObjects.add(object) &&
+                            virtualObjectStates.get(object) instanceof VirtualObjectState state) {
+                NodeInputList<ValueNode> entries = state.values();
+                int depth = path.size();
+                for (int i = 0; i < entries.size(); i++) {
+                    ValueNode entry = entries.get(i);
+                    if (entry instanceof VirtualObjectNode || entry instanceof LoopExplosionKeyNode) {
+                        path.add(i);
+                        collectMarkerPaths(entry, virtualObjectStates, visitedObjects, path, markerNodes, slotPaths);
+                        path.setSize(depth);
+                    }
+                }
+            }
+        }
+
+        private static EconomicMap<VirtualObjectNode, EscapeObjectState> createVirtualObjectStateIndex(FrameState frameState) {
+            EconomicMap<VirtualObjectNode, EscapeObjectState> virtualObjectStates = EconomicMap.create(Equivalence.IDENTITY);
+            for (int i = 0; i < frameState.virtualObjectMappingCount(); i++) {
+                EscapeObjectState state = frameState.virtualObjectMappings().get(i);
+                virtualObjectStates.put(state.object(), state);
+            }
+            return virtualObjectStates;
+        }
+
+        int size() {
+            return slotPaths.size();
+        }
+
+        List<ValueNode> resolveMarkedValues(FrameState frameState) {
+            List<ValueNode> values = new ArrayList<>(slotPaths.size());
+            EconomicMap<VirtualObjectNode, EscapeObjectState> virtualObjectStates = createVirtualObjectStateIndex(frameState);
+            for (int[] slotPath : slotPaths) {
+                ValueNode value = frameState.values().get(slotPath[0]);
+                for (int i = 1; i < slotPath.length; i++) {
+                    if (!(value instanceof VirtualObjectNode virtualObject)) {
+                        throw nestedMergeKeyRequiresVirtualObject("the recorded path now reaches a non-virtual value");
+                    }
+                    EscapeObjectState escapeState = virtualObjectStates.get(virtualObject);
+                    if (!(escapeState instanceof VirtualObjectState virtualObjectState)) {
+                        throw nestedMergeKeyRequiresVirtualObject("an object on the recorded path was materialized or escaped");
+                    }
+                    value = virtualObjectState.values().get(slotPath[i]);
+                }
+                if (value instanceof LoopExplosionKeyNode keyNode) {
+                    value = keyNode.value();
+                }
+                if (value == null || !value.isAlive()) {
+                    throw shouldNotReachHere("Recorded nested merge key value is null or no longer alive");
+                }
+                values.add(value);
+            }
+            return values;
+        }
+
+        /**
+         * Copies the frame state and updates its single recorded key location. It is used by
+         * {@link LoopDetector#handleIrreducibleLoop} because the dispatcher header's frame state
+         * represents multiple exploded states and must hold the loop-variable phi instead of one
+         * entry state's constant key.
+         * <p>
+         * {@link FrameState#duplicate(FrameState.ValueFunction)} only transforms top-level frame
+         * values; a nested key instead needs an update to a field in a virtual-object mapping.
+         * Following the recorded path also avoids changing unrelated locations that happen to
+         * contain the same constant node as the key.
+         * <p>
+         * {@link FrameState#duplicate()} shares its virtual-object mappings with the original.
+         * Mutating the keyed mapping in place would therefore change other frame states that still
+         * need their original key values. Copy only the mapping that owns the keyed field and
+         * replace it in the new frame state. The virtual-object identities remain unchanged, so all
+         * aliases in the new frame state resolve to the updated mapping without copying the
+         * intermediate objects on the path.
+         *
+         * @param frameState the original frame state to copy
+         * @param value the replacement key value, typically the dispatcher's loop-variable phi
+         * @return a frame state with the keyed location updated, leaving the original state and its
+         *         mappings unchanged
+         */
+        FrameState duplicateWithMarkedValue(FrameState frameState, ValueNode value) {
+            assert slotPaths.size() == 1 : Assertions.errorMessageContext("keyCount", slotPaths.size(), "frameState", frameState);
+            int[] path = slotPaths.getFirst();
+            FrameState result = frameState.duplicate();
+            if (path.length == 1) {
+                result.values().set(path[0], value);
+                return result;
+            }
+
+            EconomicMap<VirtualObjectNode, EscapeObjectState> virtualObjectStates = createVirtualObjectStateIndex(frameState);
+            NodeInputList<ValueNode> entries = frameState.values();
+            VirtualObjectState owner = null;
+            for (int i = 0; i < path.length - 1; i++) {
+                if (!(entries.get(path[i]) instanceof VirtualObjectNode object) || !(virtualObjectStates.get(object) instanceof VirtualObjectState state)) {
+                    throw nestedMergeKeyRequiresVirtualObject("the dispatcher key path is no longer virtual");
+                }
+                owner = state;
+                entries = state.values();
+            }
+            VirtualObjectState newOwner = owner.duplicateWithVirtualState();
+            newOwner.values().set(path[path.length - 1], value);
+            int mappingIndex = frameState.virtualObjectMappings().indexOf(owner);
+            assert mappingIndex >= 0 : Assertions.errorMessageContext("owner", owner, "mappings", frameState.virtualObjectMappings());
+            result.virtualObjectMappings().set(mappingIndex, newOwner);
+            return result;
+        }
+
+        boolean sameNonKeyState(FrameState thisState, FrameState otherState) {
+            return topLevelValuesEqual(thisState.values(), otherState.values()) && virtualObjectMappingsEqual(thisState, otherState);
+        }
+
+        private boolean topLevelValuesEqual(NodeInputList<ValueNode> thisValues, NodeInputList<ValueNode> otherValues) {
+            int size = thisValues.size();
+            if (size != otherValues.size()) {
+                return false;
+            }
+            for (int i = 0; i < size; i++) {
+                if (isTerminalAtDepth(i, 0)) {
+                    continue;
+                }
+                if (!compareStateValues(thisValues.get(i), otherValues.get(i), true)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private boolean virtualObjectMappingsEqual(FrameState thisState, FrameState otherState) {
+            if (thisState.virtualObjectMappingCount() != otherState.virtualObjectMappingCount()) {
+                return false;
+            }
+            EconomicMap<VirtualObjectNode, EscapeObjectState> virtualObjectStates = createVirtualObjectStateIndex(thisState);
+            for (int i = 0; i < thisState.virtualObjectMappingCount(); i++) {
+                EscapeObjectState thisEscapeState = thisState.virtualObjectMappings().get(i);
+                EscapeObjectState otherEscapeState = otherState.virtualObjectMappings().get(i);
+                if (!compareStateValues(thisEscapeState.object(), otherEscapeState.object(), true)) {
+                    return false;
+                }
+                if (!thisEscapeState.getClass().equals(otherEscapeState.getClass())) {
+                    return false;
+                }
+                List<int[]> objectPaths = findPathsForObject(thisState, thisEscapeState.object(), virtualObjectStates);
+                if (thisEscapeState instanceof MaterializedObjectState thisMaterializedObjectState) {
+                    if (objectPaths != null) {
+                        throw nestedMergeKeyRequiresVirtualObject("the recorded path reaches a materialized object");
+                    }
+                    MaterializedObjectState otherMaterializedObjectState = (MaterializedObjectState) otherEscapeState;
+                    if (!compareStateValues(thisMaterializedObjectState.materializedValue(), otherMaterializedObjectState.materializedValue(), true)) {
+                        return false;
+                    }
+                } else if (thisEscapeState instanceof VirtualObjectState thisVirtualObjectState) {
+                    VirtualObjectState otherVirtualObjectState = (VirtualObjectState) otherEscapeState;
+                    if (!virtualObjectValuesEqual(thisVirtualObjectState.values(), otherVirtualObjectState.values(), objectPaths)) {
+                        return false;
+                    }
                 } else {
+                    throw GraalError.shouldNotReachHere("Unknown subclass of virtual object state " + thisEscapeState);
+                }
+            }
+            return true;
+        }
+
+        private static boolean virtualObjectValuesEqual(NodeInputList<ValueNode> thisValues, NodeInputList<ValueNode> otherValues, List<int[]> objectPaths) {
+            int size = thisValues.size();
+            if (size != otherValues.size()) {
+                return false;
+            }
+            for (int i = 0; i < size; i++) {
+                if (isTerminalEntry(objectPaths, i)) {
+                    continue;
+                }
+                if (!compareStateValues(thisValues.get(i), otherValues.get(i), true)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private List<int[]> findPathsForObject(FrameState frameState, VirtualObjectNode targetObject,
+                        EconomicMap<VirtualObjectNode, EscapeObjectState> virtualObjectStates) {
+            List<int[]> objectPaths = null;
+            for (int[] slotPath : slotPaths) {
+                if (slotPath.length < 2) {
+                    continue;
+                }
+                ValueNode value = frameState.values().get(slotPath[0]);
+                if (!(value instanceof VirtualObjectNode currentObject)) {
+                    continue;
+                }
+                for (int depth = 1; depth < slotPath.length; depth++) {
+                    if (currentObject == targetObject) {
+                        if (objectPaths == null) {
+                            objectPaths = new ArrayList<>();
+                        }
+                        objectPaths.add(Arrays.copyOfRange(slotPath, depth, slotPath.length));
+                    }
+                    if (depth == slotPath.length - 1) {
+                        break;
+                    }
+                    EscapeObjectState escapeState = virtualObjectStates.get(currentObject);
+                    if (!(escapeState instanceof VirtualObjectState virtualObjectState)) {
+                        break;
+                    }
+                    ValueNode nestedValue = virtualObjectState.values().get(slotPath[depth]);
+                    if (!(nestedValue instanceof VirtualObjectNode nextObject)) {
+                        break;
+                    }
+                    currentObject = nextObject;
+                }
+            }
+            return objectPaths;
+        }
+
+        private boolean isTerminalAtDepth(int index, int depth) {
+            for (int[] slotPath : slotPaths) {
+                if (slotPath.length == depth + 1 && slotPath[depth] == index) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean isTerminalEntry(List<int[]> objectPaths, int entryIndex) {
+            if (objectPaths == null) {
+                return false;
+            }
+            for (int[] objectPath : objectPaths) {
+                if (objectPath.length == 1 && objectPath[0] == entryIndex) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+    }
+
+    /**
+     * Key for matching previous loop iterations to the current one for merging within a single
+     * merge-explode {@link LoopEntryState loop entry}.
+     */
+    protected static final class LoopExplosionKey {
+        /**
+         * The frame state at this merge point.
+         */
+        public final FrameState state;
+        public final LoopExplosionMergeKeyFilter filter;
+        /**
+         * A subset of values that should be matched. If this is not null, the frame state values
+         * will be ignored for equality. However, if the value lists match and the frame state
+         * doesn't, an exception is thrown.
+         */
+        public final List<ValueNode> values;
+        /** Cached hash code. */
+        private final int hashCode;
+        /** Whether virtual object values need structural comparison instead of identity comparison. */
+        private final boolean hasVirtualObjects;
+
+        @SuppressWarnings("hiding")
+        protected LoopExplosionKey(FrameState state, List<ValueNode> values, LoopExplosionMergeKeyFilter filter) {
+            this.state = state;
+            this.values = values;
+            this.filter = filter;
+
+            boolean hasVirtualObjects = false;
+            int h = state.bci;
+            if (values == null) {
+                for (ValueNode value : state.values()) {
+                    if (value == null) {
+                        h = h * 31 + 1234;
+                    } else {
+                        if (value instanceof VirtualObjectNode) {
+                            /*
+                             * ignore virtual object node parts of the hash - they are treated
+                             * specially in the equals logic
+                             */
+                            hasVirtualObjects = true;
+                            continue;
+                        }
+                        h = h * 31 + value.hashCode();
+                    }
+                }
+            } else {
+                for (ValueNode value : values) {
                     h = h * 31 + value.hashCode();
                 }
             }
+            this.hasVirtualObjects = hasVirtualObjects;
             this.hashCode = h;
         }
 
         @Override
         public boolean equals(Object obj) {
-            if (!(obj instanceof LoopExplosionState other)) {
+            if (!(obj instanceof LoopExplosionKey other)) {
                 return false;
             }
-
             // Check the hash code first to avoid iterating the frame states.
             if (hashCode != other.hashCode) {
                 return false;
             }
-
-            final FrameState thisState = state;
-            final FrameState otherState = other.state;
-            assert thisState.outerFrameState() == otherState.outerFrameState() : Assertions.errorMessage(thisState, thisState.outerFrameState(), otherState, otherState.outerFrameState());
-
-            final NodeInputList<ValueNode> thisValues = thisState.values();
-            final NodeInputList<ValueNode> otherValues = otherState.values();
-
-            final int size = thisValues.size();
-            if (size != otherValues.size()) {
+            if (this.state.bci != other.state.bci) {
+                return false;
+            }
+            if ((this.values == null) != (other.values == null)) {
                 return false;
             }
 
-            for (int i = 0; i < size; i++) {
-                final ValueNode thisValue = thisValues.get(i);
-                final ValueNode otherValue = otherValues.get(i);
+            assert this.filter == other.filter : Assertions.errorMessageContext("filter", this.filter, "otherFilter", other.filter);
+            assert this.state.outerFrameState() == other.state.outerFrameState() : Assertions.errorMessage(this.state, this.state.outerFrameState(), other.state, other.state.outerFrameState());
 
-                if (thisValue != otherValue) {
-                    return false;
-                }
-            }
-
-            return true;
+            return this.values == null
+                            ? checkKeyEqualityUnspecified(this.state, other.state, hasVirtualObjects)
+                            : checkKeyEqualitySpecified(this.state, other.state, this.values, other.values, filter);
         }
 
         @Override
         public int hashCode() {
             return hashCode;
         }
+    }
+
+    /** Data required for merging the start of two equivalent loop iterations. */
+    protected static final class LoopExplosionState {
+        /** The state at the merge point. */
+        public final FrameState state;
+        /** The corresponding {@link MergeNode} for this loop iteration. */
+        public final MergeNode merge;
+
+        protected LoopExplosionState(FrameState state, MergeNode merge) {
+            this.state = state;
+            this.merge = merge;
+        }
+    }
+
+    private static boolean checkKeyEqualityUnspecified(FrameState thisState, FrameState otherState, boolean hasVirtualObjects) {
+        if (!nodeListEquals(thisState.values(), otherState.values(), hasVirtualObjects)) {
+            return false;
+        }
+        if (!virtualObjectMappingsEqual(thisState, otherState, hasVirtualObjects)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean checkKeyEqualitySpecified(FrameState thisState, FrameState otherState, List<ValueNode> thisValues, List<ValueNode> otherValues, LoopExplosionMergeKeyFilter filter) {
+        if (!nodeListEquals(thisValues, otherValues, false)) {
+            return false;
+        }
+        if (!filter.sameNonKeyState(thisState, otherState)) {
+            throw new PermanentBailoutException("Graal implementation restriction: Method with %s loop explosion has differing values in non-key locals",
+                            LoopExplosionPlugin.LoopExplosionKind.MERGE_EXPLODE);
+        }
+        return true;
+    }
+
+    private static boolean nodeListEquals(List<ValueNode> thisValues, List<ValueNode> otherValues, boolean hasVirtualObjects) {
+        final int size = thisValues.size();
+        if (size != otherValues.size()) {
+            return false;
+        }
+
+        for (int i = 0; i < size; i++) {
+            final ValueNode thisValue = thisValues.get(i);
+            final ValueNode otherValue = otherValues.get(i);
+            if (!compareStateValues(thisValue, otherValue, hasVirtualObjects)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean virtualObjectMappingsEqual(FrameState thisState, FrameState otherState, boolean hasVirtualObjects) {
+        if (thisState.virtualObjectMappingCount() != otherState.virtualObjectMappingCount()) {
+            return false;
+        }
+        for (int i = 0; i < thisState.virtualObjectMappingCount(); i++) {
+            final EscapeObjectState thisEscapeState = thisState.virtualObjectMappings().get(i);
+            final EscapeObjectState otherEscapeState = otherState.virtualObjectMappings().get(i);
+            if (!compareStateValues(thisEscapeState.object(), otherEscapeState.object(), hasVirtualObjects)) {
+                return false;
+            }
+            if (!thisEscapeState.getClass().equals(otherEscapeState.getClass())) {
+                return false;
+            }
+            if (thisEscapeState instanceof MaterializedObjectState) {
+                MaterializedObjectState thisMaterializedObjectState = (MaterializedObjectState) thisEscapeState;
+                MaterializedObjectState otherMaterializedObjectState = (MaterializedObjectState) otherEscapeState;
+                if (!compareStateValues(thisMaterializedObjectState.materializedValue(), otherMaterializedObjectState.materializedValue(), hasVirtualObjects)) {
+                    return false;
+                }
+            } else if (thisEscapeState instanceof VirtualObjectState) {
+                VirtualObjectState thisVirtualObjectState = (VirtualObjectState) thisEscapeState;
+                VirtualObjectState otherVirtualObjectState = (VirtualObjectState) otherEscapeState;
+                final NodeInputList<ValueNode> thisVirtualValues = thisVirtualObjectState.values();
+                final NodeInputList<ValueNode> otherVirtualValues = otherVirtualObjectState.values();
+                if (!nodeListEquals(thisVirtualValues, otherVirtualValues, hasVirtualObjects)) {
+                    return false;
+                }
+            } else {
+                throw GraalError.shouldNotReachHere("Unknown subclass of virtual object state " + thisEscapeState);
+            }
+        }
+        return true;
+    }
+
+    private static boolean compareStateValues(ValueNode thisValue, ValueNode otherValue, boolean hasVirtualObjects) {
+        if (hasVirtualObjects) {
+            // we cannot compare virtual object nodes by ID - they are always created
+            // freshly but we can compare by data fields
+            if (thisValue instanceof VirtualObjectNode && otherValue instanceof VirtualObjectNode) {
+                if (thisValue.getClass().equals(otherValue.getClass())) {
+                    if (thisValue.getNodeClass().dataEquals(thisValue, otherValue)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return thisValue == otherValue;
     }
 
     protected static class InvokableData<T extends Invokable> {
@@ -618,6 +1546,15 @@ public class GraphDecoder {
                             from.stateAfterOrderId, from.nextOrderId, from.exceptionOrderId, from.exceptionStateOrderId, from.exceptionNextOrderId);
         }
 
+        InvokeData copyWithInvoke(Invoke replacement) {
+            InvokeData copy = new InvokeData(replacement, contextType, orderId, callTargetOrderId, intrinsifiedMethodHandle,
+                            stateAfterOrderId, nextOrderId, exceptionOrderId, exceptionStateOrderId, exceptionNextOrderId);
+            copy.constantReceiver = constantReceiver;
+            copy.callTarget = callTarget;
+            copy.invokePredecessor = invokePredecessor;
+            return copy;
+        }
+
         public final int callTargetOrderId;
         public final boolean intrinsifiedMethodHandle;
 
@@ -641,8 +1578,9 @@ public class GraphDecoder {
     protected final StructuredGraph graph;
     protected final OptionValues options;
     protected final DebugContext debug;
-
     private final EconomicMap<NodeClass<?>, ArrayDeque<Node>> reusableFloatingNodes;
+    /** Key markers recognized while decoding merge-exploded methods. */
+    private final EconomicSet<LoopExplosionKeyNode> recognizedLoopExplosionKeyNodes;
 
     public GraphDecoder(Architecture architecture, StructuredGraph graph) {
         this.architecture = architecture;
@@ -650,46 +1588,74 @@ public class GraphDecoder {
         this.options = graph.getOptions();
         this.debug = graph.getDebug();
         reusableFloatingNodes = EconomicMap.create(Equivalence.IDENTITY);
+        recognizedLoopExplosionKeyNodes = EconomicSet.create(Equivalence.IDENTITY);
     }
 
+    // #region Main decoder loop
+
     public final void decode(EncodedGraph encodedGraph) {
-        decode(encodedGraph, null);
+        decode(encodedGraph, null, DecodeContext.DEFAULT);
+    }
+
+    /**
+     * Decodes {@code encodedGraph} with an explicit materialization context. Use
+     * {@link DecodeContext#DEFAULT} unless the caller has already established that the decoded graph
+     * must be adapted for the use site.
+     */
+    public final void decode(EncodedGraph encodedGraph, DecodeContext decodeContext) {
+        decode(encodedGraph, null, decodeContext);
     }
 
     @SuppressWarnings("try")
     public final void decode(EncodedGraph encodedGraph, Iterable<EncodedGraph.EncodedNodeReference> nodeReferences) {
-        try (DebugContext.Scope scope = debug.scope("GraphDecoder", graph)) {
-            recordGraphElements(encodedGraph);
-            MethodScope methodScope = new MethodScope(null, graph, encodedGraph, LoopExplosionPlugin.LoopExplosionKind.NONE);
-            LoopScope loopScope = createInitialLoopScope(methodScope, null);
-            decode(loopScope);
-            cleanupGraph(methodScope);
-            assert graph.verify();
+        decode(encodedGraph, nodeReferences, DecodeContext.DEFAULT);
+    }
 
+    /**
+     * Decodes {@code encodedGraph} and optionally materializes context-sensitive graph variants.
+     * {@code nodeReferences}, when present, are resolved against the graph shape after policy
+     * preparation, so policies that replace nodes must keep order-id registration up to date.
+     */
+    @SuppressWarnings("try")
+    public final void decode(EncodedGraph encodedGraph, Iterable<EncodedGraph.EncodedNodeReference> nodeReferences, DecodeContext decodeContext) {
+        try (DebugContext.Scope scope = debug.scope("GraphDecoder", graph)) {
+            recordGraphElements(encodedGraph, null);
+            MethodScope rootMethodScope = createRootMethodScope(encodedGraph, decodeContext);
+            LoopScope initialLoopScope = createInitialLoopScope(rootMethodScope, null);
+            rootMethodScope.currentLoopScope = initialLoopScope;
+            doDecode(rootMethodScope);
+            cleanupGraph(rootMethodScope);
+
+            assert graph.verify();
             if (nodeReferences != null) {
                 for (var nodeReference : nodeReferences) {
                     if (nodeReference.orderId < 0) {
                         throw GraalError.shouldNotReachHere("EncodeNodeReference is not in 'encoded' state"); // ExcludeFromJacocoGeneratedReport
                     }
-                    nodeReference.node = loopScope.getNode(nodeReference.orderId);
+                    nodeReference.node = initialLoopScope.getNode(nodeReference.orderId);
                     if (nodeReference.node == null || !nodeReference.node.isAlive()) {
                         throw GraalError.shouldNotReachHere("Could not decode the EncodedNodeReference"); // ExcludeFromJacocoGeneratedReport
                     }
                     nodeReference.orderId = EncodedGraph.EncodedNodeReference.DECODED;
                 }
             }
-
-            graph.maybeMarkUnsafeAccess(encodedGraph);
         } catch (Throwable ex) {
             debug.handle(ex);
         }
     }
 
-    protected void recordGraphElements(EncodedGraph encodedGraph) {
+    /**
+     * Records metadata from a decoded graph. {@code inlinedMethod} is null when decoding the root,
+     * and otherwise identifies the inline occurrence represented by {@code encodedGraph}.
+     */
+    protected void recordGraphElements(EncodedGraph encodedGraph, ResolvedJavaMethod inlinedMethod) {
+        if (inlinedMethod != null) {
+            graph.recordInlinedMethod(inlinedMethod);
+        }
         List<ResolvedJavaMethod> inlinedMethods = encodedGraph.getInlinedMethods();
         if (inlinedMethods != null) {
             for (ResolvedJavaMethod other : inlinedMethods) {
-                graph.recordMethod(other);
+                graph.recordInlinedMethod(other);
             }
         }
         Assumptions assumptions = graph.getAssumptions();
@@ -702,6 +1668,10 @@ public class GraphDecoder {
             assert inlinedAssumptions == null : String.format("cannot inline graph (%s) which makes assumptions into a graph (%s) that doesn't", encodedGraph, graph);
         }
         graph.maybeMarkUnsafeAccess(encodedGraph);
+    }
+
+    private MethodScope createRootMethodScope(EncodedGraph encodedGraph, DecodeContext decodeContext) {
+        return new MethodScope(null, graph, encodedGraph, LoopExplosionPlugin.LoopExplosionKind.NONE, decodeContext);
     }
 
     protected final LoopScope createInitialLoopScope(MethodScope methodScope, FixedWithNextNode startNode) {
@@ -727,54 +1697,76 @@ public class GraphDecoder {
     }
 
     @SuppressWarnings("try")
-    protected final void decode(LoopScope initialLoopScope) {
-        initialLoopScope.methodScope.replaceLogsForDecodedGraph();
+    protected final void doDecode(MethodScope rootMethodScope) {
+        if (rootMethodScope.inliningLog != null) {
+            graph.setInliningLog(rootMethodScope.inliningLog);
+        }
+        if (rootMethodScope.optimizationLog != null) {
+            graph.setOptimizationLog(rootMethodScope.optimizationLog);
+        }
         try (InliningLog.UpdateScope updateScope = InliningLog.openDefaultUpdateScope(graph.getInliningLog())) {
-            LoopScope loopScope = initialLoopScope;
+            MethodScope methodScope = rootMethodScope;
             /* Process (inlined) methods. */
-            while (loopScope != null) {
-                MethodScope methodScope = loopScope.methodScope;
-
-                /* Process loops of method. */
-                while (loopScope != null) {
-                    /* Process nodes of loop. */
-                    while (!loopScope.nodesToProcess.isEmpty()) {
-                        loopScope = processNextNode(methodScope, loopScope);
-                        methodScope = loopScope.methodScope;
-                        /*
-                         * We can have entered a new loop, and we can have entered a new inlined
-                         * method.
-                         */
-                    }
-
-                    /* Finished with a loop. */
-                    if (loopScope.hasIterationsToProcess()) {
-                        loopScope = loopScope.getNextIterationToProcess(true);
-                    } else {
-                        propagateCreatedNodes(loopScope);
-                        loopScope = loopScope.outer;
-
-                        if (loopScope == null) {
-                            // finished all loops of a method
-                            afterMethodScope(methodScope);
-                        }
-                    }
-                }
-
+            while (methodScope != null) {
+                MethodScope newMethodScope = processMethodScope(methodScope);
                 /*
-                 * Finished with an inlined method. Perform end-of-method cleanup tasks.
+                 * We can have entered a new inlined method, or finished inlining.
                  */
-                if (methodScope.loopExplosion.mergeLoops()) {
-                    LoopDetector loopDetector = new LoopDetector(graph, methodScope);
-                    loopDetector.run();
-                }
-                if (methodScope.isInlinedMethod()) {
-                    finishInlining(methodScope);
-                }
+                if (newMethodScope == null) {
+                    /*
+                     * Finished with an inlined method. Perform end-of-method cleanup tasks.
+                     */
+                    finishMethod(methodScope);
 
-                /* continue with the caller */
-                loopScope = methodScope.callerLoopScope;
+                    /* continue with the caller */
+                    methodScope = methodScope.caller;
+                } else {
+                    methodScope = newMethodScope;
+                }
             }
+        }
+        // Do not start graph cleanup for a cancelled compilation.
+        graph.checkCancellation();
+    }
+
+    private MethodScope processMethodScope(MethodScope methodScope) {
+        while (methodScope.currentLoopScope != null) {
+            /* Process nodes of loop. */
+            while (!methodScope.currentLoopScope.nodesToProcess.isEmpty()) {
+                CompilationAlarm.checkProgress(graph);
+                // TODO(GR-71752): use MethodScope instead of LoopScope here
+                LoopScope newLoopScope = processNextNode(methodScope, methodScope.currentLoopScope);
+                /*
+                 * We can have entered a new loop, and we can have entered a new inlined method.
+                 */
+                if (newLoopScope.methodScope != methodScope) {
+                    newLoopScope.methodScope.currentLoopScope = newLoopScope;
+                    return newLoopScope.methodScope;
+                } else {
+                    methodScope.currentLoopScope = newLoopScope;
+                }
+            }
+
+            /* Finished with a loop. */
+            LoopScope nextLoopScope = methodScope.currentLoopScope.loopEntryState.takeNext();
+            if (nextLoopScope != null) {
+                methodScope.currentLoopScope = nextLoopScope;
+            } else {
+                propagateCreatedNodes(methodScope.currentLoopScope);
+                methodScope.currentLoopScope = methodScope.currentLoopScope.outer;
+            }
+        }
+        return null;
+    }
+
+    private void finishMethod(MethodScope methodScope) {
+        afterMethodScope(methodScope);
+        if (methodScope.loopExplosion.mergeLoops()) {
+            LoopDetector loopDetector = new LoopDetector(graph, methodScope);
+            loopDetector.run();
+        }
+        if (methodScope.isInlinedMethod()) {
+            finishInlining(methodScope);
         }
     }
 
@@ -796,6 +1788,8 @@ public class GraphDecoder {
             }
         }
     }
+
+    // #endregion
 
     public static final boolean DUMP_DURING_FIXED_NODE_PROCESSING = false;
 
@@ -852,8 +1846,7 @@ public class GraphDecoder {
                      * loop exit of the inner loop.
                      */
                     LoopScope outerScope = loopScope.outer;
-                    int nextIterationNumber = outerScope.nextIterationFromLoopExitDuplication.isEmpty() ? outerScope.loopIteration + 1
-                                    : outerScope.nextIterationFromLoopExitDuplication.getLast().loopIteration + 1;
+                    int nextIterationNumber = LoopEntryState.nextIterationNumber(outerScope, outerScope.loopEntryState.fromLoopExitDuplication);
                     Node[] initialCreatedNodes = outerScope.initialCreatedNodes == null ? null
                                     : (methodScope.loopExplosion.mergeLoops()
                                                     ? Arrays.copyOf(outerScope.initialCreatedNodes, outerScope.initialCreatedNodes.length)
@@ -866,10 +1859,7 @@ public class GraphDecoder {
                     successorAddScope = new LoopScope(methodScope, outerScope.outer, outerScope.loopDepth, nextIterationNumber, outerScope.loopBeginOrderId, LoopScopeTrigger.LOOP_EXIT_DUPLICATION,
                                     initialCreatedNodes,
                                     Arrays.copyOf(loopScope.initialCreatedNodes, loopScope.initialCreatedNodes.length),
-                                    outerScope.nextIterationFromLoopExitDuplication,
-                                    outerScope.nextIterationFromLoopEndDuplication,
-                                    outerScope.nextIterationsFromUnrolling,
-                                    outerScope.iterationStates,
+                                    outerScope.loopEntryState,
                                     false);
                     checkLoopExplosionIteration(methodScope, successorAddScope);
 
@@ -882,7 +1872,7 @@ public class GraphDecoder {
                         successorAddScope.setNode(id, null);
                     }
 
-                    outerScope.nextIterationFromLoopExitDuplication.addLast(successorAddScope);
+                    outerScope.loopEntryState.fromLoopExitDuplication.addLast(successorAddScope);
                 } else {
                     successorAddScope = loopScope.outer;
                 }
@@ -907,14 +1897,12 @@ public class GraphDecoder {
                 if (methodScope.loopExplosion.useExplosion()) {
                     handleLoopExplosionBegin(methodScope, loopScope, (LoopBeginNode) node);
                 }
-
             } else if (node instanceof LoopExitNode) {
                 if (methodScope.loopExplosion.useExplosion()) {
                     handleLoopExplosionProxyNodes(methodScope, loopScope, successorAddScope, (LoopExitNode) node, nodeOrderId);
                 } else {
                     handleProxyNodes(methodScope, loopScope, (LoopExitNode) node);
                 }
-
             } else if (node instanceof MergeNode) {
                 handleMergeNode(((MergeNode) node));
             } else if (node instanceof AbstractEndNode) {
@@ -942,25 +1930,22 @@ public class GraphDecoder {
                      * Therefore, we create a correct outer loop iteration and check if there is
                      * already one, if not we create it else we re-use it.
                      */
-                    if (loopScope.nextIterationsFromUnrolling.isEmpty()) {
+                    if (loopScope.loopEntryState.fromUnrolling.isEmpty()) {
                         // create it
-                        int nextIterationNumber = loopScope.nextIterationsFromUnrolling.isEmpty() ? loopScope.loopIteration + 1 : loopScope.nextIterationsFromUnrolling.getLast().loopIteration + 1;
+                        int nextIterationNumber = LoopEntryState.nextIterationNumber(loopScope, loopScope.loopEntryState.fromUnrolling);
                         LoopScope outerLoopMergeScope = new LoopScope(methodScope, loopScope.outer, loopScope.loopDepth, nextIterationNumber, loopScope.loopBeginOrderId,
                                         LoopScopeTrigger.LOOP_BEGIN_UNROLLING,
                                         methodScope.loopExplosion.mergeLoops() ? Arrays.copyOf(loopScope.initialCreatedNodes, loopScope.initialCreatedNodes.length) : loopScope.initialCreatedNodes,
                                         Arrays.copyOf(loopScope.initialCreatedNodes, loopScope.initialCreatedNodes.length),
-                                        loopScope.nextIterationFromLoopExitDuplication,
-                                        loopScope.nextIterationFromLoopEndDuplication,
-                                        loopScope.nextIterationsFromUnrolling,
-                                        loopScope.iterationStates);
+                                        loopScope.loopEntryState);
                         checkLoopExplosionIteration(methodScope, outerLoopMergeScope);
-                        loopScope.nextIterationsFromUnrolling.addLast(outerLoopMergeScope);
+                        loopScope.loopEntryState.fromUnrolling.addLast(outerLoopMergeScope);
                         registerNode(outerLoopMergeScope, loopScope.loopBeginOrderId, null, true, true);
                         makeStubNode(methodScope, outerLoopMergeScope, loopScope.loopBeginOrderId);
                         phiNodeScope = outerLoopMergeScope;
                     } else {
                         // re-use it
-                        phiNodeScope = loopScope.nextIterationsFromUnrolling.getLast();
+                        phiNodeScope = loopScope.loopEntryState.fromUnrolling.getLast();
                     }
 
                 } else if (methodScope.loopExplosion.useExplosion() && node instanceof LoopEndNode) {
@@ -969,9 +1954,9 @@ public class GraphDecoder {
                     node.safeDelete();
                     node = replacementNode;
                     LoopScopeTrigger trigger = handleLoopExplosionEnd(methodScope, loopScope);
-                    Deque<LoopScope> phiScope = loopScope.nextIterationsFromUnrolling;
+                    Deque<LoopScope> phiScope = loopScope.loopEntryState.fromUnrolling;
                     if (trigger == LoopScopeTrigger.LOOP_END_DUPLICATION) {
-                        phiScope = loopScope.nextIterationFromLoopEndDuplication;
+                        phiScope = loopScope.loopEntryState.fromLoopEndDuplication;
                     }
                     phiNodeScope = phiScope.getLast();
                 }
@@ -1007,10 +1992,7 @@ public class GraphDecoder {
                         resultScope = new LoopScope(methodScope, loopScope, loopScope.loopDepth + 1, 0, mergeOrderId, LoopScopeTrigger.START,
                                         methodScope.loopExplosion.useExplosion() ? Arrays.copyOf(createdNodes, createdNodes.length) : null,
                                         methodScope.loopExplosion.useExplosion() ? new Node[createdNodes.length] : createdNodes, //
-                                        methodScope.loopExplosion.duplicateLoopExits() || methodScope.loopExplosion.mergeLoops() ? new ArrayDeque<>(2) : null,
-                                        methodScope.loopExplosion.duplicateLoopEnds() ? new ArrayDeque<>(2) : null,
-                                        methodScope.loopExplosion.unrollLoops() ? new ArrayDeque<>(2) : null, //
-                                        methodScope.loopExplosion.mergeLoops() ? EconomicMap.create(Equivalence.DEFAULT) : null);
+                                        new LoopEntryState(methodScope.loopExplosion));
                         phiInputScope = resultScope;
                         phiNodeScope = resultScope;
 
@@ -1092,12 +2074,24 @@ public class GraphDecoder {
     }
 
     protected void appendInvoke(MethodScope methodScope, LoopScope loopScope, InvokeData invokeData, CallTargetNode callTarget) {
-        if (invokeData.invoke instanceof InvokeWithExceptionNode) {
-            ((InvokeWithExceptionNode) invokeData.invoke).setCallTarget(callTarget);
+        InvokeData data = prepareInvoke(methodScope, loopScope, invokeData, callTarget);
+        if (data.invoke instanceof InvokeWithExceptionNode withException) {
+            if (withException.callTarget() != callTarget) {
+                withException.setCallTarget(callTarget);
+            }
         } else {
-            ((InvokeNode) invokeData.invoke).setCallTarget(callTarget);
+            ((InvokeNode) data.invoke).setCallTarget(callTarget);
         }
-        appendInvokable(methodScope, loopScope, invokeData);
+        appendInvokable(methodScope, loopScope, data);
+    }
+
+    /**
+     * Applies context-sensitive invoke preparation before the invoke is wired into decoded control
+     * flow. The returned {@link InvokeData} can refer to a replacement invoke, so callers must use the
+     * return value for all subsequent invoke handling.
+     */
+    protected InvokeData prepareInvoke(MethodScope methodScope, LoopScope loopScope, InvokeData invokeData, CallTargetNode callTarget) {
+        return methodScope.decodePolicy.prepareInvoke(methodScope, loopScope, invokeData, callTarget);
     }
 
     private <T extends Invokable & StateSplit> void appendInvokable(MethodScope methodScope, LoopScope loopScope, InvokableData<T> invokeData) {
@@ -1108,10 +2102,36 @@ public class GraphDecoder {
 
         FixedNode next = makeStubNode(methodScope, loopScope, invokeData.nextOrderId);
         if (invokeData.invoke instanceof WithExceptionNode withException) {
-            withException.setNext((AbstractBeginNode) next);
-            withException.setExceptionEdge((AbstractBeginNode) makeStubNode(methodScope, loopScope, invokeData.exceptionOrderId));
+            withException.setNext(BeginNode.begin(next));
+            methodScope.decodePolicy.prepareExceptionEdge(methodScope, loopScope, withException, invokeData.exceptionOrderId, invokeData.invoke.asNode().getNodeSourcePosition());
         } else {
             ((FixedWithNextNode) invokeData.invoke).setNext(next);
+        }
+    }
+
+    /**
+     * Converts a decoded plain invoke into an {@link InvokeWithExceptionNode} for contexts where an
+     * exception successor is required but the encoded graph did not contain one. The replacement keeps
+     * the original invoke's state and metadata, and it is registered under the same order id so later
+     * decode references find the replacement.
+     */
+    private InvokeWithExceptionNode createInvokeWithException(LoopScope loopScope, InvokeData invokeData, CallTargetNode callTarget, InvokeNode invokeNode) {
+        try (InliningLog.UpdateScope updateScope = InliningLog.openUpdateScopeTrackingReplacement(graph.getInliningLog(), invokeNode)) {
+            assert updateScope != null;
+            InvokeWithExceptionNode replacement = graph.add(new InvokeWithExceptionNode(callTarget, null, invokeNode.bci(), invokeNode.stamp(NodeView.DEFAULT)));
+            replacement.setStateAfter(invokeNode.stateAfter());
+            replacement.setStateDuring(invokeNode.stateDuring());
+            replacement.setInlineControl(invokeNode.getInlineControl());
+            replacement.setPolymorphic(invokeNode.isPolymorphic());
+            replacement.setInOOMETry(true);
+            if (invokeNode.classInit() != null) {
+                replacement.setClassInit(invokeNode.classInit());
+            }
+            replacement.setNodeSourcePosition(invokeNode.getNodeSourcePosition());
+            invokeNode.setNext(null);
+            invokeNode.replaceAndDelete(replacement);
+            registerNode(loopScope, invokeData.orderId, replacement, true, false);
+            return replacement;
         }
     }
 
@@ -1130,9 +2150,18 @@ public class GraphDecoder {
         FixedNode successor = loopBegin.next();
         FrameState frameState = loopBegin.stateAfter();
 
+        LoopExplosionKey key = null;
         if (methodScope.loopExplosion.mergeLoops()) {
-            LoopExplosionState queryState = new LoopExplosionState(frameState, null);
-            LoopExplosionState existingState = loopScope.iterationStates.get(queryState);
+            if (loopScope.trigger == LoopScopeTrigger.START) {
+                /*
+                 * Collect marker paths once per loop instance (not per exploded iteration). Later
+                 * iterations reuse the filter and resolve the paths against their own frame state.
+                 * Re-entering a nested loop during outer-loop explosion creates a new instance.
+                 */
+                loopScope.loopEntryState.loopExplosionMergeKeyFilter = computeMergeKeyFilter(loopScope, frameState);
+            }
+            key = createLoopExplosionKey(loopScope, frameState);
+            LoopExplosionState existingState = loopScope.loopEntryState.iterationStates.get(key);
             if (existingState != null) {
                 loopBegin.replaceAtUsagesAndDelete(existingState.merge);
                 successor.safeDelete();
@@ -1152,12 +2181,13 @@ public class GraphDecoder {
         methodScope.loopExplosionMerges.add(merge);
 
         if (methodScope.loopExplosion.mergeLoops()) {
-            if (loopScope.iterationStates.size() == 0 && loopScope.loopDepth == 1) {
+            if (loopScope.trigger == LoopScopeTrigger.START && loopScope.loopDepth == 1) {
                 if (methodScope.loopExplosionHead != null) {
                     throw new PermanentBailoutException("Graal implementation restriction: Method with %s loop explosion must not have more than one top-level loop",
                                     LoopExplosionPlugin.LoopExplosionKind.MERGE_EXPLODE);
                 }
                 methodScope.loopExplosionHead = merge;
+                methodScope.loopExplosionHeadKeyFilter = loopScope.loopEntryState.loopExplosionMergeKeyFilter;
             }
         }
 
@@ -1170,8 +2200,59 @@ public class GraphDecoder {
 
         if (methodScope.loopExplosion.mergeLoops()) {
             LoopExplosionState explosionState = new LoopExplosionState(frameState, merge);
-            loopScope.iterationStates.put(explosionState, explosionState);
+            loopScope.loopEntryState.iterationStates.put(key, explosionState);
         }
+    }
+
+    protected LoopExplosionMergeKeyFilter computeMergeKeyFilter(LoopScope loopScope, FrameState frameState) {
+        LoopExplosionMergeKeyFilter mergeKeyFilter = LoopExplosionMergeKeyFilter.create(frameState);
+        if (mergeKeyFilter != null) {
+            for (LoopExplosionKeyNode keyNode : mergeKeyFilter.markerNodes) {
+                if (keyNode.isAlive()) {
+                    /*
+                     * Path discovery is complete for this marker. Replace its current usages and
+                     * enable getNode to resolve any remaining references in other loop scopes.
+                     */
+                    recognizedLoopExplosionKeyNodes.add(keyNode);
+                    loopScope.methodScope.loopExplosionKeyReplacements.put(keyNode, keyNode.value());
+                    keyNode.replaceAtUsages(keyNode.value());
+                }
+            }
+        }
+        if (mergeKeyFilter != null && mergeKeyFilter.size() > 1) {
+            throw new PermanentBailoutException("Graal implementation restriction: Method with %s loop explosion has more than one specified merge key local",
+                            LoopExplosionPlugin.LoopExplosionKind.MERGE_EXPLODE);
+        }
+        return mergeKeyFilter;
+    }
+
+    protected LoopExplosionKey createLoopExplosionKey(LoopScope loopScope, FrameState frameState) {
+        List<ValueNode> values = null;
+        if (loopScope.loopEntryState.loopExplosionMergeKeyFilter != null) {
+            values = loopScope.loopEntryState.loopExplosionMergeKeyFilter.resolveMarkedValues(frameState);
+            for (ValueNode node : values) {
+                if (!node.isConstant() || (node.asJavaConstant().getJavaKind() != JavaKind.Int && node.asJavaConstant().getJavaKind() != JavaKind.Long)) {
+                    throw new PermanentBailoutException("Graal implementation restriction: merge keys must partial evaluate to int or long constants at the loop header. %s", node);
+                }
+            }
+        }
+        /*
+         * In case there are no marked variables, we fall back to using the entire frame state as
+         * the key. This ensures compatibility with old code that doesn't use explicit keys yet.
+         */
+        return new LoopExplosionKey(frameState, values, loopScope.loopEntryState.loopExplosionMergeKeyFilter);
+    }
+
+    /**
+     * Creates the error reported when a nested merge key cannot be resolved through its recorded
+     * virtual-object path.
+     */
+    private static PermanentBailoutException nestedMergeKeyRequiresVirtualObject(String reason) {
+        return new PermanentBailoutException("Graal implementation restriction: nested CompilerDirectives.mergeExplodeKey cannot be used because %s. " +
+                        "For a nested key, every object on the path to the keyed value must be virtualized by " +
+                        "EarlyEscapeAnalysis and remain non-escaping at every iteration of the merge-exploded loop. " +
+                        "If an object escapes or becomes materialized, mark a scalar local instead.",
+                        reason);
     }
 
     /**
@@ -1198,14 +2279,14 @@ public class GraphDecoder {
              * end.
              */
             trigger = LoopScopeTrigger.LOOP_END_DUPLICATION;
-            nextIterations = loopScope.nextIterationFromLoopEndDuplication;
-        } else if (loopScope.nextIterationsFromUnrolling.isEmpty()) {
+            nextIterations = loopScope.loopEntryState.fromLoopEndDuplication;
+        } else if (loopScope.loopEntryState.fromUnrolling.isEmpty()) {
             /*
              * Regular loop unrolling, i.e., we reach a loop end node of a loop that should be
              * unrolled: We create a new successor scope.
              */
             trigger = LoopScopeTrigger.LOOP_BEGIN_UNROLLING;
-            nextIterations = loopScope.nextIterationsFromUnrolling;
+            nextIterations = loopScope.loopEntryState.fromUnrolling;
         }
         if (trigger != null) {
             final LoopScope nextIterationScope = createNextLoopIterationScope(methodScope, loopScope, trigger, nextIterations);
@@ -1227,7 +2308,7 @@ public class GraphDecoder {
      * @return The loop scope for the next loop iteration that should be unrolled.
      */
     private static LoopScope createNextLoopIterationScope(MethodScope methodScope, LoopScope loopScope, LoopScopeTrigger trigger, Deque<LoopScope> nextIterations) {
-        int nextIterationNumber = nextIterations.isEmpty() ? loopScope.loopIteration + 1 : nextIterations.getLast().loopIteration + 1;
+        int nextIterationNumber = LoopEntryState.nextIterationNumber(loopScope, nextIterations);
         /*
          * We try to reuse existing initial and created nodes as often as possible. Therefore, if
          * there are no more nodes to process in the current loop scope, we reuse both arrays to
@@ -1249,10 +2330,7 @@ public class GraphDecoder {
         return new LoopScope(methodScope, loopScope.outer, loopScope.loopDepth, nextIterationNumber, loopScope.loopBeginOrderId, trigger,
                         initialCreatedNodes,
                         createdNodes,
-                        loopScope.nextIterationFromLoopExitDuplication,
-                        loopScope.nextIterationFromLoopEndDuplication,
-                        loopScope.nextIterationsFromUnrolling,
-                        loopScope.iterationStates);
+                        loopScope.loopEntryState);
     }
 
     /**
@@ -1264,6 +2342,104 @@ public class GraphDecoder {
      * @param node The node to be simplified.
      */
     protected void handleFixedNode(MethodScope methodScope, LoopScope loopScope, int nodeOrderId, FixedNode node) {
+        prepareFixedNode(methodScope, loopScope, nodeOrderId, node);
+    }
+
+    /**
+     * Performs shared fixed-node preparation before subclass-specific handling. Subclasses that
+     * override {@link #handleFixedNode(MethodScope, LoopScope, int, FixedNode)} and continue
+     * processing the node must use the returned node because preparation can replace the original
+     * decoded node. The base implementation calls this method and ignores the result because it does
+     * not do any additional processing after preparation.
+     */
+    protected FixedNode prepareFixedNode(MethodScope methodScope, LoopScope loopScope, int nodeOrderId, FixedNode node) {
+        return methodScope.decodePolicy.prepareFixedNode(methodScope, loopScope, nodeOrderId, node);
+    }
+
+    /**
+     * Creates the with-exception allocation variant for the plain allocation node, preserving the
+     * allocation inputs and pre-state. The replacement is restored from an encoded plain allocation,
+     * so it deliberately does not require a {@code stateAfter}; a valid parser-created
+     * post-allocation state cannot be reconstructed here. Non-allocation fixed nodes return
+     * {@code null}. Note that {@link NewMultiArrayNode} is allocation-like but is not an
+     * {@code AbstractNewObjectNode}, so the supported shapes are listed explicitly.
+     */
+    private static AllocateWithExceptionNode createAllocationWithException(FixedNode node) {
+        if (node instanceof NewInstanceNode newInstance) {
+            return new NewInstanceWithExceptionNode(newInstance.instanceClass(), newInstance.fillContents(), newInstance.stateBefore(), false);
+        } else if (node instanceof NewArrayNode newArray) {
+            return new NewArrayWithExceptionNode(newArray.elementType(), newArray.length(), newArray.fillContents(), newArray.stateBefore(), false);
+        } else if (node instanceof NewMultiArrayNode newMultiArray) {
+            return new NewMultiArrayWithExceptionNode(newMultiArray.type(), newMultiArray.dimensions(), newMultiArray.stateBefore(), false);
+        } else if (node instanceof DynamicNewInstanceNode dynamicNewInstance) {
+            return new DynamicNewInstanceWithExceptionNode(dynamicNewInstance.getInstanceType(), dynamicNewInstance.fillContents(), dynamicNewInstance.isOriginUnsafeAllocateInstance(),
+                            dynamicNewInstance.stateBefore(), false);
+        } else if (node instanceof DynamicNewArrayNode dynamicNewArray) {
+            DynamicNewArrayWithExceptionNode replacement = new DynamicNewArrayWithExceptionNode(dynamicNewArray.getElementType(), dynamicNewArray.length(), dynamicNewArray.fillContents(),
+                            dynamicNewArray.stateBefore(), false);
+            if (dynamicNewArray.getVoidClass() != null) {
+                replacement.setVoidClass(dynamicNewArray.getVoidClass());
+            }
+            return replacement;
+        }
+        return null;
+    }
+
+    /**
+     * Creates the state for a synthetic OOME exception object. Subclasses can override this to use
+     * a more precise caller exception state.
+     */
+    protected FrameState createOOMEExceptionStateAfter(@SuppressWarnings("unused") MethodScope methodScope, @SuppressWarnings("unused") MethodScope exceptionScope,
+                    ExceptionObjectNode exceptionObject) {
+        return graph.add(new FrameState(BytecodeFrame.AFTER_EXCEPTION_BCI, exceptionObject));
+    }
+
+    /**
+     * Creates the synthetic OOME exception object. Subclasses with an active provider set can override
+     * this to stamp the exception with the provider's type universe.
+     */
+    protected ExceptionObjectNode createOOMEExceptionObject() {
+        return graph.add(new ExceptionObjectNode(StampFactory.objectNonNull()));
+    }
+
+    /**
+     * Synthetic OOME unwinds leave the decoded method, so an allocation inside decoded loops must
+     * pass through the same loop-exit structure as a normal exceptional exit. Without these
+     * {@link LoopExitNode}s, later CFG construction sees control flow that exits a loop without a
+     * loop-exit marker.
+     */
+    private OOMEExceptionPath appendOOMELoopExits(LoopScope loopScope, ExceptionObjectNode exceptionObject) {
+        return appendOOMELoopExits(loopScope, exceptionObject, exceptionObject, exceptionObject.stateAfter());
+    }
+
+    protected OOMEExceptionPath appendOOMELoopExits(LoopScope loopScope, FixedWithNextNode firstFixed, ValueNode initialExceptionValue, FrameState initialExceptionState) {
+        FixedWithNextNode last = firstFixed;
+        ValueNode exceptionValue = initialExceptionValue;
+        FrameState exceptionState = initialExceptionState;
+        for (LoopScope current = loopScope; current != null && current.loopDepth > 0; current = current.outer) {
+            Node loopBeginNode = lookupNode(current, current.loopBeginOrderId);
+            if (loopBeginNode instanceof LoopBeginNode loopBegin) {
+                LoopExitNode loopExit = graph.add(new LoopExitNode(loopBegin));
+                last.setNext(loopExit);
+                exceptionValue = graph.addOrUnique(new ValueProxyNode(exceptionValue, loopExit));
+                exceptionState = exceptionState.duplicateModified(JavaKind.Object, JavaKind.Object, exceptionValue, null);
+                loopExit.setStateAfter(exceptionState);
+                last = loopExit;
+            }
+        }
+        return new OOMEExceptionPath(last, exceptionValue, exceptionState);
+    }
+
+    protected static final class OOMEExceptionPath {
+        public final FixedWithNextNode lastFixed;
+        public final ValueNode exceptionValue;
+        public final FrameState exceptionState;
+
+        private OOMEExceptionPath(FixedWithNextNode lastFixed, ValueNode exceptionValue, FrameState exceptionState) {
+            this.lastFixed = lastFixed;
+            this.exceptionValue = exceptionValue;
+            this.exceptionState = exceptionState;
+        }
     }
 
     /**
@@ -1666,10 +2842,12 @@ public class GraphDecoder {
         }
 
         node = decodeFloatingNode(methodScope, loopScope, nodeOrderId);
-        if (node instanceof ProxyNode || node instanceof PhiNode) {
+        if (node instanceof ProxyNode || node instanceof PhiNode || node instanceof LoopExplosionKeyNode) {
             /*
              * We need these nodes as they were in the original graph, without any canonicalization
-             * or value numbering.
+             * or value numbering. In particular, each decoded key marker must remain distinct:
+             * recognizing a marker in one method or loop scope must not consume another scope's
+             * marker just because the initial key values happen to be equal.
              */
             node = graph.addWithoutUnique(node);
         } else {
@@ -1737,6 +2915,11 @@ public class GraphDecoder {
     }
 
     private void releaseFloatingNode(Node node) {
+        if (graph.trackNodeSourcePosition()) {
+            // Clear the source position so that a reused node does not inherit it
+            // when the next encoded node has no source position.
+            node.clearNodeSourcePosition();
+        }
         ArrayDeque<Node> cachedNodes = reusableFloatingNodes.get(node.getNodeClass());
         if (cachedNodes == null) {
             cachedNodes = new ArrayDeque<>(2);
@@ -1771,6 +2954,8 @@ public class GraphDecoder {
     protected Node handleFloatingNodeAfterAdd(MethodScope methodScope, LoopScope loopScope, Node node) {
         return node;
     }
+
+    // #region Reading from encoded graph
 
     /**
      * Process successor edges of a node. We create the successor nodes so that we can fill the
@@ -1905,16 +3090,26 @@ public class GraphDecoder {
         return methodScope.encodedGraph.getObject(methodScope.reader.getUVInt());
     }
 
+    // #endregion
+
+    // #region Cleanup
+
     /**
      * Removes unnecessary nodes from the graph after decoding.
      *
      * @param rootMethodScope The current method.
      */
     protected void cleanupGraph(MethodScope rootMethodScope) {
+        for (LoopExplosionKeyNode keyNode : recognizedLoopExplosionKeyNodes) {
+            if (keyNode.isAlive()) {
+                keyNode.replaceAndDelete(keyNode.value());
+            }
+        }
+        rootMethodScope.decodePolicy.cleanupGraph(rootMethodScope);
         assert verifyEdges();
     }
 
-    protected boolean verifyEdges() {
+    private boolean verifyEdges() {
         for (Node node : graph.getNodes()) {
             assert node.isAlive();
             for (Node i : node.inputs()) {
@@ -1937,6 +3132,8 @@ public class GraphDecoder {
         }
         return true;
     }
+
+    // #endregion
 }
 
 class LoopDetector implements Runnable {
@@ -2256,7 +3453,7 @@ class LoopDetector implements Runnable {
          *      // outerLoopContinueCode that uses values proxied inside the loop
          * </pre>
          *
-         * We would produce two loop exits that merge booth on the outerLoopContinueCode.
+         * We would produce two loop exits that merge both on the outerLoopContinueCode.
          * This would require the generation of complex phi and proxy constructs, thus we include the merge inside the
          * loop if we find a subsequent loop explosion merge.
          */
@@ -2286,27 +3483,22 @@ class LoopDetector implements Runnable {
         // we found a shared merge as outlined above
         if (mergesToRemove.size() > 0) {
             assert merges.size() < loop.exits.size() : Assertions.errorMessage(merges, loop, loop.exits);
-            outer: for (MergeNode merge : mergesToRemove) {
+            for (MergeNode merge : mergesToRemove) {
                 FixedNode current = merge;
-                while (current != null) {
-                    if (current instanceof FixedWithNextNode) {
-                        current = ((FixedWithNextNode) current).next();
-                        continue;
-                    }
-                    if (current instanceof EndNode && methodScope.loopExplosionMerges.contains(((EndNode) current).merge())) {
-                        // we found the place for the loop exit introduction since the subsequent
-                        // merge has a frame state
-                        loop.exits.removeIf(x -> x.merge() == merge);
-                        loop.exits.add((EndNode) current);
-                        break;
-                    }
-                    /*
-                     * No next merge was found, this can only mean no immediate unroll happend next,
-                     * i.e., there is no subsequent iteration of any loop exploded directly after,
-                     * thus no loop exit possible.
-                     */
-                    continue outer;
+                while (current instanceof FixedWithNextNode c) {
+                    current = c.next();
                 }
+                if (current instanceof EndNode end && methodScope.loopExplosionMerges.contains(end.merge())) {
+                    // we found the place for the loop exit introduction since the subsequent
+                    // merge has a frame state
+                    loop.exits.removeIf(x -> x.merge() == merge);
+                    loop.exits.add(end);
+                }
+                /*
+                 * Else, no next merge was found, this can only mean no immediate unroll happend
+                 * next, i.e., there is no subsequent iteration of any loop exploded directly after,
+                 * thus no loop exit possible.
+                 */
             }
         }
     }
@@ -2412,16 +3604,33 @@ class LoopDetector implements Runnable {
      * {@link MethodScope#loopExplosionHead} is the loop header for the outer loop, and we ensured
      * that we have a {@link Loop} data object for it in {@link #irreducibleLoopHandler}.
      *
-     * Now we need to insert the state machine. We have several implementation restrictions to make
-     * that efficient:
-     * <ul>
-     * <li>There must be only one loop variable, i.e., one value that is different in the
-     * {@link FrameState} of the different loop headers.</li>
-     * <li>The loop variable must use the primitive {@code int} type, because Graal only has a
-     * {@link IntegerSwitchNode switch node} for {@code int}.</li>
-     * <li>The values of the loop variable that are merged are {@link PrimitiveConstant compile time
-     * constants}.</li>
-     * </ul>
+     * Extend the state machine one decoded loop entry at a time. Each backedge in {@code loop.ends}
+     * currently targets {@code loop.header}. Redirect those backedges to the shared dispatcher
+     * header and add a switch case that leads back to {@code loop.header}. If execution deoptimizes
+     * using the shared header's frame state, the interpreter must recover the values for the entry
+     * selected by the incoming edge. In outline:
+     *
+     * <pre>
+     * entry = loop.header (original destination of the edges being redirected)
+     * label = explicit merge key at entry, or a synthetic ID for entry
+     * record label as the incoming value for the selector phi
+     * for each frame-state value, virtual-object entry, or materialized reference:
+     *     merge the dispatcher value with the value at entry, recording incoming values by phi
+     * for each redirected edge:
+     *     append each recorded value to its corresponding phi
+     *     redirect the edge to the dispatcher
+     * dispatch to entry when the selector equals label
+     * </pre>
+     *
+     * See {@link #mergeIrreducibleLoopState} for an example of the resulting phi inputs.
+     *
+     * An explicit merge key must have compile-time constant values of primitive type {@code int},
+     * or {@code long} values representable as {@code int}, because the state machine uses an
+     * {@link IntegerSwitchNode} with {@code int} keys. A {@code long} key is narrowed only for the
+     * switch; its original value is preserved in the frame state. Without an explicit key, the
+     * dispatcher assigns a synthetic integer ID to each decoded entry instead of inferring a key
+     * from differing frame values. In either case, differing compatible frame values and
+     * virtual-object fields are merged separately in the dispatcher's frame state.
      */
     private void handleIrreducibleLoop(Loop loop) {
         assert loop != irreducibleLoopHandler : Assertions.errorMessageContext("loop", loop, "irreducibleLoop", irreducibleLoopHandler);
@@ -2435,30 +3644,32 @@ class LoopDetector implements Runnable {
         assert loopValues.size() == explosionHeadValues.size() : Assertions.errorMessage(loopValues, explosionHeadValues);
 
         /*
-         * Find the loop variable, and the value of the loop variable for our loop and the outermost
-         * loop. There must be exactly one loop variable.
+         * entryKey is the switch label for loop.header, the destination of every edge in loop.ends.
+         * When those edges are redirected to the dispatcher, each contributes entryKey to the
+         * selector phi. The corresponding switch case leads to loop.header.
+         *
+         * dispatchKey describes the dispatcher before adding this entry. For the first switch, it
+         * is the label for the original outermost entry and seeds the selector phi. For subsequent
+         * switches, it is the existing selector phi, which we extend.
+         *
+         * With an explicit merge key, each entry's label is the key's constant value at that entry.
+         * Otherwise, the decoder assigns labels in order: 0 for the outermost entry, then 1, 2, ...
+         * for additional entries.
          */
-        int loopVariableIndex = -1;
-        ValueNode loopValue = null;
-        ValueNode explosionHeadValue = null;
-        for (int i = 0; i < loopValues.size(); i++) {
-            ValueNode curLoopValue = loopValues.get(i);
-            ValueNode curExplosionHeadValue = explosionHeadValues.get(i);
-
-            if (curLoopValue != curExplosionHeadValue) {
-                if (loopVariableIndex != -1) {
-                    throw bailout("must have only one variable that is changed in loop. " + loopValue + " != " + explosionHeadValue + " and " + curLoopValue + " != " + curExplosionHeadValue);
-                }
-
-                loopVariableIndex = i;
-                loopValue = curLoopValue;
-                explosionHeadValue = curExplosionHeadValue;
-            }
+        ValueNode entryKey;
+        ValueNode dispatchKey;
+        GraphDecoder.LoopExplosionMergeKeyFilter keyFilter = methodScope.loopExplosionHeadKeyFilter;
+        if (keyFilter != null) {
+            entryKey = keyFilter.resolveMarkedValues(loopState).getFirst();
+            dispatchKey = keyFilter.resolveMarkedValues(explosionHeadState).getFirst();
+        } else {
+            entryKey = ConstantNode.forInt(irreducibleLoopSwitch == null ? 1 : irreducibleLoopSwitch.keyCount(), graph);
+            dispatchKey = irreducibleLoopSwitch == null ? ConstantNode.forInt(0, graph) : irreducibleLoopSwitch.value();
         }
-        assert loopVariableIndex != -1;
-        assert explosionHeadValue != null;
+        assert dispatchKey != null;
 
-        ValuePhiNode loopVariablePhi;
+        ValuePhiNode dispatchPhi;
+        ValueNode switchValue;
         SortedMap<Integer, AbstractBeginNode> dispatchTable = new TreeMap<>();
         AbstractBeginNode unreachableDefaultSuccessor;
         if (irreducibleLoopSwitch == null) {
@@ -2466,32 +3677,20 @@ class LoopDetector implements Runnable {
              * This is the first irreducible loop. We need to build the initial state machine
              * (dispatch for the loop header of the outermost loop).
              */
-            assert !irreducibleLoopHandler.header.isPhiAtMerge(explosionHeadValue);
+            assert !irreducibleLoopHandler.header.isPhiAtMerge(dispatchKey);
             assert irreducibleLoopHandler.header.phis().isEmpty();
 
-            /* The new phi function for the loop variable. */
-            loopVariablePhi = graph.addWithoutUnique(new ValuePhiNode(explosionHeadValue.stamp(NodeView.DEFAULT).unrestricted(), irreducibleLoopHandler.header));
+            /* The selector phi for the dispatcher. */
+            dispatchPhi = graph.addWithoutUnique(new ValuePhiNode(dispatchKey.stamp(NodeView.DEFAULT).unrestricted(), irreducibleLoopHandler.header));
             for (int i = 0; i < irreducibleLoopHandler.header.phiPredecessorCount(); i++) {
-                loopVariablePhi.addInput(explosionHeadValue);
+                dispatchPhi.addInput(dispatchKey);
             }
 
-            /*
-             * Build the new FrameState for the loop header. There is only one change in comparison
-             * to the old FrameState: the loop variable is replaced with the phi function.
-             */
-            int loopVariableIndexCopy = loopVariableIndex;
-            FrameState.ValueFunction valueFunction = new FrameState.ValueFunction() {
-                @Override
-                public ValueNode apply(int index, ValueNode node) {
-                    if (index == loopVariableIndexCopy) {
-                        return loopVariablePhi;
-                    } else {
-                        return node;
-                    }
-                }
-            };
-            FrameState newFrameState = graph.add(explosionHeadState.duplicate(valueFunction));
-            explosionHeadState.replaceAtUsages(newFrameState);
+            /* Only explicit keys are part of the frame state; synthetic IDs are not. */
+            if (keyFilter != null) {
+                FrameState newFrameState = keyFilter.duplicateWithMarkedValue(explosionHeadState, dispatchPhi);
+                explosionHeadState.replaceAtUsages(newFrameState);
+            }
 
             /*
              * Disconnect the outermost loop header from its loop body, so that we can later on
@@ -2501,7 +3700,8 @@ class LoopDetector implements Runnable {
             irreducibleLoopHandler.header.setNext(null);
             BeginNode handlerBegin = graph.add(new BeginNode());
             handlerBegin.setNext(handlerNext);
-            dispatchTable.put(asInt(explosionHeadValue), handlerBegin);
+            dispatchTable.put(asInt(dispatchKey), handlerBegin);
+            switchValue = asIntSwitchValue(dispatchPhi);
 
             /*
              * We know that there will always be a matching key in the switch. But Graal always
@@ -2517,13 +3717,12 @@ class LoopDetector implements Runnable {
              * switch node before. We re-create the dispatch state machine of that switch, so that
              * we can extend it with one more branch.
              */
-            assert irreducibleLoopHandler.header.isPhiAtMerge(explosionHeadValue);
-            assert irreducibleLoopHandler.header.phis().count() == 1 : Assertions.errorMessageContext("irrHeader.phis", irreducibleLoopHandler.header.phis());
-            assert irreducibleLoopHandler.header.phis().first() == explosionHeadValue : Assertions.errorMessageContext("irrHeader.phis", irreducibleLoopHandler.header.phis());
-            assert irreducibleLoopSwitch.value() == explosionHeadValue : Assertions.errorMessageContext("irrLoopSwitch", irreducibleLoopSwitch.value(), "explosionHead", explosionHeadValue);
+            assert irreducibleLoopHandler.header.isPhiAtMerge(dispatchKey);
 
             /* We can modify the phi function used by the old switch node. */
-            loopVariablePhi = (ValuePhiNode) explosionHeadValue;
+            dispatchPhi = (ValuePhiNode) dispatchKey;
+            switchValue = irreducibleLoopSwitch.value();
+            guarantee(isIntSwitchValue(switchValue, dispatchPhi), "unexpected switch value %s for dispatcher selector %s", switchValue, dispatchPhi);
 
             /*
              * We cannot modify the old switch node. Insert all information from the old switch node
@@ -2548,35 +3747,242 @@ class LoopDetector implements Runnable {
         EndNode dispatchEnd = graph.add(new EndNode());
         dispatchBegin.setNext(dispatchEnd);
         loop.header.addForwardEnd(dispatchEnd);
-        int intLoopValue = asInt(loopValue);
-        assert !dispatchTable.containsKey(intLoopValue);
-        dispatchTable.put(intLoopValue, dispatchBegin);
+        int intEntryKey = asInt(entryKey);
+        assert !dispatchTable.containsKey(intEntryKey);
+        dispatchTable.put(intEntryKey, dispatchBegin);
+
+        FrameState dispatchState = irreducibleLoopHandler.header.stateAfter();
+        FrameState mergedState = mergeIrreducibleLoopState(dispatchState, loopState, dispatchPhi, entryKey, loop.ends.size());
+        if (mergedState != dispatchState) {
+            dispatchState.replaceAtUsages(mergedState);
+        }
 
         /* Disconnect the ends of our loop and re-connect them to the outermost loop header. */
         for (EndNode end : loop.ends) {
             loop.header.removeEnd(end);
             irreducibleLoopHandler.ends.add(end);
             irreducibleLoopHandler.header.addForwardEnd(end);
-            loopVariablePhi.addInput(loopValue);
         }
 
         /* Build and insert the switch node. */
-        irreducibleLoopSwitch = graph.add(createSwitch(loopVariablePhi, dispatchTable, unreachableDefaultSuccessor));
+        irreducibleLoopSwitch = graph.add(createSwitch(switchValue, dispatchTable, unreachableDefaultSuccessor));
         irreducibleLoopHandler.header.setNext(irreducibleLoopSwitch);
     }
 
-    private static int asInt(ValueNode node) {
-        if (!node.isConstant() || node.asJavaConstant().getJavaKind() != JavaKind.Int) {
-            throw bailout("must have a loop variable of type int. " + node);
+    /**
+     * Unlike loop-explosion merging, which merges states for the same key, the irreducible-loop
+     * dispatcher combines states for distinct entries. With an explicit merge key, non-key state
+     * must agree for occurrences of the same key, but need not agree between distinct keys: for
+     * example, a stack pointer can be fixed for each BCI while having different values at different
+     * BCIs. The dispatcher therefore needs phis for differing non-key values as well as the key,
+     * preserving their correlation for deoptimization at the shared header. These phis are
+     * introduced after loop explosion, so they do not prevent specialization of the interpreter's
+     * accesses (for example, accesses indexed by a virtualized stack pointer).
+     *
+     * Requiring distinct entries to have the same stack pointer would reject valid programs.
+     * Merging only the selector would instead leave incorrect values for deoptimization. For
+     * example, consider three predecessors P0, P1, and P2 and an unmarked dispatcher header H:
+     *
+     * <pre>
+     * Before:                         After:
+     * P0 ---------> A                 P0 ---+
+     * P1 ---+                         P1 ---+--> H --> switch(id) -- 0 --> A
+     * P2 ---+-----> B                 P2 ---+                |
+     *                                                        +------ 1 --> B
+     *
+     * At H, with inputs ordered by predecessor (P0, P1, P2):
+     *     id  = phi(  0,   1,   1)    // dispatch
+     *     BCI = phi(101, 202, 202)    // deoptimization
+     *     SP  = phi( 65,  66,  66)    // deoptimization
+     * </pre>
+     *
+     * P1 and P2 share one switch case because both originally targeted B, but each contributes its
+     * own input to every phi. Arriving from P1, for example, selects B during execution and
+     * restores BCI 202 and stack pointer 66 if execution deoptimizes at H.
+     *
+     * Both states must reference the same outer frame state, which is therefore not merged.
+     * {@link #handleIrreducibleLoop(Loop)} checks this identity before constructing the dispatcher.
+     * Installing the initial explicit-key phi may replace the dispatcher frame state with a copy,
+     * but that copy retains the same outer frame state.
+     *
+     * Copy the frame state and modified virtual-object mappings only when introducing a new phi:
+     * the original entry states must retain their specialized values. Extending an existing phi
+     * changes its inputs in place but does not replace any frame-state slot or object mapping, so
+     * no copy is required. Every phi gets one input per redirected backedge, including phis
+     * introduced for earlier entries and the dispatch key itself.
+     *
+     * @param dispatchState the current dispatcher header state; existing dispatcher phis referenced
+     *            by this state or its virtual-object mappings are extended in place
+     * @param entryState the specialized state for the loop entry being added to the dispatcher,
+     *            shared by all of its redirected backedges and left unchanged by this method
+     * @param dispatchPhi the dispatcher selector phi, which may be a synthetic ID absent from the
+     *            frame state
+     * @param entryKey the selector value for the entry being added
+     * @param newPredecessors the number of backedges being redirected from this entry to the
+     *            dispatcher; these must not yet have been added to the dispatcher header
+     * @return the merged dispatcher state: {@code dispatchState} if no state slot or object mapping
+     *         needs replacement, otherwise a copy containing the new phis and copied modified
+     *         object mappings
+     */
+    private FrameState mergeIrreducibleLoopState(FrameState dispatchState, FrameState entryState, ValuePhiNode dispatchPhi, ValueNode entryKey, int newPredecessors) {
+        assert dispatchState.outerFrameState() == entryState.outerFrameState() : Assertions.errorMessage(dispatchState, dispatchState.outerFrameState(), entryState, entryState.outerFrameState());
+        if (dispatchState.virtualObjectMappingCount() != entryState.virtualObjectMappingCount()) {
+            throw bailout("cannot merge different virtual-object layouts in the irreducible-loop dispatcher");
         }
-        return node.asJavaConstant().asInt();
+        EconomicMap<ValuePhiNode, ValueNode> inputs = EconomicMap.create(Equivalence.IDENTITY);
+        inputs.put(dispatchPhi, entryKey);
+        FrameState result = dispatchState;
+        NodeInputList<ValueNode> dispatchValues = dispatchState.values();
+        NodeInputList<ValueNode> entryValues = entryState.values();
+        for (int i = 0; i < dispatchValues.size(); i++) {
+            ValueNode current = dispatchValues.get(i);
+            ValueNode incoming = entryValues.get(i);
+            ValueNode merged = mergeIrreducibleLoopValue(current, incoming, inputs);
+            if (merged != current) {
+                if (result == dispatchState) {
+                    result = dispatchState.duplicate();
+                }
+                result.values().set(i, merged);
+            }
+        }
+        for (int i = 0; i < dispatchState.virtualObjectMappingCount(); i++) {
+            EscapeObjectState current = dispatchState.virtualObjectMappings().get(i);
+            EscapeObjectState incoming = entryState.virtualObjectMappings().get(i);
+            if (current.object() != incoming.object() || current.getClass() != incoming.getClass()) {
+                throw bailout("cannot merge different virtual-object layouts in the irreducible-loop dispatcher");
+            }
+            if (current instanceof VirtualObjectState currentVirtual) {
+                VirtualObjectState incomingVirtual = (VirtualObjectState) incoming;
+                VirtualObjectState merged = currentVirtual;
+                for (int j = 0; j < currentVirtual.values().size(); j++) {
+                    ValueNode currentValue = currentVirtual.values().get(j);
+                    ValueNode incomingValue = incomingVirtual.values().get(j);
+                    ValueNode value = mergeIrreducibleLoopValue(currentValue, incomingValue, inputs);
+                    if (value != currentValue) {
+                        if (merged == currentVirtual) {
+                            merged = currentVirtual.duplicateWithVirtualState();
+                        }
+                        merged.values().set(j, value);
+                    }
+                }
+                if (merged != currentVirtual) {
+                    if (result == dispatchState) {
+                        result = dispatchState.duplicate();
+                    }
+                    result.virtualObjectMappings().set(i, merged);
+                }
+            } else if (current instanceof MaterializedObjectState currentMaterialized) {
+                MaterializedObjectState incomingMaterialized = (MaterializedObjectState) incoming;
+                ValueNode value = mergeIrreducibleLoopValue(currentMaterialized.materializedValue(), incomingMaterialized.materializedValue(), inputs);
+                if (value != currentMaterialized.materializedValue()) {
+                    if (result == dispatchState) {
+                        result = dispatchState.duplicate();
+                    }
+                    result.virtualObjectMappings().set(i, graph.addWithoutUnique(new MaterializedObjectState(current.object(), value)));
+                }
+            } else {
+                throw shouldNotReachHere("Unknown subclass of virtual object state " + current);
+            }
+        }
+        assert inputs.size() == irreducibleLoopHandler.header.phis().count() : Assertions.errorMessage(inputs, irreducibleLoopHandler.header.phis());
+        var cursor = inputs.getEntries();
+        while (cursor.advance()) {
+            for (int i = 0; i < newPredecessors; i++) {
+                cursor.getKey().addInput(cursor.getValue());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Merges one frame-state value, virtual-object entry, or materialized reference and returns the
+     * value to use at the dispatcher. If {@code current == incoming}, reuse the value unless it is
+     * already a phi at this header. An existing dispatcher phi must have its incoming value
+     * recorded even when {@code current == incoming}. For differing compatible values, create a phi
+     * with {@code current} as its input for every existing predecessor. Bail out if the two values
+     * cannot be merged.
+     *
+     * In both phi cases, {@code inputs} records the value for the entry being added. Repeated
+     * references to the same phi must supply the same incoming node; a consistency guarantee
+     * enforces this. This helper records, but does not append, the new predecessor inputs. The
+     * caller appends each recorded value once per redirected edge after processing all locations,
+     * so multiple locations sharing a phi do not append duplicate inputs for the same edge.
+     */
+    private ValueNode mergeIrreducibleLoopValue(ValueNode current, ValueNode incoming, EconomicMap<ValuePhiNode, ValueNode> inputs) {
+        if (current == incoming && !irreducibleLoopHandler.header.isPhiAtMerge(current)) {
+            return current;
+        }
+        if (current == null || incoming == null || current instanceof VirtualObjectNode || incoming instanceof VirtualObjectNode || current.getStackKind() != incoming.getStackKind()) {
+            throw bailout("cannot merge incompatible state values in the irreducible-loop dispatcher");
+        }
+        if (current instanceof ValuePhiNode phi && irreducibleLoopHandler.header.isPhiAtMerge(phi)) {
+            ValueNode previous = inputs.put(phi, incoming);
+            guarantee(previous == null || previous == incoming, "inconsistent inputs for dispatcher phi %s: %s and %s", phi, previous, incoming);
+            return phi;
+        }
+        ValuePhiNode phi = graph.addWithoutUnique(new ValuePhiNode(current.stamp(NodeView.DEFAULT).unrestricted(), irreducibleLoopHandler.header));
+        for (int i = 0; i < irreducibleLoopHandler.header.phiPredecessorCount(); i++) {
+            phi.addInput(current);
+        }
+        inputs.put(phi, incoming);
+        return phi;
+    }
+
+    private static int asInt(ValueNode node) {
+        if (node.isConstant()) {
+            JavaConstant constant = node.asJavaConstant();
+            if (constant.getJavaKind() == JavaKind.Int) {
+                return constant.asInt();
+            } else if (constant.getJavaKind() == JavaKind.Long && NumUtil.isInt(constant.asLong())) {
+                return (int) constant.asLong();
+            }
+        }
+        throw bailout("must have a constant loop variable of type int, or a long value that is representable as int. " + node);
+    }
+
+    /**
+     * Coerces the loop variable to an int-sized value for use as an {@link IntegerSwitchNode}
+     * input. This method should only be used by {@link #handleIrreducibleLoop} to implement the
+     * top-level switch over loop entrypoints.
+     * <p>
+     * When the loop variable is long, we coerce it using a {@link NarrowNode}. This is safe because
+     * each switch key is statically checked to be representable as an int by {@link #asInt}. In
+     * pseudocode, this looks like:
+     *
+     * <pre>
+     * long bci = ...;                     // loopVariablePhi
+     * switch(Narrow(bci, Integer.SIZE)) { // switchValue
+     *     case loop_entrypoint_1: ...     // statically checked to fit into int
+     *     case loop_entrypoint_2: ...
+     *     ...
+     *     default: deopt
+     * }
+     * </pre>
+     */
+    private ValueNode asIntSwitchValue(ValuePhiNode loopVariablePhi) {
+        return switch (loopVariablePhi.getStackKind()) {
+            case Int -> loopVariablePhi;
+            case Long -> graph.addOrUnique(NarrowNode.create(loopVariablePhi, Integer.SIZE, NodeView.DEFAULT));
+            default -> throw bailout("must have a loop variable of type int or long. " + loopVariablePhi);
+        };
+    }
+
+    /**
+     * Validates that {@code switchValue} conforms to one of the shapes produced by {@link #asIntSwitchValue}.
+     */
+    private static boolean isIntSwitchValue(ValueNode switchValue, ValuePhiNode loopVariablePhi) {
+        return switch (loopVariablePhi.getStackKind()) {
+            case Int -> switchValue == loopVariablePhi;
+            case Long -> switchValue instanceof NarrowNode narrow && narrow.getValue() == loopVariablePhi && narrow.getResultBits() == Integer.SIZE;
+            default -> throw bailout("switch value did not conform to expected shape. " + switchValue);
+        };
     }
 
     private static RuntimeException bailout(String msg) {
         throw new PermanentBailoutException("Graal implementation restriction: Method with %s loop explosion %s", LoopExplosionPlugin.LoopExplosionKind.MERGE_EXPLODE, msg);
     }
 
-    private static IntegerSwitchNode createSwitch(ValuePhiNode switchedValue, SortedMap<Integer, AbstractBeginNode> dispatchTable, AbstractBeginNode defaultSuccessor) {
+    private static IntegerSwitchNode createSwitch(ValueNode switchedValue, SortedMap<Integer, AbstractBeginNode> dispatchTable, AbstractBeginNode defaultSuccessor) {
         int numKeys = dispatchTable.size();
         int numSuccessors = numKeys + 1;
 

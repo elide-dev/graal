@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,8 +24,9 @@
  */
 package com.oracle.svm.hosted.meta;
 
-import static com.oracle.svm.core.util.VMError.intentionallyUnimplemented;
-import static com.oracle.svm.core.util.VMError.shouldNotReachHereAtRuntime;
+import com.oracle.svm.hosted.DeoptStubGuestValue;
+import static com.oracle.svm.shared.util.VMError.intentionallyUnimplemented;
+import static com.oracle.svm.shared.util.VMError.shouldNotReachHereAtRuntime;
 
 import java.lang.reflect.Type;
 import java.util.Collection;
@@ -35,31 +36,37 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 
+import com.oracle.svm.core.BuilderUtil;
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
+
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.infrastructure.ResolvedSignature;
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaMethod;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.svm.common.meta.MultiMethod;
-import com.oracle.svm.core.AlwaysInline;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.Uninterruptible;
+import com.oracle.graal.pointsto.meta.AnalysisMetaAccessExtensionProvider;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.core.SkipStackOverflowCheck;
+import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.code.ImageCodeInfo;
-import com.oracle.svm.core.deopt.Deoptimizer;
-import com.oracle.svm.core.graal.code.CustomCallingConventionMethod;
+import com.oracle.svm.core.code.ImageCodeInfoProvider;
+import com.oracle.svm.jvmci.shared.meta.DeoptStub;
+import com.oracle.svm.jvmci.shared.code.CustomCallingConventionMethod;
 import com.oracle.svm.core.graal.code.ExplicitCallingConvention;
 import com.oracle.svm.core.graal.code.StubCallingConvention;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionKind;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionType;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
 import com.oracle.svm.core.graal.phases.SubstrateSafepointInsertionPhase;
-import com.oracle.svm.core.meta.MethodPointer;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
-import com.oracle.svm.core.snippets.SubstrateForeignCallTarget;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.hosted.OpenTypeWorldFeature;
+import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
+import com.oracle.svm.hosted.SubstrateBytecodeHandlerStub;
 import com.oracle.svm.hosted.code.CompilationInfo;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
-import com.oracle.svm.util.AnnotationUtil;
+import com.oracle.svm.common.meta.MethodVariant;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.OriginalMethodProvider;
 
 import jdk.graal.compiler.api.replacements.Snippet;
@@ -81,7 +88,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.SpeculationLog;
 
-public final class HostedMethod extends HostedElement implements SharedMethod, WrappedJavaMethod, JavaMethodContext, OriginalMethodProvider, MultiMethod {
+public final class HostedMethod extends HostedElement implements SharedMethod, ImageCodeInfoProvider, WrappedJavaMethod, JavaMethodContext, OriginalMethodProvider, MethodVariant {
 
     public static final String METHOD_NAME_COLLISION_SEPARATOR = "%";
 
@@ -110,7 +117,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
      * Note normally {@code indirectCallTarget == this}. Only for special HotSpot methods such as
      * miranda and overpass methods will the indirectCallTarget be a different method. The logic for
      * setting the indirectCallTarget can be found in
-     * {@link OpenTypeWorldFeature#calculateIndirectCallTarget}.
+     * {@link com.oracle.svm.hosted.OpenTypeWorldSupport#computeIndirectCallTargets}.
      *
      * For additional information, see {@link SharedMethod#getIndirectCallTarget}.
      */
@@ -142,21 +149,20 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
     private final String name;
     private final String uniqueShortName;
 
-    private final MultiMethodKey multiMethodKey;
+    private final MethodVariantKey methodVariantKey;
 
     /**
-     * Map from a key to the corresponding implementation. All multi-method implementations for a
-     * given Java method share the same map. This allows one to easily switch between different
-     * implementations when needed. When {@code multiMethodMap} is null, then
-     * {@link #multiMethodKey} points to {@link #ORIGINAL_METHOD} and no other implementations exist
-     * for the method. This is done to reduce the memory overhead in the common case when only this
-     * one implementation is present.
+     * Map from a method variant key to the corresponding method variant implementation. All method
+     * variants for a given Java method share the same map. This allows one to easily switch between
+     * different implementations when needed. When {@code methodVariantsMap} is {@code null}, then
+     * {@link #methodVariantKey} points to {@link #ORIGINAL_METHOD} and no other implementations
+     * exist for the method. This is done to reduce the memory overhead in the common case when only
+     * this one implementation is present.
      */
-    private volatile Map<MultiMethodKey, MultiMethod> multiMethodMap;
+    private volatile Map<MethodVariantKey, MethodVariant> methodVariantsMap;
 
     @SuppressWarnings("rawtypes") //
-    private static final AtomicReferenceFieldUpdater<HostedMethod, Map> MULTIMETHOD_MAP_UPDATER = AtomicReferenceFieldUpdater.newUpdater(HostedMethod.class, Map.class,
-                    "multiMethodMap");
+    private static final AtomicReferenceFieldUpdater<HostedMethod, Map> METHOD_VARIANTS_UPDATER = AtomicReferenceFieldUpdater.newUpdater(HostedMethod.class, Map.class, "methodVariantsMap");
 
     public static final HostedMethod[] EMPTY_ARRAY = new HostedMethod[0];
 
@@ -164,18 +170,19 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
                     ConstantPool constantPool, ExceptionHandler[] handlers) {
         LocalVariableTable localVariableTable = createLocalVariableTable(universe, wrapped);
 
-        return create0(wrapped, holder, signature, constantPool, handlers, wrapped.getMultiMethodKey(), null, localVariableTable);
+        return create0(wrapped, holder, signature, constantPool, handlers, wrapped.getMethodVariantKey(), null, localVariableTable);
     }
 
     private static HostedMethod create0(AnalysisMethod wrapped, HostedType holder, ResolvedSignature<HostedType> signature,
-                    ConstantPool constantPool, ExceptionHandler[] handlers, MultiMethodKey key, Map<MultiMethodKey, MultiMethod> multiMethodMap, LocalVariableTable localVariableTable) {
+                    ConstantPool constantPool, ExceptionHandler[] handlers, MethodVariantKey key, Map<MethodVariantKey, MethodVariant> methodVariantMap, LocalVariableTable localVariableTable) {
         var generator = new HostedMethodNameFactory.NameGenerator() {
 
             @Override
             public HostedMethodNameFactory.MethodNameInfo generateMethodNameInfo(int collisionCount) {
-                String name = wrapped.wrapped.getName(); // want name w/o any multimethodkey suffix
+                // want name w/o any methodvariantkey suffix
+                String name = wrapped.wrapped.getName();
                 if (key != ORIGINAL_METHOD) {
-                    name += StableMethodNameFormatter.MULTI_METHOD_KEY_SEPARATOR + key;
+                    name += StableMethodNameFormatter.METHOD_VARIANT_KEY_SEPARATOR + key;
                 }
                 if (collisionCount > 0) {
                     name = name + METHOD_NAME_COLLISION_SEPARATOR + collisionCount;
@@ -188,13 +195,14 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
 
             @Override
             public String generateUniqueName(String name) {
-                return SubstrateUtil.uniqueShortName(holder.getJavaClass().getClassLoader(), holder, name, signature, wrapped.isConstructor());
+                boolean isConstructor = wrapped.isConstructor();
+                return BuilderUtil.uniqueShortName(holder.getJavaClass().getClassLoader(), holder, name, signature, isConstructor);
             }
         };
 
         HostedMethodNameFactory.MethodNameInfo names = HostedMethodNameFactory.singleton().createNames(generator, wrapped);
 
-        return new HostedMethod(wrapped, holder, signature, constantPool, handlers, names.name(), names.uniqueShortName(), localVariableTable, key, multiMethodMap);
+        return new HostedMethod(wrapped, holder, signature, constantPool, handlers, names.name(), names.uniqueShortName(), localVariableTable, key, methodVariantMap);
     }
 
     private static LocalVariableTable createLocalVariableTable(HostedUniverse universe, AnalysisMethod wrapped) {
@@ -221,8 +229,8 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
     }
 
     private HostedMethod(AnalysisMethod wrapped, HostedType holder, ResolvedSignature<HostedType> signature, ConstantPool constantPool,
-                    ExceptionHandler[] handlers, String name, String uniqueShortName, LocalVariableTable localVariableTable, MultiMethodKey multiMethodKey,
-                    Map<MultiMethodKey, MultiMethod> multiMethodMap) {
+                    ExceptionHandler[] handlers, String name, String uniqueShortName, LocalVariableTable localVariableTable, MethodVariantKey methodVariantKey,
+                    Map<MethodVariantKey, MethodVariant> methodVariantsMap) {
         this.wrapped = wrapped;
         this.holder = holder;
         this.signature = signature;
@@ -232,8 +240,8 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
         this.localVariableTable = localVariableTable;
         this.name = name;
         this.uniqueShortName = uniqueShortName;
-        this.multiMethodKey = multiMethodKey;
-        this.multiMethodMap = multiMethodMap;
+        this.methodVariantKey = methodVariantKey;
+        this.methodVariantsMap = methodVariantsMap;
     }
 
     @Override
@@ -303,6 +311,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
     }
 
     @Override
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public ImageCodeInfo getImageCodeInfo() {
         throw intentionallyUnimplemented(); // ExcludeFromJacocoGeneratedReport
     }
@@ -329,7 +338,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
     @Override
     public int getImageCodeDeoptOffset() {
         int result = 0;
-        HostedMethod deoptTarget = getMultiMethod(SubstrateCompilationDirectives.DEOPT_TARGET_METHOD);
+        HostedMethod deoptTarget = getMethodVariant(SubstrateCompilationDirectives.DEOPT_TARGET_METHOD);
         if (deoptTarget != null && deoptTarget.isCodeAddressOffsetValid()) {
             result = deoptTarget.getCodeAddressOffset();
             assert result != 0;
@@ -354,12 +363,12 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
 
     @Override
     public boolean canDeoptimize() {
-        return compilationInfo.canDeoptForTesting() || multiMethodKey == SubstrateCompilationDirectives.RUNTIME_COMPILED_METHOD;
+        return compilationInfo.canDeoptForTesting() || methodVariantKey == SubstrateCompilationDirectives.RUNTIME_COMPILED_METHOD;
     }
 
     @Override
     public boolean isUninterruptible() {
-        return Uninterruptible.Utils.isUninterruptible(wrapped);
+        return UninterruptibleAnnotationUtils.isUninterruptible(wrapped);
     }
 
     @Override
@@ -368,13 +377,23 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
     }
 
     @Override
+    public boolean isLambdaFormCompiled() {
+        return AnalysisMetaAccessExtensionProvider.isLambdaFormCompiledMethod(this);
+    }
+
+    @Override
+    public boolean needStackOverflowCheck() {
+        return SharedMethod.super.needStackOverflowCheck() && !GuestAnnotationAccess.isAnnotationPresent(this, SkipStackOverflowCheck.class);
+    }
+
+    @Override
     public boolean isForeignCallTarget() {
-        return AnnotationUtil.isAnnotationPresent(this, SubstrateForeignCallTarget.class);
+        return GuestAnnotationAccess.isAnnotationPresent(this, SubstrateForeignCallTarget.class);
     }
 
     @Override
     public boolean isSnippet() {
-        return AnnotationUtil.isAnnotationPresent(this, Snippet.class);
+        return GuestAnnotationAccess.isAnnotationPresent(this, Snippet.class);
     }
 
     public boolean hasVTableIndex() {
@@ -413,12 +432,12 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
     }
 
     @Override
-    public Deoptimizer.StubType getDeoptStubType() {
-        Deoptimizer.DeoptStub stubAnnotation = AnnotationUtil.getAnnotation(this, Deoptimizer.DeoptStub.class);
+    public DeoptStub.StubType getDeoptStubType() {
+        DeoptStubGuestValue stubAnnotation = DeoptStubGuestValue.get(this);
         if (stubAnnotation != null) {
             return stubAnnotation.stubType();
         }
-        return Deoptimizer.StubType.NoDeoptStub;
+        return DeoptStub.StubType.NoDeoptStub;
     }
 
     /**
@@ -445,6 +464,11 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
     @Override
     public boolean hasCalleeSavedRegisters() {
         return StubCallingConvention.Utils.hasStubCallingConvention(this);
+    }
+
+    @Override
+    public boolean isBytecodeHandlerStub() {
+        return wrapped.getWrapped() instanceof SubstrateBytecodeHandlerStub;
     }
 
     @Override
@@ -580,7 +604,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
 
     @Override
     public boolean shouldBeInlined() {
-        return AnnotationUtil.getAnnotation(this, AlwaysInline.class) != null || AnnotationUtil.getAnnotation(this, ForceInline.class) != null;
+        return GuestAnnotationAccess.isAnnotationPresent(this, AlwaysInline.class) || GuestAnnotationAccess.isAnnotationPresent(this, ForceInline.class);
     }
 
     private LineNumberTable lineNumberTable;
@@ -615,7 +639,7 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
 
     @Override
     public Constant getEncoding() {
-        return new SubstrateMethodPointerConstant(new MethodPointer(this));
+        return new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(this));
     }
 
     @Override
@@ -644,56 +668,66 @@ public final class HostedMethod extends HostedElement implements SharedMethod, W
     }
 
     @Override
-    public MultiMethodKey getMultiMethodKey() {
-        return multiMethodKey;
+    public MethodVariantKey getMethodVariantKey() {
+        return methodVariantKey;
     }
 
-    void setMultiMethodMap(ConcurrentHashMap<MultiMethodKey, MultiMethod> newMultiMethodMap) {
-        VMError.guarantee(multiMethodMap == null, "Resetting already initialized multimap");
-        if (!MULTIMETHOD_MAP_UPDATER.compareAndSet(this, null, newMultiMethodMap)) {
-            throw VMError.shouldNotReachHere("unable to set multimeMethodMap");
+    void setMethodVariantsMap(ConcurrentHashMap<MethodVariantKey, MethodVariant> newMethodVariantsMap) {
+        VMError.guarantee(methodVariantsMap == null, "Resetting already initialized methods variant map.");
+        if (!METHOD_VARIANTS_UPDATER.compareAndSet(this, null, newMethodVariantsMap)) {
+            throw VMError.shouldNotReachHere("unable to set methodVariantsMap");
         }
     }
 
     @Override
-    public HostedMethod getOrCreateMultiMethod(MultiMethodKey key) {
-        if (key == multiMethodKey) {
+    public HostedMethod getOrCreateMethodVariant(MethodVariantKey key) {
+        if (key == methodVariantKey) {
             return this;
         }
 
-        if (multiMethodMap == null) {
-            ConcurrentHashMap<MultiMethodKey, MultiMethod> newMultiMethodMap = new ConcurrentHashMap<>();
-            newMultiMethodMap.put(multiMethodKey, this);
-            MULTIMETHOD_MAP_UPDATER.compareAndSet(this, null, newMultiMethodMap);
+        if (methodVariantsMap == null) {
+            ConcurrentHashMap<MethodVariantKey, MethodVariant> newMethodVariantsMap = new ConcurrentHashMap<>();
+            newMethodVariantsMap.put(methodVariantKey, this);
+            METHOD_VARIANTS_UPDATER.compareAndSet(this, null, newMethodVariantsMap);
         }
 
-        return (HostedMethod) multiMethodMap.computeIfAbsent(key, (k) -> {
-            HostedMethod newMultiMethod = create0(wrapped, holder, signature, constantPool, handlers, k, multiMethodMap, localVariableTable);
-            newMultiMethod.implementations = implementations;
-            newMultiMethod.computedVTableIndex = computedVTableIndex;
-            newMultiMethod.indirectCallTarget = indirectCallTarget;
-            newMultiMethod.indirectCallVTableIndex = indirectCallVTableIndex;
-            return newMultiMethod;
+        return (HostedMethod) methodVariantsMap.computeIfAbsent(key, (k) -> {
+            HostedMethod newMethodVariant = create0(wrapped, holder, signature, constantPool, handlers, k, methodVariantsMap, localVariableTable);
+            newMethodVariant.implementations = implementations;
+            newMethodVariant.computedVTableIndex = computedVTableIndex;
+            newMethodVariant.indirectCallTarget = indirectCallTarget;
+            newMethodVariant.indirectCallVTableIndex = indirectCallVTableIndex;
+            return newMethodVariant;
         });
     }
 
     @Override
-    public HostedMethod getMultiMethod(MultiMethodKey key) {
-        if (key == multiMethodKey) {
+    public HostedMethod getMethodVariant(MethodVariantKey key) {
+        if (key == methodVariantKey) {
             return this;
-        } else if (multiMethodMap == null) {
+        } else if (methodVariantsMap == null) {
             return null;
         } else {
-            return (HostedMethod) multiMethodMap.get(key);
+            return (HostedMethod) methodVariantsMap.get(key);
         }
     }
 
     @Override
-    public Collection<MultiMethod> getAllMultiMethods() {
-        if (multiMethodMap == null) {
+    public Collection<MethodVariant> getAllMethodVariants() {
+        if (methodVariantsMap == null) {
             return Collections.singleton(this);
         } else {
-            return multiMethodMap.values();
+            return methodVariantsMap.values();
         }
+    }
+
+    @Override
+    public CFunctionPointer getAOTEntrypoint() {
+        throw VMError.intentionallyUnimplemented();
+    }
+
+    @Override
+    public ResolvedJavaMethod getInterpreterMethod() {
+        return null;
     }
 }

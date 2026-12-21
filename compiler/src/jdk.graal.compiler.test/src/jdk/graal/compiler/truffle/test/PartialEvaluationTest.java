@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -46,6 +46,7 @@ import com.oracle.truffle.runtime.OptimizedTruffleRuntime;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
+import jdk.graal.compiler.core.common.type.AbstractObjectStamp;
 import jdk.graal.compiler.core.common.util.CompilationAlarm;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.graph.Graph;
@@ -53,6 +54,7 @@ import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.DynamicDeoptimizeNode;
 import jdk.graal.compiler.nodes.FrameState;
+import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.options.OptionValues;
@@ -65,6 +67,7 @@ import jdk.graal.compiler.truffle.TruffleCompilation;
 import jdk.graal.compiler.truffle.TruffleCompilerImpl;
 import jdk.graal.compiler.truffle.TruffleDebugJavaMethod;
 import jdk.graal.compiler.truffle.TruffleTierContext;
+import jdk.graal.compiler.truffle.nodes.TrufflePreserveFrameStateNode;
 import jdk.graal.compiler.truffle.phases.TruffleTier;
 import jdk.graal.compiler.util.CollectionsUtil;
 import jdk.vm.ci.code.BailoutException;
@@ -474,18 +477,29 @@ public abstract class PartialEvaluationTest extends TruffleCompilerImplTest {
             }
         }
 
+        /*
+         * Preserve-frame-state markers are intentionally kept in compiled graphs for deoptimization
+         * attribution, but they are orthogonal to the semantic graph-shape checks performed by
+         * assertPartialEvalEquals.
+         */
+        for (TrufflePreserveFrameStateNode marker : graph.getNodes(TrufflePreserveFrameStateNode.TYPE).snapshot()) {
+            if (marker.isAlive()) {
+                graph.removeFixed(marker);
+            }
+        }
+
         new DeadCodeEliminationPhase().apply(graph);
 
         // we are not interested in comparing object ids of the graphs e.g. for root nodes
         // so we null out all the object constants
         for (Node node : graph.getNodes()) {
-            if (node instanceof ConstantNode) {
-                Constant constant = ((ConstantNode) node).getValue();
+            if (node instanceof ConstantNode constantNode) {
+                Constant constant = constantNode.getValue();
                 if (constant instanceof JavaConstant) {
                     ResolvedJavaType type = getMetaAccess().lookupJavaType((JavaConstant) constant);
                     if (((JavaConstant) constant).getJavaKind() == JavaKind.Object && type != null && !WRAPPER_CLASSES.contains(type.toJavaName())) {
-                        node.replaceAtUsages(graph.unique(ConstantNode.defaultForKind(JavaKind.Object)));
-                        node.safeDelete();
+                        AbstractObjectStamp stamp = (AbstractObjectStamp) constantNode.stamp(NodeView.DEFAULT);
+                        node.replaceAtUsagesAndDelete(ConstantNode.forConstant(stamp, stamp.nullConstant(), getMetaAccess(), graph));
                     }
                 }
             }

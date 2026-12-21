@@ -25,18 +25,22 @@
 
 package com.oracle.svm.core.debug;
 
-import com.oracle.svm.core.code.InstalledCodeObserver;
+import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
 
 import jdk.graal.compiler.debug.DebugContext;
 
 /**
  * A substrate debug info writer writes run-time debug info for a run-time and wraps it in a
- * {@code InstalledCodeObserver.InstalledCodeObserverHandle}. This handle is responsible for
+ * {@code InstalledCodeObserverHandle}. This handle is responsible for
  * tracking memory allocated for the run-time debug info, and cleaning it up after deoptimization.
  * <p>
  * If a {@code Word#nullPointer} is returned no in-memory debug info that needs to be tracked is
  * produced. In this case the run-time debug info is written as a side effect (e.g. to a file).
  */
 public interface SubstrateDebugInfoWriter {
-    InstalledCodeObserver.InstalledCodeObserverHandle writeDebugInfo(DebugContext debug, SubstrateDebugInfoProvider debugInfoProvider);
+    default boolean isEnabled() {
+        return true;
+    }
+
+    InstalledCodeObserverHandle writeDebugInfo(DebugContext debug, SubstrateDebugInfoProvider debugInfoProvider);
 }

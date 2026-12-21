@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2018, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -26,6 +26,7 @@ package com.oracle.svm.driver;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -35,39 +36,40 @@ import java.util.Map;
 import java.util.Map.Entry;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
 
-import com.oracle.svm.common.option.CommonOptionParser;
-import com.oracle.svm.common.option.IntentionallyUnsupportedOptions;
-import com.oracle.svm.common.option.LocatableOption;
-import com.oracle.svm.common.option.MultiOptionValue;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.option.APIOption;
-import com.oracle.svm.core.option.APIOption.APIOptionKind;
-import com.oracle.svm.core.option.APIOptionGroup;
-import com.oracle.svm.core.option.BundleMember;
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.option.OptionOrigin;
-import com.oracle.svm.core.option.OptionUtils;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.driver.APIOptionHandler.HostedOptionInfo;
 import com.oracle.svm.driver.NativeImage.ArgumentQueue;
-import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.option.HostedOptionParser;
-import com.oracle.svm.util.LogUtils;
-import com.oracle.svm.util.ModuleSupport;
-import com.oracle.svm.util.ReflectionUtil;
-import com.oracle.svm.util.ReflectionUtil.ReflectionUtilError;
-import com.oracle.svm.util.StringUtil;
+import com.oracle.svm.shared.option.APIOption;
+import com.oracle.svm.shared.option.APIOption.APIOptionKind;
+import com.oracle.svm.shared.option.APIOptionGroup;
+import com.oracle.svm.shared.option.BundleMember;
+import com.oracle.svm.shared.option.CommonOptionParser;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.IntentionallyUnsupportedOptions;
+import com.oracle.svm.shared.option.LocatableOption;
+import com.oracle.svm.shared.option.MultiOptionValue;
+import com.oracle.svm.shared.option.OptionOrigin;
+import com.oracle.svm.shared.option.OptionUtils;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.ReflectionUtil.ReflectionUtilError;
+import com.oracle.svm.shared.util.StringUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.options.OptionDescriptor;
 import jdk.graal.compiler.options.OptionDescriptors;
@@ -79,14 +81,25 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
     private static final String ENTER_UNLOCK_SCOPE = SubstrateOptionsParser.commandArgument(SubstrateOptions.UnlockExperimentalVMOptions, "+");
     private static final String LEAVE_UNLOCK_SCOPE = SubstrateOptionsParser.commandArgument(SubstrateOptions.UnlockExperimentalVMOptions, "-");
 
-    record OptionInfo(String[] variants, char[] valueSeparator, String builderOption, String defaultValue, String helpText, boolean defaultFinal, String deprecationWarning,
+    record OptionInfo(String[] variants, char[] valueSeparator, String builderOption, String defaultValue, String helpText, boolean defaultFinal, boolean booleanOption, boolean fixedValue,
+                    String deprecationWarning,
                     List<Function<Object, Object>> valueTransformers, APIOptionGroup group, boolean extra, boolean launcherOption) {
         boolean isDeprecated() {
             return deprecationWarning.length() > 0;
         }
     }
 
-    record PathsOptionInfo(String delimiter, BundleMember.Role role) {
+    record PathsOptionInfo(String delimiter, BundleMember.Role role, String valuePrefix) {
+        String rewriteEntry(String entry, Function<String, String> pathRewriter) {
+            if (!entry.startsWith(valuePrefix) || entry.length() == valuePrefix.length()) {
+                return entry;
+            }
+            String path = pathRewriter.apply(entry.substring(valuePrefix.length()));
+            if (!delimiter.isEmpty() && path.contains(delimiter)) {
+                throw NativeImage.showError("Rewritten path '" + path + "' contains the path list delimiter '" + delimiter + "'.");
+            }
+            return valuePrefix + path;
+        }
     }
 
     private final SortedMap<String, OptionInfo> apiOptions;
@@ -106,7 +119,7 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
 
     APIOptionHandler(NativeImage nativeImage) {
         super(nativeImage);
-        if (NativeImage.IS_AOT) {
+        if (ImageInfo.inImageRuntimeCode()) {
             APIOptionSupport support = ImageSingletons.lookup(APIOptionSupport.class);
             groupInfos = support.groupInfos();
             pathOptions = support.pathOptions();
@@ -119,6 +132,14 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
             ClassLoader cl = nativeImage.getClass().getClassLoader();
             apiOptions = extractOptions(OptionsContainer.getDiscoverableOptions(cl), groupInfos, pathOptions, allOptionNames);
         }
+    }
+
+    APIOptionHandler() {
+        super(null);
+        groupInfos = new HashMap<>();
+        pathOptions = new HashMap<>();
+        allOptionNames = new HashMap<>();
+        apiOptions = new TreeMap<>();
     }
 
     static SortedMap<String, OptionInfo> extractOptions(Iterable<OptionDescriptors> optionDescriptors, Map<String, GroupInfo> groupInfos, Map<String, PathsOptionInfo> pathOptions,
@@ -265,7 +286,7 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
             boolean defaultFinal = isBooleanOption || hasFixedValue;
             apiOptions.put(apiOptionName,
                             new APIOptionHandler.OptionInfo(apiAnnotation.name(), apiAnnotation.valueSeparator(), builderOption, defaultValue, helpText,
-                                            defaultFinal, apiAnnotation.deprecated(), valueTransformers, group, apiAnnotation.extra(), apiAnnotation.launcherOption()));
+                                            defaultFinal, isBooleanOption, hasFixedValue, apiAnnotation.deprecated(), valueTransformers, group, apiAnnotation.extra(), apiAnnotation.launcherOption()));
         }
 
         if (!IntentionallyUnsupportedOptions.contains(optionDescriptor.getOptionKey())) {
@@ -277,14 +298,19 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
         Object defaultValue = optionDescriptor.getOptionKey().getDefaultValue();
         if (defaultValue instanceof MultiOptionValue) {
             var multiOptionDefaultValue = ((MultiOptionValue<?>) defaultValue);
-            if (Path.class.isAssignableFrom(multiOptionDefaultValue.getValueType())) {
-                String rawOptionName = optionDescriptor.getName();
-                String builderOption = optionPrefix + rawOptionName;
-                BundleMember.Role role = BundleMember.Role.Ignore;
-                for (BundleMember bundleMember : OptionUtils.getAnnotationsByType(optionDescriptor, BundleMember.class)) {
-                    role = bundleMember.role();
+            BundleMember.Role role = BundleMember.Role.Ignore;
+            String valuePrefix = "";
+            String delimiter = multiOptionDefaultValue.getDelimiter();
+            for (BundleMember bundleMember : OptionUtils.getAnnotationsByType(optionDescriptor, BundleMember.class)) {
+                role = bundleMember.role();
+                valuePrefix = bundleMember.valuePrefix();
+                if (!bundleMember.delimiter().isEmpty()) {
+                    delimiter = bundleMember.delimiter();
                 }
-                pathOptions.put(builderOption, new PathsOptionInfo(multiOptionDefaultValue.getDelimiter(), role));
+            }
+            if (Path.class.isAssignableFrom(multiOptionDefaultValue.getValueType()) || !valuePrefix.isEmpty()) {
+                String builderOption = optionPrefix + optionDescriptor.getName();
+                pathOptions.put(builderOption, new PathsOptionInfo(delimiter, role, valuePrefix));
             }
         }
     }
@@ -431,7 +457,7 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
                         continue;
                     }
 
-                    return headArg.replace(APIOption.Utils.optionName(optionInfo.group.name()), "-H:" + optionInfo.group.multiValueOption().getName());
+                    return headArg.replace(APIOption.Utils.optionName(optionInfo.group.name()), NativeImage.oH + optionInfo.group.multiValueOption().getName());
                 } else {
                     optionName = APIOption.Utils.groupName(optionInfo.group) + variant;
                 }
@@ -511,6 +537,10 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
             return builderArgument;
         }
 
+        if (!pathsOptionInfo.valuePrefix.isEmpty() && !nativeImage.useBundle()) {
+            return builderArgument;
+        }
+
         /*
          * Option requests value-transformations, first split value aggregate into individual values
          */
@@ -525,10 +555,9 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
         /* Perform value-transformation on individual values with given transformFunction */
         try {
             String transformedOptionValue = rawEntries.stream()
-                            .filter(s -> !s.isEmpty())
-                            .map(this::tryCanonicalize)
-                            .map(src -> transformFunction.apply(src, pathsOptionInfo.role))
-                            .map(Path::toString)
+                            .filter(s -> !s.isEmpty() || !pathsOptionInfo.valuePrefix.isEmpty())
+                            .map(entry -> pathsOptionInfo.rewriteEntry(entry, path -> transformFunction.apply(builderPath(path, pathsOptionInfo.role, argumentParts.option.origin),
+                                            pathsOptionInfo.role).toString()))
                             .collect(Collectors.joining(delimiter));
             /* Update argumentParts with transformed aggregate value and return as string */
             argumentParts.optionValue = transformedOptionValue;
@@ -543,6 +572,69 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
             String fromPart = optionOrigin != null ? " from '" + optionOrigin + "'" : "";
             throw NativeImage.showError("Failed to prepare path entry '" + error.origPath + "' of option " + argumentParts.option.name + fromPart + " for bundle inclusion.", error);
         }
+    }
+
+    String rewriteBundleHostedOptionArgument(String builderArgument, BiFunction<String, BundleMember.Role, String> pathRewriter) {
+        BuilderArgumentParts argumentParts = BuilderArgumentParts.from(builderArgument);
+        if (argumentParts.optionValue == null) {
+            return builderArgument;
+        }
+        PathsOptionInfo pathsOptionInfo = pathOptions.get(argumentParts.option.name);
+        if (pathsOptionInfo == null || pathsOptionInfo.role == BundleMember.Role.Ignore) {
+            return builderArgument;
+        }
+        argumentParts.optionValue = rewritePathAggregate(argumentParts.optionValue, pathsOptionInfo, pathRewriter);
+        return argumentParts.toString();
+    }
+
+    /**
+     * Rewrites path-valued API options as they appear in bundle replay input.
+     *
+     * <p>
+     * The returned value preserves the original argument shape: either a single rewritten argument
+     * or the original option head plus a rewritten following value.
+     * </p>
+     */
+    List<String> rewriteBundleAPIOptionArgument(ArrayDeque<String> args, BiFunction<String, BundleMember.Role, String> pathRewriter) {
+        // Inspect the current head argument without consuming it so non-matches leave the queue
+        // untouched.
+        String headArg = args.peek();
+        if (headArg == null) {
+            return null;
+        }
+        for (OptionInfo optionInfo : apiOptions.values()) {
+            PathsOptionInfo pathsOptionInfo = pathOptions.get(rawBuilderOptionName(optionInfo.builderOption));
+            if (pathsOptionInfo == null || pathsOptionInfo.role == BundleMember.Role.Ignore) {
+                continue;
+            }
+            for (String variant : optionInfo.variants) {
+                String optionName = optionInfo.group == null ? APIOption.Utils.optionName(variant) : APIOption.Utils.groupName(optionInfo.group) + variant;
+                for (char valueSeparator : optionInfo.valueSeparator) {
+                    if (valueSeparator == APIOption.WHITESPACE_SEPARATOR) {
+                        if (headArg.equals(optionName) && args.size() > 1) {
+                            // Consume the matched API option head before normalizing its following
+                            // value.
+                            args.poll();
+                            // Consume the separate value argument owned by this
+                            // whitespace-separated option.
+                            String nextArg = args.poll();
+                            return List.of(headArg, rewritePathAggregate(nextArg, pathsOptionInfo, pathRewriter));
+                        }
+                    } else {
+                        String optionNameWithSeparator = optionName + APIOption.Utils.valueSeparatorToString(valueSeparator);
+                        if (headArg.startsWith(optionNameWithSeparator)) {
+                            // Consume the matched inline API option before rewriting the embedded
+                            // value.
+                            args.poll();
+                            String optionValue = headArg.substring(optionNameWithSeparator.length());
+                            String rewrittenValue = rewritePathAggregate(optionValue, pathsOptionInfo, pathRewriter);
+                            return List.of(optionNameWithSeparator + rewrittenValue);
+                        }
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     static final class BuilderArgumentParts {
@@ -568,6 +660,28 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
         }
     }
 
+    private Path builderPath(String path, BundleMember.Role role, String origin) {
+        if (role == BundleMember.Role.InputReference && nativeImage.useBundle()) {
+            OptionOrigin optionOrigin = OptionOrigin.from(origin, false);
+            if (optionOrigin != null && optionOrigin.container() != null) {
+                var bundle = nativeImage.bundleSupport;
+                var container = bundle.originalPortablePath(Path.of(optionOrigin.container()));
+                if (container != null) {
+                    // The captured configuration still spells its paths in the source platform's syntax.
+                    var source = BundlePathMap.PortablePath.parseSource(container.style(), path);
+                    Path captured = bundle.resolveSubstitutedPath(source);
+                    if (captured != null) {
+                        return captured;
+                    }
+                    if (!container.style().isCurrent()) {
+                        return bundle.resolveUnsubstitutedPath(bundle.pathCanonicalizations.getOrDefault(source, source));
+                    }
+                }
+            }
+        }
+        return tryCanonicalize(path);
+    }
+
     private Path tryCanonicalize(String path) {
         Path origPath = Paths.get(path);
         try {
@@ -576,6 +690,21 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
             /* Allow features to handle the path string. */
             return origPath;
         }
+    }
+
+    private static String rawBuilderOptionName(String builderOption) {
+        return builderOption.endsWith("=") ? builderOption.substring(0, builderOption.length() - 1) : builderOption;
+    }
+
+    private static String rewritePathAggregate(String value, PathsOptionInfo info, BiFunction<String, BundleMember.Role, String> pathRewriter) {
+        return rewritePathAggregate(value, info.delimiter::isEmpty, info.delimiter, info.delimiter, entry -> info.rewriteEntry(entry, path -> pathRewriter.apply(path, info.role)));
+    }
+
+    static String rewritePathAggregate(String value, BooleanSupplier isSingleValue, String splitDelimiter, String joinDelimiter, Function<String, String> pathRewriter) {
+        if (isSingleValue.getAsBoolean()) {
+            return pathRewriter.apply(value);
+        }
+        return Arrays.stream(value.split(Pattern.quote(splitDelimiter), -1)).map(pathRewriter).collect(Collectors.joining(joinDelimiter));
     }
 
     void printOptions(Consumer<String> println, boolean extra) {
@@ -615,6 +744,10 @@ class APIOptionHandler extends NativeImage.OptionHandler<NativeImage> {
                 printGroupOption(println, optionName, options);
             }
         });
+    }
+
+    void printComprehensiveOptions(Consumer<String> println, String format) {
+        ComprehensiveOptions.printOptions(println, format, apiOptions, groupInfos);
     }
 
     private static void printGroupOption(Consumer<String> println, String groupName, List<OptionInfo> options) {
@@ -715,18 +848,11 @@ record APIOptionSupport(Map<String, GroupInfo> groupInfos, SortedMap<String, API
 final class APIOptionFeature implements Feature {
 
     @Override
-    public void afterRegistration(AfterRegistrationAccess access) {
-        ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, APIOptionFeature.class, true,
-                        "jdk.graal.compiler", "jdk.graal.compiler.options");
-    }
-
-    @Override
     public void duringSetup(DuringSetupAccess access) {
-        FeatureImpl.DuringSetupAccessImpl accessImpl = (FeatureImpl.DuringSetupAccessImpl) access;
         Map<String, GroupInfo> groupInfos = new HashMap<>();
         Map<String, APIOptionHandler.PathsOptionInfo> pathOptions = new HashMap<>();
         Map<String, HostedOptionInfo> allOptionNames = new HashMap<>();
-        Iterable<OptionDescriptors> optionDescriptors = OptionsContainer.getDiscoverableOptions(accessImpl.getImageClassLoader().getClassLoader());
+        Iterable<OptionDescriptors> optionDescriptors = OptionsContainer.getDiscoverableOptions(access.getApplicationClassLoader());
         SortedMap<String, APIOptionHandler.OptionInfo> options = APIOptionHandler.extractOptions(optionDescriptors, groupInfos, pathOptions, allOptionNames);
         ImageSingletons.add(APIOptionSupport.class, new APIOptionSupport(groupInfos, options, pathOptions, allOptionNames));
     }

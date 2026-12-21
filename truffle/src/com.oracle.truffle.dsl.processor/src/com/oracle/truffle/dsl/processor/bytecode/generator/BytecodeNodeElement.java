@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,13 +42,11 @@ package com.oracle.truffle.dsl.processor.bytecode.generator;
 
 import static com.oracle.truffle.dsl.processor.bytecode.generator.ElementHelpers.arrayOf;
 import static com.oracle.truffle.dsl.processor.generator.GeneratorUtils.createNeverPartOfCompilation;
-import static com.oracle.truffle.dsl.processor.java.ElementUtils.firstLetterUpperCase;
 import static javax.lang.model.element.Modifier.ABSTRACT;
 import static javax.lang.model.element.Modifier.FINAL;
 import static javax.lang.model.element.Modifier.PRIVATE;
 import static javax.lang.model.element.Modifier.PUBLIC;
 import static javax.lang.model.element.Modifier.STATIC;
-import static javax.lang.model.element.Modifier.VOLATILE;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -56,13 +54,13 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.Modifier;
 import javax.lang.model.element.VariableElement;
 import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
@@ -70,16 +68,16 @@ import javax.lang.model.type.TypeMirror;
 import javax.lang.model.util.ElementFilter;
 
 import com.oracle.truffle.dsl.processor.bytecode.generator.BytecodeRootNodeElement.InstructionGroup;
-import com.oracle.truffle.dsl.processor.bytecode.model.ConstantOperandModel;
+import com.oracle.truffle.dsl.processor.bytecode.model.BytecodeDSLModel;
+import com.oracle.truffle.dsl.processor.bytecode.model.BytecodeDSLModel.LoadIllegalLocalStrategy;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.ImmediateKind;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.InstructionImmediate;
 import com.oracle.truffle.dsl.processor.bytecode.model.InstructionModel.InstructionKind;
-import com.oracle.truffle.dsl.processor.bytecode.model.OperationModel.OperationKind;
-import com.oracle.truffle.dsl.processor.bytecode.model.ShortCircuitInstructionModel;
 import com.oracle.truffle.dsl.processor.generator.GeneratorUtils;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
 import com.oracle.truffle.dsl.processor.java.model.CodeAnnotationMirror;
+import com.oracle.truffle.dsl.processor.java.model.CodeAnnotationValue;
 import com.oracle.truffle.dsl.processor.java.model.CodeElement;
 import com.oracle.truffle.dsl.processor.java.model.CodeExecutableElement;
 import com.oracle.truffle.dsl.processor.java.model.CodeNames;
@@ -87,39 +85,47 @@ import com.oracle.truffle.dsl.processor.java.model.CodeTree;
 import com.oracle.truffle.dsl.processor.java.model.CodeTreeBuilder;
 import com.oracle.truffle.dsl.processor.java.model.CodeTypeMirror.ArrayCodeTypeMirror;
 import com.oracle.truffle.dsl.processor.java.model.CodeVariableElement;
-import com.oracle.truffle.dsl.processor.model.SpecializationData;
 
 final class BytecodeNodeElement extends AbstractElement {
 
     private static final String METADATA_FIELD_NAME = "osrMetadata_";
-    private static final String FORCE_UNCACHED_THRESHOLD = "Integer.MIN_VALUE";
-    private final Map<InstructionModel, CodeExecutableElement> instructionHandlers = new LinkedHashMap<>();
-    private final InterpreterTier tier;
+    static final String FORCE_UNCACHED_THRESHOLD = "Integer.MIN_VALUE";
+    final InterpreterTier tier;
+    final Map<InstructionModel, CodeExecutableElement> instructionSlowPaths = new LinkedHashMap<>();
+    final HandlerLayout handlerLayout;
+    final CodeExecutableElement resolveThrowable;
+    final CodeExecutableElement doTagExceptional;
 
-    BytecodeNodeElement(BytecodeRootNodeElement parent, InterpreterTier tier) {
-        super(parent, Set.of(PRIVATE, STATIC, FINAL), ElementKind.CLASS, null, tier.bytecodeClassName());
+    BytecodeNodeElement(BytecodeRootNodeElement parent, InterpreterTier tier, String className, HandlerLayout handlerLayout) {
+        super(parent, Set.of(PRIVATE, STATIC, FINAL), ElementKind.CLASS, null, className);
         this.tier = tier;
+        this.handlerLayout = handlerLayout;
+        this.resolveThrowable = tier.isUninitialized() ? null : this.add(createResolveThrowable());
+        this.doTagExceptional = (tier.isUninitialized() || !parent.model.enableTagInstrumentation) ? null : this.add(createDoTagExceptional());
         this.setSuperClass(parent.abstractBytecodeNode.asType());
         this.getAnnotationMirrors().add(new CodeAnnotationMirror(types.DenyReplace));
 
         emitContinueAt();
 
         if (tier.isUncached()) {
-            this.add(createUncachedConstructor());
+            CodeExecutableElement constructor = this.add(createUncachedConstructor());
+            this.add(createCreate(constructor));
             this.add(new CodeVariableElement(Set.of(PRIVATE), type(int.class), "uncachedExecuteCount_"));
         } else if (tier.isCached()) {
-            this.add(createCachedConstructor());
+            CodeExecutableElement constructor = this.add(createCachedConstructor());
+            this.add(createCreate(constructor));
             this.add(parent.compFinal(1, new CodeVariableElement(Set.of(PRIVATE, FINAL), arrayOf(types.Node), "cachedNodes_")));
             this.add(parent.compFinal(1, new CodeVariableElement(Set.of(PRIVATE, FINAL), arrayOf(type(boolean.class)), "exceptionProfiles_")));
             if (parent.model.epilogExceptional != null) {
-                this.add(parent.child(new CodeVariableElement(Set.of(PRIVATE), BytecodeRootNodeElement.getCachedDataClassType(parent.model.epilogExceptional.operation.instruction),
+                this.add(parent.child(new CodeVariableElement(Set.of(PRIVATE), BytecodeRootNodeElement.getCachedDataClassType(parent.model.epilogExceptional.operation.instruction()),
                                 "epilogExceptionalNode_")));
             }
 
             if (parent.model.usesBoxingElimination()) {
                 this.add(parent.compFinal(1, new CodeVariableElement(Set.of(PRIVATE, FINAL), arrayOf(type(byte.class)), "localTags_")));
                 if (parent.model.hasYieldOperation()) {
-                    this.add(parent.compFinal(new CodeVariableElement(Set.of(PRIVATE, VOLATILE), types.Assumption, "stableTagsAssumption_")));
+                    // Every node sharing localTags_ must invalidate the same assumption.
+                    this.add(new CodeVariableElement(Set.of(PRIVATE, FINAL), types.BytecodeSupport_LazyCyclicAssumption, "stableTagsAssumption_"));
                 }
             }
             this.add(createLoadConstantCompiled());
@@ -134,7 +140,8 @@ final class BytecodeNodeElement extends AbstractElement {
             this.addAll(createMetadataMembers());
             this.addAll(createStoreAndRestoreParentFrameMethods());
         } else if (tier.isUninitialized()) {
-            this.add(GeneratorUtils.createConstructorUsingFields(Set.of(), this));
+            CodeExecutableElement constructor = this.add(GeneratorUtils.createConstructorUsingFields(Set.of(), this));
+            this.add(createCreate(constructor));
         } else {
             throw new AssertionError("invalid tier");
         }
@@ -145,18 +152,15 @@ final class BytecodeNodeElement extends AbstractElement {
         if (!tier.isUninitialized()) {
             // uninitialized does not need a copy constructor as the default constructor is
             // already copying.
-            this.add(createCopyConstructor());
-            this.add(createResolveThrowable());
+            CodeExecutableElement constructor = this.add(createCopyConstructor());
+            this.add(createCreate(constructor));
             this.add(createResolveHandler());
+            if (parent.model.enableBlockScoping) {
+                this.add(createClearBlockLocalsOnException());
+            }
 
             if (parent.model.epilogExceptional != null) {
                 this.add(createDoEpilogExceptional());
-            }
-            if (parent.model.enableTagInstrumentation) {
-                this.add(createDoTagExceptional());
-            }
-            if (parent.model.interceptControlFlowException != null) {
-                this.add(createResolveControlFlowException());
             }
         }
 
@@ -180,8 +184,12 @@ final class BytecodeNodeElement extends AbstractElement {
             }
             this.add(createGetCachedLocalTagInternal());
             this.add(createSetCachedLocalTagInternal());
-            if (parent.model.hasYieldOperation()) {
-                this.add(createCheckStableTagsAssumption());
+            if (parent.model.hasYieldOperation() && tier.isCached()) {
+                this.add(createGetCurrentStableTagsAssumption());
+                this.add(createReconcileContinuationLocals());
+                if (handlerLayout.isTailCall()) {
+                    this.add(createReconcileContinuationLocalsTailCall());
+                }
             }
         } else {
             // generated in AbstractBytecodeNode
@@ -194,12 +202,22 @@ final class BytecodeNodeElement extends AbstractElement {
         this.add(createGetBranchProfiles());
         this.add(createFindBytecodeIndex1());
         this.add(createFindBytecodeIndex2());
-        if (parent.model.storeBciInFrame) {
+        if (parent.model.supportsBytecodeIndexAccess()) {
             this.add(createGetBytecodeIndex());
-        } else {
+            this.add(createSetBytecodeIndex());
+        }
+        if (parent.model.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.CACHED_NODE) {
             this.add(createFindBytecodeIndexOfOperationNode());
         }
         this.add(createToString());
+    }
+
+    TypeMirror getBytecodeIndexType() {
+        return parent.getBytecodeIndexType();
+    }
+
+    TypeMirror getStackPointerType() {
+        return parent.getStackPointerType();
     }
 
     private CodeExecutableElement createExecuteOSR() {
@@ -208,26 +226,12 @@ final class BytecodeNodeElement extends AbstractElement {
                         new TypeMirror[]{types.VirtualFrame, type(long.class), type(Object.class)});
         CodeTreeBuilder b = ex.getBuilder();
 
-        if (parent.model.hasYieldOperation()) {
-            b.declaration(types.FrameWithoutBoxing, "localFrame");
-            b.startIf().string(parent.decodeUseContinuationFrame("target")).string(" /* use continuation frame */").end().startBlock();
-            b.startAssign("localFrame");
-            b.cast(types.FrameWithoutBoxing);
-            BytecodeRootNodeElement.startGetFrame(b, "frame", type(Object.class), false).string(BytecodeRootNodeElement.COROUTINE_FRAME_INDEX).end();
-            b.end();
-            b.end().startElseBlock();
-            b.startAssign("localFrame").cast(types.FrameWithoutBoxing).string("frame").end();
-            b.end();
-        }
-
         b.startReturn().startCall("continueAt");
         b.string("getRoot()");
         b.startGroup().cast(types.FrameWithoutBoxing).string("frame").end();
+        b.string("target");
         if (parent.model.hasYieldOperation()) {
-            b.string("localFrame");
-            b.string(parent.clearUseContinuationFrame("target"));
-        } else {
-            b.string("target");
+            b.string("null");
         }
         b.end(2);
 
@@ -287,11 +291,13 @@ final class BytecodeNodeElement extends AbstractElement {
     }
 
     private boolean useOperationNodeForBytecodeIndex() {
-        return !parent.model.storeBciInFrame && tier == InterpreterTier.CACHED;
+        return parent.model.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.CACHED_NODE && tier == InterpreterTier.CACHED;
     }
 
     private boolean useFrameForBytecodeIndex() {
-        return parent.model.storeBciInFrame || tier == InterpreterTier.UNCACHED;
+        return parent.model.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.FRAME ||
+                        parent.model.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.MANUAL ||
+                        (parent.model.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.CACHED_NODE && tier == InterpreterTier.UNCACHED);
     }
 
     private CodeExecutableElement createGetLocalValue() {
@@ -318,9 +324,15 @@ final class BytecodeNodeElement extends AbstractElement {
             b.startAssign("tag");
             b.string("frame.getTag(frameIndex)");
             b.end();
+            if (parent.model.version.usesInvalidLocalMarker()) {
+                b.startIf().string("tag == ").staticReference(parent.frameTagsElement.getIllegal()).end().startBlock();
+                b.statement("return INVALID");
+                b.end();
+            }
 
             b.end().startElseBlock();
 
+            b.lineComment("Improve compiled performance by using PE-constant tag instead of dynamic frame tag.");
             if (parent.model.enableBlockScoping) {
                 b.declaration(type(int.class), "localIndex", "localOffsetToLocalIndex(bci, localOffset)");
                 b.startAssign("tag").startCall("getCachedLocalTagInternal");
@@ -330,6 +342,13 @@ final class BytecodeNodeElement extends AbstractElement {
             } else {
                 b.startAssign("tag").string("getCachedLocalTag(localOffset)").end();
             }
+            if (parent.model.version.usesInvalidLocalMarker()) {
+                b.lineComment("Explicitly check the frame tag for a cleared frame slot.");
+                b.startIf().string("frame.getTag(frameIndex) == ").staticReference(parent.frameTagsElement.getIllegal()).end().startBlock();
+                b.statement("return INVALID");
+                b.end();
+            }
+
             b.end();
 
             b.startSwitch().string("tag").end().startBlock();
@@ -337,6 +356,18 @@ final class BytecodeNodeElement extends AbstractElement {
                 b.startCase().staticReference(parent.frameTagsElement.get(boxingType)).end();
                 b.startCaseBlock();
 
+                if (parent.model.loadIllegalLocalStrategy == LoadIllegalLocalStrategy.DEFAULT_VALUE) {
+                    /*
+                     * Updating the cached tag when the default value is observed (like load.local
+                     * is expensive in the interpreter because we don't have the local index.
+                     * Instead, we require compiled paths expecting a primitive tag to handle a
+                     * default value.
+                     */
+                    b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end();
+                    b.string(" && frame.isObject(frameIndex) && frame.getObject(frameIndex) == DEFAULT_LOCAL_VALUE").end().startBlock();
+                    b.statement("return DEFAULT_LOCAL_VALUE");
+                    b.end();
+                }
                 b.startReturn();
                 BytecodeRootNodeElement.startExpectFrame(b, "frame", boxingType, false).string("frameIndex").end();
                 b.end();
@@ -344,22 +375,25 @@ final class BytecodeNodeElement extends AbstractElement {
             }
 
             b.startCase().staticReference(parent.frameTagsElement.getObject()).end();
+            if (parent.model.version.usesInvalidLocalMarker()) {
+                /*
+                 * We already checked for ILLEGAL frame tag, so this is only reached in compiled code
+                 * if the cached tag wasn't populated. Just expect the frame value as object.
+                 */
+                b.startCase().staticReference(parent.frameTagsElement.getIllegal()).string(" /* reachable in compiled code */").end();
+            }
             b.startCaseBlock();
             b.startReturn();
             BytecodeRootNodeElement.startExpectFrame(b, "frame", type(Object.class), false).string("frameIndex").end();
             b.end();
             b.end(); // case block
 
-            b.startCase().staticReference(parent.frameTagsElement.getIllegal()).end();
-            b.startCaseBlock();
-            b.startReturn();
-            if (parent.model.defaultLocalValueExpression != null) {
-                b.string("DEFAULT_LOCAL_VALUE");
-            } else {
-                b.string("null");
+            if (!parent.model.version.usesInvalidLocalMarker()) {
+                b.startCase().staticReference(parent.frameTagsElement.getIllegal()).end();
+                b.startCaseBlock();
+                b.statement(parent.model.loadIllegalLocalStrategy == LoadIllegalLocalStrategy.DEFAULT_VALUE ? "return DEFAULT_LOCAL_VALUE" : "return null");
+                b.end();
             }
-            b.end();
-            b.end(); // case block
 
             b.caseDefault().startCaseBlock();
             b.tree(GeneratorUtils.createShouldNotReachHere("Unexpected tag"));
@@ -368,13 +402,20 @@ final class BytecodeNodeElement extends AbstractElement {
             b.end(); // switch block
             b.end().startCatchBlock(types.UnexpectedResultException, "ex");
             b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-            b.startReturn().string("ex.getResult()").end();
+            b.statement("return ex.getResult()");
             b.end(); // catch
         } else {
             b.startIf().string("frame.isObject(frameIndex)").end().startBlock();
-            b.startReturn().string("frame.getObject(frameIndex)").end();
+            b.statement("return frame.getObject(frameIndex)");
             b.end();
-            b.statement("return null");
+            if (parent.model.usesBoxingElimination() && tier.isUncached()) {
+                b.startIf().string("frame.getTag(frameIndex) == ").staticReference(parent.frameTagsElement.getIllegal()).end().startBlock();
+                b.statement(parent.model.version.usesInvalidLocalMarker() ? "return INVALID" : "return null");
+                b.end();
+                b.statement("return frame.getValue(frameIndex)");
+            } else {
+                b.statement(parent.model.version.usesInvalidLocalMarker() ? "return INVALID" : "return null");
+            }
         }
 
         return ex;
@@ -388,6 +429,8 @@ final class BytecodeNodeElement extends AbstractElement {
         b.statement("assert validateBytecodeIndex(bci)");
         AbstractBytecodeNodeElement.buildVerifyLocalsIndex(b);
         AbstractBytecodeNodeElement.buildVerifyFrameDescriptor(b, true);
+        parent.abstractBytecodeNode.emitMaybeInvalidateLocalValue(b, "USER_LOCALS_START_INDEX + localOffset");
+        parent.abstractBytecodeNode.emitMaybeRestoreDefaultLocalValue(b, "USER_LOCALS_START_INDEX + localOffset", "value");
         if (parent.model.usesBoxingElimination() && tier.isCached()) {
             b.startStatement().startCall("setLocalValueImpl");
             b.string("frame").string("localOffset").string("value");
@@ -487,6 +530,12 @@ final class BytecodeNodeElement extends AbstractElement {
                         new String[]{"frame", "localOffset", "localIndex", "value"},
                         new TypeMirror[]{types.Frame, type(int.class), type(int.class), specializedType});
         CodeTreeBuilder b = ex.createBuilder();
+
+        if (parent.model.localAccessorsUsed.isEmpty()) {
+            BytecodeRootNodeElement.emitThrowIllegalStateException(ex, b, "method should not be reached");
+            return ex;
+        }
+
         AbstractBytecodeNodeElement.buildVerifyFrameDescriptor(b, true);
         if (tier.isCached()) {
             b.declaration(type(int.class), "frameIndex", "USER_LOCALS_START_INDEX + localOffset");
@@ -578,11 +627,27 @@ final class BytecodeNodeElement extends AbstractElement {
         ex.getModifiers().add(FINAL);
 
         CodeTreeBuilder b = ex.createBuilder();
+
+        if (parent.model.localAccessorsUsed.isEmpty()) {
+            BytecodeRootNodeElement.emitThrowIllegalStateException(ex, b, "method should not be reached");
+            return ex;
+        }
+
         AbstractBytecodeNodeElement.buildVerifyFrameDescriptor(b, true);
+
+        b.declaration(type(int.class), "frameIndex", "USER_LOCALS_START_INDEX + localOffset");
+        if (parent.model.loadIllegalLocalStrategy == LoadIllegalLocalStrategy.CUSTOM_EXCEPTION) {
+            b.startIf();
+            b.startCall("frame", "getTag").string("frameIndex").end();
+            b.string(" == ");
+            b.staticReference(parent.frameTagsElement.getIllegal());
+            b.end().startBlock();
+            parent.emitThrowIllegalLocalException(b, null, CodeTreeBuilder.singleString("this"), CodeTreeBuilder.singleString("localIndex"), true);
+            b.end();
+        }
 
         if (tier.isCached()) {
             if (generic) {
-                b.declaration(type(int.class), "frameIndex", "USER_LOCALS_START_INDEX + localOffset");
                 b.startTryBlock();
                 b.startDeclaration(type(byte.class), "tag").startCall("getCachedLocalTag");
                 b.string("localIndex");
@@ -608,10 +673,8 @@ final class BytecodeNodeElement extends AbstractElement {
 
                 b.startCase().staticReference(parent.frameTagsElement.getIllegal()).end();
                 b.startCaseBlock();
-                if (parent.model.defaultLocalValueExpression != null) {
-                    b.startReturn();
-                    b.string("DEFAULT_LOCAL_VALUE");
-                    b.end();
+                if (parent.model.loadIllegalLocalStrategy == LoadIllegalLocalStrategy.DEFAULT_VALUE) {
+                    b.statement("return DEFAULT_LOCAL_VALUE");
                 } else {
                     b.startThrow().startNew(types.FrameSlotTypeException).end().end();
                 }
@@ -624,18 +687,27 @@ final class BytecodeNodeElement extends AbstractElement {
                 b.end(); // switch block
                 b.end().startCatchBlock(types.UnexpectedResultException, "ex");
                 b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+                if (parent.model.loadIllegalLocalStrategy == LoadIllegalLocalStrategy.DEFAULT_VALUE) {
+                    b.startIf().string("getCachedLocalTag(").string("localIndex").string(") != ").staticReference(parent.frameTagsElement.getObject()).end().startBlock();
+                    b.startStatement().startCall("setCachedLocalTagInternal");
+                    b.tree(readLocalTagsFastPath());
+                    b.string("localIndex");
+                    b.staticReference(parent.frameTagsElement.getObject());
+                    b.end(2);
+                    b.end();
+                }
                 b.startReturn().string("ex.getResult()").end();
                 b.end(); // catch
             } else {
                 b.startReturn();
-                BytecodeRootNodeElement.startExpectFrame(b, "frame", specializedType, false).string("USER_LOCALS_START_INDEX + localOffset").end();
+                BytecodeRootNodeElement.startExpectFrame(b, "frame", specializedType, false).string("frameIndex").end();
                 b.end();
             }
         } else {
             if (generic) {
-                b.startReturn().string("frame.getObject(USER_LOCALS_START_INDEX + localOffset)").end();
+                b.startReturn().string("frame.getObject(frameIndex)").end();
             } else {
-                b.declaration(type(Object.class), "value", "frame.getObject(USER_LOCALS_START_INDEX + localOffset)");
+                b.declaration(type(Object.class), "value", "frame.getObject(frameIndex)");
                 b.startIf().string("value instanceof ").type(ElementUtils.boxType(specializedType)).string(" castValue").end().startBlock();
                 b.startReturn().string("castValue").end();
                 b.end();
@@ -686,12 +758,8 @@ final class BytecodeNodeElement extends AbstractElement {
             b.end(2);
             if (parent.model.usesBoxingElimination() && parent.model.hasYieldOperation()) {
                 // Invalidate continuation call targets.
-                b.declaration(types.Assumption, "oldStableTagsAssumption", "this.stableTagsAssumption_");
-                b.startIf().string("oldStableTagsAssumption != null").end().startBlock();
-                b.startAssign("this.stableTagsAssumption_").startStaticCall(types.Assumption, "create");
-                b.doubleQuote("Stable local tags");
-                b.end(2);
-                b.startStatement().startCall("oldStableTagsAssumption.invalidate").doubleQuote("local tags updated").end(2);
+                b.startIf().string("this.stableTagsAssumption_ != null").end().startBlock();
+                b.startStatement().startCall("this.stableTagsAssumption_.invalidate").doubleQuote("local tags updated").end(2);
                 b.end(); // if
             }
         } else {
@@ -718,19 +786,131 @@ final class BytecodeNodeElement extends AbstractElement {
         return ex;
     }
 
-    private CodeExecutableElement createCheckStableTagsAssumption() {
-        if (!parent.model.usesBoxingElimination() || !parent.model.hasYieldOperation()) {
+    private CodeExecutableElement createGetCurrentStableTagsAssumption() {
+        if (!parent.model.usesBoxingElimination() || !parent.model.hasYieldOperation() || !tier.isCached()) {
             throw new AssertionError("Not supported.");
         }
 
-        CodeExecutableElement ex = GeneratorUtils.override(parent.abstractBytecodeNode.checkStableTagsAssumption);
+        CodeExecutableElement ex = GeneratorUtils.override((DeclaredType) parent.abstractBytecodeNode.asType(), "getCurrentStableTagsAssumption");
         CodeTreeBuilder b = ex.createBuilder();
 
-        if (tier.isCached()) {
-            b.startReturn().string("this.stableTagsAssumption_.isValid()").end();
-        } else {
-            b.startReturn().string("true").end();
+        b.startReturn().startCall("this.stableTagsAssumption_.getAssumption").doubleQuote("Stable local tags").end(2);
+        return ex;
+    }
+
+    private CodeExecutableElement createReconcileContinuationLocals() {
+        if (!parent.model.usesBoxingElimination() || !parent.model.hasYieldOperation() || !tier.isCached()) {
+            throw new AssertionError("Not supported.");
         }
+
+        CodeExecutableElement ex = new CodeExecutableElement(Set.of(PRIVATE), type(void.class), "reconcileContinuationLocals");
+        String defaultLocalValueDetail = "";
+        if (parent.model.loadIllegalLocalStrategy == LoadIllegalLocalStrategy.DEFAULT_VALUE) {
+            defaultLocalValueDetail = "\nObject slots containing the default local value are left unchanged.";
+        }
+        BytecodeRootNodeElement.addJavadoc(ex, """
+                        A continuation frame can become stale when cached local tags change after
+                        the continuation was captured. Before resuming cached bytecode, reconcile
+                        the frame slot tags with the current cached local tags. Compatible tag
+                        mismatches are repaired in the frame; incompatible values generalize tags
+                        through the cached local tag update path.%s
+                        """.formatted(defaultLocalValueDetail));
+        ex.addAnnotationMirror(new CodeAnnotationMirror(types.ExplodeLoop));
+        ex.addParameter(new CodeVariableElement(type(int.class), "bci"));
+        ex.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
+
+        CodeTreeBuilder b = ex.createBuilder();
+
+        b.startStatement().startStaticCall(types.CompilerAsserts, "partialEvaluationConstant").string("bci").end().end();
+        b.startDeclaration(type(int.class), "localCount").startCall("getLocalCount").string("bci").end(2);
+        b.startStatement().startStaticCall(types.CompilerAsserts, "partialEvaluationConstant").string("localCount").end().end();
+        b.startFor().string("int localOffset = 0; localOffset < localCount; localOffset++").end().startBlock();
+        b.declaration(type(int.class), "frameIndex", "USER_LOCALS_START_INDEX + localOffset");
+        b.startDeclaration(type(byte.class), "frameTag").startCall("FRAMES", "getTag").string("frame").string("frameIndex").end(2);
+
+        b.startIf().string("frameTag == ").staticReference(parent.frameTagsElement.getIllegal());
+        if (parent.model.loadIllegalLocalStrategy == LoadIllegalLocalStrategy.DEFAULT_VALUE) {
+            b.string(" || (frameTag == ").staticReference(parent.frameTagsElement.getObject());
+            b.string(" && ").startCall("FRAMES.getObject").string("frame").string("frameIndex").end().string(" == DEFAULT_LOCAL_VALUE)");
+        }
+        b.end().startBlock();
+        b.statement("continue");
+        b.end();
+
+        String localIndex;
+        if (parent.model.enableBlockScoping) {
+            b.declaration(type(int.class), "localIndex", "localOffsetToLocalIndex(bci, localOffset)");
+            localIndex = "localIndex";
+        } else {
+            localIndex = "localOffset";
+        }
+        b.startDeclaration(type(byte.class), "cachedTag");
+        b.startCall("getCachedLocalTagInternal");
+        b.string("this.localTags_");
+        b.string(localIndex);
+        b.end(2);
+
+        b.startIf().string("frameTag == cachedTag").end().startBlock();
+        b.statement("continue");
+        b.end();
+
+        b.startIf().string("cachedTag == ").staticReference(parent.frameTagsElement.getIllegal()).end().startBlock();
+        b.lineComment("Deopt eagerly to reduce compiled code size (setLocalValue will deopt when initializing the cached tag).");
+        b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+        b.end();
+
+        b.declaration(type(Object.class), "value");
+        b.startSwitch().string("frameTag").end().startBlock();
+        for (TypeMirror boxingType : parent.model.boxingEliminatedTypes) {
+            b.startCase().staticReference(parent.frameTagsElement.get(boxingType)).end();
+            b.startCaseBlock();
+            b.startAssign("value");
+            BytecodeRootNodeElement.startGetFrame(b, "frame", boxingType, false).string("frameIndex").end();
+            b.end();
+            b.statement("break");
+            b.end();
+        }
+
+        b.startCase().staticReference(parent.frameTagsElement.getObject()).end();
+        b.startCaseBlock();
+        b.startAssign("value");
+        BytecodeRootNodeElement.startGetFrame(b, "frame", type(Object.class), false).string("frameIndex").end();
+        b.end();
+        b.statement("break");
+        b.end();
+
+        b.caseDefault().startCaseBlock();
+        b.tree(GeneratorUtils.createShouldNotReachHere("Unexpected frame tag."));
+        b.end();
+        b.end();
+
+        b.startStatement().startCall("setLocalValueImpl");
+        b.string("frame");
+        b.string("localOffset");
+        b.string("value");
+        if (parent.model.enableBlockScoping) {
+            b.string("bci");
+        }
+        b.end(2);
+        b.end();
+
+        return ex;
+    }
+
+    private CodeExecutableElement createReconcileContinuationLocalsTailCall() {
+        CodeExecutableElement ex = new CodeExecutableElement(Set.of(PRIVATE, STATIC), type(void.class), "reconcileContinuationLocals");
+        ex.addParameter(new CodeVariableElement(parent.abstractBytecodeNode.asType(), "bytecodeNode"));
+        ex.addParameter(new CodeVariableElement(parent.continuationRootNodeImpl.asType(), "continuationRootNode"));
+        ex.addParameter(new CodeVariableElement(type(int.class), "bci"));
+        ex.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "parentFrame"));
+        CodeTreeBuilder b = ex.createBuilder();
+        b.startIf().string("bytecodeNode instanceof ").type(this.asType()).string(" cachedBytecodeNode").end().startBlock();
+        parent.continuationRootNodeImpl.emitCheckStableTagsAssumption(b, "continuationRootNode");
+        b.startStatement().startCall("cachedBytecodeNode", "reconcileContinuationLocals");
+        b.string("bci");
+        b.string("parentFrame");
+        b.end(2);
+        b.end();
         return ex;
     }
 
@@ -771,38 +951,18 @@ final class BytecodeNodeElement extends AbstractElement {
             b.end();
             b.startReturn().string("-1").end();
         } else if (useFrameForBytecodeIndex()) {
-            CodeTree getFrame = CodeTreeBuilder.createBuilder() //
-                            .startCall("frameInstance", "getFrame") //
-                            .staticReference(types.FrameInstance_FrameAccess, "READ_ONLY") //
-                            .end().build();
-            if (parent.model.hasYieldOperation()) {
-                /**
-                 * If the frame is from a continuation, the bci will be in the locals frame, which
-                 * is stored in slot COROUTINE_FRAME_INDEX.
-                 */
-                b.declaration(types.Frame, "frame", getFrame);
-
-                if (parent.model.defaultLocalValueExpression == null) {
-                    b.startIf().string("frame.isObject(" + BytecodeRootNodeElement.COROUTINE_FRAME_INDEX + ")").end().end().startBlock();
-                    b.startAssign("frame").cast(types.Frame).string("frame.getObject(" + BytecodeRootNodeElement.COROUTINE_FRAME_INDEX + ")").end();
-                    b.end();
-                } else {
-                    b.declaration(type(Object.class), "coroutineFrame", "frame.getObject(" + BytecodeRootNodeElement.COROUTINE_FRAME_INDEX + ")");
-                    b.startIf().string("coroutineFrame != DEFAULT_LOCAL_VALUE").end().end().startBlock();
-                    b.startAssign("frame").cast(types.Frame).string("coroutineFrame").end();
-                    b.end();
-                }
-
-                b.startReturn();
-                b.startCall("frame", "getInt");
-                b.string(BytecodeRootNodeElement.BCI_INDEX);
-                b.end(2);
-            } else {
-                b.startReturn();
-                b.startCall(getFrame, "getInt");
-                b.string(BytecodeRootNodeElement.BCI_INDEX);
-                b.end(2);
-            }
+            b.startDeclaration(types.Frame, "frame");
+            b.startCall("resolveFrameImpl");
+            b.string("frameInstance");
+            b.staticReference(types.FrameInstance_FrameAccess, "READ_ONLY");
+            b.end();
+            b.end(); // frame declaration
+            b.startIf().string("frame == null || frame.getTag(BCI_INDEX) == ").staticReference(types.FrameSlotKind, "Illegal").string(".tag").end().startBlock();
+            b.startReturn().string("-1").end();
+            b.end();
+            b.startReturn();
+            parent.emitReadBytecodeIndexFromFrame(b, "frame", true);
+            b.end();
         } else {
             b.startReturn().string("-1").end();
         }
@@ -821,7 +981,12 @@ final class BytecodeNodeElement extends AbstractElement {
             b.end();
             b.startReturn().string("-1").end();
         } else if (useFrameForBytecodeIndex()) {
-            b.startReturn().string("frame.getInt(" + BytecodeRootNodeElement.BCI_INDEX + ")").end();
+            b.startIf().string("frame == null || frame.getTag(BCI_INDEX) == ").staticReference(types.FrameSlotKind, "Illegal").string(".tag").end().startBlock();
+            b.startReturn().string("-1").end();
+            b.end();
+            b.startReturn();
+            parent.emitReadBytecodeIndexFromFrame(b, "frame", true);
+            b.end();
         } else {
             b.startReturn().string("-1").end();
         }
@@ -832,7 +997,17 @@ final class BytecodeNodeElement extends AbstractElement {
     private CodeExecutableElement createGetBytecodeIndex() {
         CodeExecutableElement ex = GeneratorUtils.override(types.BytecodeNode, "getBytecodeIndex", new String[]{"frame"}, new TypeMirror[]{types.Frame});
         CodeTreeBuilder b = ex.createBuilder();
-        b.startReturn().string("frame.getInt(" + BytecodeRootNodeElement.BCI_INDEX + ")").end();
+        b.startReturn();
+        parent.emitReadBytecodeIndexFromFrame(b, "frame", true);
+        b.end();
+        return ex;
+    }
+
+    private CodeExecutableElement createSetBytecodeIndex() {
+        CodeExecutableElement ex = GeneratorUtils.override(types.BytecodeNode, "setBytecodeIndex", new String[]{"frame", "bytecodeIndex"}, new TypeMirror[]{types.Frame, type(int.class)});
+        CodeTreeBuilder b = ex.createBuilder();
+        b.statement("assert bytecodeIndex == -1 || validateBytecodeIndex(bytecodeIndex)");
+        parent.emitWriteBytecodeIndexToFrame(b, "frame", "bytecodeIndex");
         return ex;
     }
 
@@ -888,34 +1063,72 @@ final class BytecodeNodeElement extends AbstractElement {
     }
 
     private CodeExecutableElement createCloneUninitialized() {
-        CodeExecutableElement ex = GeneratorUtils.override((DeclaredType) parent.abstractBytecodeNode.asType(), "cloneUninitialized");
+        CodeExecutableElement ex = GeneratorUtils.override(ElementUtils.findInstanceMethod(parent.abstractBytecodeNode, "cloneUninitialized", new TypeMirror[]{parent.asType()}));
         CodeTreeBuilder b = ex.createBuilder();
-        b.startReturn();
-        b.startNew(tier.friendlyName + "BytecodeNode");
+        if (parent.model.hasYieldOperation()) {
+            b.declaration(type(boolean.class), "hasYields", parent.configEncoder.checkHasYieldsBit("this.configEncoding"));
+            b.declaration(arrayOf(type(Object.class)), "clonedConstants", "this.constants");
+            b.startIf().string("hasYields").end().startBlock();
+            b.lineComment("We will overwrite continuation roots in the constants table; create a fresh copy.");
+            b.startAssign("clonedConstants").startStaticCall(type(Arrays.class), "copyOf");
+            b.string("clonedConstants").string("clonedConstants.length");
+            b.end().end();
+            b.end();
+        }
+
+        b.startDeclaration(this.asType(), "cloned");
+        b.cast(this.asType()).startStaticCall(this.asType(), "create");
         for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
             b.startGroup();
             if (var.getSimpleName().contentEquals("tagRoot")) {
                 b.string("tagRoot != null ? ").cast(parent.tagRootNode.asType()).string("tagRoot.deepCopy() : null");
             } else if (var.getSimpleName().contentEquals("bytecodes")) {
-                if (tier.isCached() && parent.cloneUninitializedNeedsUnquickenedBytecode()) {
+                if (tier.isCached() && parent.clonesNeedUnquickenedBytecode()) {
+                    // Uncached nodes don't rewrite bytecode, so only unquicken if cached.
                     b.startCall("unquickenBytecode").string("this.bytecodes").end();
                 } else {
                     b.startStaticCall(type(Arrays.class), "copyOf");
                     b.string("this.bytecodes").string("this.bytecodes.length");
                     b.end();
                 }
+            } else if (var.getSimpleName().contentEquals("constants") && parent.model.hasYieldOperation()) {
+                b.string("clonedConstants");
             } else {
                 b.string("this.", var.getSimpleName().toString());
             }
             b.end();
         }
 
-        if (tier.isCached() && parent.model.usesBoxingElimination()) {
-            b.string("createCachedTags(this.localTags_.length)");
+        if (tier.isCached()) {
+            emitCreateCachedTagArguments(b, "this.localTags_.length");
         }
-        b.end();
-        b.end();
+        b.end(2);
+
+        if (parent.model.hasYieldOperation()) {
+            b.startIf().string("hasYields").end().startBlock();
+            b.lineComment("Patch the constants table with new continuation roots using the cloned root and bytecode.");
+            b.startFor().string("int i = 0; i < clonedConstants.length; i++").end().startBlock();
+            b.startIf().string("this.constants[i] instanceof ").type(parent.continuationRootNodeImpl.asType()).string(" continuation").end().startBlock();
+            b.declaration(types.BytecodeLocation, "clonedLocation", "continuation.getLocation() == null ? null : cloned.findLocation(continuation.getLocation().getBytecodeIndex())");
+            b.statement("clonedConstants[i] = continuation.createClone(clonedRoot, clonedLocation)");
+            b.end();
+            b.end();
+            b.end();
+        }
+
+        b.startReturn().string("cloned").end();
         return ex;
+    }
+
+    private void emitCreateCachedTagArguments(CodeTreeBuilder b, String numLocals) {
+        if (parent.model.usesBoxingElimination()) {
+            b.startCall("createCachedTags").string(numLocals).end();
+            if (parent.model.hasYieldOperation()) {
+                b.startGroup().string(parent.configEncoder.checkHasYieldsBit("this.configEncoding")).string(" ? ");
+                b.startNew(types.BytecodeSupport_LazyCyclicAssumption).end();
+                b.string(" : null").end();
+            }
+        }
     }
 
     private CodeExecutableElement createToCached() {
@@ -923,17 +1136,78 @@ final class BytecodeNodeElement extends AbstractElement {
         CodeTreeBuilder b = ex.createBuilder();
         switch (tier) {
             case UNCACHED:
+                if (parent.model.isBytecodeUpdatable()) {
+                    b.declaration(parent.abstractBytecodeNode.asType(), "cachedNode");
+                    b.startAssign("cachedNode").startCall(handlerLayout.isTailCall() ? "CachedBytecodeNodeTailCall" : "CachedBytecodeNode", "create");
+                    for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
+                        b.string("this.", var.getSimpleName().toString());
+                    }
+                    emitCreateCachedTagArguments(b, "numLocals");
+                    b.end().end();
+                    b.startAssign("cachedNode.oldBytecodesBox").string("this.allocateOldBytecodesBox()").end();
+                    b.startReturn().string("cachedNode").end();
+                } else {
+                    b.startReturn().startCall(handlerLayout.isTailCall() ? "CachedBytecodeNodeTailCall" : "CachedBytecodeNode", "create");
+                    for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
+                        b.string("this.", var.getSimpleName().toString());
+                    }
+                    emitCreateCachedTagArguments(b, "numLocals");
+                    b.end().end();
+                }
+                break;
             case UNINITIALIZED:
-                b.startReturn();
-                b.startNew(InterpreterTier.CACHED.friendlyName + "BytecodeNode");
-                for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
-                    b.string("this.", var.getSimpleName().toString());
+                if (parent.model.isBytecodeUpdatable()) {
+                    b.declaration(parent.abstractBytecodeNode.asType(), "cachedNode");
+                    if (parent.model.enableTailCallHandlers) {
+                        b.startIf().staticReference(types.TruffleOptions, "AOT").end().startBlock();
+                        b.startAssign("cachedNode").startCall("CachedBytecodeNodeTailCall", "create");
+                        for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
+                            b.string("this.", var.getSimpleName().toString());
+                        }
+                        emitCreateCachedTagArguments(b, "numLocals");
+                        b.end().end();
+                        b.end().startElseBlock();
+                        b.startAssign("cachedNode").startCall("CachedBytecodeNode", "create");
+                        for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
+                            b.string("this.", var.getSimpleName().toString());
+                        }
+                        emitCreateCachedTagArguments(b, "numLocals");
+                        b.end().end();
+                        b.end();
+                    } else {
+                        b.startAssign("cachedNode").startCall("CachedBytecodeNode", "create");
+                        for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
+                            b.string("this.", var.getSimpleName().toString());
+                        }
+                        emitCreateCachedTagArguments(b, "numLocals");
+                        b.end().end();
+                    }
+                    b.startAssign("cachedNode.oldBytecodesBox").string("this.allocateOldBytecodesBox()").end();
+                    b.startReturn().string("cachedNode").end();
+                } else if (parent.model.enableTailCallHandlers) {
+                    b.startIf().staticReference(types.TruffleOptions, "AOT").end().startBlock();
+                    b.startReturn().startCall("CachedBytecodeNodeTailCall", "create");
+                    for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
+                        b.string("this.", var.getSimpleName().toString());
+                    }
+                    emitCreateCachedTagArguments(b, "numLocals");
+                    b.end().end();
+                    b.end().startElseBlock();
+                    b.startReturn().startCall("CachedBytecodeNode", "create");
+                    for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
+                        b.string("this.", var.getSimpleName().toString());
+                    }
+                    emitCreateCachedTagArguments(b, "numLocals");
+                    b.end().end();
+                    b.end();
+                } else {
+                    b.startReturn().startCall("CachedBytecodeNode", "create");
+                    for (VariableElement var : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
+                        b.string("this.", var.getSimpleName().toString());
+                    }
+                    emitCreateCachedTagArguments(b, "numLocals");
+                    b.end().end();
                 }
-                if (parent.model.usesBoxingElimination()) {
-                    b.string("createCachedTags(numLocals)");
-                }
-                b.end();
-                b.end();
                 break;
             case CACHED:
                 b.startReturn().string("this").end();
@@ -965,6 +1239,10 @@ final class BytecodeNodeElement extends AbstractElement {
             ex.addParameter(new CodeVariableElement(var.asType(), name));
             b.statement("this.", name, " = ", name);
         }
+        if (parent.model.isBytecodeUpdatable()) {
+            ex.addParameter(new CodeVariableElement(parent.oldBytecodesBoxElement.asType(), "oldBytecodesBox_"));
+            b.statement("this.oldBytecodesBox = oldBytecodesBox_");
+        }
 
         return ex;
     }
@@ -988,6 +1266,10 @@ final class BytecodeNodeElement extends AbstractElement {
             b.statement("handlers__ = handlers_");
             b.statement("numNodes__ = numNodes_");
             b.statement("locals__ = locals_");
+            if (parent.model.needsStableBciRemappings()) {
+                b.statement("stableBciDeltas__ = stableBciDeltas_");
+            }
+            b.statement("configEncoding__ = configEncoding_");
 
             if (parent.model.enableTagInstrumentation) {
                 b.statement("tagRoot__ = tagRoot_");
@@ -1002,6 +1284,10 @@ final class BytecodeNodeElement extends AbstractElement {
         b.statement("handlers__ = this.handlers");
         b.statement("numNodes__ = this.numNodes");
         b.statement("locals__ = this.locals");
+        if (parent.model.needsStableBciRemappings()) {
+            b.statement("stableBciDeltas__ = this.stableBciDeltas");
+        }
+        b.statement("configEncoding__ = configEncoding_");
 
         if (parent.model.enableTagInstrumentation) {
             b.statement("tagRoot__ = this.tagRoot");
@@ -1021,7 +1307,7 @@ final class BytecodeNodeElement extends AbstractElement {
             b.startIf().string("bytecodes_ != null").end().startBlock();
             b.lineComment("Can't reuse profile if bytecodes are changed.");
             b.startReturn();
-            b.startNew(this.asType());
+            b.startStaticCall(this.asType(), "create");
             for (VariableElement e : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
                 if (e.getModifiers().contains(STATIC)) {
                     continue;
@@ -1030,6 +1316,9 @@ final class BytecodeNodeElement extends AbstractElement {
             }
             if (parent.model.usesBoxingElimination()) {
                 b.string("this.localTags_");
+                if (parent.model.hasYieldOperation()) {
+                    b.string("this.stableTagsAssumption_");
+                }
             }
             b.end();
             b.end();
@@ -1042,7 +1331,7 @@ final class BytecodeNodeElement extends AbstractElement {
              */
             b.lineComment("Can reuse profile if bytecodes are unchanged.");
             b.startReturn();
-            b.startNew(this.asType());
+            b.startStaticCall(this.asType(), "create");
             for (VariableElement e : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
                 if (e.getModifiers().contains(STATIC)) {
                     continue;
@@ -1054,18 +1343,25 @@ final class BytecodeNodeElement extends AbstractElement {
                     continue;
                 }
                 b.string("this.", e.getSimpleName().toString());
+            }
+            if (parent.model.isBytecodeUpdatable()) {
+                b.string("this.allocateOldBytecodesBox()");
             }
             b.end();
             b.end();
 
         } else {
             b.startReturn();
-            b.startNew(this.asType());
+            b.startStaticCall(this.asType(), "create");
             for (VariableElement e : ElementFilter.fieldsIn(parent.abstractBytecodeNode.getEnclosedElements())) {
                 b.string(e.getSimpleName().toString() + "__");
             }
             for (VariableElement e : ElementFilter.fieldsIn(this.getEnclosedElements())) {
                 b.string("this.", e.getSimpleName().toString());
+            }
+            if (tier.isUncached() && parent.model.isBytecodeUpdatable()) {
+                // If the bytecode is being reused, allocate the shared box.
+                b.string("bytecodes_ == null ? this.allocateOldBytecodesBox() : null");
             }
             b.end();
             b.end();
@@ -1120,9 +1416,9 @@ final class BytecodeNodeElement extends AbstractElement {
         b.startAssert().string("operationNode.getParent() == this : ").doubleQuote("Passed node must be an operation node of the same bytecode node.").end();
         b.declaration(arrayOf(types.Node), "localNodes", "this.cachedNodes_");
         b.declaration(arrayOf(type(byte.class)), "bc", "this.bytecodes");
-        b.statement("int bci = 0");
+        b.declaration(getBytecodeIndexType(), "bci", "0");
         b.string("loop: ").startWhile().string("bci < bc.length").end().startBlock();
-        b.declaration(type(int.class), "currentBci", "bci");
+        b.declaration(parent.getBytecodeIndexType(), "currentBci", "bci");
         b.declaration(type(int.class), "nodeIndex");
         b.startSwitch().tree(BytecodeRootNodeElement.readInstruction("bc", "bci")).end().startBlock();
 
@@ -1174,7 +1470,7 @@ final class BytecodeNodeElement extends AbstractElement {
         // there's
         // no node.
         b.startIf().string("localNodes[nodeIndex] == operationNode").end().startBlock();
-        b.startReturn().string("currentBci").end();
+        b.startReturn().string(parent.castBytecodeIndexToInt("currentBci")).end();
         b.end();
 
         b.end(); // } while
@@ -1205,6 +1501,19 @@ final class BytecodeNodeElement extends AbstractElement {
         return ex;
     }
 
+    private CodeExecutableElement createCreate(CodeExecutableElement constructor) {
+        CodeExecutableElement ex = new CodeExecutableElement(Set.of(PRIVATE, STATIC), parent.abstractBytecodeNode.asType(), "create");
+        CodeTreeBuilder b = ex.createBuilder();
+        b.startReturn().startNew(this.asType());
+        for (VariableElement parameter : constructor.getParameters()) {
+            String name = parameter.getSimpleName().toString();
+            ex.addParameter(new CodeVariableElement(parameter.asType(), name));
+            b.string(name);
+        }
+        b.end().end();
+        return ex;
+    }
+
     private CodeExecutableElement createUncachedConstructor() {
         CodeExecutableElement ex = GeneratorUtils.createConstructorUsingFields(Set.of(), this);
         CodeTreeBuilder b = ex.appendBuilder();
@@ -1226,6 +1535,9 @@ final class BytecodeNodeElement extends AbstractElement {
         CodeExecutableElement ex = GeneratorUtils.createConstructorUsingFields(Set.of(), this);
         if (parent.model.usesBoxingElimination()) {
             ex.addParameter(new CodeVariableElement(type(byte[].class), "cachedTags"));
+            if (parent.model.hasYieldOperation()) {
+                ex.addParameter(new CodeVariableElement(types.BytecodeSupport_LazyCyclicAssumption, "stableTagsAssumption"));
+            }
         }
 
         TypeMirror nodeArrayType = new ArrayCodeTypeMirror(types.Node);
@@ -1233,13 +1545,10 @@ final class BytecodeNodeElement extends AbstractElement {
         CodeTreeBuilder b = ex.appendBuilder();
 
         b.tree(createNeverPartOfCompilation());
-        b.declaration(nodeArrayType, "result", "new Node[this.numNodes]");
+        b.declaration(nodeArrayType, "result", "this.numNodes == 0 ? EMPTY_NODES : new Node[this.numNodes]");
         b.statement("byte[] bc = bytecodes");
         b.statement("int bci = 0");
         b.statement("int numConditionalBranches = 0");
-        if (parent.model.usesBoxingElimination() && parent.model.hasYieldOperation()) {
-            b.statement("boolean hasContinuations = false");
-        }
 
         b.string("loop: ").startWhile().string("bci < bc.length").end().startBlock();
 
@@ -1259,13 +1568,6 @@ final class BytecodeNodeElement extends AbstractElement {
                     default:
                         break;
                 }
-            }
-
-            if (parent.model.usesBoxingElimination() && (instr.kind == InstructionKind.YIELD || instr.operation != null && instr.operation.kind == OperationKind.CUSTOM_YIELD)) {
-                if (!parent.model.usesBoxingElimination() || !parent.model.hasYieldOperation()) {
-                    throw new AssertionError();
-                }
-                group.statement("hasContinuations = true");
             }
 
             group.statement("bci += " + instr.getInstructionLength());
@@ -1299,21 +1601,18 @@ final class BytecodeNodeElement extends AbstractElement {
 
         if (parent.model.epilogExceptional != null) {
             b.startAssign("this.epilogExceptionalNode_").startCall("insert").startNew(
-                            BytecodeRootNodeElement.getCachedDataClassType(parent.model.epilogExceptional.operation.instruction)).end().end().end();
+                            BytecodeRootNodeElement.getCachedDataClassType(parent.model.epilogExceptional.operation.instruction())).end().end().end();
         }
 
         if (parent.model.usesBoxingElimination()) {
             b.statement("this.localTags_ = cachedTags");
 
             if (parent.model.hasYieldOperation()) {
-                b.startAssign("this.stableTagsAssumption_");
-                b.string("hasContinuations ? ");
-                b.startStaticCall(types.Assumption, "create").doubleQuote("Stable local tags").end();
-                b.string(" : null");
-                b.end();
+                b.statement("this.stableTagsAssumption_ = stableTagsAssumption");
             }
         }
 
+        this.add(new CodeVariableElement(Set.of(PRIVATE, STATIC, FINAL), nodeArrayType, "EMPTY_NODES")).createInitBuilder().string("new Node[0]");
         this.add(new CodeVariableElement(Set.of(PRIVATE, STATIC, FINAL), type(boolean[].class), "EMPTY_EXCEPTION_PROFILES")).createInitBuilder().string("new boolean[0]");
         return ex;
     }
@@ -1345,10 +1644,21 @@ final class BytecodeNodeElement extends AbstractElement {
         ex.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_BytecodeInterpreterSwitch));
         ex.addParameter(new CodeVariableElement(parent.asType(), "$root"));
         ex.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame_"));
-        if (parent.model.hasYieldOperation()) {
-            ex.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "localFrame_"));
-        }
         ex.addParameter(new CodeVariableElement(type(long.class), "startState"));
+        if (parent.model.hasYieldOperation()) {
+            ex.addParameter(new CodeVariableElement(parent.continuationRootNodeImpl.asType(), "continuationRootNode"));
+        }
+
+        if (handlerLayout.isTailCall()) {
+            addHandlerConfig(ex, false);
+
+            CodeExecutableElement fetchNext = this.add(createInstructionHandler(type(int.class), "nextOpcode"));
+            fetchNext.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_BytecodeInterpreterFetchOpcode));
+            CodeTreeBuilder b = fetchNext.createBuilder();
+            b.startReturn();
+            b.tree(BytecodeRootNodeElement.readInstruction("bc", "bci"));
+            b.end();
+        }
 
         this.add(ex);
 
@@ -1360,19 +1670,35 @@ final class BytecodeNodeElement extends AbstractElement {
             return;
         }
 
-        b.startDeclaration(types.FrameWithoutBoxing, "frame").startCall("ACCESS.uncheckedCast").string("frame_").typeLiteral(types.FrameWithoutBoxing).end().end();
-        if (parent.model.hasYieldOperation()) {
-            b.startDeclaration(types.FrameWithoutBoxing, "localFrame").startCall("ACCESS.uncheckedCast").string("localFrame_").typeLiteral(types.FrameWithoutBoxing).end().end();
+        if (tier.isCached()) {
+            b.startDeclaration(type(boolean.class), "wasCompiled").startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end();
+            b.startIf().string("wasCompiled && ");
+            if (parent.model.hasYieldOperation()) {
+                b.string("(").startStaticCall(types.CompilerDirectives, "inCompilationRoot").end().string(" || continuationRootNode != null)").end().startBlock();
+            } else {
+                b.startStaticCall(types.CompilerDirectives, "inCompilationRoot").end().end().startBlock();
+            }
+            b.startStatement().startStaticCall(types.CompilerDirectives, "preserveFrameStateHere").end().end();
+            b.end();
+            // A deoptimization can float up to this location (e.g., when the first instruction is
+            // an unreached branch condition).
+            b.startIf().string("wasCompiled && ").startStaticCall(types.CompilerDirectives, "inInterpreter").end().end().startBlock();
+            b.lineComment("Leave slow deoptimized method and reenter continueAt for faster execution");
+            b.statement("return startState");
+            b.end();
         }
+
+        b.startDeclaration(types.FrameWithoutBoxing, "frame").startCall("ACCESS.uncheckedCast").string("frame_").typeLiteral(types.FrameWithoutBoxing).end().end();
 
         if (tier.isUncached()) {
             b.startDeclaration(types.EncapsulatingNodeReference, "encapsulatingNode").startStaticCall(types.EncapsulatingNodeReference, "getCurrent").end().end();
             b.startDeclaration(types.Node, "prev").startCall("encapsulatingNode", "set").string("this").end().end();
             b.startTryBlock();
 
-            b.startIf().string("uncachedExecuteCount_ <= 1").end().startBlock();
+            b.startIf().string("uncachedExecuteCount_ <= 0").end().startBlock();
             b.startIf().string("uncachedExecuteCount_ != " + FORCE_UNCACHED_THRESHOLD).end().startBlock();
-            b.statement("$root.transitionToCached(frame, 0)");
+            b.statement("$root.transitionToCached()");
+
             b.startReturn().string("startState").end();
             b.end(2);
             b.startElseBlock();
@@ -1398,20 +1724,35 @@ final class BytecodeNodeElement extends AbstractElement {
             b.end();
         }
 
-        b.statement("int bci = ", BytecodeRootNodeElement.decodeBci("startState"));
-        if (parent.model.enableStackPointerBoxing) {
-            b.startDeclaration(parent.stackPointerElement.asType(), "sp").startNew(parent.stackPointerElement.asType()).string(BytecodeRootNodeElement.decodeSp("startState")).end().end();
+        b.declaration(this.getBytecodeIndexType(), "bci", BytecodeRootNodeElement.decodeBci("startState"));
+        if (handlerLayout.isTailCall()) {
+            b.startDeclaration(parent.virtualState.asType(), VirtualStateElement.LOCAL_NAME).startNew(parent.virtualState.asType()).string(BytecodeRootNodeElement.decodeSp("startState")).end().end();
+
+            if (tier.isCached()) {
+                b.startDeclaration(parent.counterState.asType(), CounterStateElement.LOCAL_NAME).startNew(parent.counterState.asType()).string("counter").string("loopCounter").end().end();
+            }
         } else {
-            b.statement("int sp = ", BytecodeRootNodeElement.decodeSp("startState"));
+            b.declaration(this.getStackPointerType(), "sp", BytecodeRootNodeElement.decodeSp("startState"));
         }
 
-        if (parent.model.needsBciSlot() && !parent.model.storeBciInFrame && !tier.isUncached()) {
-            // If a bci slot is allocated but not used for non-uncached interpreters, set it to
-            // an invalid value just in case it gets read during a stack walk.
-            b.statement("FRAMES.setInt(" + parent.localFrame() + ", " + BytecodeRootNodeElement.BCI_INDEX + ", -1)");
+        if (tier.isCached()) {
+            b.startAssign("bci").startStaticCall(types.CompilerDirectives, "mergeExplodeKey").string("bci").end(2);
         }
-
         b.string("loop: ").startWhile().string("true").end().startBlock();
+        if (tier.isCached()) {
+            b.lineComment("Detect if a tier-down occurred.");
+            b.startIf().string("wasCompiled && ").startStaticCall(types.CompilerDirectives, "inInterpreter").end().end().startBlock();
+            b.lineComment("Leave slow deoptimized method and reenter continueAt for faster execution");
+            if (mayWrapLocalFrame()) {
+                b.lineComment("Re-entering also ensures deoptimized continuations restore the interpreter frame layout before continuing");
+            }
+            if (this.handlerLayout.isTailCall()) {
+                b.statement("return ", BytecodeRootNodeElement.encodeState("bci", "vstate.sp"));
+            } else {
+                b.statement("return ", BytecodeRootNodeElement.encodeState("bci", "sp"));
+            }
+            b.end();
+        }
         b.startStatement().startStaticCall(types.CompilerAsserts, "partialEvaluationConstant").string("bci").end().end();
         // filtered instructions
         List<InstructionModel> instructions = parent.model.getInstructions().stream().//
@@ -1419,21 +1760,16 @@ final class BytecodeNodeElement extends AbstractElement {
                         filter((i) -> isInstructionReachable(i)).//
                         toList();
 
-        List<List<InstructionModel>> instructionPartitions = BytecodeRootNodeElement.partitionInstructions(instructions);
+        // Tail-call handlers are only used in native-image hosts, which do not have HotSpot's Java
+        // bytecode size limit.
+        List<List<InstructionModel>> instructionPartitions = handlerLayout.isTailCall() ? List.of(instructions) : BytecodeRootNodeElement.partitionInstructions(instructions);
 
         CodeTree op;
-        if (parent.model.bytecodeDebugListener || instructionPartitions.size() > 1) {
+        if (instructionPartitions.size() > 1) {
             b.declaration(type(int.class), "op", BytecodeRootNodeElement.readInstruction("bc", "bci"));
             op = CodeTreeBuilder.singleString("op");
         } else {
             op = BytecodeRootNodeElement.readInstruction("bc", "bci");
-        }
-
-        if (parent.model.overridesBytecodeDebugListenerMethod("beforeInstructionExecute")) {
-            b.startStatement();
-            b.startCall("$root.beforeInstructionExecute");
-            parent.emitParseInstruction(b, "this", "bci", op);
-            b.end().end();
         }
 
         b.startTryBlock();
@@ -1466,8 +1802,12 @@ final class BytecodeNodeElement extends AbstractElement {
                 buildInstructionCases(b, forceCachedInstruction);
             }
             b.startBlock();
-            b.statement("$root.transitionToCached(frame, bci)");
-            b.statement("return ", parent.encodeState("bci", "sp"));
+            b.statement("$root.transitionToCached()");
+            if (this.handlerLayout.isTailCall()) {
+                b.statement("return ", BytecodeRootNodeElement.encodeState("bci", "vstate.sp"));
+            } else {
+                b.statement("return ", BytecodeRootNodeElement.encodeState("bci", "sp"));
+            }
             b.end();
         }
 
@@ -1496,35 +1836,54 @@ final class BytecodeNodeElement extends AbstractElement {
             b.caseDefault().startCaseBlock();
             b.lineComment("Due to a limit of " + BytecodeRootNodeElement.JAVA_JIT_BYTECODE_LIMIT + " bytecodes for Java JIT compilation");
             b.lineComment("we delegate further bytecodes into a separate method.");
-            b.startSwitch().startCall(firstContinueAt.getSimpleName().toString());
-            for (VariableElement var : firstContinueAt.getParameters()) {
-                b.string(var.getSimpleName().toString());
-            }
-            b.end().end().startBlock();
-            for (var entry : groupIndices.entrySet()) {
-                InstructionGroup group = entry.getKey();
-                int groupIndex = entry.getValue();
-                b.startCase().string(groupIndex).end().startCaseBlock();
-                emitCustomStackEffect(b, group.stackEffect());
-                b.statement("bci += " + group.instructionLength());
+            if (this.handlerLayout.isTailCall()) {
+                b.startAssign("bci").startCall(firstContinueAt.getSimpleName().toString());
+                for (VariableElement var : firstContinueAt.getParameters()) {
+                    b.string(var.getSimpleName().toString());
+                }
+                b.end().end();
                 b.statement("break");
-                b.end(); // case block
+            } else {
+                b.startSwitch().startCall(firstContinueAt.getSimpleName().toString());
+                for (VariableElement var : firstContinueAt.getParameters()) {
+                    b.string(var.getSimpleName().toString());
+                }
+                b.end().end().startBlock();
+                for (var entry : groupIndices.entrySet()) {
+                    InstructionGroup group = entry.getKey();
+                    int groupIndex = entry.getValue();
+                    b.startCase().string(groupIndex).end().startCaseBlock();
+                    b.statement("bci += " + group.instructionLength());
+                    emitStackEffect(b, group.stackEffect());
+                    b.statement("break");
+                    b.end(); // case block
+                }
+                b.end(); // switch block
+                b.statement("break");
             }
-            b.end(); // switch block
-            b.statement("break");
             b.end(); // default case block
 
+        } else {
+            b.caseDefault().startCaseBlock();
+            b.tree(GeneratorUtils.createShouldNotReachHere());
+            b.end();
         }
 
         b.end(); // switch
-        if (parent.model.overridesBytecodeDebugListenerMethod("afterInstructionExecute")) {
-            b.startStatement();
-            b.startCall("$root.afterInstructionExecute");
-            parent.emitParseInstruction(b, "this", "bci", op);
-            b.string("null");
-            b.end().end();
-        }
+
         b.end(); // try
+
+        if (handlerLayout.isTailCall()) {
+            b.startCatchBlock(parent.abstractBytecodeNode.branchBackwardReturnException.asType(), "bre");
+            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+            b.statement("return bre.targetState");
+            b.end();
+        }
+        if (tier.isCached()) {
+            b.startCatchBlock(parent.branchBackwardThrowException.asType(), "bte");
+            b.startThrow().string("sneakyThrow(bte.throwable)").end();
+            b.end();
+        }
 
         b.startCatchBlock(type(Throwable.class), "originalThrowable");
 
@@ -1535,14 +1894,22 @@ final class BytecodeNodeElement extends AbstractElement {
                     inner.string("bci");
                     break;
                 case "originalSp":
-                    inner.string("sp");
+                    if (handlerLayout.isTailCall()) {
+                        inner.string(VirtualStateElement.LOCAL_NAME, ".sp");
+                    } else {
+                        inner.string("sp");
+                    }
                     break;
                 case "counter":
-                    inner.string("(");
-                    inner.startStaticCall(types.CompilerDirectives, "inCompiledCode").end();
-                    inner.string(" && ");
-                    inner.startStaticCall(types.CompilerDirectives, "hasNextTier").end();
-                    inner.string(" ? loopCounter.value : counter)");
+                    if (handlerLayout.isTailCall()) {
+                        inner.string(CounterStateElement.LOCAL_NAME, ".getCounter()");
+                    } else {
+                        inner.string("(");
+                        inner.startStaticCall(types.CompilerDirectives, "inCompiledCode").end();
+                        inner.string(" && ");
+                        inner.startStaticCall(types.CompilerDirectives, "hasNextTier").end();
+                        inner.string(" ? loopCounter.value : counter)");
+                    }
                     break;
                 default:
                     inner.string(name);
@@ -1555,7 +1922,12 @@ final class BytecodeNodeElement extends AbstractElement {
         b.startIf().string("bci == 0xFFFFFFFF").end().startBlock();
         b.statement("return state");
         b.end();
-        b.statement("sp = " + BytecodeRootNodeElement.decodeSp("state"));
+
+        if (handlerLayout.isTailCall()) {
+            b.statement(VirtualStateElement.LOCAL_NAME, ".sp = " + BytecodeRootNodeElement.decodeSp("state"));
+        } else {
+            b.statement("sp = " + BytecodeRootNodeElement.decodeSp("state"));
+        }
 
         b.end(); // catch block
 
@@ -1572,6 +1944,69 @@ final class BytecodeNodeElement extends AbstractElement {
         return;
     }
 
+    private void addHandlerConfig(CodeExecutableElement ex, boolean secondarySwitch) throws AssertionError {
+        CodeAnnotationMirror handlerConfig = new CodeAnnotationMirror(types.HostCompilerDirectives_BytecodeInterpreterHandlerConfig);
+
+        // opcode ordering is not yet generated at this point yet, but we can find out what the
+        // maximum opcode will be
+        handlerConfig.setElementValue("maximumOperationCode", new CodeAnnotationValue(parent.model.getInstructions().size() - 1 + InstructionsElement.OPCODE_START_INDEX));
+        if (secondarySwitch) {
+            handlerConfig.setElementValue("secondarySwitch", new CodeAnnotationValue(true));
+        }
+
+        List<CodeAnnotationMirror> arguments = new ArrayList<>();
+        // BytecodeNodeElement receiver
+        arguments.add(createBytecodeHandlerArgument(null, false));
+        // FrameWithoutBoxing frame
+        arguments.add(createBytecodeHandlerArgument("MATERIALIZED", false, "indexedTags", "indexedPrimitiveLocals", "indexedLocals"));
+        // byte[] bc
+        arguments.add(createBytecodeHandlerArgument(null, false));
+        // int bci
+        arguments.add(createBytecodeHandlerArgument(null, true));
+
+        // VirtualStateElement vstate
+        arguments.add(createBytecodeHandlerArgument("VIRTUAL", false));
+
+        if (tier.isCached()) {
+            // CounterStateElement cstate
+            arguments.add(createBytecodeHandlerArgument(null, false));
+        }
+
+        List<VariableElement> parameters = createInstructionHandler(type(void.class), "dummy").getParameters();
+        if (parameters.size() + 1/* receiver */ != arguments.size()) {
+            throw new AssertionError("Instruction bytecode handler and arguments don't match.");
+        }
+
+        handlerConfig.setElementValue("arguments", new CodeAnnotationValue(arguments.stream().map(CodeAnnotationValue::new).toList()));
+
+        ex.addAnnotationMirror(handlerConfig);
+    }
+
+    private CodeAnnotationMirror createBytecodeHandlerArgument(String expansionKind, boolean returnValue, String... fields) {
+        CodeAnnotationMirror mirror = new CodeAnnotationMirror(types.HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument);
+
+        if (expansionKind != null) {
+            VariableElement enumValue = ElementUtils.findVariableElement(types.HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_ExpansionKind, expansionKind);
+            if (enumValue == null) {
+                throw new AssertionError("Invalid expansion kind " + expansionKind);
+            }
+            mirror.setElementValue("expand", new CodeAnnotationValue(enumValue));
+        }
+        if (returnValue) {
+            mirror.setElementValue("returnValue", new CodeAnnotationValue(true));
+        }
+
+        List<String> fieldsList = List.of(fields);
+        if (!fieldsList.isEmpty()) {
+            mirror.setElementValue("fields", new CodeAnnotationValue(fieldsList.stream().map(name -> {
+                CodeAnnotationMirror m = new CodeAnnotationMirror(types.HostCompilerDirectives_BytecodeInterpreterHandlerConfig_Argument_Field);
+                m.setElementValue("name", new CodeAnnotationValue(name));
+                return new CodeAnnotationValue(m);
+            }).toList()));
+        }
+        return mirror;
+    }
+
     private static boolean isForceCached(InterpreterTier tier, InstructionModel instruction) {
         return tier.isUncached() && instruction.kind == InstructionKind.CUSTOM && instruction.operation.customModel.forcesCached();
     }
@@ -1579,11 +2014,19 @@ final class BytecodeNodeElement extends AbstractElement {
     private CodeExecutableElement createPartitionContinueAt(int partitionIndex, List<InstructionModel> instructionGroup,
                     Map<InstructionGroup, Integer> groupIndices, boolean hasMorePartitions) {
         String methodName = "continueAt_" + partitionIndex;
-        CodeExecutableElement continueAtMethod = createInstructionHandler(type(int.class), methodName);
+
+        // for tail call layout we directly return the bytecode index
+        // for non tail-call layout we return an int for the group index.
+        TypeMirror returnType = this.handlerLayout.isTailCall() ? getBytecodeIndexType() : type(int.class);
+        CodeExecutableElement continueAtMethod = createInstructionHandler(returnType, methodName);
 
         continueAtMethod.addParameter(new CodeVariableElement(type(int.class), "op"));
         continueAtMethod.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_BytecodeInterpreterSwitch));
         continueAtMethod.addAnnotationMirror(new CodeAnnotationMirror(types.CompilerDirectives_EarlyInline));
+
+        if (handlerLayout.isTailCall()) {
+            addHandlerConfig(continueAtMethod, true);
+        }
 
         CodeTreeBuilder b = continueAtMethod.createBuilder();
 
@@ -1595,11 +2038,7 @@ final class BytecodeNodeElement extends AbstractElement {
             }
             buildInstructionCases(b, instruction);
             b.startCaseBlock();
-            b.startStatement();
-            emitCallInstructionHandler(b, instruction, false);
-            b.end();
-
-            b.startReturn().string(groupIndex).end();
+            emitInstructionCase(b, instruction, CodeTreeBuilder.singleString(String.valueOf(groupIndex)));
             b.end();
         }
 
@@ -1622,381 +2061,110 @@ final class BytecodeNodeElement extends AbstractElement {
         return continueAtMethod;
     }
 
-    private void emitInstructionHandler(CodeTreeBuilder b, InstructionModel instr) {
-        CodeExecutableElement method = lookupInstructionHandler(instr, true);
-        if (isReturn(instr)) {
-            b.startReturn();
-            emitCallInstructionHandler(b, instr);
-            b.end();
-            return;
-        }
-        switch (instr.kind) {
-            case CREATE_VARIADIC:
-            case LOAD_VARIADIC:
-                b.startStatement();
-                b.string("sp -= ");
-                emitCallInstructionHandler(b, instr);
-                b.end();
-                b.statement("bci += " + instr.getInstructionLength());
-                break;
-            case CUSTOM_SHORT_CIRCUIT:
-                ShortCircuitInstructionModel shortCircuitInstruction = instr.shortCircuitModel;
-                b.startIf();
-                emitCallInstructionHandler(b, instr);
-                b.end().startBlock();
-                b.startAssign("bci").tree(BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BYTECODE_INDEX))).end();
-
-                if (shortCircuitInstruction.producesBoolean()) {
-                    // Stack: [..., convertedValue]
-                    // leave convertedValue on the top of stack
-                } else {
-                    // Stack: [..., value, convertedValue]
-                    // pop convertedValue
-                    b.statement("sp -= 1");
-                }
-
-                b.end().startElseBlock();
-                b.statement("bci += " + instr.getInstructionLength());
-
-                if (shortCircuitInstruction.producesBoolean()) {
-                    // Stack: [..., convertedValue]
-                    // clear convertedValue
-                    b.statement("sp -= 1");
-                } else {
-                    // Stack: [..., value, convertedValue]
-                    // clear convertedValue and value
-                    b.statement("sp -= 2");
-                }
-                b.end();
-                break;
-            default:
-                b.startStatement();
-                boolean bciReturn = ElementUtils.typeEquals(type(int.class), method.getReturnType());
-                if (bciReturn) {
-                    b.string("bci = ");
-                } else {
-                    // nothing to do void method
-                }
-                emitCallInstructionHandler(b, instr);
-                b.end();
-
-                if (!bciReturn) {
-                    b.startStatement().string("bci += ").string(instr.getInstructionLength()).end();
-                }
-
-                emitCustomStackEffect(b, instr.getStackEffect());
-                break;
-        }
-        b.statement("break");
-
-    }
-
-    private CodeExecutableElement lookupInstructionHandler(InstructionModel instr, boolean returnBci) {
-        CodeExecutableElement method = instructionHandlers.get(instr);
-        if (method != null) {
-            return method;
-        }
-        String methodName = "handle" + firstLetterUpperCase(instr.getInternalName());
-        method = this.add(new CodeExecutableElement(Set.of(PRIVATE), type(returnBci ? int.class : void.class), methodName));
-
-        method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
-        if (parent.model.hasYieldOperation()) {
-            method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "localFrame"));
-        }
-        method.addParameter(new CodeVariableElement(type(byte[].class), "bc"));
-        method.addParameter(new CodeVariableElement(type(int.class), "bci"));
-        method.addParameter(new CodeVariableElement(type(int.class), "sp"));
-
-        // register early to support recursive use
-        instructionHandlers.put(instr, method);
-
-        CodeTreeBuilder b = method.createBuilder();
-
-        if (instr.kind != InstructionKind.CUSTOM && BytecodeRootNodeElement.isStoreBciBeforeExecute(parent.model, tier, instr)) {
-            storeBciInFrame(b);
-        }
-
-        boolean emitDefaultReturn = returnBci;
-        switch (instr.kind) {
-            case BRANCH:
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.CompilerDirectives_EarlyInline));
-                b.statement("return " + BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BYTECODE_INDEX)));
-                emitDefaultReturn = false;
-                break;
-            case BRANCH_FALSE:
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.CompilerDirectives_EarlyInline));
-                emitBranchFalseHandler(instr, b);
-                emitDefaultReturn = false;
-                break;
-            case CUSTOM_SHORT_CIRCUIT:
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.CompilerDirectives_EarlyInline));
-                method.setReturnType(type(boolean.class));
-                emitCustomShortCircuitHandler(instr, b);
-                emitDefaultReturn = false;
-                break;
-            case TAG_RESUME:
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_InliningCutoff));
-                b.startDeclaration(parent.tagNode.asType(), "tagNode");
-                b.tree(BytecodeRootNodeElement.readTagNode(parent.tagNode.asType(), BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.TAG_NODE))));
-                b.end();
-                b.startStatement().startCall("tagNode.findProbe().onResume").string(parent.localFrame()).end(2);
-                break;
-            case TAG_ENTER:
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_InliningCutoff));
-                b.startDeclaration(parent.tagNode.asType(), "tagNode");
-                b.tree(BytecodeRootNodeElement.readTagNode(parent.tagNode.asType(), BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.TAG_NODE))));
-                b.end();
-                b.startStatement().startCall("tagNode.findProbe().onEnter").string(parent.localFrame()).end(2);
-                break;
-            case TAG_YIELD:
-            case TAG_YIELD_NULL:
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_InliningCutoff));
-                if (instr.kind == InstructionKind.TAG_YIELD) {
-                    b.startDeclaration(type(Object.class), "returnValue");
-                    BytecodeRootNodeElement.startRequireFrame(b, type(Object.class));
-                    b.string(parent.localFrame());
-                    b.string("sp - 1");
-                    b.end();
-                    b.end(); // declaration
-                }
-                InstructionImmediate imm = instr.getImmediate(ImmediateKind.TAG_NODE);
-                b.startDeclaration(parent.tagNode.asType(), "tagNode");
-                b.tree(BytecodeRootNodeElement.readTagNode(parent.tagNode.asType(), BytecodeRootNodeElement.readImmediate("bc", "bci", imm)));
-                b.end();
-
-                b.startStatement().startCall("tagNode.findProbe().onYield");
-                b.string(parent.localFrame());
-                switch (instr.kind) {
-                    case TAG_YIELD -> b.string("returnValue");
-                    case TAG_YIELD_NULL -> b.string("null");
-                    default -> throw new AssertionError("unexpected tag yield instruction " + instr);
-                }
-                b.end(2);
-                break;
-            case TAG_LEAVE:
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_InliningCutoff));
-                if (tier.isUncached() || instr.isQuickening() || !parent.model.usesBoxingElimination()) {
-                    emitTagLeaveHandler(instr, b);
-                } else {
-                    emitTagLeaveAndSpecializeHandler(instr, b);
-                }
-                break;
-            case TAG_LEAVE_VOID:
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_InliningCutoff));
-                b.startDeclaration(parent.tagNode.asType(), "tagNode");
-                b.tree(BytecodeRootNodeElement.readTagNode(parent.tagNode.asType(), BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.TAG_NODE))));
-                b.end();
-                b.startStatement().startCall("tagNode.findProbe().onReturnValue");
-                b.string(parent.localFrame());
-                b.string("null");
-                b.end(2);
-                break;
-            case LOAD_ARGUMENT:
-                emitLoadArgumentHandler(instr, b);
-                break;
-            case LOAD_CONSTANT:
-                emitLoadConstantHandler(instr, b);
-                break;
-            case LOAD_NULL:
-                b.statement(BytecodeRootNodeElement.setFrameObject("frame", "sp", "null"));
-                break;
-            case LOAD_EXCEPTION:
-                b.startStatement();
-                BytecodeRootNodeElement.startSetFrame(b, type(Object.class)).string("frame").string("sp");
-                BytecodeRootNodeElement.startGetFrameUnsafe(b, "frame", type(Object.class));
-                b.startGroup().string("getRoot().maxLocals + ").tree(BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.STACK_POINTER))).end();
-                b.end(); // getFrameUnsafe
-                b.end(); // set frame
-                b.end(); // statement
-                break;
-            case POP:
-                emitPopHandler(instr, b);
-                break;
-            case DUP:
-                b.statement(BytecodeRootNodeElement.copyFrameSlot("sp - 1", "sp"));
-                break;
-            case LOAD_LOCAL:
-            case LOAD_LOCAL_MATERIALIZED:
-                emitLoadLocalHandler(instr, b);
-                break;
-            case STORE_LOCAL:
-            case STORE_LOCAL_MATERIALIZED:
-                emitDefaultReturn = false;
-                emitStoreLocalHandler(instr, b);
-                break;
-            case MERGE_CONDITIONAL:
-                emitMergeConditionalHandler(instr, b);
-                break;
-            case THROW:
-                b.statement("throw sneakyThrow((Throwable) " + BytecodeRootNodeElement.uncheckedGetFrameObject("frame", "sp - 1") + ")");
-                emitDefaultReturn = false;
-                break;
-            case CLEAR_LOCAL:
-                String index = BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.FRAME_INDEX)).toString();
-                if (parent.model.defaultLocalValueExpression != null) {
-                    b.statement(BytecodeRootNodeElement.setFrameObject("frame", index, "DEFAULT_LOCAL_VALUE"));
-                } else {
-                    b.statement(BytecodeRootNodeElement.clearFrame("frame", index));
-                }
-                break;
-            case CREATE_VARIADIC:
-                method.getAnnotationMirrors().add(new CodeAnnotationMirror(types.ExplodeLoop));
-                method.setReturnType(type(int.class));
-                emitCreateVariadicHandler(instr, b);
-                emitDefaultReturn = false;
-                break;
-            case LOAD_VARIADIC:
-                method.getAnnotationMirrors().add(new CodeAnnotationMirror(types.ExplodeLoop));
-                method.setReturnType(type(int.class));
-                emitLoadVariadicHandler(instr, b);
-                emitDefaultReturn = false;
-                break;
-            case EMPTY_VARIADIC:
-                b.startStatement();
-                BytecodeRootNodeElement.startSetFrame(b, type(Object.class));
-                b.string("frame");
-                b.string("sp");
-                b.startGroup();
-                b.string("EMPTY_ARRAY");
-                b.end(); // group
-                b.end(); // setFrame
-                b.end(); // statement
-                break;
-            case SPLAT_VARIADIC:
-                method.getAnnotationMirrors().add(new CodeAnnotationMirror(types.ExplodeLoop));
-                emitSplatVariadicHandler(instr, b);
-                // no stack effect
-                break;
-            case CUSTOM:
-                if (tier.isUncached() && instr.operation.customModel.forcesCached()) {
-                    throw new AssertionError("forceCached instructions should be emitted separately");
-                }
-                if (instr.operation.kind == OperationKind.CUSTOM_YIELD) {
-                    emitDefaultReturn = false;
-                    method.addAnnotationMirror(new CodeAnnotationMirror(types.CompilerDirectives_EarlyInline));
-                    method.setReturnType(type(long.class));
-                    if (tier.isCached()) {
-                        method.getParameters().add(new CodeVariableElement(type(int.class), "counter"));
-                    }
-                    emitBeforeReturnProfilingHandler(b);
-                    emitCustomHandler(b, instr);
-                    String returnSp = (instr.signature.dynamicOperandCount == 0) ? "sp" : "sp - " + instr.signature.dynamicOperandCount;
-                    if (parent.model.overridesBytecodeDebugListenerMethod("afterRootExecute")) {
-                        b.startStatement();
-                        b.startCall("getRoot().afterRootExecute");
-                        parent.emitParseInstruction(b, "this", "bci", CodeTreeBuilder.singleString("readValidBytecode(bc, bci)"));
-                        BytecodeRootNodeElement.startGetFrameUnsafe(b, "frame", type(Object.class)).string("(", returnSp, ")");
-                        b.end();
-                        b.string("null");
-                        b.end();
-                        b.end();
-                    }
-                    b.startReturn().string(BytecodeRootNodeElement.encodeReturnState("(" + returnSp + ")")).end();
-                } else {
-                    emitCustomHandler(b, instr);
-                }
-                break;
-            case TRACE_INSTRUCTION:
-                b.startStatement();
-                b.tree(parent.readConstFastPath(CodeTreeBuilder.singleString("Builder.INSTRUCTION_TRACER_CONSTANT_INDEX"), "this.constants", parent.instructionTracerAccessImplElement.asType()));
-                b.startCall(".onInstructionEnter").string("this").string("bci").string(parent.localFrame()).end();
-                b.end(); // statement
-                break;
-            case YIELD:
-                emitDefaultReturn = false;
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.CompilerDirectives_EarlyInline));
-                method.setReturnType(type(long.class));
-                if (tier.isCached()) {
-                    method.getParameters().add(new CodeVariableElement(type(int.class), "counter"));
-                }
-                emitBeforeReturnProfilingHandler(b);
-
-                if (parent.model.overridesBytecodeDebugListenerMethod("afterRootExecute")) {
-                    b.startStatement();
-                    b.startCall("getRoot().afterRootExecute");
-                    parent.emitParseInstruction(b, "this", "bci", CodeTreeBuilder.singleString("readValidBytecode(bc, bci)"));
-                    BytecodeRootNodeElement.startGetFrameUnsafe(b, "frame", type(Object.class)).string("(sp - 1)");
-                    b.end();
-                    b.string("null");
-                    b.end();
-                    b.end();
-                }
-                InstructionImmediate continuationIndex = instr.getImmediate(ImmediateKind.CONSTANT);
-                emitCopyStackToLocalFrameBeforeYield(b, instr);
-
-                b.startDeclaration(parent.continuationRootNodeImpl.asType(), "continuationRootNode");
-                b.tree(parent.readConstFastPath(BytecodeRootNodeElement.readImmediate("bc", "bci", continuationIndex), "this.constants", parent.continuationRootNodeImpl.asType()));
-                b.end();
-
-                b.startDeclaration(types.ContinuationResult, "continuationResult");
-                b.startCall("continuationRootNode.createContinuation");
-                b.string(parent.localFrame());
-                b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - 1"));
-                b.end(2);
-
-                b.statement(BytecodeRootNodeElement.setFrameObject("sp - 1", "continuationResult"));
-
-                emitReturnTopOfStack(b);
-                break;
-            case RETURN:
-                emitDefaultReturn = false;
-                method.addAnnotationMirror(new CodeAnnotationMirror(types.CompilerDirectives_EarlyInline));
-                method.setReturnType(type(long.class));
-                if (tier.isCached()) {
-                    method.getParameters().add(new CodeVariableElement(type(int.class), "counter"));
-                }
-                emitBeforeReturnProfilingHandler(b);
-                if (parent.model.overridesBytecodeDebugListenerMethod("afterRootExecute")) {
-                    b.startStatement();
-                    b.startCall("getRoot().afterRootExecute");
-                    parent.emitParseInstruction(b, "this", "bci", CodeTreeBuilder.singleString("readValidBytecode(bc, bci)"));
-                    BytecodeRootNodeElement.startGetFrameUnsafe(b, "frame", type(Object.class)).string("(sp - 1)");
-                    b.end();
-                    b.string("null");
-                    b.end();
-                    b.end();
-                }
-                emitReturnTopOfStack(b);
-                break;
-            case INVALIDATE:
-                emitDefaultReturn = false;
-                method.setReturnType(type(long.class));
-                if (tier.isCached()) {
-                    method.getParameters().add(new CodeVariableElement(type(int.class), "counter"));
-                }
-                emitInvalidate(b);
-                break;
-            default:
-                throw new UnsupportedOperationException("not implemented: " + instr.kind);
-
-        }
-
-        if (emitDefaultReturn) {
-            emitReturnNextInstruction(b, instr);
-        }
-
-        return method;
-    }
-
-    private CodeExecutableElement createInstructionHandler(TypeMirror returnType, String name) {
+    CodeExecutableElement createInstructionHandler(TypeMirror returnType, String name) {
         CodeExecutableElement method = new CodeExecutableElement(
                         Set.of(PRIVATE),
                         returnType, name);
-        method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
-        if (parent.model.hasYieldOperation()) {
-            method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "localFrame"));
-        }
-        method.addParameter(new CodeVariableElement(type(byte[].class), "bc"));
-        method.addParameter(new CodeVariableElement(type(int.class), "bci"));
-        method.addParameter(new CodeVariableElement(type(int.class), "sp"));
+        initializeInstructionHandler(method, returnType, name);
         return method;
+    }
+
+    void initializeInstructionHandler(CodeExecutableElement method, TypeMirror returnType, String name) {
+        method.setVisibility(Modifier.PRIVATE);
+        method.setReturnType(returnType);
+        method.setSimpleName(CodeNames.of(name));
+        method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
+        method.addParameter(new CodeVariableElement(type(byte[].class), "bc"));
+        method.addParameter(new CodeVariableElement(getBytecodeIndexType(), "bci"));
+
+        if (handlerLayout.isTailCall()) {
+            method.addParameter(new CodeVariableElement(parent.virtualState.asType(), VirtualStateElement.LOCAL_NAME));
+            if (tier.isCached()) {
+                method.addParameter(new CodeVariableElement(parent.counterState.asType(), CounterStateElement.LOCAL_NAME));
+            }
+
+        } else {
+            method.addParameter(new CodeVariableElement(getStackPointerType(), "sp"));
+        }
+
+    }
+
+    String localFrame() {
+        if (mayWrapLocalFrame()) {
+            return "localFrame";
+        }
+        return "frame";
+    }
+
+    boolean mayWrapLocalFrame() {
+        return parent.model.hasYieldOperation() && tier.isCached();
+    }
+
+    void startIfHasSeparateLocalFrame(CodeTreeBuilder b, boolean checkInCompiledCode, boolean checkHasYields) {
+        if (tier.isUncached()) {
+            throw new AssertionError("should not generate local-frame unwrap checks for uncached tier");
+        }
+        if (!mayWrapLocalFrame()) {
+            throw new AssertionError("should not emit local-frame unwrap checks when local frames cannot be wrapped");
+        }
+        if (checkInCompiledCode && parent.model.additionalAssertions) {
+            emitAssertNoWrappedLocalFrameInInterpreter(b);
+        }
+        b.startIf().tree(checkHasSeparateLocalFrame("frame", checkInCompiledCode, checkHasYields)).end().startBlock();
+    }
+
+    void emitAssertNoWrappedLocalFrameInInterpreter(CodeTreeBuilder b) {
+        b.startAssert();
+        b.startStaticCall(types.CompilerDirectives, "inCompiledCode").end();
+        b.string(" || !");
+        b.tree(parent.hasContinuationFrame("frame"));
+        b.string(" : ");
+        b.doubleQuote("wrapped local frame observed in interpreter");
+        b.end();
+    }
+
+    CodeTree checkHasSeparateLocalFrame(String frameName, boolean checkInCompiledCode, boolean checkHasYields) {
+        List<CodeTree> conditions = new ArrayList<>();
+        if (checkInCompiledCode) {
+            conditions.add(CodeTreeBuilder.createBuilder().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().build());
+        }
+        if (checkHasYields) {
+            conditions.add(CodeTreeBuilder.singleString(parent.configEncoder.checkHasYieldsBit("this.configEncoding")));
+        }
+        conditions.add(parent.hasContinuationFrame(frameName));
+
+        if (conditions.size() == 1) {
+            return conditions.get(0);
+        }
+
+        CodeTreeBuilder b = CodeTreeBuilder.createBuilder();
+        for (int i = 0; i < conditions.size(); i++) {
+            if (i > 0) {
+                b.string(" && ");
+            }
+            b.tree(conditions.get(i));
+        }
+        return b.build();
+    }
+
+    static CodeTree readContinuationFrame(String frameName, TypeMirror frameType) {
+        CodeTreeBuilder b = CodeTreeBuilder.createBuilder();
+        b.cast(frameType).string(frameName + ".getObject(" + BytecodeRootNodeElement.CONTINUATION_FRAME_INDEX + ")");
+        return b.build();
     }
 
     private CodeExecutableElement createHandleException() {
         CodeExecutableElement method = createInstructionHandler(type(long.class), "handleException");
-        method.addParameter(new CodeVariableElement(type(Throwable.class), "originalThrowable"));
+        if (!parent.model.unwindExceptions.isEmpty()) {
+            // Catch handlers deliberately fall through to the shared finally dispatch.
+            GeneratorUtils.mergeSuppressWarnings(method, "fallthrough");
+        }
         method.findParameter("bci").setSimpleName(CodeNames.of("originalBci"));
-        method.findParameter("sp").setSimpleName(CodeNames.of("originalSp"));
+        method.addParameter(new CodeVariableElement(getStackPointerType(), "originalSp"));
+        method.addParameter(new CodeVariableElement(type(Throwable.class), "originalThrowable"));
+
+        method.removeParameters("sp");
+        method.removeParameters(CounterStateElement.LOCAL_NAME);
 
         if (tier.isCached()) {
             method.addParameter(new CodeVariableElement(type(int.class), "counter"));
@@ -2006,34 +2174,42 @@ final class BytecodeNodeElement extends AbstractElement {
         method.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_InliningCutoff));
 
         CodeTreeBuilder b = method.createBuilder();
-        b.declaration(type(int.class), "bci", "originalBci");
-        b.declaration(type(int.class), "sp", "originalSp");
+        b.declaration(getBytecodeIndexType(), "bci", "originalBci");
+        b.declaration(getStackPointerType(), "sp", "originalSp");
 
         if (BytecodeRootNodeElement.isStoreBciEnabled(parent.model, tier)) {
-            storeBciInFrame(b);
+            if (mayWrapLocalFrame()) {
+                startIfHasSeparateLocalFrame(b, false, true);
+                b.startDeclaration(types.FrameWithoutBoxing, localFrame()).tree(readContinuationFrame("frame", types.FrameWithoutBoxing)).end();
+                parent.emitWriteBytecodeIndexToFrame(b, localFrame(), "bci");
+                b.end().startElseBlock();
+                parent.emitWriteBytecodeIndexToFrame(b, "frame", "bci");
+                b.end();
+            } else {
+                parent.emitWriteBytecodeIndexToFrame(b, localFrame(), "bci");
+            }
         }
         b.declaration(parent.asType(), "root", "getRoot()");
 
-        if (parent.model.overridesBytecodeDebugListenerMethod("afterInstructionExecute")) {
-            b.startStatement();
-            b.startCall("root.afterInstructionExecute");
-            parent.emitParseInstruction(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"));
-            b.string("throwable");
-            b.end().end();
-        }
         /*
          * Three kinds of exceptions are supported: AbstractTruffleException, ControlFlowException,
          * and internal error (anything else). All of these can be intercepted by user-provided
-         * hooks.
+         * hooks, unless they are unwind exceptions.
          *
          * The interception order is ControlFlowException -> internal error ->
          * AbstractTruffleException. An intercept method can produce a new exception that can be
          * intercepted by a subsequent intercept method.
          */
-        b.declaration(type(int.class), "targetSp", "sp");
         b.declaration(type(Throwable.class), "throwable", "originalThrowable");
+        if (!parent.model.unwindExceptions.isEmpty()) {
+            b.declaration(type(boolean.class), "unwind", "isUnwindException(throwable)");
+        }
         if (parent.model.interceptControlFlowException != null) {
-            b.startIf().string("throwable instanceof ").type(types.ControlFlowException).string(" cfe").end().startBlock();
+            b.startIf();
+            if (!parent.model.unwindExceptions.isEmpty()) {
+                b.string("!unwind && ");
+            }
+            b.string("throwable instanceof ").type(types.ControlFlowException).string(" cfe").end().startBlock();
             b.startTryBlock();
             b.startDeclaration(type(long.class), "target");
             BytecodeRootNodeElement.emitCallDefault(b, this.add(createHandleControlFlowException()));
@@ -2043,7 +2219,7 @@ final class BytecodeNodeElement extends AbstractElement {
             b.statement("return target");
 
             b.end().startCatchBlock(types.ControlFlowException, "rethrownCfe");
-            b.startThrow().string("rethrownCfe").end();
+            b.statement("throwable = rethrownCfe");
             b.end().startCatchBlock(types.AbstractTruffleException, "t");
             b.statement("throwable = t");
             b.end().startCatchBlock(type(Throwable.class), "t");
@@ -2051,65 +2227,90 @@ final class BytecodeNodeElement extends AbstractElement {
             b.statement("throwable = t");
             b.end();
             b.end(); // if
-            b.startAssign("throwable").string("resolveThrowable(root, " + parent.localFrame() + ", bci, throwable)").end();
-        } else {
-            b.startAssign("throwable").string("resolveThrowable(root, " + parent.localFrame() + ", bci, throwable)").end();
+        }
+        b.startAssign("throwable");
+        BytecodeRootNodeElement.emitCallDefault(b, this.resolveThrowable);
+        b.end();
+        if (!parent.model.unwindExceptions.isEmpty()) {
+            b.statement("unwind = isUnwindException(throwable)");
         }
 
         b.startDeclaration(type(int[].class), "handlerTable").string("this.handlers").end();
         b.startDeclaration(type(int.class), "handler").string("-EXCEPTION_HANDLER_LENGTH").end();
+        b.declaration(getStackPointerType(), "targetSp");
+        if (parent.model.enableBlockScoping) {
+            b.declaration(type(int.class), "targetLocalCount");
+        }
         b.startWhile().string("(handler = resolveHandler(bci, handler + EXCEPTION_HANDLER_LENGTH, handlerTable)) != -1").end().startBlock();
 
         boolean hasSpecialHandler = parent.model.enableTagInstrumentation || parent.model.epilogExceptional != null;
+        boolean hasHandlerSwitch = hasSpecialHandler || !parent.model.unwindExceptions.isEmpty();
 
         if (hasSpecialHandler) {
             b.startTryBlock();
+        }
+        if (hasHandlerSwitch) {
             b.startSwitch().string("handlerTable[handler + EXCEPTION_HANDLER_OFFSET_KIND]").end().startBlock();
             if (parent.model.epilogExceptional != null) {
                 b.startCase().string("HANDLER_EPILOG_EXCEPTIONAL").end().startCaseBlock();
+                if (!parent.model.unwindExceptions.isEmpty()) {
+                    b.startIf().string("unwind").end().startBlock();
+                    b.statement("continue");
+                    b.end();
+                }
                 b.startIf().string("throwable instanceof ").type(type(ThreadDeath.class)).end().startBlock();
                 b.statement("continue");
                 b.end();
-                b.startStatement().startCall("doEpilogExceptional");
-                b.string("root").string("frame");
-                if (parent.model.hasYieldOperation()) {
-                    b.string("localFrame");
-                }
-                b.string("bc").string("bci").string("sp");
-                b.startGroup().cast(types.AbstractTruffleException);
-                b.string("throwable");
+
+                b.startStatement();
+                BytecodeRootNodeElement.emitCallDefault(b, createDoEpilogExceptional(), (name, cb) -> {
+                    switch (name) {
+                        case "exception":
+                            cb.cast(types.AbstractTruffleException);
+                            cb.string("throwable");
+                            break;
+                        case "nodeId":
+                            cb.string("handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_BCI]");
+                            break;
+                        default:
+                            cb.string(name);
+                            break;
+                    }
+                });
                 b.end();
-                b.string("handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_BCI]");
-                b.end().end();
                 b.statement("throw sneakyThrow(throwable)");
-                b.end();
+                b.end(); // case
             }
             if (parent.model.enableTagInstrumentation) {
                 b.startCase().string("HANDLER_TAG_EXCEPTIONAL").end().startCaseBlock();
 
                 b.declaration(parent.tagNode.asType(), "node", "this.tagRoot.tagNodes[handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_BCI]]");
-                b.startDeclaration(type(Object.class), "result").startCall("doTagExceptional");
-                b.string(parent.localFrame());
-                b.string("node");
-                b.string("handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_BCI]");
-                b.string("bc");
-                b.string("bci");
-                b.string("throwable");
-                b.end(2);
+                b.startDeclaration(type(Object.class), "result");
+                BytecodeRootNodeElement.emitCallDefault(b, doTagExceptional, (name, sb) -> {
+                    if (name.equals("nodeId")) {
+                        sb.string("handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_BCI]");
+                    } else {
+                        sb.string(name);
+                    }
+                });
+                b.end();
 
                 b.startIf().string("result == null").end().startBlock();
                 b.startThrow().string("throwable").end();
                 b.end();
-                b.statement("targetSp = handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_SP] + root.maxLocals");
+                b.statement("targetSp = handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_SP] + root.stackBase");
                 b.startIf().string("result == ").staticReference(types.ProbeNode, "UNWIND_ACTION_REENTER").end().startBlock();
                 b.lineComment("Reenter by jumping to the begin bci.");
                 b.statement("bci = node.enterBci");
+                if (parent.model.enableBlockScoping) {
+                    b.startAssign("targetLocalCount").startCall("getLocalCount").string(parent.castBytecodeIndexToInt("bci")).end().end();
+                }
                 b.end().startElseBlock();
 
                 b.startSwitch().string("readValidBytecode(bc, node.returnBci)").end().startBlock();
                 for (var entry : parent.model.getInstructions().stream().filter((i) -> i.kind == InstructionKind.TAG_LEAVE).collect(BytecodeRootNodeElement.deterministicGroupingBy((i) -> {
                     if (i.isReturnTypeQuickening()) {
-                        return i.signature.returnType;
+                        return i.signature.returnType();
                     } else {
                         return type(Object.class);
                     }
@@ -2124,6 +2325,10 @@ final class BytecodeNodeElement extends AbstractElement {
                     }
                     TypeMirror targetType = entry.getKey();
                     b.startCaseBlock();
+
+                    if (parent.model.interceptIncomingValue != null) {
+                        b.startStatement().string("result = ").startCall("root", parent.model.interceptIncomingValue).string("result").end(2);
+                    }
 
                     CodeExecutableElement expectMethod = null;
                     if (!ElementUtils.isObject(targetType)) {
@@ -2154,6 +2359,9 @@ final class BytecodeNodeElement extends AbstractElement {
 
                     b.statement("targetSp = targetSp + 1");
                     b.statement("bci = node.returnBci + " + length);
+                    if (parent.model.enableBlockScoping) {
+                        b.startAssign("targetLocalCount").startCall("getLocalCount").string(parent.castBytecodeIndexToInt("bci")).end().end();
+                    }
 
                     b.statement("break");
                     b.end();
@@ -2162,6 +2370,9 @@ final class BytecodeNodeElement extends AbstractElement {
                     b.startCase().tree(parent.createInstructionConstant(instruction)).end();
                     b.startCaseBlock();
                     b.statement("bci = node.returnBci + " + instruction.getInstructionLength());
+                    if (parent.model.enableBlockScoping) {
+                        b.startAssign("targetLocalCount").startCall("getLocalCount").string(parent.castBytecodeIndexToInt("bci")).end().end();
+                    }
                     b.lineComment("discard return value");
                     b.statement("break");
                     b.end();
@@ -2176,24 +2387,52 @@ final class BytecodeNodeElement extends AbstractElement {
                 b.end();
             }
 
+            if (!parent.model.unwindExceptions.isEmpty()) {
+                b.startCase().string("HANDLER_CATCH").end().startCaseBlock();
+                b.startIf().string("unwind").end().startBlock();
+                b.statement("continue");
+                b.end();
+                b.end(); // case catch
+                b.lineComment("fall through");
+            }
             b.caseDefault().startCaseBlock();
         }
         b.startIf().string("throwable instanceof ").type(type(ThreadDeath.class)).end().startBlock();
         b.statement("continue");
         b.end();
-        b.startAssert().string("throwable instanceof ").type(types.AbstractTruffleException).end();
+        b.startAssert();
+        if (!parent.model.unwindExceptions.isEmpty()) {
+            b.string("unwind || ");
+        }
+        b.string("throwable instanceof ").type(types.AbstractTruffleException).end();
         b.statement("bci = handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_BCI]");
-        b.statement("targetSp = handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_SP] + root.maxLocals");
+        b.statement("targetSp = handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_SP] + root.stackBase");
+        if (parent.model.enableBlockScoping) {
+            b.statement("targetLocalCount = handlerTable[handler + EXCEPTION_HANDLER_OFFSET_HANDLER_LOCAL_COUNT]");
+        }
         b.statement(BytecodeRootNodeElement.setFrameObject("targetSp - 1", "throwable"));
 
-        if (hasSpecialHandler) {
+        if (hasHandlerSwitch) {
             b.statement("break");
             b.end(); // case block
             b.end(); // switch
+        }
+        if (hasSpecialHandler) {
             b.end(); // try
             b.startCatchBlock(type(Throwable.class), "t");
             b.startIf().string("t != throwable").end().startBlock();
-            b.statement("throwable = resolveThrowable(root, " + parent.localFrame() + ", bci, t)");
+            b.startAssign("throwable");
+            BytecodeRootNodeElement.emitCallDefault(b, this.resolveThrowable, (name, sb) -> {
+                if (name.equals("throwable")) {
+                    b.string("t");
+                } else {
+                    b.string(name);
+                }
+            });
+            b.end();
+            if (!parent.model.unwindExceptions.isEmpty()) {
+                b.statement("unwind = isUnwindException(throwable)");
+            }
             b.end();
             b.statement("continue");
             b.end();
@@ -2205,10 +2444,14 @@ final class BytecodeNodeElement extends AbstractElement {
          */
         b.statement("assert sp >= targetSp - 1");
         b.startWhile().string("sp > targetSp").end().startBlock();
-        b.statement(BytecodeRootNodeElement.clearFrame("frame", "--sp"));
+        b.statement("sp--");
+        b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp"));
         b.end();
         b.statement("sp = targetSp");
-        b.startReturn().string(parent.encodeState("bci", "sp")).end();
+        if (parent.model.enableBlockScoping) {
+            b.startStatement().startCall("clearBlockLocalsOnException").string("frame").string("originalBci").string("targetLocalCount").end().end();
+        }
+        b.startReturn().string(BytecodeRootNodeElement.encodeState("bci", "sp")).end();
         b.end(); // while
 
         /**
@@ -2233,20 +2476,65 @@ final class BytecodeNodeElement extends AbstractElement {
 
     }
 
+    private CodeExecutableElement createClearBlockLocalsOnException() {
+        assert parent.model.enableBlockScoping;
+
+        CodeExecutableElement method = new CodeExecutableElement(Set.of(PRIVATE), type(void.class), "clearBlockLocalsOnException");
+        method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
+        method.addParameter(new CodeVariableElement(getBytecodeIndexType(), "originalBci"));
+        method.addParameter(new CodeVariableElement(type(int.class), "targetLocalCount"));
+        method.addAnnotationMirror(new CodeAnnotationMirror(types.ExplodeLoop));
+
+        CodeTreeBuilder b = method.createBuilder();
+        b.startDeclaration(type(int.class), "originalLocalCount").startCall("getLocalCount").string(parent.castBytecodeIndexToInt("originalBci")).end().end();
+        b.startStatement().startStaticCall(types.CompilerAsserts, "partialEvaluationConstant").string("targetLocalCount").end().end();
+        b.startStatement().startStaticCall(types.CompilerAsserts, "partialEvaluationConstant").string("originalLocalCount").end().end();
+        if (mayWrapLocalFrame()) {
+            startIfHasSeparateLocalFrame(b, false, true);
+            b.startDeclaration(types.FrameWithoutBoxing, "localFrame").tree(readContinuationFrame("frame", types.FrameWithoutBoxing)).end();
+            b.startFor().string("int localOffset = targetLocalCount; localOffset < originalLocalCount; localOffset++").end().startBlock();
+            b.statement(BytecodeRootNodeElement.clearFrame("localFrame", "USER_LOCALS_START_INDEX + localOffset"));
+            b.end();
+            b.end().startElseBlock();
+        }
+        b.startFor().string("int localOffset = targetLocalCount; localOffset < originalLocalCount; localOffset++").end().startBlock();
+        b.statement(BytecodeRootNodeElement.clearFrame("frame", "USER_LOCALS_START_INDEX + localOffset"));
+        b.end();
+        if (mayWrapLocalFrame()) {
+            b.end();
+        }
+        return method;
+    }
+
     private CodeExecutableElement createHandleControlFlowException() {
         CodeExecutableElement method = createInstructionHandler(type(long.class), "handleControlFlowException");
         method.addParameter(new CodeVariableElement(types.ControlFlowException, "cfe"));
         method.getThrownTypes().add(type(Throwable.class));
         method.addAnnotationMirror(new CodeAnnotationMirror(types.CompilerDirectives_EarlyInline));
-
+        method.removeParameters(CounterStateElement.LOCAL_NAME);
         CodeTreeBuilder b = method.createBuilder();
         b.declaration(parent.asType(), "root", "getRoot()");
 
-        b.startAssign("Object result").startCall("root", parent.model.interceptControlFlowException).string("cfe").string("frame").string("this").string("bci").end(2);
-        // There may not be room above the sp. Just use the first stack slot.
-        b.statement(BytecodeRootNodeElement.setFrameObject("root.maxLocals", "result"));
-        b.startDeclaration(type(int.class), "newSp").string("root.maxLocals + 1").end();
-        b.startReturn().string(BytecodeRootNodeElement.encodeReturnState("(newSp - 1)")).end();
+        if (mayWrapLocalFrame()) {
+            b.declaration(type(Object.class), "result");
+            startIfHasSeparateLocalFrame(b, false, true);
+            b.startDeclaration(types.FrameWithoutBoxing, localFrame()).tree(readContinuationFrame("frame", types.FrameWithoutBoxing)).end();
+            b.startAssign("result").startCall("root", parent.model.interceptControlFlowException);
+            b.string("cfe").string(localFrame()).string("this").string(parent.castBytecodeIndexToInt("bci"));
+            b.end(2);
+            b.end().startElseBlock(); // if
+            b.startAssign("result").startCall("root", parent.model.interceptControlFlowException);
+            b.string("cfe").string("frame").string("this").string(parent.castBytecodeIndexToInt("bci"));
+            b.end(2);
+            b.end(); // else
+        } else {
+            b.startAssign("Object result").startCall("root", parent.model.interceptControlFlowException);
+            b.string("cfe").string(localFrame()).string("this").string(parent.castBytecodeIndexToInt("bci"));
+            b.end(2);
+        }
+        b.lineComment("There may not be room above sp. Store the return value in the first stack slot.");
+        b.statement(BytecodeRootNodeElement.setFrameObject("root.stackBase", "result"));
+        b.startReturn().string(BytecodeRootNodeElement.encodeReturnState("root.stackBase")).end();
         return method;
 
     }
@@ -2260,1390 +2548,39 @@ final class BytecodeNodeElement extends AbstractElement {
         }
     }
 
-    static boolean isReturn(InstructionModel instr) {
-        switch (instr.kind) {
-            case RETURN:
-            case YIELD:
-            case INVALIDATE:
-            case CUSTOM:
-                if (instr.kind != InstructionKind.CUSTOM || instr.operation.kind == OperationKind.CUSTOM_YIELD) {
-                    return true;
-                }
-                // intentional fallthrough-
-        }
-        return false;
-    }
-
-    private void emitCallInstructionHandler(CodeTreeBuilder b, InstructionModel instr) {
-        emitCallInstructionHandler(b, instr, true);
-    }
-
-    private void emitCallInstructionHandler(CodeTreeBuilder b, InstructionModel instr, boolean returnBci) {
-        CodeExecutableElement method = lookupInstructionHandler(instr, returnBci);
-        BytecodeRootNodeElement.emitCallDefault(b, method, (name, innerB) -> {
-            switch (name) {
-                case "counter":
-                    innerB.string("(");
-                    innerB.startStaticCall(types.CompilerDirectives, "inCompiledCode").end();
-                    innerB.string(" && ");
-                    innerB.startStaticCall(types.CompilerDirectives, "hasNextTier").end();
-                    innerB.string(" ? loopCounter.value : counter)");
-                    break;
-                default:
-                    innerB.string(name);
-                    break;
-            }
-
-        });
-    }
-
-    static void emitReturnNextInstruction(CodeTreeBuilder b, InstructionModel instr) {
-        b.startReturn().string("bci + ").string(instr.getInstructionLength()).end();
-    }
-
     private void buildInstructionCaseBlock(CodeTreeBuilder b, InstructionModel instr) {
         buildInstructionCases(b, instr);
-
         b.startCaseBlock();
-        if (instr.kind == InstructionKind.BRANCH_BACKWARD) {
-            /*
-             * Branch.backward is the only instruction left with a regular handler, because it also
-             * needs to reset the counters.
-             */
-            emitBranchBackward(b, instr);
-        } else {
-            emitInstructionHandler(b, instr);
-        }
-
+        emitInstructionCase(b, instr, null);
         b.end();
     }
 
-    private void emitBranchBackward(CodeTreeBuilder b, InstructionModel instr) {
-        b.startStatement().startStaticCall(types.TruffleSafepoint, "poll").string("this").end().end();
-
-        if (tier.isUncached()) {
-            b.statement("bci = " + BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BYTECODE_INDEX)));
-
-            b.startIf().string("uncachedExecuteCount_ <= 1").end().startBlock();
-            /*
-             * The force uncached check is put in here so that we don't need to check it in the
-             * common case (the else branch where we just decrement).
-             */
-            b.startIf().string("uncachedExecuteCount_ != ", FORCE_UNCACHED_THRESHOLD).end().startBlock();
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-            b.statement("$root.transitionToCached(frame, bci)");
-            b.statement("return ", parent.encodeState("bci", "sp"));
-            b.end(2);
-            b.startElseBlock();
-            b.statement("uncachedExecuteCount_--");
-            b.end();
-        } else {
-            b.startIf().startStaticCall(types.CompilerDirectives, "hasNextTier").end().end().startBlock();
-            b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-            b.statement("counter = ++loopCounter.value");
-            b.end().startElseBlock();
-            b.statement("counter++");
-            b.end();
-
-            b.startIf();
-            b.startStaticCall(types.CompilerDirectives, "injectBranchProbability");
-            b.staticReference(parent.loopCounter.asType(), "REPORT_LOOP_PROBABILITY");
-            b.startGroup();
-            b.string("counter >= ").staticReference(parent.loopCounter.asType(), "REPORT_LOOP_STRIDE");
-            b.end();
-            b.end(); // static call
-            b.end().startBlock();
-
-            b.startDeclaration(type(Object.class), "osrResult");
-            BytecodeRootNodeElement.emitCallDefault(b, this.add(createReportLoopCount(instr)));
-            b.end();
-
-            b.startIf().string("osrResult != null").end().startBlock();
-            /**
-             * executeOSR invokes BytecodeNode#continueAt, which returns a long encoding the sp and
-             * bci when it returns/when the bytecode is rewritten. Returning this value is correct
-             * in either case: If it's a return, we'll read the result out of the frame (the OSR
-             * code copies the OSR frame contents back into our frame first); if it's a rewrite,
-             * we'll transition and continue executing.
-             */
-            b.startReturn().cast(type(long.class)).string("osrResult").end();
-            b.end(); // osrResult != null
-
-            b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-            b.statement("loopCounter.value = 0");
-            b.end().startElseBlock();
-            b.statement("counter = 0");
-            b.end();
-
-            b.end(); // if counter >= REPORT_LOOP_STRIDE
-
-            b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-            b.statement("counter = 0");
-            b.end();
-
-            b.end();
-            b.statement("bci = " + BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BYTECODE_INDEX)));
-        }
-        b.statement("break");
-    }
-
-    private void emitCreateVariadicHandler(InstructionModel instr, CodeTreeBuilder b) {
-        b.startDeclaration(type(int.class), "count");
-        b.tree(BytecodeRootNodeElement.readImmediate("bc", "bci", instr.findImmediate(ImmediateKind.INTEGER, "count")));
-        b.end();
-
-        InstructionImmediate offsetImmediate = instr.findImmediate(ImmediateKind.INTEGER, "offset");
-        if (offsetImmediate != null) {
-            b.declaration(type(int.class), "offset", BytecodeRootNodeElement.readImmediate("bc", "bci", offsetImmediate));
-        }
-        String addOffset = (offsetImmediate == null ? "" : "offset + ");
-
-        b.declaration(type(int.class), "newSize", addOffset + "count");
-        if (parent.model.hasVariadicReturn) {
-            b.declaration(type(int.class), "mergeCount", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.findImmediate(ImmediateKind.SHORT, "merge_count")));
-            b.startIf().string("mergeCount > 0").end().startBlock();
-            b.startFor().string("int i = 0; i < mergeCount; i++").end().startBlock();
-
-            b.startDeclaration(type(Object[].class), "dynamicArray");
-            b.startCall("ACCESS.uncheckedCast");
-            b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - mergeCount + i"));
-            b.typeLiteral(type(Object[].class));
-            b.end();
-            b.end();
-            b.statement("newSize += dynamicArray.length - 1");
-
-            b.end(); // for mergeDynamicCount
-            b.end(); // if mergeDynamicCount > 0
-        }
-
-        b.declaration(type(Object[].class), "result", "new Object[newSize]");
-        b.declaration(type(int.class), "stackPopCount", "Math.min(count, VARIADIC_STACK_LIMIT)");
-
-        if (parent.model.hasVariadicReturn) {
-            b.startFor().string("int i = 0; i < stackPopCount - mergeCount; i++").end().startBlock();
-        } else {
-            b.startFor().string("int i = 0; i < stackPopCount; i++").end().startBlock();
-        }
-        b.startStatement();
-        if (offsetImmediate == null) {
-            b.string("result[i] = ");
-        } else {
-            b.string("result[offset + i] = ");
-        }
-        b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - stackPopCount + i"));
-        b.end();
-        b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - stackPopCount + i"));
-
-        b.end();
-
-        if (parent.model.hasVariadicReturn) {
-            b.startIf().string("mergeCount > 0").end().startBlock();
-            b.declaration(type(int.class), "mergeIndex", addOffset + "stackPopCount - mergeCount");
-            b.startFor().string("int i = 0; i < mergeCount; i++").end().startBlock();
-
-            b.startDeclaration(type(Object[].class), "dynamicArray");
-            b.startCall("ACCESS.uncheckedCast");
-            b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - mergeCount + i"));
-            b.typeLiteral(type(Object[].class));
-            b.end();
-            b.end();
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - mergeCount + i"));
-
-            b.declaration(type(int.class), "dynamicLength", "dynamicArray.length");
-            b.startStatement().startStaticCall(type(System.class), "arraycopy");
-            b.string("dynamicArray").string("0").string("result").string("mergeIndex").string("dynamicLength");
-            b.end().end(); // static call, statement
-
-            b.statement("mergeIndex += dynamicLength");
-
-            b.end(); // for mergeDynamicCount
-            b.end(); // if mergeDynamicCount > 0
-        }
-
-        b.startStatement();
-        BytecodeRootNodeElement.startSetFrame(b, type(Object.class)).string("frame").string("sp - stackPopCount").string("result").end();
-        b.end();
-
-        b.statement("return Math.min(count - 1, VARIADIC_STACK_LIMIT - 1)");
-    }
-
-    private void emitLoadVariadicHandler(InstructionModel instr, CodeTreeBuilder b) {
-        b.startDeclaration(type(int.class), "count");
-        b.tree(BytecodeRootNodeElement.readImmediate("bc", "bci", instr.findImmediate(ImmediateKind.SHORT, "count")));
-        b.end();
-
-        b.declaration(type(int.class), "offset", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.findImmediate(ImmediateKind.INTEGER, "offset")));
-        b.startDeclaration(type(Object[].class), "result");
-        b.startCall("ACCESS.uncheckedCast");
-        b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - count - 1"));
-        b.typeLiteral(type(Object[].class));
-        b.end();
-        b.end();
-
-        if (parent.model.hasVariadicReturn) {
-            b.declaration(type(int.class), "newSize", "offset + count");
-            b.declaration(type(int.class), "mergeCount", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.findImmediate(ImmediateKind.SHORT, "merge_count")));
-            b.startIf().string("mergeCount > 0").end().startBlock();
-            b.startFor().string("int i = 0; i < mergeCount; i++").end().startBlock();
-
-            b.startDeclaration(type(Object[].class), "dynamicArray");
-            b.startCall("ACCESS.uncheckedCast");
-            b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - mergeCount + i"));
-            b.typeLiteral(type(Object[].class));
-            b.end();
-            b.end();
-            b.statement("newSize += dynamicArray.length - 1");
-
-            b.end(); // for mergeDynamicCount
-
-            b.startStatement().string("result = ");
-            b.startStaticCall(type(Arrays.class), "copyOf").string("result").string("newSize").end();
-            b.end(); // statement
-            b.statement(BytecodeRootNodeElement.setFrameObject("frame", "sp - count - 1", "result"));
-
-            b.end(); // if mergeDynamicCount > 0
-
-            b.startFor().string("int i = 0; i < count - mergeCount; i++").end().startBlock();
-        } else {
-            b.startFor().string("int i = 0; i < count; i++").end().startBlock();
-        }
-        b.startStatement();
-        b.string("result[offset + i] = ").string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - count + i"));
-        b.end();
-        b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - count + i"));
-        b.end(); // for
-
-        if (parent.model.hasVariadicReturn) {
-            b.startIf().string("mergeCount > 0").end().startBlock();
-            b.declaration(type(int.class), "mergeIndex", "offset + count - mergeCount");
-            b.startFor().string("int i = 0; i < mergeCount; i++").end().startBlock();
-
-            b.startDeclaration(type(Object[].class), "dynamicArray");
-            b.startCall("ACCESS.uncheckedCast");
-            b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - mergeCount + i"));
-            b.typeLiteral(type(Object[].class));
-            b.end();
-            b.end();
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - mergeCount + i"));
-
-            b.declaration(type(int.class), "dynamicLength", "dynamicArray.length");
-            b.startStatement().startStaticCall(type(System.class), "arraycopy");
-            b.string("dynamicArray").string("0").string("result").string("mergeIndex").string("dynamicLength");
-            b.end().end(); // static call, statement
-
-            b.statement("mergeIndex += dynamicLength");
-
-            b.end(); // for mergeDynamicCount
-            b.end(); // if mergeDynamicCount > 0
-        }
-        b.statement("return count");
-    }
-
-    private void emitSplatVariadicHandler(InstructionModel instr, CodeTreeBuilder b) {
-        b.declaration(type(int.class), "offset", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.findImmediate(ImmediateKind.INTEGER, "offset")));
-        b.declaration(type(int.class), "count", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.findImmediate(ImmediateKind.INTEGER, "count")));
-
-        b.startDeclaration(type(Object[].class), "oldArray");
-        b.startCall("ACCESS.uncheckedCast");
-        b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - 1"));
-        b.typeLiteral(type(Object[].class));
-        b.end();
-        b.end();
-
-        b.declaration(type(int.class), "newSize", "oldArray.length");
-        b.startFor().string("int i = 0; i < count; i++").end().startBlock();
-
-        b.startDeclaration(type(Object[].class), "dynamicArray");
-        b.startCall("ACCESS.uncheckedCast");
-        b.string("oldArray[offset + i]");
-        b.typeLiteral(type(Object[].class));
-        b.end();
-        b.end();
-        b.statement("newSize += dynamicArray.length - 1");
-
-        b.end(); // for count
-
-        b.declaration(type(Object[].class), "newArray", "new Object[newSize]");
-
-        b.lineComment("copy prefixed elements");
-        b.startStatement().startStaticCall(type(System.class), "arraycopy");
-        b.string("oldArray").string("0").string("newArray").string("0").string("offset");
-        b.end().end();
-
-        // copy dynamic arrays
-        b.lineComment("copy dynamic elements");
-        b.declaration(type(int.class), "mergeIndex", "offset");
-        b.startFor().string("int i = 0; i < count; i++").end().startBlock();
-        b.startDeclaration(type(Object[].class), "dynamicArray");
-        b.startCall("ACCESS.uncheckedCast");
-        b.string("oldArray[offset + i]");
-        b.typeLiteral(type(Object[].class));
-        b.end();
-        b.end(); // declaration
-
-        b.startStatement().startStaticCall(type(System.class), "arraycopy");
-        b.string("dynamicArray").string("0").string("newArray").string("mergeIndex").string("dynamicArray.length");
-        b.end().end();
-        b.statement("mergeIndex += dynamicArray.length");
-        b.end(); // for count
-
-        b.lineComment("copy suffix elements");
-        b.startStatement().startStaticCall(type(System.class), "arraycopy");
-        b.string("oldArray").string("offset + count").string("newArray").string("mergeIndex").string("oldArray.length - offset - count");
-        b.end().end();
-
-        b.statement(BytecodeRootNodeElement.setFrameObject("frame", "sp - 1", "newArray"));
-    }
-
-    private void emitMergeConditionalHandler(InstructionModel instr, CodeTreeBuilder b) throws AssertionError {
-        if (!parent.model.usesBoxingElimination()) {
-            throw new AssertionError("Merge.conditional only supports boxing elimination enabled.");
-        }
-        if (instr.isQuickening() || tier.isUncached() || !parent.model.usesBoxingElimination()) {
-            final TypeMirror inputType = instr.signature.getDynamicOperandType(1);
-            final TypeMirror returnType = instr.signature.returnType;
-
-            if (tier.isCached() && parent.model.usesBoxingElimination()) {
-                b.declaration(inputType, "value");
-                b.startTryBlock();
-                b.startStatement();
-                b.string("value = ");
-                BytecodeRootNodeElement.startExpectFrameUnsafe(b, "frame", inputType).string("sp - 1").end();
-                b.end();
-                b.end().startCatchBlock(types.UnexpectedResultException, "ex");
-                b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-                b.startReturn();
-                emitCallInstructionHandler(b, instr.getQuickeningRoot());
-                b.end();
-                b.end(); // catch block
-            } else {
-                b.startDeclaration(inputType, "value");
-                BytecodeRootNodeElement.startRequireFrame(b, inputType).string("frame").string("sp - 1").end();
-                b.end();
-            }
-
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, returnType).string("frame").string("sp - 2").string("value").end();
-            b.end();
-
-            if (ElementUtils.isPrimitive(inputType)) {
-                // we only need to clear in compiled code for liveness if primitive
-                b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-                b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-                b.end();
-            } else {
-                // always clear for references for gc behavior.
-                b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-            }
-        } else {
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-            b.startDeclaration(type(Object.class), "local");
-            BytecodeRootNodeElement.startGetFrameUnsafe(b, "frame", null).string("sp - 1").end();
-            b.end();
-
-            InstructionImmediate operand0 = instr.getImmediates(ImmediateKind.BYTECODE_INDEX).get(0);
-            InstructionImmediate operand1 = instr.getImmediates(ImmediateKind.BYTECODE_INDEX).get(1);
-
-            b.startDeclaration(type(boolean.class), "condition");
-            b.cast(type(boolean.class));
-            BytecodeRootNodeElement.startGetFrameUnsafe(b, "frame", null).string("sp - 2");
-            b.end().end();
-
-            b.declaration(type(short.class), "newInstruction");
-            b.declaration(type(short.class), "newOperand");
-            b.declaration(type(short.class), "newOtherOperand");
-            b.declaration(type(int.class), "operandIndex");
-            b.declaration(type(int.class), "otherOperandIndex");
-
-            b.startIf().string("condition").end().startBlock();
-            b.startAssign("operandIndex").tree(BytecodeRootNodeElement.readImmediate("bc", "bci", operand0)).end();
-            b.startAssign("otherOperandIndex").tree(BytecodeRootNodeElement.readImmediate("bc", "bci", operand1)).end();
-            b.end().startElseBlock();
-            b.startAssign("operandIndex").tree(BytecodeRootNodeElement.readImmediate("bc", "bci", operand1)).end();
-            b.startAssign("otherOperandIndex").tree(BytecodeRootNodeElement.readImmediate("bc", "bci", operand0)).end();
-            b.end();
-
-            b.startIf().string("operandIndex != -1 && otherOperandIndex != -1").end().startBlock();
-
-            b.declaration(type(short.class), "operand", BytecodeRootNodeElement.readInstruction("bc", "operandIndex"));
-            b.declaration(type(short.class), "otherOperand", BytecodeRootNodeElement.readInstruction("bc", "otherOperandIndex"));
-            InstructionModel genericInstruction = instr.findGenericInstruction();
-
-            boolean elseIf = false;
-            for (TypeMirror boxingType : parent.model.boxingEliminatedTypes) {
-                elseIf = b.startIf(elseIf);
-                b.string("local").instanceOf(ElementUtils.boxType(boxingType));
-                b.newLine().string("   && (");
-                b.string("(newOperand = ").startCall(BytecodeRootNodeElement.createApplyQuickeningName(boxingType)).string("operand").end().string(") != -1)");
-                b.end().startBlock();
-
-                InstructionModel boxedInstruction = instr.findSpecializedInstruction(boxingType);
-                InstructionModel unboxedInstruction = boxedInstruction.quickenedInstructions.get(0);
-                b.startSwitch().tree(BytecodeRootNodeElement.readInstruction("bc", "bci")).end().startBlock();
-                b.startCase().tree(parent.createInstructionConstant(boxedInstruction.getQuickeningRoot())).end();
-                b.startCase().tree(parent.createInstructionConstant(boxedInstruction)).end();
-                b.startCaseBlock();
-                b.statement("newOtherOperand = otherOperand");
-                b.startAssign("newInstruction").tree(parent.createInstructionConstant(boxedInstruction)).end();
-                b.statement("break");
-                b.end();
-                b.startCase().tree(parent.createInstructionConstant(unboxedInstruction)).end();
-                b.startCaseBlock();
-                b.statement("newOtherOperand = otherOperand");
-                b.startAssign("newInstruction").tree(parent.createInstructionConstant(unboxedInstruction)).end();
-                b.statement("break");
-                b.end();
-                b.caseDefault();
-                b.startCaseBlock();
-                b.statement("newOtherOperand = undoQuickening(otherOperand)");
-                b.startAssign("newInstruction").tree(parent.createInstructionConstant(genericInstruction)).end();
-                b.statement("break");
-                b.end();
-                b.end(); // switch
-
-                b.end(); // if block
-            }
-
-            b.startElseBlock(elseIf);
-            b.statement("newOperand = operand");
-            b.statement("newOtherOperand = undoQuickening(otherOperand)");
-            b.startAssign("newInstruction").tree(parent.createInstructionConstant(genericInstruction)).end();
-            b.end();
-
-            parent.emitQuickeningOperand(b, "this", "bc", "bci", null, 0, "operandIndex", "operand", "newOperand");
-            parent.emitQuickeningOperand(b, "this", "bc", "bci", null, 0, "otherOperandIndex", "otherOperand", "newOtherOperand");
-
-            b.end(); // case both operand indices are valid
-            b.startElseBlock();
-            b.startAssign("newInstruction").tree(parent.createInstructionConstant(genericInstruction)).end();
-            b.end(); // case either operand index is invalid
-
-            parent.emitQuickening(b, "this", "bc", "bci", null, "newInstruction");
-
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, type(Object.class)).string("frame").string("sp - 2").string("local").end();
-            b.end();
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-        }
-    }
-
-    private void emitStoreLocalHandler(InstructionModel instr, CodeTreeBuilder b) throws AssertionError {
-        String localsFrame = parent.localFrame();
-        boolean materialized = instr.kind.isLocalVariableMaterializedAccess();
-        if (instr.isQuickening() || tier.isUncached() || !parent.model.usesBoxingElimination()) {
-
-            final TypeMirror inputType = instr.signature.getDynamicOperandType(0);
-            final TypeMirror slotType = instr.specializedType != null ? instr.specializedType : type(Object.class);
-
-            boolean needsLocalTags = localAccessNeedsLocalTags(instr);
-            if (needsLocalTags) {
-                b.declaration(type(byte[].class), "localTags", readLocalTagsFastPath());
-            }
-
-            if (tier.isCached() && parent.model.usesBoxingElimination()) {
-                b.declaration(inputType, "local");
-                b.startTryBlock();
-                b.startStatement().string("local = ");
-                BytecodeRootNodeElement.startExpectFrameUnsafe(b, "frame", inputType).string("sp - 1").end();
-                b.end();
-
-                b.end().startCatchBlock(types.UnexpectedResultException, "ex");
-                b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-                b.startReturn();
-                emitCallInstructionHandler(b, instr.getQuickeningRoot());
-                b.end();
-                b.end(); // catch block
-            } else {
-                b.startDeclaration(inputType, "local");
-                BytecodeRootNodeElement.startRequireFrame(b, inputType).string("frame").string("sp - 1").end();
-                b.end();
-            }
-
-            if (materialized) {
-                localsFrame = "materializedFrame";
-                b.startDeclaration(types.FrameWithoutBoxing, "materializedFrame");
-                b.cast(types.FrameWithoutBoxing).string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - 2"));
-                b.end();
-            }
-
-            boolean generic = ElementUtils.typeEquals(type(Object.class), inputType);
-
-            CodeTree readSlot = BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.FRAME_INDEX));
-            if (generic && !ElementUtils.needsCastTo(inputType, slotType)) {
-                if (materialized) {
-                    b.declaration(type(int.class), "slot", readSlot);
-                    readSlot = CodeTreeBuilder.singleString("slot");
-                    b.declaration(type(int.class), "localRootIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_ROOT)));
-                    if (instr.hasImmediate(ImmediateKind.LOCAL_INDEX)) {
-                        b.declaration(type(int.class), "localIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_INDEX)));
-                    }
-
-                    if (parent.model.usesBoxingElimination()) {
-                        b.declaration(type(int.class), "localOffset", "slot - " + BytecodeRootNodeElement.USER_LOCALS_START_INDEX);
-                        emitValidateMaterializedAccess(b, localsFrame, "localRootIndex", "localRoot", "bytecodeNode", "localIndex");
-                        // We need to update the tags. Call the setter method on the
-                        // bytecodeNode.
-                        b.startStatement().startCall("bytecodeNode.setLocalValueInternal");
-                        b.string(localsFrame);
-                        b.string("localOffset");
-                        if (instr.hasImmediate(ImmediateKind.LOCAL_INDEX)) {
-                            b.string("localIndex");
-                        } else {
-                            b.string("localOffset");
-                        }
-                        b.string("local");
-                        b.end(2);
-                    } else {
-                        emitValidateMaterializedAccess(b, localsFrame, "localRootIndex", "localRoot", null, "localIndex");
-                        b.startStatement();
-                        BytecodeRootNodeElement.startSetFrame(b, slotType).string(localsFrame).tree(readSlot);
-                        b.string("local");
-                        b.end();
-                        b.end();
-                    }
-
-                    b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-                    b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 2"));
-                } else {
-                    b.startStatement();
-                    BytecodeRootNodeElement.startSetFrame(b, slotType).string(localsFrame).tree(readSlot);
-                    b.string("local");
-                    b.end();
-                    b.end();
-                    b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-                }
-                emitReturnNextInstruction(b, instr);
-            } else {
-                if (!parent.model.usesBoxingElimination()) {
-                    throw new AssertionError("Unexpected path.");
-                }
-
-                boolean needsCast = ElementUtils.needsCastTo(inputType, slotType);
-                b.declaration(type(int.class), "slot", readSlot);
-                if (materialized) {
-                    b.declaration(type(int.class), "localRootIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_ROOT)));
-                }
-                String localIndex;
-                if (parent.model.enableBlockScoping) {
-                    b.declaration(type(int.class), "localIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_INDEX)));
-                    localIndex = "localIndex";
-                } else {
-                    localIndex = "slot - " + BytecodeRootNodeElement.USER_LOCALS_START_INDEX;
-                }
-
-                String bytecodeNode;
-                if (materialized) {
-                    emitValidateMaterializedAccess(b, localsFrame, "localRootIndex", "localRoot", "bytecodeNode", "localIndex");
-                    bytecodeNode = "bytecodeNode";
-                } else {
-                    bytecodeNode = "this";
-                }
-
-                b.startDeclaration(type(byte.class), "tag");
-                b.startCall(bytecodeNode, "getCachedLocalTagInternal");
-                if (materialized) {
-                    b.startCall(bytecodeNode, "getLocalTags").end();
-                } else {
-                    b.string("localTags");
-                }
-                b.string(localIndex);
-                b.end(); // call
-                b.end(); // declaration
-
-                b.startIf().string("tag == ").staticReference(parent.frameTagsElement.get(slotType));
-                b.end().startBlock();
-                if (needsCast) {
-                    b.startTryBlock();
-                }
-                b.startStatement();
-                BytecodeRootNodeElement.startSetFrame(b, slotType).string(localsFrame).string("slot");
-                if (needsCast) {
-                    b.startStaticCall(parent.lookupExpectMethod(inputType, slotType));
-                    b.string("local");
-                    b.end();
-                } else {
-                    b.string("local");
-                }
-                b.end(); // set frame
-                b.end(); // statement
-
-                if (materialized) {
-                    b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-                    b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-                    b.lineComment("Clear primitive for compiler liveness analysis");
-                    b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 2"));
-                    b.end();
-                } else {
-                    b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-                    b.lineComment("Clear primitive for compiler liveness analysis");
-                    b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-                    b.end();
-                }
-
-                emitReturnNextInstruction(b, instr);
-
-                if (needsCast) {
-                    b.end().startCatchBlock(types.UnexpectedResultException, "ex");
-                    b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-                    b.statement("local = ex.getResult()");
-                    b.lineComment("fall through to slow-path");
-                    b.end();  // catch block
-                }
-
-                b.end();
-                b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-                b.startReturn();
-                emitCallInstructionHandler(b, instr.getQuickeningRoot());
-                b.end();
-
-            }
-        } else {
-
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-            b.startDeclaration(type(Object.class), "local");
-            BytecodeRootNodeElement.startGetFrameUnsafe(b, "frame", null).string("sp - 1").end();
-            b.end();
-
-            if (materialized) {
-                localsFrame = "materializedFrame";
-                b.startDeclaration(types.FrameWithoutBoxing, "materializedFrame");
-                b.cast(types.FrameWithoutBoxing).string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - 2"));
-                b.end();
-            }
-
-            boolean needsLocalTags = localAccessNeedsLocalTags(instr);
-            if (needsLocalTags) {
-                b.declaration(type(byte[].class), "localTags", readLocalTagsFastPath());
-            }
-
-            b.declaration(type(short.class), "newInstruction");
-            b.declaration(type(int.class), "slot", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.FRAME_INDEX)));
-            if (materialized) {
-                b.declaration(type(int.class), "localRootIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_ROOT)));
-            }
-
-            String localIndex;
-            if (parent.model.enableBlockScoping) {
-                b.declaration(type(int.class), "localIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_INDEX)));
-                localIndex = "localIndex";
-            } else {
-                localIndex = "slot - " + BytecodeRootNodeElement.USER_LOCALS_START_INDEX;
-            }
-            b.declaration(type(int.class), "operandIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BYTECODE_INDEX)));
-
-            String bytecodeNode;
-            if (materialized) {
-                emitValidateMaterializedAccess(b, localsFrame, "localRootIndex", "localRoot", "bytecodeNode", "localIndex");
-                bytecodeNode = "bytecodeNode";
-            } else {
-                bytecodeNode = "this";
-            }
-
-            b.declaration(type(short.class), "newOperand");
-            b.declaration(type(short.class), "operand", BytecodeRootNodeElement.readInstruction("bc", "operandIndex"));
-
-            b.startDeclaration(type(byte.class), "oldTag");
-            b.startCall(bytecodeNode, "getCachedLocalTagInternal");
-            if (materialized) {
-                b.startCall(bytecodeNode, "getLocalTags").end();
-            } else {
-                b.string("localTags");
-            }
-            b.string(localIndex);
-            b.end(); // call
-            b.end(); // declaration
-            b.declaration(type(byte.class), "newTag");
-
-            InstructionModel genericInstruction = instr.findGenericInstruction();
-
-            boolean elseIf = false;
-            for (TypeMirror boxingType : parent.model.boxingEliminatedTypes) {
-                elseIf = b.startIf(elseIf);
-                b.string("local").instanceOf(ElementUtils.boxType(boxingType)).end().startBlock();
-
-                // instruction for unsuccessful operand quickening
-                InstructionModel boxedInstruction = instr.findSpecializedInstruction(boxingType);
-                // instruction for successful operand quickening
-                InstructionModel unboxedInstruction = boxedInstruction.quickenedInstructions.get(0);
-
-                b.startSwitch().string("oldTag").end().startBlock();
-
-                b.startCase().staticReference(parent.frameTagsElement.get(boxingType)).end();
-                b.startCase().staticReference(parent.frameTagsElement.getIllegal()).end();
-                b.startCaseBlock();
-
-                b.startIf().string("(newOperand = ").startCall(BytecodeRootNodeElement.createApplyQuickeningName(boxingType)).string("operand").end().string(") != -1").end().startBlock();
-                b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(unboxedInstruction)).end();
-                b.end().startElseBlock();
-                b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(boxedInstruction)).end();
-                b.startStatement().string("newOperand = operand").end();
-                b.end(); // else block
-                String kindName = ElementUtils.firstLetterUpperCase(ElementUtils.getSimpleName(boxingType));
-                parent.emitOnSpecialize(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"), "StoreLocal$" + kindName);
-                b.startStatement().string("newTag = ").staticReference(parent.frameTagsElement.get(boxingType)).end();
-                b.startStatement();
-                BytecodeRootNodeElement.startSetFrame(b, boxingType).string(localsFrame).string("slot").startGroup().cast(boxingType).string("local").end().end();
-                b.end();
-                b.statement("break");
-                b.end();
-
-                for (TypeMirror otherType : parent.model.boxingEliminatedTypes) {
-                    if (ElementUtils.typeEquals(otherType, boxingType)) {
-                        continue;
-                    }
-                    b.startCase().staticReference(parent.frameTagsElement.get(otherType)).end();
-                }
-
-                b.startCase().staticReference(parent.frameTagsElement.getObject()).end();
-                b.startCaseBlock();
-                b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(genericInstruction)).end();
-                b.startStatement().string("newOperand = ").startCall("undoQuickening").string("operand").end().end();
-                b.startStatement().string("newTag = ").staticReference(parent.frameTagsElement.getObject()).end();
-                parent.emitOnSpecialize(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"), "StoreLocal$" + genericInstruction.getQualifiedQuickeningName());
-                b.startStatement();
-                BytecodeRootNodeElement.startSetFrame(b, type(Object.class)).string(localsFrame).string("slot").string("local").end();
-                b.end();
-                b.statement("break");
-                b.end();
-
-                b.caseDefault().startCaseBlock();
-                b.tree(GeneratorUtils.createShouldNotReachHere("Unexpected frame tag."));
-                b.end();
-
-                b.end(); // switch
-                b.end(); // if block
-            }
-
-            b.startElseBlock(elseIf);
-            b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(genericInstruction)).end();
-            b.startStatement().string("newOperand = ").startCall("undoQuickening").string("operand").end().end();
-            b.startStatement().string("newTag = ").staticReference(parent.frameTagsElement.getObject()).end();
-            parent.emitOnSpecialize(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"), "StoreLocal$" + genericInstruction.getQualifiedQuickeningName());
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, type(Object.class)).string(localsFrame).string("slot").string("local").end();
-            b.end();
-            b.end(); // else
-
-            b.startIf().string("newTag != oldTag").end().startBlock();
-            b.startStatement().startCall(bytecodeNode, "setCachedLocalTagInternal");
-            if (materialized) {
-                b.startCall(bytecodeNode, "getLocalTags").end();
-            } else {
-                b.string("localTags");
-            }
-            if (parent.model.enableBlockScoping) {
-                b.string("localIndex");
-            } else {
-                b.string("slot - " + BytecodeRootNodeElement.USER_LOCALS_START_INDEX);
-            }
-            b.string("newTag");
-            b.end(2);
-            b.end(); // if newTag != oldTag
-
-            parent.emitQuickeningOperand(b, "this", "bc", "bci", null, 0, "operandIndex", "operand", "newOperand");
-
-            parent.emitQuickening(b, "this", "bc", "bci", null, "newInstruction");
-
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-            if (instr.kind == InstructionKind.STORE_LOCAL_MATERIALIZED) {
-                b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 2"));
-            }
-            emitReturnNextInstruction(b, instr);
-        }
-    }
-
-    private void emitLoadLocalHandler(InstructionModel instr, CodeTreeBuilder b) {
-        boolean materialized = instr.kind.isLocalVariableMaterializedAccess();
-        String localsFrame = parent.localFrame();
-        if (instr.isQuickening() || tier.isUncached() || !parent.model.usesBoxingElimination()) {
-            if (materialized) {
-                localsFrame = "materializedFrame";
-                b.startDeclaration(types.FrameWithoutBoxing, "materializedFrame");
-                b.cast(types.FrameWithoutBoxing).string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - 1"));
-                b.end();
-            }
-
-            final TypeMirror inputType = instr.signature.returnType;
-            final TypeMirror slotType = instr.specializedType != null ? instr.specializedType : type(Object.class);
-
-            CodeTree readSlot = BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.FRAME_INDEX));
-            if (materialized) {
-                b.declaration(type(int.class), "slot", readSlot);
-                b.declaration(type(int.class), "localRootIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_ROOT)));
-                if (instr.hasImmediate(ImmediateKind.LOCAL_INDEX)) {
-                    b.declaration(type(int.class), "localIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_INDEX)));
-                }
-                emitValidateMaterializedAccess(b, localsFrame, "localRootIndex", "localRoot", null, "localIndex");
-                readSlot = CodeTreeBuilder.singleString("slot");
-            }
-
-            boolean generic = ElementUtils.typeEquals(type(Object.class), slotType);
-
-            if (!generic) {
-                b.startTryBlock();
-            }
-
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, inputType).string("frame");
-            if (materialized) {
-                b.string("sp - 1"); // overwrite the materialized frame
-            } else {
-                b.string("sp");
-            }
-            if (generic) {
-                BytecodeRootNodeElement.startRequireFrame(b, slotType).string(localsFrame).tree(readSlot).end();
-            } else {
-                BytecodeRootNodeElement.startExpectFrameUnsafe(b, localsFrame, slotType).tree(readSlot).end();
-            }
-            b.end();
-            b.end(); // statement
-
-            if (!generic) {
-                b.end().startCatchBlock(types.UnexpectedResultException, "ex");
-                b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-                b.startReturn();
-                emitCallInstructionHandler(b, instr.getQuickeningRoot());
-                b.end();
-                b.end();
-            }
-
-        } else {
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-
-            if (materialized) {
-                localsFrame = "materializedFrame";
-                b.startDeclaration(types.FrameWithoutBoxing, "materializedFrame");
-                b.cast(types.FrameWithoutBoxing).string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - 1"));
-                b.end();
-            }
-
-            boolean needsLocalTags = localAccessNeedsLocalTags(instr);
-            if (needsLocalTags) {
-                b.declaration(type(byte[].class), "localTags", readLocalTagsFastPath());
-            }
-
-            b.declaration(type(int.class), "slot", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.FRAME_INDEX)));
-            if (materialized) {
-                b.declaration(type(int.class), "localRootIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_ROOT)));
-            }
-            String localIndex;
-            if (parent.model.enableBlockScoping) {
-                b.declaration(type(int.class), "localIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.LOCAL_INDEX)));
-                localIndex = "localIndex";
-            } else {
-                localIndex = "slot - " + BytecodeRootNodeElement.USER_LOCALS_START_INDEX;
-            }
-
-            String bytecodeNode;
-            if (materialized) {
-                emitValidateMaterializedAccess(b, localsFrame, "localRootIndex", "localRoot", "bytecodeNode", "localIndex");
-                bytecodeNode = "bytecodeNode";
-            } else {
-                bytecodeNode = "this";
-            }
-
-            b.startDeclaration(type(byte.class), "tag");
-            b.startCall(bytecodeNode, "getCachedLocalTagInternal");
-            if (materialized) {
-                b.startCall(bytecodeNode, "getLocalTags").end();
-            } else {
-                b.string("localTags");
-            }
-            b.string(localIndex);
-            b.end(); // call
-            b.end(); // declaration
-
-            b.declaration(type(Object.class), "value");
-            b.declaration(type(short.class), "newInstruction");
-            InstructionModel genericInstruction = instr.findGenericInstruction();
-            b.startTryBlock();
-
-            b.startSwitch().string("tag").end().startBlock();
-            for (TypeMirror boxingType : parent.model.boxingEliminatedTypes) {
-                InstructionModel boxedInstruction = instr.findSpecializedInstruction(boxingType);
-
-                b.startCase().staticReference(parent.frameTagsElement.get(boxingType)).end();
-                b.startCaseBlock();
-                b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(boxedInstruction)).end();
-                parent.emitOnSpecialize(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"), "LoadLocal$" + boxedInstruction.getQuickeningName());
-                b.startStatement();
-                b.string("value = ");
-                BytecodeRootNodeElement.startExpectFrameUnsafe(b, localsFrame, boxingType).string("slot").end();
-                b.end();
-                b.statement("break");
-                b.end();
-            }
-
-            b.startCase().staticReference(parent.frameTagsElement.getObject()).end();
-            b.startCase().staticReference(parent.frameTagsElement.getIllegal()).end();
-            b.startCaseBlock();
-            b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(genericInstruction)).end();
-            parent.emitOnSpecialize(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"), "LoadLocal$" + genericInstruction.getQuickeningName());
-            b.startStatement();
-            b.string("value = ");
-            BytecodeRootNodeElement.startExpectFrameUnsafe(b, localsFrame, type(Object.class)).string("slot").end();
-            b.end();
-            b.statement("break");
-            b.end();
-
-            b.caseDefault().startCaseBlock();
-            b.tree(GeneratorUtils.createShouldNotReachHere("Unexpected frame tag."));
-            b.end();
-
-            b.end(); // switch
-
-            b.end().startCatchBlock(types.UnexpectedResultException, "ex");
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-
-            // If a FrameSlotException occurs, specialize to the generic version.
-            b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(genericInstruction)).end();
-            parent.emitOnSpecialize(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"), "LoadLocal$" + genericInstruction.getQuickeningName());
-            b.startStatement();
-            b.string("value = ex.getResult()");
-            b.end();
-
-            b.end(); // catch
-
-            parent.emitQuickening(b, "this", "bc", "bci", null, "newInstruction");
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, type(Object.class)).string("frame");
-            if (materialized) {
-                b.string("sp - 1"); // overwrite the materialized frame
-            } else {
-                b.string("sp");
-            }
-            b.string("value").end();
-            b.end();
-        }
-    }
-
-    private void emitPopHandler(InstructionModel instr, CodeTreeBuilder b) {
-        if (instr.isQuickening() || tier.isUncached() || !parent.model.usesBoxingElimination()) {
-            TypeMirror inputType = instr.signature.getDynamicOperandType(0);
-            boolean isGeneric = ElementUtils.isObject(inputType);
-
-            if (isGeneric) {
-                b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-            } else {
-                b.startIf().string("frame.getTag(sp - 1) != ").staticReference(parent.frameTagsElement.get(inputType)).end().startBlock();
-                b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-                b.startReturn();
-                emitCallInstructionHandler(b, instr.getQuickeningRoot());
-                b.end();
-                b.end();
-
-                b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-                b.lineComment("Always clear in compiled code for liveness analysis");
-                b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-                b.end();
-            }
-        } else {
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-
-            Map<TypeMirror, InstructionModel> typeToSpecialization = new LinkedHashMap<>();
-            List<InstructionModel> specializations = instr.quickenedInstructions;
-            InstructionModel genericInstruction = null;
-            for (InstructionModel specialization : specializations) {
-                if (parent.model.isBoxingEliminated(specialization.specializedType)) {
-                    typeToSpecialization.put(specialization.specializedType, specialization);
-                } else if (specialization.specializedType == null) {
-                    genericInstruction = specialization;
-                }
-            }
-
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-
-            b.declaration(type(short.class), "newInstruction");
-            b.declaration(type(int.class), "operandIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BYTECODE_INDEX)));
-
-            // Pop may not have a valid child bci.
-            b.startIf().string("operandIndex != -1").end().startBlock();
-
-            b.declaration(type(short.class), "newOperand");
-            b.declaration(type(short.class), "operand", BytecodeRootNodeElement.readInstruction("bc", "operandIndex"));
-            b.startStatement();
-            b.type(type(Object.class)).string(" value = ");
-            BytecodeRootNodeElement.startRequireFrame(b, type(Object.class)).string("frame").string("sp - 1").end();
-            b.end();
-
-            boolean elseIf = false;
-            for (var entry : typeToSpecialization.entrySet()) {
-                TypeMirror typeGroup = entry.getKey();
-                elseIf = b.startIf(elseIf);
-                b.string("value instanceof ").type(ElementUtils.boxType(typeGroup)).string(" && ");
-                b.newLine().string("     (newOperand = ").startCall(BytecodeRootNodeElement.createApplyQuickeningName(typeGroup)).string("operand").end().string(") != -1");
-                b.end().startBlock();
-
-                InstructionModel specialization = entry.getValue();
-                b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(specialization)).end();
-                b.end(); // if block
-            }
-
-            b.startElseBlock(elseIf);
-            b.statement("newOperand = undoQuickening(operand)");
-            b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(genericInstruction)).end();
-            b.end();
-
-            parent.emitQuickeningOperand(b, "this", "bc", "bci", null, 0, "operandIndex", "operand", "newOperand");
-
-            b.end(); // case operandIndex != -1
-            b.startElseBlock();
-            b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(genericInstruction)).end();
-            b.end(); // case operandIndex == -1
-
-            parent.emitQuickening(b, "this", "bc", "bci", null, "newInstruction");
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-        }
-    }
-
-    private void emitLoadConstantHandler(InstructionModel instr, CodeTreeBuilder b) {
-        TypeMirror returnType = instr.signature.returnType;
-        if (tier.isUncached() || (parent.model.usesBoxingElimination() && !ElementUtils.isObject(returnType))) {
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, returnType).string("frame").string("sp");
-            b.tree(parent.readConstFastPath(BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.CONSTANT)), "this.constants", returnType));
-            b.end();
-            b.end();
-        } else {
-            b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end(2).startBlock();
-            b.statement("loadConstantCompiled(frame, bc, bci, sp)");
-            b.end().startElseBlock();
-            b.statement(BytecodeRootNodeElement.setFrameObject("sp",
-                            parent.readConstFastPath(BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.CONSTANT)), "this.constants").toString()));
-            b.end();
-        }
-    }
-
-    private void emitLoadArgumentHandler(InstructionModel instr, CodeTreeBuilder b) {
-        if (instr.isReturnTypeQuickening()) {
-            TypeMirror returnType = instr.signature.returnType;
-            b.startTryBlock();
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, returnType).string("frame").string("sp");
-            b.startGroup();
-            b.startStaticCall(parent.lookupExpectMethod(type(Object.class), returnType));
-            b.string(parent.localFrame() + ".getArguments()[" + BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.SHORT)).toString() + "]");
-            b.end(); // expect
-            b.end(); // argument group
-            b.end(); // set frame
-            b.end(); // statement
-            b.end().startCatchBlock(types.UnexpectedResultException, "e"); // try
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-            parent.emitQuickening(b, "this", "bc", "bci", null,
-                            b.create().tree(parent.createInstructionConstant(instr.getQuickeningRoot())).build());
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, type(Object.class)).string("frame").string("sp");
-            b.string("e.getResult()");
-            b.end(); // set frame
-            b.end(); // statement
-            b.end(); // catch block
-        } else {
-            InstructionImmediate argIndex = instr.getImmediate(ImmediateKind.SHORT);
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, type(Object.class)).string("frame").string("sp");
-            b.startGroup();
-            b.string(parent.localFrame() + ".getArguments()[" + BytecodeRootNodeElement.readImmediate("bc", "bci", argIndex).toString() + "]");
-            b.end(); // argument group
-            b.end(); // set frame
-            b.end(); // statement
-        }
-    }
-
-    private void emitTagLeaveAndSpecializeHandler(InstructionModel instr, CodeTreeBuilder b) {
-        Map<TypeMirror, InstructionModel> typeToSpecialization = new LinkedHashMap<>();
-        List<InstructionModel> specializations = instr.quickenedInstructions;
-        InstructionModel genericInstruction = null;
-        for (InstructionModel specialization : specializations) {
-            if (parent.model.isBoxingEliminated(specialization.specializedType)) {
-                typeToSpecialization.put(specialization.specializedType, specialization);
-            } else if (specialization.specializedType == null) {
-                genericInstruction = specialization;
-            }
-        }
-
-        b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-
-        b.declaration(type(short.class), "newInstruction");
-        b.declaration(type(short.class), "newOperand");
-        b.declaration(type(int.class), "operandIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BYTECODE_INDEX)));
-        b.declaration(type(short.class), "operand", BytecodeRootNodeElement.readInstruction("bc", "operandIndex"));
-
-        b.startStatement();
-        b.type(type(Object.class)).string(" value = ");
-        BytecodeRootNodeElement.startRequireFrame(b, type(Object.class)).string("frame").string("sp - 1").end();
-        b.end();
-
-        boolean elseIf = false;
-        for (var entry : typeToSpecialization.entrySet()) {
-            TypeMirror typeGroup = entry.getKey();
-            elseIf = b.startIf(elseIf);
-            b.string("value instanceof ").type(ElementUtils.boxType(typeGroup)).string(" && ");
-            b.newLine().string("     (newOperand = ").startCall(BytecodeRootNodeElement.createApplyQuickeningName(typeGroup)).string("operand").end().string(") != -1");
-            b.end().startBlock();
-
-            InstructionModel specialization = entry.getValue();
-            b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(specialization)).end();
-            b.end(); // else block
-            b.end(); // if block
-        }
-
-        b.startElseBlock(elseIf);
-        b.statement("newOperand = undoQuickening(operand)");
-        b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(genericInstruction)).end();
-        b.end();
-
-        parent.emitQuickeningOperand(b, "this", "bc", "bci", null, 0, "operandIndex", "operand", "newOperand");
-        parent.emitQuickening(b, "this", "bc", "bci", null, "newInstruction");
-
-        InstructionImmediate imm = instr.getImmediate(ImmediateKind.TAG_NODE);
-        b.startDeclaration(parent.tagNode.asType(), "tagNode");
-        b.tree(BytecodeRootNodeElement.readTagNode(parent.tagNode.asType(), BytecodeRootNodeElement.readImmediate("bc", "bci", imm)));
-        b.end();
-        b.startStatement().startCall("tagNode.findProbe().onReturnValue");
-        b.string(parent.localFrame());
-        b.string("value");
-        b.end(2);
-    }
-
-    private void emitTagLeaveHandler(InstructionModel instr, CodeTreeBuilder b) {
-        TypeMirror inputType = instr.specializedType == null ? instr.signature.getDynamicOperandType(0) : instr.specializedType;
-        TypeMirror returnType = instr.signature.returnType;
-        boolean isSpecialized = instr.specializedType != null;
-
-        b.declaration(inputType, "returnValue");
-        if (isSpecialized) {
-            b.startTryBlock();
-        }
-        b.startAssign("returnValue");
-        if (isSpecialized) {
-            BytecodeRootNodeElement.startExpectFrameUnsafe(b, "frame", inputType);
-        } else {
-            BytecodeRootNodeElement.startRequireFrame(b, inputType);
-            b.string("frame");
-        }
-        b.string("sp - 1");
-        b.end();
-        b.end(); // declaration
-
-        if (isSpecialized) {
-            b.end().startCatchBlock(types.UnexpectedResultException, "ex");
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-            b.startReturn();
-            emitCallInstructionHandler(b, instr.getQuickeningRoot());
-            b.end();
-        }
-
-        b.end();
-
-        InstructionImmediate imm = instr.getImmediate(ImmediateKind.TAG_NODE);
-        b.startDeclaration(parent.tagNode.asType(), "tagNode");
-        b.tree(BytecodeRootNodeElement.readTagNode(parent.tagNode.asType(), BytecodeRootNodeElement.readImmediate("bc", "bci", imm)));
-        b.end();
-        b.startStatement().startCall("tagNode.findProbe().onReturnValue");
-        b.string(parent.localFrame());
-        b.string("returnValue");
-        b.end(2);
-
-        if (isSpecialized && !ElementUtils.typeEquals(inputType, returnType)) {
-            b.startStatement();
-            BytecodeRootNodeElement.startSetFrame(b, returnType).string("frame").string("sp - 1").string("returnValue").end();
-            b.end();
-        }
-    }
-
-    private void emitBranchFalseHandler(InstructionModel instr, CodeTreeBuilder b) {
-        String booleanValue = "(boolean) " + BytecodeRootNodeElement.uncheckedGetFrameObject("sp - 1");
-        if (tier.isUncached()) {
-            b.startIf();
-            b.string(booleanValue);
-            // no need to clear in uncached
-            b.end(); // if
-            b.startBlock();
-        } else {
-            if (!parent.model.isBoxingEliminated(type(boolean.class))) {
-                b.declaration(type(boolean.class), "condition", booleanValue);
-            } else if (instr.isQuickening()) {
-                TypeMirror inputType = instr.signature.getDynamicOperandType(0);
-
-                b.declaration(type(boolean.class), "condition");
-                b.startTryBlock();
-                b.startAssign("condition");
-
-                if (ElementUtils.isObject(inputType)) {
-                    b.string("(boolean) ");
-                }
-                BytecodeRootNodeElement.startExpectFrameUnsafe(b, "frame", inputType);
-                b.string("sp - 1");
-                b.end();
-                b.end(); // declaration
-
-                b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-                b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-                b.end();
-
-                b.end().startCatchBlock(types.UnexpectedResultException, "ex");
-                b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-                b.startReturn();
-                emitCallInstructionHandler(b, instr.getQuickeningRoot());
-                b.end();
-                b.end();
-
-            } else {
-                b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-
-                b.startDeclaration(type(boolean.class), "condition");
-                b.string("(boolean) ");
-                BytecodeRootNodeElement.startGetFrameUnsafe(b, "frame", null);
-                b.string("sp - 1");
-                b.end(); // require frame
-                b.end(); // declaration
-
-                TypeMirror boxingType = type(boolean.class);
-
-                if (instr.quickenedInstructions.size() != 2) {
-                    throw new AssertionError("Unexpected quickening count");
-                }
-
-                InstructionModel boxedInstruction = null;
-                InstructionModel unboxedInstruction = null;
-                for (InstructionModel quickening : instr.getFlattenedQuickenedInstructions()) {
-                    if (ElementUtils.isObject(quickening.signature.getDynamicOperandType(0))) {
-                        boxedInstruction = quickening;
-                    } else {
-                        unboxedInstruction = quickening;
-                    }
-                }
-
-                if (boxedInstruction == null || unboxedInstruction == null) {
-                    throw new AssertionError("Unexpected quickenings");
-                }
-
-                b.declaration(type(short.class), "newInstruction");
-                b.declaration(type(short.class), "newOperand");
-                b.declaration(type(int.class), "operandIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", instr.findImmediate(ImmediateKind.BYTECODE_INDEX, "child0")));
-                b.declaration(type(short.class), "operand", BytecodeRootNodeElement.readInstruction("bc", "operandIndex"));
-
-                b.startIf().string("(newOperand = ").startCall(BytecodeRootNodeElement.createApplyQuickeningName(boxingType)).string("operand").end().string(") != -1").end().startBlock();
-                b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(unboxedInstruction)).end();
-                parent.emitOnSpecialize(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"), "BranchFalse$" + unboxedInstruction.getQuickeningName());
-                b.end().startElseBlock();
-                b.startStatement().string("newInstruction = ").tree(parent.createInstructionConstant(boxedInstruction)).end();
-                b.startStatement().string("newOperand = operand").end();
-                parent.emitOnSpecialize(b, "this", "bci", BytecodeRootNodeElement.readInstruction("bc", "bci"), "BranchFalse$" + boxedInstruction.getQuickeningName());
-                b.end(); // else block
-
-                parent.emitQuickeningOperand(b, "this", "bc", "bci", null, 0, "operandIndex", "operand", "newOperand");
-                parent.emitQuickening(b, "this", "bc", "bci", null, "newInstruction");
-
-                b.lineComment("no need clear boolean locals in slow-path");
-            }
-
-            b.startIf();
-            b.startCall("profileBranch");
-            b.tree(BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BRANCH_PROFILE)));
-            b.string("condition");
-            b.end();
-            b.end().startBlock();
-        }
-        b.statement("return bci + " + instr.getInstructionLength());
-        b.end().startElseBlock();
-        b.statement("return " + BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate("branch_target")));
-        b.end();
-    }
-
-    private void emitCustomShortCircuitHandler(InstructionModel instr, CodeTreeBuilder b) {
-        ShortCircuitInstructionModel shortCircuitInstruction = instr.shortCircuitModel;
-
-        b.startIf();
-        if (tier.isCached()) {
-            b.startCall("profileBranch");
-            b.tree(BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BRANCH_PROFILE)));
-            b.startGroup();
-        }
-
-        if (shortCircuitInstruction.continueWhen()) {
-            b.string("!");
-        }
-        b.string("(boolean) ").string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - 1"));
-
-        if (tier.isCached()) {
-            b.end(2); // profileBranch call
-        }
-        b.end().startBlock();
-        /*
-         * NB: Short circuit operations can evaluate to an operand or to the boolean conversion of
-         * an operand. The stack is different in either case.
-         */
-        if (shortCircuitInstruction.producesBoolean()) {
-            // Stack: [..., convertedValue]
-            // leave convertedValue on the top of stack
-        } else {
-            // Stack: [..., value, convertedValue]
-            // pop convertedValue
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-        }
-        b.statement("return true");
-        b.end().startElseBlock();
-        if (shortCircuitInstruction.producesBoolean()) {
-            // Stack: [..., convertedValue]
-            // clear convertedValue
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-        } else {
-            // Stack: [..., value, convertedValue]
-            // clear convertedValue and value
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 1"));
-            b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - 2"));
-        }
-
-        b.statement("return false");
-        b.end(); // else
+    private void emitInstructionCase(CodeTreeBuilder caseBuilder, InstructionModel instr, CodeTree effectGroup) {
+        this.add(new BytecodeInstructionHandler(this, instr, effectGroup).emit(caseBuilder));
     }
 
     private static boolean isInstructionReachable(InstructionModel model) {
         return !model.isEpilogExceptional();
     }
 
-    private void emitInvalidate(CodeTreeBuilder b) {
-        if (tier.isCached()) {
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-        }
-        emitBeforeReturnProfilingHandler(b);
-        b.startReturn().string(parent.encodeState("bci", "sp")).end();
-    }
-
-    private CodeExecutableElement createResolveControlFlowException() {
-        CodeExecutableElement method = new CodeExecutableElement(
-                        Set.of(PRIVATE),
-                        type(long.class), "resolveControlFlowException",
-                        new CodeVariableElement(parent.asType(), "$root"),
-                        new CodeVariableElement(types.FrameWithoutBoxing, "frame"),
-                        new CodeVariableElement(type(int.class), "bci"),
-                        new CodeVariableElement(types.ControlFlowException, "cfe"));
-
-        method.getThrownTypes().add(type(Throwable.class));
-
-        CodeTreeBuilder b = method.createBuilder();
-        b.startAssign("Object result").startCall("$root", parent.model.interceptControlFlowException).string("cfe").string("frame").string("this").string("bci").end(2);
-        // There may not be room above the sp. Just use the first stack slot.
-        b.statement(BytecodeRootNodeElement.setFrameObject("$root.maxLocals", "result"));
-        b.startDeclaration(type(int.class), "sp").string("$root.maxLocals + 1").end();
-        emitReturnTopOfStack(b);
-        return method;
-
-    }
-
     private CodeExecutableElement createResolveThrowable() {
         CodeExecutableElement method = new CodeExecutableElement(
                         Set.of(PRIVATE),
                         type(Throwable.class), "resolveThrowable",
-                        new CodeVariableElement(parent.asType(), "$root"),
+                        new CodeVariableElement(parent.asType(), "root"),
                         new CodeVariableElement(types.FrameWithoutBoxing, "frame"),
-                        new CodeVariableElement(type(int.class), "bci"),
+                        new CodeVariableElement(getBytecodeIndexType(), "bci"),
                         new CodeVariableElement(type(Throwable.class), "throwable"));
 
         method.addAnnotationMirror(new CodeAnnotationMirror(types.HostCompilerDirectives_InliningCutoff));
 
         CodeTreeBuilder b = method.createBuilder();
+
+        if (!parent.model.unwindExceptions.isEmpty()) {
+            b.startIf().string("isUnwindException(throwable)").end().startBlock();
+            b.startReturn().string("throwable").end();
+            b.end();
+        }
 
         if (parent.model.interceptTruffleException == null) {
             b.startIf().startGroup().string("throwable instanceof ").type(types.AbstractTruffleException).string(" ate").end(2).startBlock();
@@ -3674,25 +2611,61 @@ final class BytecodeNodeElement extends AbstractElement {
             b.startElseBlock();
             b.startTryBlock();
             b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-            b.startThrow().startCall("sneakyThrow");
             if (parent.model.interceptInternalException != null) {
-                b.startCall("$root", parent.model.interceptInternalException).string("throwable").string("frame").string("this").string("bci").end();
+                if (mayWrapLocalFrame()) {
+                    b.declaration(types.FrameWithoutBoxing, localFrame(), "frame");
+                    startIfHasSeparateLocalFrame(b, false, true);
+                    b.startAssign(localFrame()).tree(readContinuationFrame("frame", types.FrameWithoutBoxing)).end();
+                    b.end();
+                }
+                b.startThrow().startCall("sneakyThrow");
+                b.startCall("root", parent.model.interceptInternalException).string("throwable").string(localFrame()).string("this").string(parent.castBytecodeIndexToInt("bci")).end();
+                b.end(2);
             } else {
-                b.string("throwable");
+                b.startThrow().startCall("sneakyThrow").string("throwable").end(2);
             }
-            b.end(2);
             b.end().startCatchBlock(types.AbstractTruffleException, "ate");
+            if (!parent.model.unwindExceptions.isEmpty()) {
+                b.startIf().string("isUnwindException(ate)").end().startBlock();
+                b.startReturn().string("ate").end();
+                b.end();
+            }
             if (parent.model.interceptTruffleException == null) {
                 b.startReturn().string("ate").end();
             } else {
                 b.startAssign("ex").string("ate").end();
             }
             b.end();
+            if (!parent.model.unwindExceptions.isEmpty()) {
+                b.startCatchBlock(type(Throwable.class), "t");
+                b.startIf().string("isUnwindException(t)").end().startBlock();
+                b.startReturn().string("t").end();
+                b.end();
+                b.startThrow().string("sneakyThrow(t)").end();
+                b.end();
+            }
             b.end();
         }
 
         if (parent.model.interceptTruffleException != null) {
-            b.startReturn().startCall("$root", parent.model.interceptTruffleException).string("ex").string("frame").string("this").string("bci").end(2);
+            if (!parent.model.unwindExceptions.isEmpty()) {
+                b.startTryBlock();
+            }
+            if (mayWrapLocalFrame()) {
+                startIfHasSeparateLocalFrame(b, false, true);
+                b.startReturn().startCall("root", parent.model.interceptTruffleException).string("ex").tree(readContinuationFrame("frame", types.FrameWithoutBoxing)).string("this").string(
+                                parent.castBytecodeIndexToInt("bci")).end(2);
+                b.end();
+            }
+            b.startReturn().startCall("root", parent.model.interceptTruffleException).string("ex").string("frame").string("this").string(parent.castBytecodeIndexToInt("bci")).end(2);
+            if (!parent.model.unwindExceptions.isEmpty()) {
+                b.end().startCatchBlock(type(Throwable.class), "t");
+                b.startIf().string("isUnwindException(t)").end().startBlock();
+                b.startReturn().string("t").end();
+                b.end();
+                b.startThrow().string("sneakyThrow(t)").end();
+                b.end();
+            }
         }
 
         return method;
@@ -3703,7 +2676,7 @@ final class BytecodeNodeElement extends AbstractElement {
         CodeExecutableElement method = new CodeExecutableElement(
                         Set.of(PRIVATE),
                         type(int.class), "resolveHandler",
-                        new CodeVariableElement(type(int.class), "bci"),
+                        new CodeVariableElement(parent.getBytecodeIndexType(), "bci"),
                         new CodeVariableElement(type(int.class), "handler"),
                         new CodeVariableElement(type(int[].class), "localHandlers"));
         method.addAnnotationMirror(new CodeAnnotationMirror(types.ExplodeLoop));
@@ -3753,29 +2726,16 @@ final class BytecodeNodeElement extends AbstractElement {
     }
 
     private CodeExecutableElement createDoEpilogExceptional() {
-        CodeExecutableElement method = new CodeExecutableElement(
-                        Set.of(PRIVATE),
-                        type(void.class), "doEpilogExceptional");
-
-        method.addParameter(new CodeVariableElement(parent.asType(), "$root"));
-        method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
-        if (parent.model.hasYieldOperation()) {
-            method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "localFrame"));
-        }
-        method.addParameter(new CodeVariableElement(type(byte[].class), "bc"));
-        method.addParameter(new CodeVariableElement(type(int.class), "bci"));
-        method.addParameter(new CodeVariableElement(type(int.class), "sp"));
+        InstructionModel instruction = parent.model.epilogExceptional.operation.instruction();
+        CodeExecutableElement method = new BytecodeInstructionHandler(this, instruction, null).emit(CodeTreeBuilder.createBuilder());
+        method.setSimpleName(CodeNames.of("doEpilogExceptional"));
+        method.setReturnType(type(void.class));
         method.addParameter(new CodeVariableElement(types.AbstractTruffleException, "exception"));
         method.addParameter(new CodeVariableElement(type(int.class), "nodeId"));
-
-        CodeTreeBuilder b = method.createBuilder();
-        TypeMirror cachedType = BytecodeRootNodeElement.getCachedDataClassType(parent.model.epilogExceptional.operation.instruction);
-        if (tier.isCached()) {
-            b.declaration(cachedType, "node", "this.epilogExceptionalNode_");
+        if (this.handlerLayout.isTailCall()) {
+            method.removeParameters(CounterStateElement.LOCAL_NAME);
         }
 
-        List<CodeVariableElement> extraParams = createExtraParameters();
-        buildCallExecute(b, parent.model.epilogExceptional.operation.instruction, "exception", extraParams);
         return method;
     }
 
@@ -3783,18 +2743,26 @@ final class BytecodeNodeElement extends AbstractElement {
         CodeExecutableElement method = new CodeExecutableElement(
                         Set.of(PRIVATE),
                         type(Object.class), "doTagExceptional",
-                        new CodeVariableElement(types.FrameWithoutBoxing, parent.localFrame()),
+                        new CodeVariableElement(types.FrameWithoutBoxing, "frame"),
                         new CodeVariableElement(parent.tagNode.asType(), "node"),
                         new CodeVariableElement(type(int.class), "nodeId"),
                         new CodeVariableElement(type(byte[].class), "bc"),
-                        new CodeVariableElement(type(int.class), "bci"),
-                        new CodeVariableElement(type(Throwable.class), "exception"));
+                        new CodeVariableElement(getBytecodeIndexType(), "bci"),
+                        new CodeVariableElement(type(Throwable.class), "throwable"));
 
         method.getThrownTypes().add(type(Throwable.class));
 
         Collection<List<InstructionModel>> groupedInstructions = groupInstructionsByKindAndImmediates(InstructionKind.TAG_LEAVE, InstructionKind.TAG_LEAVE_VOID);
 
         CodeTreeBuilder b = method.createBuilder();
+
+        if (mayWrapLocalFrame()) {
+            b.declaration(types.FrameWithoutBoxing, localFrame(), "frame");
+            startIfHasSeparateLocalFrame(b, false, true);
+            b.startAssign(localFrame()).tree(readContinuationFrame("frame", types.FrameWithoutBoxing)).end();
+            b.end();
+        }
+
         b.declaration(type(boolean.class), "wasOnReturnExecuted");
 
         b.startSwitch().string("readValidBytecode(bc, bci)").end().startBlock();
@@ -3814,136 +2782,27 @@ final class BytecodeNodeElement extends AbstractElement {
         b.end(); // case default
         b.end(); // switch
 
+        if (parent.model.bytecodeIndexMode == BytecodeDSLModel.BytecodeIndexMode.MANUAL) {
+            // Exceptional callbacks bypass the tag instruction handlers.
+            storeBciInFrame(b);
+        }
         b.startReturn().startCall("node.findProbe().onReturnExceptionalOrUnwind");
-        b.string(parent.localFrame());
-        b.string("exception");
+        b.string(localFrame());
+        b.string("throwable");
         b.string("wasOnReturnExecuted");
         b.end(2);
-
         return method;
 
     }
 
-    private CodeExecutableElement createReportLoopCount(InstructionModel instr) {
-        CodeExecutableElement method = new CodeExecutableElement(
-                        Set.of(PRIVATE),
-                        type(Object.class), "reportLoopCount");
-
-        method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
-        if (parent.model.hasYieldOperation()) {
-            method.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "localFrame"));
-        }
-        method.addParameter(new CodeVariableElement(type(byte[].class), "bc"));
-        method.addParameter(new CodeVariableElement(type(int.class), "bci"));
-        method.addParameter(new CodeVariableElement(type(int.class), "sp"));
-        method.addParameter(new CodeVariableElement(type(int.class), "counter"));
-
-        CodeTreeBuilder b = method.createBuilder();
-
-        b.startStatement().startStaticCall(types.LoopNode, "reportLoopCount");
-        b.string("this");
-        b.string("counter");
-        b.end().end(); // statement
-
-        b.startIf().startStaticCall(types.CompilerDirectives, "inInterpreter").end().string("&&").startStaticCall(types.BytecodeOSRNode, "pollOSRBackEdge").string("this").string(
-                        "counter").end().end().startBlock();
-        /**
-         * When a while loop is compiled by OSR, its "false" branch profile may be zero, in which
-         * case the compiler will stop at loop exits. To coerce the compiler to compile the code
-         * after the loop, we encode the branch profile index in the branch.backwards instruction
-         * and use it here to force the false profile to a non-zero value.
-         */
-        InstructionImmediate branchProfile = parent.model.branchBackwardInstruction.findImmediate(ImmediateKind.BRANCH_PROFILE, "loop_header_branch_profile");
-        b.declaration(type(int.class), "branchProfileIndex", BytecodeRootNodeElement.readImmediate("bc", "bci", branchProfile));
-        b.startStatement().startCall("ensureFalseProfile").tree(BytecodeRootNodeElement.uncheckedCast(arrayOf(type(int.class)), "this.branchProfiles_")).string("branchProfileIndex").end(2);
-
-        b.startReturn();
-        b.startStaticCall(types.BytecodeOSRNode, "tryOSR");
-        b.string("this");
-        String bci = BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.BYTECODE_INDEX)).toString();
-        b.string(parent.encodeState(bci, "sp", parent.model.hasYieldOperation() ? "frame != " + parent.localFrame() : null));
-        b.string("null"); // interpreterState
-        b.string("null"); // beforeTransfer
-        b.string("frame"); // parentFrame
-        b.end(); // static call
-        b.end(); // return
-
-        b.end(); // if pollOSRBackEdge
-
-        b.statement("return null");
-        return method;
-
-    }
-
-    static void emitCopyStackToLocalFrameBeforeYield(CodeTreeBuilder b, InstructionModel instr) {
-        b.statement("int maxLocals = getRoot().maxLocals");
-        /*
-         * The yield result will be stored at sp + stackEffect - 1 = sp + (1 - n) - 1 = sp - n (for
-         * n dynamic operands). We need to copy operands lower on the stack for resumption.
-         */
-        String yieldResultIndex = (instr.signature.dynamicOperandCount == 0) ? "sp" : "sp - " + instr.signature.dynamicOperandCount;
-        b.lineCommentf("The yield result will be stored at %s. The operands below it need to be preserved for resumption.", yieldResultIndex);
-        b.lineCommentf("These operands belong to the interval [maxLocals, %s).", yieldResultIndex);
-        b.startIf().string("maxLocals < " + yieldResultIndex).end().startBlock();
-        b.statement(BytecodeRootNodeElement.copyFrameTo("frame", "maxLocals", "localFrame", "maxLocals", yieldResultIndex + " - maxLocals"));
-        b.end();
-    }
-
-    private boolean localAccessNeedsLocalTags(InstructionModel instr) {
+    boolean localAccessNeedsLocalTags(InstructionModel instr) {
         // Local tags are only used for cached interpreters with BE. They need to be read
         // separately for materialized accesses, not passed into the method.
         return !instr.kind.isLocalVariableMaterializedAccess() && parent.model.usesBoxingElimination() && tier.isCached();
     }
 
-    private CodeTree readLocalTagsFastPath() {
+    CodeTree readLocalTagsFastPath() {
         return BytecodeRootNodeElement.uncheckedCast(type(byte[].class), "this.localTags_");
-    }
-
-    /**
-     * Helper that emits common validation code for materialized local reads/writes.
-     * <p>
-     * If {@code localRootVariable} or {@code bytecodeNodeVariable} are provided, declares and
-     * initializes locals with those names.
-     */
-    private void emitValidateMaterializedAccess(CodeTreeBuilder b, String frame, String localRootIndex, String localRootVariable, String bytecodeNodeVariable, String localIndex) {
-        CodeTree getRoot = CodeTreeBuilder.createBuilder() //
-                        .startCall("this.getRoot().getBytecodeRootNodeImpl") //
-                        .string(localRootIndex) //
-                        .end() //
-                        .build();
-        if (localRootVariable != null) {
-            b.declaration(parent.asType(), localRootVariable, getRoot);
-            getRoot = CodeTreeBuilder.singleString(localRootVariable);
-        }
-
-        b.startIf().tree(getRoot).string(".getFrameDescriptor() != ", frame, ".getFrameDescriptor()");
-        b.end().startBlock();
-        BytecodeRootNodeElement.emitThrowIllegalArgumentException(b, "Materialized frame belongs to the wrong root node.");
-        b.end();
-
-        CodeTree getBytecode = CodeTreeBuilder.createBuilder() //
-                        .tree(getRoot) //
-                        .string(".getBytecodeNodeImpl()") //
-                        .end() //
-                        .build();
-        if (bytecodeNodeVariable != null) {
-            b.declaration(parent.abstractBytecodeNode.asType(), bytecodeNodeVariable, getBytecode);
-            getBytecode = CodeTreeBuilder.singleString(bytecodeNodeVariable);
-        }
-        /**
-         * Check that the local is live at the current bci. We can only perform this check when the
-         * bci is stored in the frame.
-         */
-        if (parent.model.enableBlockScoping && parent.model.storeBciInFrame && localIndex != null) {
-            b.startAssert().startCall(getBytecode, "validateLocalLivenessInternal");
-            b.string(frame);
-            b.string("slot");
-            b.string(localIndex);
-            b.string("frame");
-            b.string("bci");
-            b.end(2);
-        }
-
     }
 
     /**
@@ -3955,11 +2814,10 @@ final class BytecodeNodeElement extends AbstractElement {
      * operation with which the compiler can match and eliminate subsequent "unbox" operations.
      */
     private CodeExecutableElement createLoadConstantCompiled() {
-        CodeExecutableElement ex = new CodeExecutableElement(Set.of(PRIVATE), type(void.class), "loadConstantCompiled");
+        CodeExecutableElement ex = new CodeExecutableElement(Set.of(PRIVATE), type(Object.class), "loadConstantCompiled");
         ex.addParameter(new CodeVariableElement(types.FrameWithoutBoxing, "frame"));
         ex.addParameter(new CodeVariableElement(type(byte[].class), "bc"));
-        ex.addParameter(new CodeVariableElement(type(int.class), "bci"));
-        ex.addParameter(new CodeVariableElement(type(int.class), "sp"));
+        ex.addParameter(new CodeVariableElement(getBytecodeIndexType(), "bci"));
 
         CodeTreeBuilder b = ex.createBuilder();
         InstructionImmediate constant = parent.model.loadConstantInstruction.getImmediate(ImmediateKind.CONSTANT);
@@ -3972,11 +2830,12 @@ final class BytecodeNodeElement extends AbstractElement {
             char boundVariable = className.toLowerCase().charAt(0);
             b.string("constant instanceof " + className + " " + boundVariable);
             b.end().startBlock();
-            b.statement(BytecodeRootNodeElement.setFrameObject("sp", boundVariable + "." + getterMethods[i] + "()"));
-            b.statement("return");
+            b.statement("return ", boundVariable + "." + getterMethods[i] + "()");
             b.end();
         }
-        b.statement(BytecodeRootNodeElement.setFrameObject("sp", "constant"));
+        b.startElseBlock();
+        b.statement("return constant");
+        b.end();
 
         return ex;
     }
@@ -3999,9 +2858,10 @@ final class BytecodeNodeElement extends AbstractElement {
 
         CodeExecutableElement allocateBranchProfiles = new CodeExecutableElement(Set.of(PRIVATE, STATIC, FINAL), branchProfilesType, "allocateBranchProfiles",
                         new CodeVariableElement(type(int.class), "numProfiles"));
-        allocateBranchProfiles.getBuilder() //
-                        .lineComment("Encoding: [t1, f1, t2, f2, ..., tn, fn]") //
-                        .startReturn().startNewArray(branchProfilesType, CodeTreeBuilder.singleString("numProfiles * 2")).end(2);
+        CodeTreeBuilder b = allocateBranchProfiles.createBuilder();
+        b.lineComment("Encoding: [t1, f1, t2, f2, ..., tn, fn]");
+        b.startReturn().string("numProfiles == 0 ? ").string(BytecodeRootNodeElement.EMPTY_INT_ARRAY).string(" : ");
+        b.startNewArray(branchProfilesType, CodeTreeBuilder.singleString("numProfiles * 2")).end(2);
 
         CodeExecutableElement profileBranch = createProfileBranch(branchProfilesType);
         CodeExecutableElement ensureFalseProfile = createEnsureFalseProfile(branchProfilesType);
@@ -4063,7 +2923,7 @@ final class BytecodeNodeElement extends AbstractElement {
         b.end();
         b.end(); // condition
 
-        b.startReturn().startStaticCall(types.CompilerDirectives, "injectBranchProbability");
+        b.startReturn().startStaticCall(types.CompilerDirectives, "reportBranchProbability");
         b.string("(double) t / (double) (t + f)");
         b.string("condition");
         b.end(2);
@@ -4098,6 +2958,9 @@ final class BytecodeNodeElement extends AbstractElement {
                         new CodeVariableElement(type(int.class), "profileIndex"));
         CodeTreeBuilder b = ensureFalseProfile.createBuilder();
 
+        b.startIf().string("profileIndex == -1").end().startBlock();
+        b.returnStatement();
+        b.end();
         b.startIf().tree(BytecodeRootNodeElement.readIntArray("branchProfiles", "profileIndex * 2 + 1")).string(" == 0").end().startBlock();
         b.statement(BytecodeRootNodeElement.writeIntArray("branchProfiles", "profileIndex * 2 + 1", "1"));
         b.end();
@@ -4105,204 +2968,31 @@ final class BytecodeNodeElement extends AbstractElement {
         return ensureFalseProfile;
     }
 
-    private void emitCustomHandler(CodeTreeBuilder b, InstructionModel instr) throws AssertionError {
-        List<CodeVariableElement> extraParams = createExtraParameters();
-        boolean isCustomYield = instr.operation.kind == OperationKind.CUSTOM_YIELD;
-        // Since an instruction produces at most one value, stackEffect is at most 1.
-        int stackEffect = instr.getStackEffect();
-
-        if (BytecodeRootNodeElement.isStoreBciBeforeExecute(parent.model, tier, instr)) {
-            storeBciInFrame(b);
-        }
-
-        TypeMirror cachedType = BytecodeRootNodeElement.getCachedDataClassType(instr);
-
-        if (tier.isCached()) {
-            // If not in the uncached interpreter, we need to retrieve the node for the call.
-            if (instr.canUseNodeSingleton()) {
-                b.startDeclaration(cachedType, "node").staticReference(cachedType, "SINGLETON").end();
-            } else {
-                CodeTree nodeIndex = BytecodeRootNodeElement.readImmediate("bc", "bci", instr.getImmediate(ImmediateKind.NODE_PROFILE));
-                CodeTree readNode = CodeTreeBuilder.createBuilder().tree(parent.readNodeProfile(cachedType, nodeIndex)).build();
-                b.declaration(cachedType, "node", readNode);
-            }
-        }
-
-        if (isCustomYield) {
-            emitCopyStackToLocalFrameBeforeYield(b, instr);
-        }
-
-        boolean unexpectedValue = BytecodeRootNodeElement.hasUnexpectedExecuteValue(instr);
-        if (unexpectedValue) {
-            b.startTryBlock();
-        }
-
-        buildCallExecute(b, instr, null, extraParams);
-
-        if (instr.nonNull && !instr.signature.isVoid) {
-            b.startStatement().startStaticCall(type(Objects.class), "requireNonNull");
-            b.string("result").doubleQuote("The operation " + instr.operation.name + " must return a non-null value, but did return a null value.");
-            b.end().end();
-        }
-
-        // Update the stack.
-        if (!instr.signature.isVoid) {
-            b.startStatement();
-            if (instr.isReturnTypeQuickening()) {
-                BytecodeRootNodeElement.startSetFrame(b, instr.signature.returnType);
-            } else {
-                BytecodeRootNodeElement.startSetFrame(b, type(Object.class));
-            }
-
-            b.string("frame");
-            if (stackEffect == 1) {
-                b.string("sp");
-            } else {
-                b.string("sp - " + (1 - stackEffect));
-            }
-            b.string("result");
-            b.end(); // setFrame
-            b.end(); // statement
-        }
-
-        if (unexpectedValue) {
-            b.end().startCatchBlock(types.UnexpectedResultException, "ex");
-            b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
-
-            if (isBoxingOverloadReturnTypeQuickening(instr)) {
-                InstructionModel generic = instr.quickeningBase.findGenericInstruction();
-                if (generic == instr) {
-                    throw new AssertionError("Unexpected generic instruction.");
-                }
-                parent.emitQuickening(b, "this", "bc", "bci", null, parent.createInstructionConstant(generic));
-            }
-
-            if (!instr.signature.isVoid) {
-                b.startStatement();
-                BytecodeRootNodeElement.startSetFrame(b, type(Object.class));
-                b.string("frame");
-                if (stackEffect == 1) {
-                    b.string("sp");
-                } else {
-                    b.string("sp - " + (1 - stackEffect));
-                }
-                b.string("ex.getResult()");
-                b.end(); // setFrame
-                b.end(); // statement
-            }
-            b.end(); // catch
-        }
-
-        // When stackEffect is negative, values should be cleared from the top of the
-        // stack.
-        InstructionModel quickeningRoot = instr.getQuickeningRoot();
-        int operandIndex = 0;
-        for (int i = stackEffect; i < 0; i++) {
-            TypeMirror genericType = quickeningRoot.signature.operandTypes.get(operandIndex);
-            if (ElementUtils.isPrimitive(genericType)) {
-                /*
-                 * If the generic type is primitive we can omit clearing in the interpreter, as the
-                 * clear is only needed for liveness in the compiler. Currently, we can't do that
-                 * for specialized quickenings as we might miss quickeninging reference types on the
-                 * stack if executeAndSpecialize is called. In the future when we keep all stack
-                 * effects in this method we be able to do better and avoid clearing also for
-                 * quickenings.
-                 */
-                b.startIf().startStaticCall(types.CompilerDirectives, "inCompiledCode").end().end().startBlock();
-                b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - " + -i));
-                b.end();
-            } else {
-                b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp - " + -i));
-            }
-            operandIndex++;
-        }
+    void storeBciInFrame(CodeTreeBuilder b) {
+        parent.emitWriteBytecodeIndexToFrame(b, localFrame(), "bci");
     }
 
-    private void storeBciInFrame(CodeTreeBuilder b) {
-        if (BytecodeRootNodeElement.isStoreBciEnabled(parent.model, tier)) {
-            BytecodeRootNodeElement.storeBciInFrame(b, parent.localFrame(), "bci");
-        }
-    }
-
-    static boolean isBoxingOverloadReturnTypeQuickening(InstructionModel instr) {
-        if (!instr.isReturnTypeQuickening()) {
-            return false;
-        }
-        SpecializationData specialization = instr.resolveSingleSpecialization();
-        if (specialization == null) { // multiple specializations handled
-            return false;
-        }
-        return specialization.getBoxingOverloads().size() > 0;
-    }
-
-    static void emitCustomStackEffect(CodeTreeBuilder continueAtBuilder, int stackEffect) {
+    void emitStackEffect(CodeTreeBuilder b, int stackEffect) {
+        String operator;
+        int effect;
         if (stackEffect > 0) {
-            continueAtBuilder.statement("sp += " + stackEffect);
+            operator = "+";
+            effect = stackEffect;
         } else if (stackEffect < 0) {
-            continueAtBuilder.statement("sp -= " + -stackEffect);
-        }
-    }
-
-    private List<CodeVariableElement> createExtraParameters() {
-        return List.of(
-                        new CodeVariableElement(type(byte[].class), "bc"),
-                        new CodeVariableElement(type(int.class), "bci"),
-                        new CodeVariableElement(type(int.class), "sp"));
-    }
-
-    private void buildCallExecute(CodeTreeBuilder b, InstructionModel instr, String evaluatedArg, List<CodeVariableElement> extraParams) {
-        boolean isVoid = instr.signature.isVoid;
-        TypeMirror cachedType = BytecodeRootNodeElement.getCachedDataClassType(instr);
-
-        b.startStatement();
-        if (!isVoid) {
-            b.type(instr.signature.returnType);
-            b.string(" result = ");
-        }
-        if (tier.isUncached()) {
-            b.staticReference(cachedType, "UNCACHED").startCall(".executeUncached");
+            operator = "-";
+            effect = -stackEffect;
         } else {
-            b.startCall("node", BytecodeRootNodeElement.executeMethodName(instr));
+            return;
         }
-
-        // If we support yield, the frame forwarded to specializations should be the local frame
-        // and not the stack frame.
-        b.string(parent.localFrame());
-
-        if (evaluatedArg != null) {
-            b.string(evaluatedArg);
-        } else if (tier.isUncached()) {
-            // The uncached version takes all of its parameters. Other versions compute them.
-            for (ConstantOperandModel constantOperand : instr.operation.constantOperands.before()) {
-                b.tree(parent.readConstantImmediate("bc", "bci", "this", instr.constantOperandImmediates.get(constantOperand), constantOperand.type()));
-            }
-
-            for (int i = 0; i < instr.signature.dynamicOperandCount; i++) {
-                TypeMirror targetType = instr.signature.getDynamicOperandType(i);
-                b.startGroup();
-                if (!ElementUtils.isObject(targetType)) {
-                    b.cast(targetType);
-                }
-                b.string(BytecodeRootNodeElement.uncheckedGetFrameObject("sp - " + (instr.signature.dynamicOperandCount - i)));
-                b.end();
-            }
-
-            for (ConstantOperandModel constantOperand : instr.operation.constantOperands.after()) {
-                b.tree(parent.readConstantImmediate("bc", "bci", "this", instr.constantOperandImmediates.get(constantOperand), constantOperand.type()));
-            }
-        }
-
-        if (parent.model.hasYieldOperation()) {
-            b.string("frame"); // passed for $stackFrame
-        }
-        b.string("this");
-        b.variables(extraParams);
-        b.end(); // call
-        b.end(); // statement
+        emitStackEffect(b, operator, String.valueOf(effect));
     }
 
-    private static void emitReturnTopOfStack(CodeTreeBuilder b) {
-        b.startReturn().string(BytecodeRootNodeElement.encodeReturnState("(sp - 1)")).end();
+    void emitStackEffect(CodeTreeBuilder b, String operator, String stackEffect) {
+        if (handlerLayout.isTailCall()) {
+            b.statement(VirtualStateElement.LOCAL_NAME, ".sp = sp ", operator, " ", stackEffect);
+        } else {
+            b.statement("sp ", operator, "= ", stackEffect);
+        }
     }
 
     private void emitBeforeReturnProfilingHandler(CodeTreeBuilder b) {
@@ -4313,6 +3003,15 @@ final class BytecodeNodeElement extends AbstractElement {
             b.string("counter");
             b.end().end();  // statement
             b.end();  // if counter > 0
+        }
+    }
+
+    enum HandlerLayout {
+        TAIL_CALL,
+        DEFAULT;
+
+        public boolean isTailCall() {
+            return this == TAIL_CALL;
         }
     }
 

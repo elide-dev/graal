@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -42,6 +42,7 @@ import org.graalvm.collections.UnmodifiableEconomicMap;
 import org.graalvm.collections.UnmodifiableMapCursor;
 
 import jdk.graal.compiler.core.common.calc.CanonicalCondition;
+import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.Stamp;
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.TypeReference;
@@ -97,7 +98,7 @@ import jdk.graal.compiler.nodes.calc.IsNullNode;
 import jdk.graal.compiler.nodes.extended.ForeignCall;
 import jdk.graal.compiler.nodes.extended.GuardedNode;
 import jdk.graal.compiler.nodes.extended.GuardingNode;
-import jdk.graal.compiler.nodes.extended.LoadHubNode;
+import jdk.graal.compiler.nodes.extended.LoadHubOrNullNode;
 import jdk.graal.compiler.nodes.extended.ValueAnchorNode;
 import jdk.graal.compiler.nodes.java.ExceptionObjectNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
@@ -385,8 +386,8 @@ public class InliningUtil extends ValueMergeUtil {
         StructuredGraph graph = invokeNode.graph();
         final NodeInputList<ValueNode> parameters = invoke.callTarget().arguments();
 
-        assert inlineGraph.getGuardsStage().ordinal() >= graph.getGuardsStage().ordinal() : Assertions.errorMessageContext("inlineGraph", inlineGraph, "inline graph stage",
-                        inlineGraph.getGuardsStage(), "graph", graph, "graph.guardsStage", graph.getGuardsStage());
+        GraalError.guarantee(inlineGraph.getGuardsStage().reachedGuardsStage(graph.getGuardsStage()),
+                        "Incompatible guards stages when inlining %s (%s) into %s (%s)", inlineGraph, inlineGraph.getGuardsStage(), graph, graph.getGuardsStage());
         assert invokeNode.graph().isBeforeStage(StageFlag.FLOATING_READS) : "inline isn't handled correctly after floating reads phase";
 
         if (receiverNullCheck && !((MethodCallTargetNode) invoke.callTarget()).isStatic()) {
@@ -487,6 +488,8 @@ public class InliningUtil extends ValueMergeUtil {
         for (int i = 0; i < returnNodes.size(); i++) {
             returnNodes.set(i, (ReturnNode) duplicates.get(returnNodes.get(i)));
         }
+        // Processing missing exception states can delete an exceptional path and its returns.
+        returnNodes.removeIf(returnNode -> !returnNode.isAlive());
         for (Invoke exit : partialIntrinsicExits) {
             // A partial intrinsic exit must be replaced with a call to
             // the intrinsified method.
@@ -656,18 +659,30 @@ public class InliningUtil extends ValueMergeUtil {
                      * canonicalization or dead code elimination. Until the usages are removed, they
                      * need some placeholder value as an input to keep the graph valid.
                      */
-                    invokeNode.replaceAtUsages(ConstantNode.defaultForKind(returnKind, graph));
+                    invokeNode.replaceAtUsages(defaultPlaceholderForInvoke(invokeNode, returnKind, graph));
                 }
             }
             GraphUtil.killCFG(invoke.next());
         }
 
         // Copy inlined methods from inlinee to caller
-        graph.updateMethods(inlineGraph);
+        graph.recordInlinedGraph(inlineGraph);
 
         graph.maybeMarkUnsafeAccess(inlineGraph);
         assert inlineGraph.getSpeculationLog() == null ||
                         inlineGraph.getSpeculationLog() == graph.getSpeculationLog() : "Only the root graph should have a speculation log";
+    }
+
+    private static ConstantNode defaultPlaceholderForInvoke(ValueNode invokeNode, JavaKind returnKind, StructuredGraph graph) {
+        Stamp invokeStamp = invokeNode.stamp(NodeView.DEFAULT);
+        if (invokeStamp instanceof IntegerStamp) {
+            /*
+             * Methods returning word types have an Object return kind but an integer invoke stamp.
+             * Use the invoke stamp so the placeholder is compatible with surviving value usages.
+             */
+            return ConstantNode.forIntegerStamp(invokeStamp, 0, graph);
+        }
+        return ConstantNode.defaultForKind(returnKind, graph);
     }
 
     /**
@@ -987,9 +1002,9 @@ public class InliningUtil extends ValueMergeUtil {
                 // Normal inlining expects all outermost inlinee frame states to
                 // denote the inlinee method
             } else if (method.equals(invoke.callTarget().targetMethod())) {
-                GraalError.shouldNotReachHere("method subsitutions are gone"); // ExcludeFromJacocoGeneratedReport
+                GraalError.shouldNotReachHere("method substitutions are gone"); // ExcludeFromJacocoGeneratedReport
             } else if (method.getName().equals(inlinedMethod.getName())) {
-                GraalError.shouldNotReachHere("method subsitutions are gone"); // ExcludeFromJacocoGeneratedReport
+                GraalError.shouldNotReachHere("method substitutions are gone"); // ExcludeFromJacocoGeneratedReport
             } else {
                 throw new AssertionError(String.format("inlinedMethod=%s frameState.method=%s frameState=%s invoke.method=%s", inlinedMethod, method, frameState,
                                 invoke.callTarget().targetMethod()));
@@ -1106,7 +1121,6 @@ public class InliningUtil extends ValueMergeUtil {
             ValueNode oldReceiver = callTarget.arguments().get(0);
             ValueNode newReceiver = oldReceiver;
             if (newReceiver.getStackKind() == JavaKind.Object) {
-
                 if (invoke.getInvokeKind() == InvokeKind.Special) {
                     Stamp paramStamp = newReceiver.stamp(NodeView.DEFAULT);
                     Stamp stamp = paramStamp.join(StampFactory.object(TypeReference.create(graph.getAssumptions(), callTarget.targetMethod().getDeclaringClass())));
@@ -1120,6 +1134,9 @@ public class InliningUtil extends ValueMergeUtil {
                 }
 
                 if (!StampTool.isPointerNonNull(newReceiver)) {
+                    // Conservative receiver stamps can require a fixed guard even after guard lowering.
+                    GraalError.guarantee(graph.getGuardsStage().allowsGuardInsertion(),
+                                    "Cannot add a receiver null check in guards stage %s for %s with receiver %s", graph.getGuardsStage(), invoke, newReceiver);
                     LogicNode condition = graph.unique(IsNullNode.create(newReceiver));
                     FixedGuardNode fixedGuard = graph.add(new FixedGuardNode(condition, NullCheckException, InvalidateReprofile, true));
                     PiNode nonNullReceiver = graph.unique(new PiNode(newReceiver, StampFactory.objectNonNull(), fixedGuard));
@@ -1139,8 +1156,11 @@ public class InliningUtil extends ValueMergeUtil {
     public static void insertTypeGuard(CoreProviders providers, Invoke invoke, ResolvedJavaType type, Speculation speculation) {
         try (DebugCloseable debug = invoke.asNode().withNodeSourcePosition()) {
             StructuredGraph graph = invoke.asNode().graph();
-            ValueNode nonNullReceiver = InliningUtil.nonNullReceiver(invoke);
-            LoadHubNode receiverHub = graph.unique(new LoadHubNode(providers.getStampProvider(), nonNullReceiver));
+            ValueNode receiver = invoke.callTarget().arguments().get(0);
+            GraalError.guarantee(receiver.getStackKind() == JavaKind.Object, "unexpected receiver kind %s", receiver.getStackKind());
+            // Use the original receiver so the type guard does not depend on the null guard.
+            // Guard scheduling can then prioritize the speculation, including for a null receiver.
+            ValueNode receiverHub = graph.addOrUniqueWithInputs(LoadHubOrNullNode.create(receiver, providers));
             ConstantNode typeHub = ConstantNode.forConstant(receiverHub.stamp(NodeView.DEFAULT),
                             providers.getConstantReflection().asObjectHub(type), providers.getMetaAccess(), graph);
 
@@ -1148,6 +1168,7 @@ public class InliningUtil extends ValueMergeUtil {
             FixedGuardNode guard = graph.add(new FixedGuardNode(typeCheck, DeoptimizationReason.TypeCheckedInliningViolated, DeoptimizationAction.InvalidateReprofile, speculation, false));
             assert invoke.predecessor() != null;
 
+            ValueNode nonNullReceiver = InliningUtil.nonNullReceiver(invoke);
             ValueNode anchoredReceiver = InliningUtil.createAnchoredReceiver(graph, guard, type, nonNullReceiver, true);
             invoke.callTarget().replaceFirstInput(nonNullReceiver, anchoredReceiver);
 
@@ -1162,7 +1183,7 @@ public class InliningUtil extends ValueMergeUtil {
         assert typeProfile.getNotRecordedProbability() == 0.0D : typeProfile;
         FrameState frameState = invoke.stateAfter();
         assert frameState != null;
-        ProfilingInfo profilingInfo = invoke.asNode().graph().getProfilingInfo(frameState.getCode().getMethod());
+        ProfilingInfo profilingInfo = invoke.asNode().graph().getProfilingInfo(invoke.asNode().graph().getCallerContext(), frameState.getCode().getMethod());
         return FALLBACK_DEOPT_SPECULATION.createSpeculationReason(frameState.getMethod(), invoke.bci(),
                         profilingInfo == null ? TriState.UNKNOWN : profilingInfo.getExceptionSeen(invoke.bci()),
                         new ReceiverTypeSpeculationContext(typeProfile));

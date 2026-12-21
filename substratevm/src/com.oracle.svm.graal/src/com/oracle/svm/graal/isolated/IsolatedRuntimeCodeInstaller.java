@@ -30,26 +30,27 @@ import org.graalvm.nativeimage.c.struct.SizeOf;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.svm.core.c.function.CEntryPointOptions;
-import com.oracle.svm.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.c.function.CEntryPointOptions;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.core.code.RuntimeCodeInfoAccess;
+import com.oracle.svm.core.code.RuntimeCodeInfoMemory;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
 import com.oracle.svm.core.graal.isolated.ClientHandle;
 import com.oracle.svm.core.graal.isolated.ClientIsolateThread;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileClient;
 import com.oracle.svm.core.graal.isolated.IsolatedCompileContext;
 import com.oracle.svm.core.graal.meta.SharedRuntimeMethod;
-import com.oracle.svm.core.memory.NativeMemory;
-import com.oracle.svm.core.meta.SharedMethod;
-import com.oracle.svm.core.nmt.NmtCategory;
+import com.oracle.svm.guest.staging.core.memory.NativeMemory;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
 import com.oracle.svm.graal.meta.RuntimeCodeInstaller;
 import com.oracle.svm.graal.meta.SubstrateInstalledCodeImpl;
 import com.oracle.svm.graal.meta.SubstrateMethod;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
-import jdk.graal.compiler.word.Word;
 
 public final class IsolatedRuntimeCodeInstaller extends RuntimeCodeInstaller {
 
@@ -113,6 +114,9 @@ public final class IsolatedRuntimeCodeInstaller extends RuntimeCodeInstaller {
         CodeInfo codeInfo = RuntimeCodeInfoAccess.allocateMethodInfo();
         doPrepareInstall(adjuster, codeInfo);
         RuntimeCodeInfoAccess.guaranteeAllObjectsInImageHeap(codeInfo);
+
+        // Code memory was allocated in the client isolate. Only the metadata belongs to this isolate.
+        RuntimeCodeInfoMemory.singleton().updateSizeCounters(codeInfo, false);
 
         ClientHandle<CompilationIdentifier> id = IsolatedHandles.nullHandle();
         if (compilationId instanceof IsolatedObjectProxy<?>) {

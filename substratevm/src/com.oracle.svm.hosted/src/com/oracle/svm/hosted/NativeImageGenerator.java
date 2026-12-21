@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,11 +29,10 @@ import static com.oracle.svm.core.imagelayer.LayeredImageOptions.LayerCreate;
 import static com.oracle.svm.hosted.NativeImageOptions.DiagnosticsDir;
 import static com.oracle.svm.hosted.NativeImageOptions.DiagnosticsMode;
 import static jdk.graal.compiler.hotspot.JVMCIVersionCheck.OPEN_LABSJDK_RELEASE_URL_PATTERN;
-import static jdk.graal.compiler.replacements.StandardGraphBuilderPlugins.registerInvocationPlugins;
+import static jdk.graal.compiler.vector.phases.LoopVectorizationPhase.Options.VectorizeLoops;
 
 import java.io.IOException;
 import java.lang.annotation.Annotation;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -46,16 +45,16 @@ import java.util.List;
 import java.util.ListIterator;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.EconomicSet;
-import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
@@ -75,11 +74,10 @@ import org.graalvm.nativeimage.hosted.Feature.OnAnalysisExitAccess;
 import org.graalvm.nativeimage.impl.APIDeprecationSupport;
 import org.graalvm.nativeimage.impl.AnnotationExtractor;
 import org.graalvm.nativeimage.impl.CConstantValueSupport;
-import org.graalvm.nativeimage.impl.RuntimeClassInitializationSupport;
 import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
-import org.graalvm.nativeimage.impl.SizeOfSupport;
+import org.graalvm.nativeimage.impl.RuntimeStateSupport;
+import org.graalvm.nativeimage.impl.VMRuntimeSupport;
 import org.graalvm.word.PointerBase;
-
 import com.oracle.graal.pointsto.AnalysisObjectScanningObserver;
 import com.oracle.graal.pointsto.AnalysisPolicy;
 import com.oracle.graal.pointsto.BigBang;
@@ -87,7 +85,6 @@ import com.oracle.graal.pointsto.ClassInclusionPolicy;
 import com.oracle.graal.pointsto.ObjectScanningObserver;
 import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
-import com.oracle.graal.pointsto.flow.MethodTypeFlowBuilder;
 import com.oracle.graal.pointsto.flow.context.bytecode.BytecodeSensitiveAnalysisPolicy;
 import com.oracle.graal.pointsto.heap.HeapSnapshotVerifier;
 import com.oracle.graal.pointsto.heap.HostedValuesProvider;
@@ -96,7 +93,6 @@ import com.oracle.graal.pointsto.heap.ImageHeapScanner;
 import com.oracle.graal.pointsto.infrastructure.SubstitutionProcessor;
 import com.oracle.graal.pointsto.infrastructure.WrappedJavaMethod;
 import com.oracle.graal.pointsto.meta.AnalysisFactory;
-import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
@@ -115,24 +111,21 @@ import com.oracle.graal.reachability.ReachabilityAnalysisFactory;
 import com.oracle.graal.reachability.ReachabilityMethodProcessingHandler;
 import com.oracle.graal.reachability.ReachabilityObjectScanner;
 import com.oracle.graal.reachability.SimpleInMemoryMethodSummaryProvider;
-import com.oracle.svm.common.meta.MultiMethod;
+import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.BuildArtifacts;
-import com.oracle.svm.core.BuildPhaseProvider;
+import com.oracle.svm.core.BuildPhaseProviderImpl;
 import com.oracle.svm.core.ClassLoaderSupport;
+import com.oracle.svm.core.ForeignSupport;
 import com.oracle.svm.core.FutureDefaultsOptions;
-import com.oracle.svm.core.JavaMainWrapper.JavaMainSupport;
 import com.oracle.svm.core.LinkerInvocation;
+import com.oracle.svm.core.MethodRefHolder;
 import com.oracle.svm.core.MissingRegistrationSupport;
 import com.oracle.svm.core.OS;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateTargetDescription;
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.c.libc.LibCBase;
-import com.oracle.svm.core.c.libc.NoLibC;
-import com.oracle.svm.core.c.libc.TemporaryBuildDirectoryProvider;
+import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.c.struct.BuilderSizeOfSupport;
 import com.oracle.svm.core.c.struct.OffsetOf;
-import com.oracle.svm.core.config.ConfigurationValues;
 import com.oracle.svm.core.cpufeature.RuntimeCPUFeatureCheck;
 import com.oracle.svm.core.graal.EconomyGraalConfiguration;
 import com.oracle.svm.core.graal.GraalConfiguration;
@@ -156,27 +149,28 @@ import com.oracle.svm.core.graal.word.SubstrateWordOperationPlugins;
 import com.oracle.svm.core.graal.word.SubstrateWordTypes;
 import com.oracle.svm.core.heap.BarrierSetProvider;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
-import com.oracle.svm.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.image.ImageHeapLayouter;
+import com.oracle.svm.core.image.ImageHeapObjectSorter;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
+import com.oracle.svm.core.jdk.ImageKindInfoSingleton;
 import com.oracle.svm.core.jdk.ServiceCatalogSupport;
-import com.oracle.svm.core.layeredimagesingleton.LayeredImageSingletonSupport;
-import com.oracle.svm.core.meta.MethodOffset;
-import com.oracle.svm.core.meta.MethodPointer;
-import com.oracle.svm.core.option.HostedOptionValues;
-import com.oracle.svm.core.option.OptionClassFilter;
-import com.oracle.svm.core.option.RuntimeOptionValues;
-import com.oracle.svm.core.option.SharedLayerRuntimeOptionsValues;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
+import com.oracle.svm.core.layeredimagesingleton.LoadedLayeredImageSingletonInfo;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.util.ExitStatus;
 import com.oracle.svm.core.util.InterruptImageBuilding;
-import com.oracle.svm.core.util.LayeredHostedImageHeapMapCollector;
-import com.oracle.svm.core.util.LayeredImageHeapMapStore;
-import com.oracle.svm.core.util.ObservableImageHeapMapProvider;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.util.UserErrorSupportImpl;
+import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
+import com.oracle.svm.guest.staging.option.SharedLayerRuntimeOptionsValues;
+import com.oracle.svm.guest.staging.util.LayeredHostedImageHeapMapCollector;
+import com.oracle.svm.guest.staging.util.LayeredImageHeapMapStore;
+import com.oracle.svm.guest.staging.util.ObservableImageHeapMapProvider;
 import com.oracle.svm.hosted.BuildArtifactsExporter.BuildArtifactsImpl;
 import com.oracle.svm.hosted.FeatureImpl.AfterAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.AfterCompilationAccessImpl;
@@ -202,7 +196,6 @@ import com.oracle.svm.hosted.analysis.NativeImageReachabilityAnalysisEngine;
 import com.oracle.svm.hosted.analysis.ReachabilityTracePrinter;
 import com.oracle.svm.hosted.analysis.SVMAnalysisMetaAccess;
 import com.oracle.svm.hosted.analysis.SubstrateUnsupportedFeatures;
-import com.oracle.svm.hosted.annotation.SubstrateAnnotationExtractor;
 import com.oracle.svm.hosted.c.CAnnotationProcessorCache;
 import com.oracle.svm.hosted.c.CConstantValueSupportImpl;
 import com.oracle.svm.hosted.c.CGlobalDataFeature;
@@ -217,12 +210,14 @@ import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.classinitialization.SimulateClassInitializerSupport;
 import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
 import com.oracle.svm.hosted.code.CEntryPointData;
+import com.oracle.svm.hosted.code.CEntryPointGuestValue;
 import com.oracle.svm.hosted.code.CFunctionSubstitutionProcessor;
 import com.oracle.svm.hosted.code.CompileQueue;
 import com.oracle.svm.hosted.code.HostedRuntimeConfigurationBuilder;
 import com.oracle.svm.hosted.code.NativeMethodSubstitutionProcessor;
 import com.oracle.svm.hosted.code.RestrictHeapAccessCalleesImpl;
-import com.oracle.svm.hosted.code.SubstrateGraphMakerFactory;
+import com.oracle.svm.hosted.code.SnippetCompilationPolicy;
+import com.oracle.svm.hosted.diagnostic.HostedHeapDumpHandler;
 import com.oracle.svm.hosted.heap.ObservableImageHeapMapProviderImpl;
 import com.oracle.svm.hosted.heap.SVMImageHeapScanner;
 import com.oracle.svm.hosted.heap.SVMImageHeapVerifier;
@@ -232,8 +227,9 @@ import com.oracle.svm.hosted.image.NativeImageCodeCache;
 import com.oracle.svm.hosted.image.NativeImageCodeCacheFactory;
 import com.oracle.svm.hosted.image.NativeImageHeap;
 import com.oracle.svm.hosted.image.PreserveOptionsSupport;
+import com.oracle.svm.hosted.imagelayer.AccessImageSingletonFeature;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
-import com.oracle.svm.hosted.imagelayer.LoadImageSingletonFeature;
+import com.oracle.svm.hosted.imagelayer.LayeredFoldFeature;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerLoader;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerSnapshotUtil;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerWriter;
@@ -248,9 +244,12 @@ import com.oracle.svm.hosted.methodhandles.SVMMethodHandleWithExceptionPlugin;
 import com.oracle.svm.hosted.option.HostedOptionProvider;
 import com.oracle.svm.hosted.phases.CInterfaceInvocationPlugin;
 import com.oracle.svm.hosted.phases.ConstantFoldLoadFieldPlugin;
+import com.oracle.svm.hosted.phases.DevirtualizeInterfaceCallPlugin;
 import com.oracle.svm.hosted.phases.EarlyConstantFoldLoadFieldPlugin;
+import com.oracle.svm.hosted.phases.GuestFoldInvocationPlugin;
 import com.oracle.svm.hosted.phases.ImageBuildStatisticsCounterPhase;
 import com.oracle.svm.hosted.phases.InjectedAccessorsPlugin;
+import com.oracle.svm.hosted.phases.PruneFrameStateValuesPhase;
 import com.oracle.svm.hosted.phases.SubstrateClassInitializationPlugin;
 import com.oracle.svm.hosted.phases.VerifyDeoptLIRFrameStatesPhase;
 import com.oracle.svm.hosted.phases.VerifyNoGuardsPhase;
@@ -264,18 +263,25 @@ import com.oracle.svm.hosted.substitute.SubstitutionInvocationPlugins;
 import com.oracle.svm.hosted.util.CPUTypeAArch64;
 import com.oracle.svm.hosted.util.CPUTypeAMD64;
 import com.oracle.svm.hosted.util.CPUTypeRISCV64;
-import com.oracle.svm.util.AnnotationUtil;
-import com.oracle.svm.util.ClassUtil;
-import com.oracle.svm.util.GraalAccess;
+import com.oracle.svm.shared.ImageLayerBuildingSupportProvider;
+import com.oracle.svm.shared.c.libc.LibCBase;
+import com.oracle.svm.shared.c.libc.NoLibC;
+import com.oracle.svm.shared.option.HostedOptionValues;
+import com.oracle.svm.shared.option.OptionClassFilter;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl;
+import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl.HostedManagement;
+import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;
+import com.oracle.svm.shared.util.ClassUtil;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.ReflectionUtil.ReflectionUtilError;
+import com.oracle.svm.shared.util.StringUtil;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.ImageBuildStatistics;
-import com.oracle.svm.util.ReflectionUtil;
-import com.oracle.svm.util.ReflectionUtil.ReflectionUtilError;
-import com.oracle.svm.util.StringUtil;
-
-import jdk.graal.compiler.api.replacements.Fold;
+import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
-import jdk.graal.compiler.bytecode.BytecodeProvider;
-import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecodeProvider;
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.NativeImageSupport;
 import jdk.graal.compiler.core.common.spi.ForeignCallsProvider;
@@ -291,26 +297,30 @@ import jdk.graal.compiler.java.BciBlockMapping;
 import jdk.graal.compiler.lir.phases.LIRSuites;
 import jdk.graal.compiler.loop.phases.ConvertDeoptimizeToGuardPhase;
 import jdk.graal.compiler.nodes.GraphEncoder;
-import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.gc.BarrierSet;
 import jdk.graal.compiler.nodes.graphbuilderconf.ClassInitializationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.GeneratedPluginFactory;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
+import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
+import jdk.graal.compiler.nodes.graphbuilderconf.NodePlugin;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.nodes.spi.LoweringProvider;
 import jdk.graal.compiler.nodes.spi.StampProvider;
+import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.BasePhase;
 import jdk.graal.compiler.phases.FloatingGuardPhase;
 import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.Speculative;
+import jdk.graal.compiler.phases.common.AbstractInliningPhase;
 import jdk.graal.compiler.phases.common.AddressLoweringPhase;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 import jdk.graal.compiler.phases.common.DeoptimizationGroupingPhase;
+import jdk.graal.compiler.phases.common.FinalCanonicalizerPhase;
 import jdk.graal.compiler.phases.common.FrameStateAssignmentPhase;
 import jdk.graal.compiler.phases.common.LoopSafepointInsertionPhase;
 import jdk.graal.compiler.phases.common.TransplantGraphsPhase;
-import jdk.graal.compiler.phases.common.inlining.InliningPhase;
+import jdk.graal.compiler.phases.schedule.SchedulePhase;
 import jdk.graal.compiler.phases.tiers.HighTierContext;
 import jdk.graal.compiler.phases.tiers.LowTierContext;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
@@ -318,25 +328,26 @@ import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
 import jdk.graal.compiler.replacements.NodeIntrinsificationProvider;
+import jdk.graal.compiler.replacements.StandardGraphBuilderPlugins;
 import jdk.graal.compiler.replacements.TargetGraphBuilderPlugins;
 import jdk.graal.compiler.word.WordOperationPlugin;
 import jdk.graal.compiler.word.WordTypes;
 import jdk.internal.loader.ClassLoaders;
 import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.amd64.AMD64;
+import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.code.CodeCacheProvider;
 import jdk.vm.ci.code.TargetDescription;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MetaAccessProvider;
-import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.MethodHandleAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.riscv64.RISCV64;
 
 public class NativeImageGenerator {
-
     protected final FeatureHandler featureHandler;
     protected final ImageClassLoader loader;
     protected final HostedOptionProvider optionProvider;
@@ -349,22 +360,40 @@ public class NativeImageGenerator {
     protected AbstractImage image;
     protected AtomicBoolean buildStarted = new AtomicBoolean();
 
-    protected Pair<Method, CEntryPointData> mainEntryPoint;
+    protected MainEntryPoint mainEntryPoint;
 
-    public NativeImageGenerator(ImageClassLoader loader, HostedOptionProvider optionProvider, Pair<Method, CEntryPointData> mainEntryPoint, ProgressReporter reporter) {
+    public NativeImageGenerator(ImageClassLoader loader, HostedOptionProvider optionProvider, MainEntryPoint mainEntryPoint, ProgressReporter reporter) {
+        this(loader, optionProvider, mainEntryPoint, reporter, new FeatureHandler());
+    }
+
+    protected NativeImageGenerator(ImageClassLoader loader, HostedOptionProvider optionProvider, MainEntryPoint mainEntryPoint, ProgressReporter reporter, FeatureHandler featureHandler) {
         this.loader = loader;
         this.mainEntryPoint = mainEntryPoint;
-        this.featureHandler = new FeatureHandler();
+        this.featureHandler = featureHandler;
         this.optionProvider = optionProvider;
         this.reporter = reporter;
-        optionProvider.getHostedValues().put(CompilationAlarm.Options.CompilationNoProgressPeriod, 0D);
 
-        if (!optionProvider.getHostedValues().containsKey(BciBlockMapping.Options.MaxDuplicationFactor)) {
+        configureHostedCompilerOptions(optionProvider.getHostedValues());
+    }
+
+    private static void configureHostedCompilerOptions(EconomicMap<OptionKey<?>, Object> hostedValues) {
+        hostedValues.put(CompilationAlarm.Options.CompilationNoProgressPeriod, 0D);
+
+        if (!hostedValues.containsKey(BciBlockMapping.Options.MaxDuplicationFactor)) {
             /*
              * Not being able to parse irreducible loops and jsr/ret structures means that image
              * generation fails. We therefore allow a good bit of duplication.
              */
-            optionProvider.getHostedValues().put(BciBlockMapping.Options.MaxDuplicationFactor, 10.0);
+            hostedValues.put(BciBlockMapping.Options.MaxDuplicationFactor, 10.0);
+        }
+
+        if (!SubstrateOptions.isMaximumOptimizationLevel(hostedValues)) {
+            /*
+             * Loop vectorization can increase code size by emitting both a vector loop and a
+             * scalar tail. Enable it by default only at -O3 because the speedup depends on the
+             * workload.
+             */
+            VectorizeLoops.putIfAbsent(hostedValues, false);
         }
     }
 
@@ -451,11 +480,43 @@ public class NativeImageGenerator {
         return false;
     }
 
-    protected SubstrateTargetDescription createTarget() {
+    /**
+     * Returns whether {@code platform} is assignable to at least one entry in {@code platforms}.
+     */
+    public static boolean includedIn(ResolvedJavaType platform, List<ResolvedJavaType> platforms) {
+        for (ResolvedJavaType platformGroup : platforms) {
+            if (platformGroup.isAssignableFrom(platform)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void loadAndInstallLayeredSingletons(HostedImageLayerBuildingSupport support, HostedManagement hostedSingletonManagement) {
+        /*
+         * Note we are intentionally adding this singleton early as build flags may depend on it. We
+         * also intentionally do not mark this singleton as a LayerImageSingleton to prevent
+         * circular dependency complications.
+         */
+        ImageSingletons.add(ImageLayerBuildingSupportProvider.class, support);
+
+        EconomicSet<Class<?>> loadedSingletonKeys = EconomicSet.emptySet();
+        if (support.getSingletonLoader() != null) {
+            /*
+             * Note eventually this may need to be moved to a later point after the Options Image
+             * Singleton is installed.
+             */
+            loadedSingletonKeys = hostedSingletonManagement.installSingletons(support.getSingletonLoader().loadImageSingletons());
+        }
+        /* Document what was installed during loading. */
+        ImageSingletons.add(LoadedLayeredImageSingletonInfo.class, new LoadedLayeredImageSingletonInfo(loadedSingletonKeys));
+    }
+
+    protected SubstrateTarget createTarget() {
         return createTarget(loader.platform);
     }
 
-    public static SubstrateTargetDescription createTarget(Platform platform) {
+    public static SubstrateTarget createTarget(Platform platform) {
         if (includedIn(platform, Platform.AMD64.class)) {
             EnumSet<AMD64.CPUFeature> features = CPUTypeAMD64.getSelectedFeatures();
             features.addAll(parseCSVtoEnum(AMD64.CPUFeature.class, NativeImageOptions.CPUFeatures.getValue().values(), AMD64.CPUFeature.values()));
@@ -466,29 +527,30 @@ public class NativeImageGenerator {
             if (NativeImageOptions.RuntimeCheckedCPUFeatures.hasBeenSet()) {
                 runtimeCheckedFeatures.addAll(parseCSVtoEnum(AMD64.CPUFeature.class, NativeImageOptions.RuntimeCheckedCPUFeatures.getValue().values(), AMD64.CPUFeature.values()));
             } else {
-                var disabledFeatures = RuntimeCPUFeatureCheck.getDefaultDisabledFeatures(GraalAccess.getOriginalTarget().arch);
-                for (Enum<?> feature : RuntimeCPUFeatureCheck.getSupportedFeatures(GraalAccess.getOriginalTarget().arch)) {
+                Architecture arch = GuestAccess.get().getTarget().arch;
+                var disabledFeatures = RuntimeCPUFeatureCheck.getDefaultDisabledFeatures(arch);
+                for (Enum<?> feature : RuntimeCPUFeatureCheck.getSupportedFeatures(arch)) {
                     if (!disabledFeatures.contains(feature)) {
                         runtimeCheckedFeatures.add((AMD64.CPUFeature) feature);
                     }
                 }
             }
             AMD64 architecture = new AMD64(features);
-            return new SubstrateTargetDescription(architecture, true, 16, 0, runtimeCheckedFeatures);
+            return new SubstrateTarget(architecture, true, 16, 0, runtimeCheckedFeatures);
         } else if (includedIn(platform, Platform.AARCH64.class)) {
             EnumSet<AArch64.CPUFeature> features = CPUTypeAArch64.getSelectedFeatures();
             features.addAll(parseCSVtoEnum(AArch64.CPUFeature.class, NativeImageOptions.CPUFeatures.getValue().values(), AArch64.CPUFeature.values()));
             AArch64 architecture = new AArch64(features);
             // runtime checked features are the same as static features on AArch64 for now
             EnumSet<AArch64.CPUFeature> runtimeCheckedFeatures = architecture.getFeatures().clone();
-            return new SubstrateTargetDescription(architecture, true, 16, 0, runtimeCheckedFeatures);
+            return new SubstrateTarget(architecture, true, 16, 0, runtimeCheckedFeatures);
         } else if (includedIn(platform, Platform.RISCV64.class)) {
             EnumSet<RISCV64.CPUFeature> features = CPUTypeRISCV64.getSelectedFeatures();
             features.addAll(parseCSVtoEnum(RISCV64.CPUFeature.class, NativeImageOptions.CPUFeatures.getValue().values(), RISCV64.CPUFeature.values()));
             RISCV64 architecture = new RISCV64(features);
             // runtime checked features are the same as static features on RISCV64 for now
             EnumSet<RISCV64.CPUFeature> runtimeCheckedFeatures = architecture.getFeatures().clone();
-            return new SubstrateTargetDescription(architecture, true, 16, 0, runtimeCheckedFeatures);
+            return new SubstrateTarget(architecture, true, 16, 0, runtimeCheckedFeatures);
         } else {
             throw UserError.abort("Architecture specified by platform is not supported: %s", platform.getClass().getTypeName());
         }
@@ -497,8 +559,8 @@ public class NativeImageGenerator {
     /**
      * Executes the image build. Only one image can be built with this generator.
      */
-    public void run(Map<Method, CEntryPointData> entryPoints,
-                    JavaMainSupport javaMainSupport, String imageName,
+    public void run(Map<ResolvedJavaMethod, CEntryPointData> entryPoints,
+                    ResolvedJavaType javaMainClass, ResolvedJavaMethod javaMainMethod, String imageName,
                     NativeImageKind k,
                     SubstitutionProcessor harnessSubstitutions,
                     EconomicSet<String> allOptionNames, TimerCollection timerCollection) {
@@ -517,23 +579,38 @@ public class NativeImageGenerator {
                             "Please use the latest JVMCI JDK from %s.", System.getProperty("java.home"), OPEN_LABSJDK_RELEASE_URL_PATTERN);
         }
 
-        setSystemPropertiesForImageLate(k);
-
         var hostedOptionValues = new HostedOptionValues(optionProvider.getHostedValues());
-        var tempDirectoryOptionValue = NativeImageOptions.TempDirectory.getValue(hostedOptionValues).lastValue().orElse(null);
-        try (TemporaryBuildDirectoryProviderImpl tempDirectoryProvider = new TemporaryBuildDirectoryProviderImpl(tempDirectoryOptionValue)) {
-            var builderTempDir = tempDirectoryProvider.getTemporaryBuildDirectory();
-            HostedImageLayerBuildingSupport imageLayerSupport = HostedImageLayerBuildingSupport.initialize(hostedOptionValues, loader, builderTempDir);
-            ImageSingletonsSupportImpl.HostedManagement.install(new ImageSingletonsSupportImpl.HostedManagement(imageLayerSupport, loader.classLoaderSupport.annotationExtractor), imageLayerSupport);
+        var tempDirectoryOptionValue = NativeImageOptions.TempDirectory.getValue(hostedOptionValues.get()).lastValue().orElse(null);
+        try (TemporaryBuildDirectoryProviderImpl tempDirectoryProvider = new TemporaryBuildDirectoryProviderImpl(tempDirectoryOptionValue);
+                        HostedImageLayerBuildingSupport imageLayerSupport = HostedImageLayerBuildingSupport.initialize(hostedOptionValues, loader,
+                                        tempDirectoryProvider.getTemporaryBuildDirectory())) {
+            loader.initBuilderModules();
+
+            installSingletonRegistries(imageLayerSupport);
+
+            setSystemPropertiesForImageLate(k);
 
             ImageSingletons.add(LayeredImageSingletonSupport.class, (LayeredImageSingletonSupport) ImageSingletonsSupportImpl.get());
             ImageSingletons.add(ProgressReporter.class, reporter);
             ImageSingletons.add(DeadlockWatchdog.class, loader.watchdog);
             ImageSingletons.add(TimerCollection.class, timerCollection);
             ImageSingletons.add(ImageBuildStatistics.TimerCollectionPrinter.class, timerCollection);
-            ImageSingletons.add(AnnotationExtractor.class, loader.classLoaderSupport.annotationExtractor);
+            ImageSingletons.add(AnnotationExtractor.class, loader.classLoaderSupport.getAnnotationExtractor());
+            if (GuestAccess.get().isFullyIsolated()) {
+                GuestImageGeneratorSupport.registerAnnotationExtractor();
+            }
             ImageSingletons.add(BuildArtifacts.class, new BuildArtifactsImpl());
             ImageSingletons.add(HostedOptionValues.class, hostedOptionValues);
+            if (ImageLayerBuildingSupport.firstImageBuild()) {
+                RuntimeSupport runtimeSupport = new RuntimeSupport();
+                /*
+                 * GR-76880 tracks whether guest/staging should support automatic singleton registration.
+                 * Use @AutomaticallyRegisteredImageSingleton here if that support becomes available.
+                 */
+                ImageSingletons.add(VMRuntimeSupport.class, runtimeSupport);
+                ImageSingletons.add(RuntimeStateSupport.class, runtimeSupport);
+                ImageSingletons.add(RuntimeSupport.class, runtimeSupport);
+            }
             if (ImageLayerBuildingSupport.lastImageBuild()) {
                 ImageSingletons.add(RuntimeOptionValues.class, new RuntimeOptionValues(optionProvider.getRuntimeValues(), allOptionNames));
             } else {
@@ -541,7 +618,7 @@ public class NativeImageGenerator {
             }
             ImageSingletons.add(TemporaryBuildDirectoryProvider.class, tempDirectoryProvider);
 
-            doRun(entryPoints, javaMainSupport, imageName, k, harnessSubstitutions);
+            doRun(entryPoints, javaMainClass, javaMainMethod, imageName, k, harnessSubstitutions);
         } finally {
             reporter.ensureCreationStageEndCompleted();
         }
@@ -556,9 +633,17 @@ public class NativeImageGenerator {
     private static void setSystemPropertiesForImageLate(NativeImageKind imageKind) {
         VMError.guarantee(ImageInfo.inImageBuildtimeCode(), "System property to indicate image build time is set earlier, before listing classes");
         if (imageKind.isExecutable) {
-            System.setProperty(ImageInfo.PROPERTY_IMAGE_KIND_KEY, ImageInfo.PROPERTY_IMAGE_KIND_VALUE_EXECUTABLE);
+            setSystemPropertiesForImageLate(ImageInfo.PROPERTY_IMAGE_KIND_VALUE_EXECUTABLE);
         } else {
-            System.setProperty(ImageInfo.PROPERTY_IMAGE_KIND_KEY, ImageInfo.PROPERTY_IMAGE_KIND_VALUE_SHARED_LIBRARY);
+            setSystemPropertiesForImageLate(ImageInfo.PROPERTY_IMAGE_KIND_VALUE_SHARED_LIBRARY);
+        }
+    }
+
+    private static void setSystemPropertiesForImageLate(String propertyValue) {
+        if (ImageLayerBuildingSupport.lastImageBuild()) {
+            ImageKindInfoSingleton singleton = new ImageKindInfoSingleton();
+            singleton.setImageKindInfoProperty(propertyValue);
+            ImageSingletons.add(ImageKindInfoSingleton.class, singleton);
         }
     }
 
@@ -566,14 +651,21 @@ public class NativeImageGenerator {
         System.clearProperty(ImageInfo.PROPERTY_IMAGE_KIND_KEY);
     }
 
-    protected void doRun(Map<Method, CEntryPointData> entryPoints, JavaMainSupport javaMainSupport, String imageName, NativeImageKind k, SubstitutionProcessor harnessSubstitutions) {
+    /**
+     * Executes the image build after top-level image builder setup has completed.
+     *
+     * @param javaMainMethod application Java main method to install before analysis, or {@code null}
+     *            when the selected entry point already is a C entry point
+     */
+    protected void doRun(Map<ResolvedJavaMethod, CEntryPointData> entryPoints, ResolvedJavaType javaMainClass, ResolvedJavaMethod javaMainMethod, String imageName, NativeImageKind k,
+                    SubstitutionProcessor harnessSubstitutions) {
         List<HostedMethod> hostedEntryPoints = new ArrayList<>();
 
-        OptionValues options = HostedOptionValues.singleton();
+        OptionValues options = HostedOptionValues.singleton().get();
 
-        try (DebugContext debug = new Builder(options, new GraalDebugHandlersFactory(GraalAccess.getOriginalSnippetReflection())).build();
+        try (DebugContext debug = new Builder(options, new GraalDebugHandlersFactory(GuestAccess.get().getSnippetReflection())).build();
                         DebugCloseable _ = () -> featureHandler.forEachFeature(Feature::cleanup)) {
-            setupNativeImage(options, entryPoints, javaMainSupport, imageName, harnessSubstitutions, debug);
+            setupNativeImage(options, entryPoints, javaMainClass, javaMainMethod, imageName, harnessSubstitutions, debug);
 
             boolean returnAfterAnalysis = runPointsToAnalysis(imageName, options, debug);
             if (returnAfterAnalysis) {
@@ -601,17 +693,27 @@ public class NativeImageGenerator {
                 new UniverseBuilder(aUniverse, bb.getMetaAccess(), hUniverse, hMetaAccess, HostedConfiguration.instance().createStrengthenGraphs(bb, hUniverse),
                                 bb.getUnsupportedFeatures()).build(debug);
 
-                BuildPhaseProvider.markHostedUniverseBuilt();
+                BuildPhaseProviderImpl.markHostedUniverseBuilt();
                 ClassInitializationSupport classInitializationSupport = bb.getHostVM().getClassInitializationSupport();
                 SubstratePlatformConfigurationProvider platformConfig = getPlatformConfig(hMetaAccess);
                 runtimeConfiguration = new HostedRuntimeConfigurationBuilder(options, bb.getHostVM(), hUniverse, hMetaAccess,
-                                bb.getProviders(MultiMethod.ORIGINAL_METHOD), classInitializationSupport, platformConfig,
-                                bb.getSnippetReflectionProvider()).build();
+                                classInitializationSupport, platformConfig, bb.getSnippetReflectionProvider()).build();
+                if (GraalConfiguration.hostedInstance() instanceof HostedGraalConfiguration hostedGraalConfiguration) {
+                    hostedGraalConfiguration.setRuntimeConfiguration(runtimeConfiguration);
+                    hostedGraalConfiguration.setHostedUniverse(hUniverse);
+                }
 
-                registerGraphBuilderPlugins(featureHandler, runtimeConfiguration, (HostedProviders) runtimeConfiguration.getProviders(), bb.getMetaAccess(), aUniverse,
-                                nativeLibraries, loader, ParsingReason.AOTCompilation, bb.getAnnotationSubstitutionProcessor(),
-                                new SubstrateClassInitializationPlugin((SVMHost) aUniverse.hostVM()),
-                                ConfigurationValues.getTarget(), this.isStubBasedPluginsSupported());
+                // HostedRuntimeConfigurationBuilder already created the default policy's providers.
+                for (SnippetCompilationPolicy policy : HostedConfiguration.instance().getSnippetCompilationPolicies()) {
+                    HostedProviders providers = (HostedProviders) runtimeConfiguration.getProviders();
+                    if (policy != HostedConfiguration.instance().getDefaultSnippetCompilationPolicy()) {
+                        providers = policy.createHostedProviders(providers, hUniverse);
+                    }
+                    ClassInitializationPlugin classInitializationPlugin = policy.getAnalysisProviders().getGraphBuilderPlugins().getClassInitializationPlugin();
+                    registerGraphBuilderPlugins(featureHandler, providers, bb.getMetaAccess(), nativeLibraries, loader, ParsingReason.AOTCompilation,
+                                    bb.getAnnotationSubstitutionProcessor(), classInitializationPlugin, SubstrateTarget.singleton(), this.isStubBasedPluginsSupported());
+                    policy.prepareBackendProviders(runtimeConfiguration);
+                }
 
                 if (NativeImageOptions.PrintUniverse.getValue()) {
                     hUniverse.printTypes();
@@ -646,7 +748,8 @@ public class NativeImageGenerator {
             }
 
             var hConstantReflection = (HostedConstantReflectionProvider) runtimeConfiguration.getProviders().getConstantReflection();
-            heap = new NativeImageHeap(aUniverse, hUniverse, hMetaAccess, hConstantReflection, ImageSingletons.lookup(ImageHeapLayouter.class));
+            ImageHeapLayouter imageHeapLayouter = ImageSingletons.lookup(ImageHeapLayouter.class);
+            heap = new NativeImageHeap(aUniverse, hUniverse, hMetaAccess, hConstantReflection, imageHeapLayouter);
 
             if (ImageLayerBuildingSupport.buildingSharedLayer()) {
                 HostedImageLayerBuildingSupport.singleton().getWriter().setNativeImageHeap(heap);
@@ -655,17 +758,21 @@ public class NativeImageGenerator {
             BeforeCompilationAccessImpl beforeCompilationConfig = new BeforeCompilationAccessImpl(featureHandler, loader, aUniverse, hUniverse, heap, debug, runtimeConfiguration, nativeLibraries);
             featureHandler.forEachFeature(feature -> feature.beforeCompilation(beforeCompilationConfig));
 
-            BuildPhaseProvider.markReadyForCompilation();
+            BuildPhaseProviderImpl.markReadyForCompilation();
 
             NativeImageCodeCache codeCache;
-            CompileQueue compileQueue;
             try (StopTimer _ = TimerCollection.createTimerAndStart(TimerCollection.Registry.COMPILE_TOTAL)) {
-                compileQueue = HostedConfiguration.instance().createCompileQueue(debug, featureHandler, hUniverse, runtimeConfiguration, DeoptTester.enabled());
+                CompileQueue compileQueue = HostedConfiguration.instance().createCompileQueue(debug, featureHandler, hUniverse, runtimeConfiguration, DeoptTester.enabled());
                 if (ImageSingletons.contains(RuntimeCompilationCallbacks.class)) {
                     ImageSingletons.lookup(RuntimeCompilationCallbacks.class).onCompileQueueCreation(bb, hUniverse, compileQueue);
                 }
                 compileQueue.finish(debug);
-                BuildPhaseProvider.markCompileQueueFinished();
+                try {
+                    compileQueue.runOnExecutor(() -> HostedConfiguration.instance().afterCompileQueue(debug, compileQueue));
+                } catch (InterruptedException e) {
+                    throw new InterruptImageBuilding();
+                }
+                BuildPhaseProviderImpl.markCompileQueueFinished();
 
                 /* release memory taken by graphs for the image writing */
                 hUniverse.getMethods().forEach(HostedMethod::clear);
@@ -681,7 +788,11 @@ public class NativeImageGenerator {
                 AfterCompilationAccessImpl config = new AfterCompilationAccessImpl(featureHandler, loader, aUniverse, hUniverse, compileQueue.getCompilations(), codeCache, heap, debug,
                                 runtimeConfiguration, nativeLibraries);
                 featureHandler.forEachFeature(feature -> feature.afterCompilation(config));
-                BuildPhaseProvider.markCompilationFinished();
+                /* Release compilation debug payload when no later consumer needs it. */
+                codeCache.clearCompilationDebugInfo();
+                BuildPhaseProviderImpl.markCompilationFinished();
+                /* Runtime metadata and feature callbacks no longer need the compile queue maps. */
+                compileQueue.purge();
             }
 
             /* Re-run shadow heap verification after compilation. */
@@ -701,15 +812,16 @@ public class NativeImageGenerator {
 
                         verifyAndSealShadowHeap(codeCache, debug, heap);
 
-                        buildNativeImageHeap(heap, codeCache);
+                        ImageHeapLayoutInfo heapLayout = buildNativeImageHeap(heap, codeCache);
+                        BuildPhaseProviderImpl.markHeapLayoutFinished();
 
-                        AfterHeapLayoutAccessImpl config = new AfterHeapLayoutAccessImpl(featureHandler, loader, heap, hMetaAccess, debug);
+                        AfterHeapLayoutAccessImpl config = new AfterHeapLayoutAccessImpl(featureHandler, loader, heap, heapLayout, hMetaAccess, debug);
                         featureHandler.forEachFeature(feature -> feature.afterHeapLayout(config));
 
-                        createAbstractImage(k, hostedEntryPoints, heap, hMetaAccess, codeCache);
+                        createAbstractImage(k, hostedEntryPoints, heap, heapLayout, hMetaAccess, codeCache);
 
                         FeatureImpl.AfterAbstractImageCreationAccessImpl access = new FeatureImpl.AfterAbstractImageCreationAccessImpl(featureHandler, loader, hMetaAccess, debug, image,
-                                        runtimeConfiguration.getBackendForNormalMethod());
+                                        heapLayout, runtimeConfiguration);
                         featureHandler.forEachGraalFeature(feature -> feature.afterAbstractImageCreation(access));
 
                         image.build(imageName, debug);
@@ -733,9 +845,7 @@ public class NativeImageGenerator {
                 }
             }
 
-            compileQueue.purge();
-
-            int numCompilations = codeCache.getOrderedCompilations().size();
+            int numCompilations = codeCache.getCodeAreaCompilationCount();
             int imageDiskFileSize;
 
             try (StopTimer _ = TimerCollection.createTimerAndStart(TimerCollection.Registry.WRITE)) {
@@ -751,8 +861,11 @@ public class NativeImageGenerator {
                  * not is an implementation detail of the image.
                  */
                 Path tmpDir = ImageSingletons.lookup(TemporaryBuildDirectoryProvider.class).getTemporaryBuildDirectory();
-                LinkerInvocation inv = image.write(debug, generatedFiles(HostedOptionValues.singleton()), tmpDir, imageName, beforeConfig);
+                LinkerInvocation inv = image.write(debug, generatedFiles(HostedOptionValues.singleton().get()), tmpDir, imageName, beforeConfig);
                 if (NativeImageOptions.ExitAfterRelocatableImageWrite.getValue()) {
+                    if (ImageSingletons.contains(HostedHeapDumpHandler.class)) {
+                        HostedHeapDumpHandler.singleton().dumpAfterImageWrite();
+                    }
                     return;
                 }
 
@@ -764,15 +877,21 @@ public class NativeImageGenerator {
                 } catch (Exception e) {
                     imageDiskFileSize = -1; // we can't read a disk file size
                 }
+                if (ImageSingletons.contains(HostedHeapDumpHandler.class)) {
+                    HostedHeapDumpHandler.singleton().dumpAfterImageWrite();
+                }
             }
             try (StopTimer _ = TimerCollection.createTimerAndStart(TimerCollection.Registry.ARCHIVE_LAYER)) {
                 if (ImageLayerBuildingSupport.buildingSharedLayer()) {
-                    ImageSingletonsSupportImpl.HostedManagement.persistSingletonInfo();
+                    HostedImageLayerBuildingSupport.singleton().persistSingletons();
                     HostedImageLayerBuildingSupport.singleton().archiveLayer();
                 }
             }
-            reporter.printCreationEnd(image.getImageFileSize(), heap.getLayerObjectCount(), image.getImageHeapSize(), codeCache.getCodeAreaSize(), numCompilations, image.getDebugInfoSize(),
+            reporter.printCreationEnd(image.getImageFileSize(), heap.getCurrentLayerObjectCount(), image.getImageHeapSize(), image.getCodeSize(), numCompilations, image.getDebugInfoSize(),
                             imageDiskFileSize);
+            if (ImageSingletons.contains(HostedHeapDumpHandler.class)) {
+                HostedHeapDumpHandler.singleton().dumpBuildEnd();
+            }
         }
     }
 
@@ -796,7 +915,8 @@ public class NativeImageGenerator {
         bb.getUniverse().getHeapScanner().seal();
     }
 
-    protected void buildNativeImageHeap(NativeImageHeap heap, NativeImageCodeCache codeCache) {
+    protected ImageHeapLayoutInfo buildNativeImageHeap(NativeImageHeap heap, NativeImageCodeCache codeCache) {
+        ImageSingletons.lookup(ImageHeapObjectSorter.class).beforeImageHeapTraversal();
         // Start building the model of the native image heap.
         heap.addInitialObjects();
         // Then build the model of the code cache, which can
@@ -804,10 +924,22 @@ public class NativeImageGenerator {
         codeCache.addConstantsToHeap();
         // Finish building the model of the native image heap.
         heap.addTrailingObjects();
+
+        ImageHeapLayoutInfo layoutInfo = layoutNativeImageHeap(heap);
+        assert !heap.hasDuplicateObjects() : "heap.getObjects() must not contain any duplicates";
+        return layoutInfo;
     }
 
-    protected void createAbstractImage(NativeImageKind k, List<HostedMethod> hostedEntryPoints, NativeImageHeap heap, HostedMetaAccess hMetaAccess, NativeImageCodeCache codeCache) {
-        this.image = AbstractImage.create(k, hUniverse, hMetaAccess, nativeLibraries, heap, codeCache, hostedEntryPoints, loader.getClassLoader());
+    protected ImageHeapLayoutInfo layoutNativeImageHeap(NativeImageHeap heap) {
+        ImageHeapObjectSorter objectSorter = ImageSingletons.lookup(ImageHeapObjectSorter.class);
+        ImageHeapLayoutInfo heapLayout = heap.getLayouter().layout(heap, SubstrateOptions.getPageSize(), objectSorter, ImageHeapLayouter.ImageHeapLayouterCallback.NONE);
+        objectSorter.afterHeapLayout();
+        return heapLayout;
+    }
+
+    protected void createAbstractImage(NativeImageKind k, List<HostedMethod> hostedEntryPoints, NativeImageHeap heap, ImageHeapLayoutInfo heapLayout,
+                    HostedMetaAccess hMetaAccess, NativeImageCodeCache codeCache) {
+        this.image = AbstractImage.create(k, hUniverse, hMetaAccess, nativeLibraries, heap, heapLayout, codeCache, hostedEntryPoints, loader.getClassLoader());
     }
 
     protected boolean runPointsToAnalysis(String imageName, OptionValues options, DebugContext debug) {
@@ -823,11 +955,15 @@ public class NativeImageGenerator {
                 BeforeAnalysisAccessImpl config = new BeforeAnalysisAccessImpl(featureHandler, loader, bb, nativeLibraries, debug);
                 ServiceCatalogSupport.singleton().enableServiceCatalogMapTransformer(config);
                 featureHandler.forEachFeature(feature -> feature.beforeAnalysis(config));
+                if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+                    /* Fold resolution can observe state initialized by any beforeAnalysis callback. */
+                    LayeredFoldFeature.singleton().preparePendingApplicationFolds();
+                }
                 bb.getHostVM().checkWellKnownStableFieldsBeforeAnalysis(bb);
                 ServiceCatalogSupport.singleton().seal();
                 bb.getHostVM().getClassInitializationSupport().sealConfiguration();
                 if (ImageLayerBuildingSupport.buildingImageLayer()) {
-                    ImageSingletons.lookup(LoadImageSingletonFeature.class).processRegisteredSingletons(aUniverse);
+                    ImageSingletons.lookup(AccessImageSingletonFeature.class).processRegisteredSingletons(aUniverse);
                     if (ImageLayerBuildingSupport.buildingSharedLayer()) {
                         HostedImageLayerBuildingSupport.singleton().getWriter().initializeExternalValues();
                     }
@@ -846,7 +982,7 @@ public class NativeImageGenerator {
                         HostedImageLayerBuildingSupport.singleton().getLoader().relinkTransformedStaticFinalFieldValues();
                     }
                     /* All pre-analysis set-up is done and the fixed-point analysis can start. */
-                    BuildPhaseProvider.markAnalysisStarted();
+                    BuildPhaseProviderImpl.markAnalysisStarted();
                     bb.runAnalysis(debug, (universe) -> {
                         try (StopTimer _ = TimerCollection.createTimerAndStart(TimerCollection.Registry.FEATURES)) {
                             bb.getHostVM().notifyClassReachabilityListener(universe, config);
@@ -878,7 +1014,7 @@ public class NativeImageGenerator {
                  */
                 nativeLibraries.processAnnotated();
 
-                BuildPhaseProvider.markAnalysisFinished();
+                BuildPhaseProviderImpl.markAnalysisFinished();
                 AfterAnalysisAccessImpl postConfig = new AfterAnalysisAccessImpl(featureHandler, loader, bb, debug);
                 featureHandler.forEachFeature(feature -> feature.afterAnalysis(postConfig));
 
@@ -928,32 +1064,44 @@ public class NativeImageGenerator {
         }
     }
 
-    protected void setupNativeImage(OptionValues options, Map<Method, CEntryPointData> entryPoints, JavaMainSupport javaMainSupport,
+    /**
+     * Installs image-builder state, including Java-main support when {@code javaMainMethod} is not
+     * {@code null}, before analysis starts.
+     */
+    protected void setupNativeImage(OptionValues options, Map<ResolvedJavaMethod, CEntryPointData> entryPoints, ResolvedJavaType javaMainClass, ResolvedJavaMethod javaMainMethod,
                     String imageName, SubstitutionProcessor harnessSubstitutions, DebugContext debug) {
         try (Indent _ = debug.logAndIndent("setup native-image builder")) {
             try (StopTimer _ = TimerCollection.createTimerAndStart(TimerCollection.Registry.SETUP)) {
                 installDefaultExceptionHandler(options, imageName);
-                SubstrateTargetDescription target = createTarget();
+                SubstrateTarget target = createTarget();
                 ImageSingletons.add(Platform.class, loader.platform);
-                ImageSingletons.add(SubstrateTargetDescription.class, target);
+                GuestImageGeneratorSupport.installPlatform(loader.platform);
+                ImageSingletons.add(SubstrateTarget.class, target);
+                GuestImageGeneratorSupport.setupTargetDescription(target);
 
                 ImageSingletons.add(SubstrateOptions.ReportingSupport.class, new SubstrateOptions.ReportingSupport(
                                 DiagnosticsMode.getValue() ? DiagnosticsDir.getValue().lastValue().get() : Path.of("reports")));
                 FutureDefaultsOptions.parseAndVerifyOptions();
-                if (javaMainSupport != null) {
-                    ImageSingletons.add(JavaMainSupport.class, javaMainSupport);
+                if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+                    HostedImageLayerBuildingSupport.singleton().getLoadLayerArchiveSupport().verifyXmlInitialization(FutureDefaultsOptions.xmlInitializedAtRunTime());
+                }
+                GuestImageGeneratorSupport.installArgsSupport();
+                GuestImageGeneratorSupport.installPlatformRuntimeSupport();
+                if (javaMainMethod != null) {
+                    installJavaMainSupport(javaMainClass, javaMainMethod);
                 }
 
-                Providers originalProviders = GraalAccess.getOriginalProviders();
-                MetaAccessProvider originalMetaAccess = originalProviders.getMetaAccess();
+                Providers guestProviders = GuestAccess.get().getProviders();
+                MetaAccessProvider originalMetaAccess = guestProviders.getMetaAccess();
 
                 ClassLoaderSupportImpl classLoaderSupport = new ClassLoaderSupportImpl(loader.classLoaderSupport);
                 ImageSingletons.add(ClassLoaderSupport.class, classLoaderSupport);
                 ImageSingletons.add(LinkAtBuildTimeSupport.class, new LinkAtBuildTimeSupport(loader, classLoaderSupport));
                 ImageSingletons.add(ObservableImageHeapMapProvider.class, new ObservableImageHeapMapProviderImpl());
 
-                ClassInitializationSupport classInitializationSupport = new ClassInitializationSupport(originalMetaAccess, loader);
-                ImageSingletons.add(RuntimeClassInitializationSupport.class, classInitializationSupport);
+                ClassInitializationSupport classInitializationSupport = new ClassInitializationSupport(loader);
+                ImageSingletons.add(JVMCIRuntimeClassInitializationSupport.class, classInitializationSupport);
+                GuestImageGeneratorSupport.installClassInitializationSupport(classInitializationSupport);
                 ClassInitializationFeature.processClassInitializationOptions(classInitializationSupport);
 
                 OptionClassFilter missingRegistrationClassFilter = OptionClassFilterBuilder.createFilter(loader, SubstrateOptions.ThrowMissingRegistrationErrors,
@@ -980,13 +1128,18 @@ public class NativeImageGenerator {
                     }
                 }
 
-                /* Init the BuildPhaseProvider before any features need it. */
-                BuildPhaseProvider.init();
+                /* Init the BuildPhaseProviderImpl before any features need it. */
+                BuildPhaseProviderImpl.init();
+                UserErrorSupportImpl.init();
+
+                AutomaticallyRegisteredImageSingletonHandler.registerImageSingletons(loader);
+                GuestImageGeneratorSupport.installIsolateArgumentParser();
+                GuestImageGeneratorSupport.installGCCauseSupport();
 
                 featureHandler.registerFeatures(loader, originalMetaAccess, debug);
-                BuildPhaseProvider.markFeatureRegistrationFinished();
+                BuildPhaseProviderImpl.markFeatureRegistrationFinished();
 
-                loader.initBuilderModules();
+                loader.initCoreModules();
 
                 ImageSingletons.add(APIDeprecationSupport.class,
                                 new APIDeprecationSupport(ReflectionFeature.Options.TrackDeprecatedRegistrationUsage.getValue()));
@@ -995,12 +1148,15 @@ public class NativeImageGenerator {
                 featureHandler.forEachFeature(feature -> feature.afterRegistration(access));
                 DynamicAccessSupport.setRegistrationSealed();
                 setDefaultLibCIfMissing();
-                if (!Pair.<Method, CEntryPointData> empty().equals(access.getMainEntryPoint())) {
-                    setAndVerifyMainEntryPoint(access, entryPoints);
+                GuestImageGeneratorSupport.installLibC(LibCBase.singleton());
+                MainEntryPoint accessMainEntryPoint = access.getMainEntryPoint();
+                if (accessMainEntryPoint != null) {
+                    setAndVerifyMainEntryPoint(accessMainEntryPoint, entryPoints);
                 }
                 registerEntryPoints(entryPoints);
 
                 setDefaultConfiguration();
+                GuestImageGeneratorSupport.setupObjectLayout();
 
                 SVMImageLayerSnapshotUtil imageLayerSnapshotUtil = null;
                 if (ImageLayerBuildingSupport.buildingImageLayer()) {
@@ -1010,13 +1166,14 @@ public class NativeImageGenerator {
                 Boolean useSharedLayerGraphs = LayeredImageOptions.UseSharedLayerGraphs.getValue();
                 Boolean useSharedLayerStrengthenedGraphs = LayeredImageOptions.UseSharedLayerStrengthenedGraphs.getValue();
                 if (ImageLayerBuildingSupport.buildingSharedLayer()) {
-                    SVMImageLayerWriter imageLayerWriter = HostedConfiguration.instance().createSVMImageLayerWriter(imageLayerSnapshotUtil, useSharedLayerGraphs, useSharedLayerStrengthenedGraphs);
+                    SVMImageLayerWriter imageLayerWriter = new SVMImageLayerWriter(imageLayerSnapshotUtil, useSharedLayerGraphs, useSharedLayerStrengthenedGraphs);
                     HostedImageLayerBuildingSupport.singleton().setWriter(imageLayerWriter);
                 }
 
                 if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
                     HostedImageLayerBuildingSupport imageLayerBuildingSupport = HostedImageLayerBuildingSupport.singleton();
-                    SVMImageLayerLoader imageLayerLoader = HostedConfiguration.instance().createSVMImageLayerLoader(imageLayerSnapshotUtil, imageLayerBuildingSupport, useSharedLayerGraphs);
+                    SVMImageLayerLoader imageLayerLoader = new SVMImageLayerLoader(imageLayerSnapshotUtil, imageLayerBuildingSupport, imageLayerBuildingSupport.getSnapshot(),
+                                    imageLayerBuildingSupport.getLoadLayerArchiveSupport().getSnapshotGraphsPath(), useSharedLayerGraphs, useSharedLayerStrengthenedGraphs);
                     imageLayerBuildingSupport.setLoader(imageLayerLoader);
                     CGlobalDataFeature.singleton().getAppLayerCGlobalTracking().initializePriorLayerCGlobals();
                 }
@@ -1052,8 +1209,8 @@ public class NativeImageGenerator {
                 SVMHost hostVM = (SVMHost) aUniverse.hostVM();
                 ((ConditionalConfigurationRegistry) ImageSingletons.lookup(RuntimeSerializationSupport.class)).setHostVM(hostVM);
                 SubstratePlatformConfigurationProvider platformConfig = getPlatformConfig(aMetaAccess);
-                HostedProviders aProviders = createHostedProviders(target, aUniverse, originalProviders, platformConfig, aMetaAccess, classInitializationSupport);
-                aUniverse.hostVM().initializeProviders(aProviders);
+                HostedProviders analysisProviders = createDefaultAnalysisProviders(aUniverse, guestProviders, platformConfig, aMetaAccess, classInitializationSupport);
+                aUniverse.hostVM().initializeProviders(analysisProviders);
 
                 SimulateClassInitializerSupport simulateClassInitializerSupport = hostVM.createSimulateClassInitializerSupport(aMetaAccess);
                 ImageSingletons.add(SimulateClassInitializerSupport.class, simulateClassInitializerSupport);
@@ -1061,7 +1218,7 @@ public class NativeImageGenerator {
                     imageLayerWriter.setSimulateClassInitializerSupport(simulateClassInitializerSupport);
                 }
 
-                bb = createBigBang(debug, options, aUniverse, aMetaAccess, aProviders, annotationSubstitutions);
+                bb = createBigBang(debug, options, aUniverse, aMetaAccess, analysisProviders, annotationSubstitutions);
                 aUniverse.setBigBang(bb);
                 if (imageLayerLoader != null) {
                     imageLayerLoader.initNodeClassMap();
@@ -1075,13 +1232,13 @@ public class NativeImageGenerator {
                 } else {
                     aScanningObserver = new ReachabilityObjectScanner(aMetaAccess);
                 }
-                ImageHeapScanner heapScanner = new SVMImageHeapScanner(bb, imageHeap, loader, aMetaAccess, aProviders.getSnippetReflection(),
-                                aProviders.getConstantReflection(), aScanningObserver, hostedValuesProvider);
+                ImageHeapScanner heapScanner = new SVMImageHeapScanner(bb, imageHeap, aMetaAccess, analysisProviders.getSnippetReflection(),
+                                analysisProviders.getConstantReflection(), aScanningObserver, hostedValuesProvider);
                 aUniverse.setHeapScanner(heapScanner);
                 if (imageLayerWriter != null) {
                     imageLayerWriter.setImageHeap(imageHeap);
                 }
-                ((HostedSnippetReflectionProvider) aProviders.getSnippetReflection()).setHeapScanner(heapScanner);
+                ((HostedSnippetReflectionProvider) analysisProviders.getSnippetReflection()).setHeapScanner(heapScanner);
                 if (imageLayerLoader != null) {
                     imageLayerLoader.postFutureBigbangTasks();
                 }
@@ -1110,31 +1267,58 @@ public class NativeImageGenerator {
                     compilerInvoker.verifyCompiler();
                 }
 
-                nativeLibraries = setupNativeLibraries(aProviders, cEnumProcessor, classInitializationSupport, debug);
+                nativeLibraries = setupNativeLibraries(analysisProviders, cEnumProcessor, classInitializationSupport, debug);
                 ImageSingletons.add(NativeLibraries.class, nativeLibraries);
 
                 try (Indent _ = debug.logAndIndent("process startup initializers")) {
                     FeatureImpl.DuringSetupAccessImpl config = new FeatureImpl.DuringSetupAccessImpl(featureHandler, loader, bb, debug);
                     featureHandler.forEachFeature(feature -> feature.duringSetup(config));
                 }
-                BuildPhaseProvider.markSetupFinished();
+                nativeLibraries.collectAllStaticLibs();
+                BuildPhaseProviderImpl.markSetupFinished();
 
                 initializeBigBang(bb, options, featureHandler, nativeLibraries, debug, aMetaAccess, aUniverse.getSubstitutions(), loader, true,
-                                new SubstrateClassInitializationPlugin(hostVM), this.isStubBasedPluginsSupported(), aProviders);
+                                new SubstrateClassInitializationPlugin(hostVM), this.isStubBasedPluginsSupported(), analysisProviders);
 
                 if (ImageLayerBuildingSupport.buildingSharedLayer()) {
-                    HostedImageLayerBuildingSupport.registerBaseLayerTypes(bb, loader.classLoaderSupport);
-                    HostedImageLayerBuildingSupport.registerNativeMethodsForBaseImage(bb, loader);
+                    HostedImageLayerBuildingSupport.registerBaseLayerTypes(bb, loader.guestTypes);
+                    HostedImageLayerBuildingSupport.registerNativeMethodsForBaseImage(bb, loader.guestTypes);
                 }
 
                 if (loader.classLoaderSupport.isPreserveMode()) {
-                    PreserveOptionsSupport.registerPreservedClasses(bb, loader.classLoaderSupport);
+                    PreserveOptionsSupport.registerPreservedClasses(bb, loader.guestTypes);
                 }
 
                 registerEntryPointStubs(entryPoints);
             }
 
             ProgressReporter.singleton().printInitializeEnd(filterOutInternalUserFeatures(featureHandler.getUserSpecificFeatures()), loader);
+        }
+    }
+
+    /**
+     * Installs the Java-main support selected by this image generator.
+     */
+    protected void installJavaMainSupport(ResolvedJavaType javaMainClass, ResolvedJavaMethod javaMainMethod) {
+        GuestImageGeneratorSupport.installJavaMainSupport(javaMainClass, javaMainMethod);
+    }
+
+    /**
+     * Installs the image singleton registries used during image generation.
+     */
+    private void installSingletonRegistries(HostedImageLayerBuildingSupport imageLayerSupport) {
+        /* The callbacks need be installed early, before any singleton is registered. */
+        var registrationCallback = imageLayerSupport.createSingletonRegistrationCallback();
+        var validationCallback = imageLayerSupport.createSingletonValidationCallback();
+        var singletonTraitInjector = imageLayerSupport.getSingletonTraitInjector();
+        HostedManagement hostedSingletonManagement = new HostedManagement(loader.classLoaderSupport.getAnnotationExtractor(),
+                        registrationCallback, validationCallback, singletonTraitInjector, imageLayerSupport.buildingImageLayer);
+        /* Install a singleton registry in the builder context. */
+        HostedManagement.install(hostedSingletonManagement);
+        NativeImageGenerator.loadAndInstallLayeredSingletons(imageLayerSupport, hostedSingletonManagement);
+        if (GuestAccess.get().isFullyIsolated()) {
+            /* Install a second singleton registry in the guest context. */
+            GuestImageGeneratorSupport.installSingletonRegistry(imageLayerSupport);
         }
     }
 
@@ -1167,12 +1351,16 @@ public class NativeImageGenerator {
                  * thrown on the main thread.
                  */
                 reporter.printEpilog(Optional.of(imageName), Optional.of(NativeImageGenerator.this), loader, NativeImageGeneratorRunner.BuildOutcome.FAILED, Optional.of(throwable), options);
-                System.exit(ExitStatus.BUILDER_ERROR.getValue());
+                exitBuilderWithError();
             }
         });
     }
 
-    protected void registerEntryPointStubs(Map<Method, CEntryPointData> entryPoints) {
+    public static void exitBuilderWithError() {
+        System.exit(ExitStatus.BUILDER_ERROR.getValue());
+    }
+
+    protected void registerEntryPointStubs(Map<ResolvedJavaMethod, CEntryPointData> entryPoints) {
         entryPoints.forEach((method, entryPointData) -> CEntryPointCallStubSupport.singleton().registerStubForMethod(method, () -> entryPointData));
     }
 
@@ -1181,6 +1369,7 @@ public class NativeImageGenerator {
          * Check if any configuration factory class was registered. If not, register the basic one.
          */
         HostedConfiguration.setDefaultIfEmpty();
+        GraalConfiguration.setHostedInstanceIfEmpty(new HostedGraalConfiguration());
         GraalConfiguration.setDefaultIfEmpty();
     }
 
@@ -1195,9 +1384,9 @@ public class NativeImageGenerator {
         }
     }
 
-    private void setAndVerifyMainEntryPoint(AfterRegistrationAccessImpl access, Map<Method, CEntryPointData> entryPoints) {
-        mainEntryPoint = access.getMainEntryPoint();
-        entryPoints.put(mainEntryPoint.getLeft(), mainEntryPoint.getRight());
+    private void setAndVerifyMainEntryPoint(MainEntryPoint accessMainEntryPoint, Map<ResolvedJavaMethod, CEntryPointData> entryPoints) {
+        mainEntryPoint = Objects.requireNonNull(accessMainEntryPoint);
+        entryPoints.put(mainEntryPoint.method(), mainEntryPoint.getCEntryPointData());
     }
 
     public static AnalysisUniverse createAnalysisUniverse(OptionValues options, TargetDescription target, ImageClassLoader loader, MetaAccessProvider originalMetaAccess,
@@ -1215,8 +1404,7 @@ public class NativeImageGenerator {
         } else {
             analysisFactory = new PointsToAnalysisFactory();
         }
-        SubstrateAnnotationExtractor annotationExtractor = loader.classLoaderSupport.annotationExtractor;
-        return new AnalysisUniverse(hostVM, target.wordJavaKind, analysisPolicy, aSubstitutions, originalMetaAccess, analysisFactory, annotationExtractor);
+        return new AnalysisUniverse(hostVM, target.wordJavaKind, analysisPolicy, aSubstitutions, originalMetaAccess, analysisFactory);
     }
 
     public static AnnotationSubstitutionProcessor createAnnotationSubstitutionProcessor(MetaAccessProvider originalMetaAccess, ImageClassLoader loader,
@@ -1241,8 +1429,8 @@ public class NativeImageGenerator {
 
     public static void initializeBigBang(Inflation bb, OptionValues options, FeatureHandler featureHandler, NativeLibraries nativeLibraries, DebugContext debug,
                     AnalysisMetaAccess aMetaAccess, SubstitutionProcessor substitutions, ImageClassLoader loader, boolean initForeignCalls, ClassInitializationPlugin classInitializationPlugin,
-                    boolean supportsStubBasedPlugins, HostedProviders aProviders) {
-        SubstrateReplacements aReplacements = (SubstrateReplacements) bb.getProviders(MultiMethod.ORIGINAL_METHOD).getReplacements();
+                    boolean supportsStubBasedPlugins, HostedProviders analysisProviders) {
+        SubstrateReplacements aReplacements = (SubstrateReplacements) bb.getProviders(MethodVariant.ORIGINAL_METHOD).getReplacements();
         AnalysisUniverse aUniverse = bb.getUniverse();
 
         /*
@@ -1272,11 +1460,13 @@ public class NativeImageGenerator {
         try (Indent _ = debug.logAndIndent("add initial classes/fields/methods")) {
             registerRootElements(bb);
 
-            NativeImageGenerator.registerGraphBuilderPlugins(featureHandler, null, aProviders, aMetaAccess, aUniverse, nativeLibraries, loader, ParsingReason.PointsToAnalysis,
-                            bb.getAnnotationSubstitutionProcessor(), classInitializationPlugin, ConfigurationValues.getTarget(), supportsStubBasedPlugins);
-            registerReplacements(debug, featureHandler, null, aProviders, true, initForeignCalls, new GraphEncoder(ConfigurationValues.getTarget().arch));
-
-            performSnippetGraphAnalysis(bb, aReplacements, options, Function.identity());
+            List<SnippetCompilationPolicy> policies = HostedConfiguration.instance().getSnippetCompilationPolicies();
+            SubstrateTarget target = SubstrateTarget.singleton();
+            for (SnippetCompilationPolicy policy : policies) {
+                registerGraphBuilderPlugins(featureHandler, policy.getAnalysisProviders(), aMetaAccess, nativeLibraries, loader, ParsingReason.PointsToAnalysis,
+                                bb.getAnnotationSubstitutionProcessor(), classInitializationPlugin, target, supportsStubBasedPlugins);
+            }
+            prepareAnalysisSnippetPolicies(debug, featureHandler, bb, analysisProviders, policies, options, initForeignCalls);
         }
 
         bb.markInitializationFinished();
@@ -1312,11 +1502,11 @@ public class NativeImageGenerator {
         if (SubstrateOptions.useRelativeCodePointers()) {
             bb.addRootClass(MethodOffset.class, false, true);
         }
+        bb.addRootClass(MethodRefHolder.class, false, false).registerAsInstantiated(rootClassReason);
 
         bb.addRootMethod(ReflectionUtil.lookupMethod(SubstrateArraycopySnippets.class, "doArraycopy",
                         Object.class, int.class, Object.class, int.class, int.class), true, rootMethodReason);
         bb.addRootMethod(ReflectionUtil.lookupMethod(Object.class, "getClass"), true, rootMethodReason);
-
         for (JavaKind kind : JavaKind.values()) {
             if (kind.isPrimitive() && kind != JavaKind.Void) {
                 bb.addRootClass(kind.toJavaClass(), false, true);
@@ -1353,32 +1543,28 @@ public class NativeImageGenerator {
          * shadow heap processing, after analysis.
          */
         bb.getMetaAccess().lookupJavaType(com.oracle.svm.core.graal.stackvalue.StackValueNode.StackSlotIdentity.class).registerAsReachable(rootClassReason);
+
+        /* @GuaranteeFolded is not available in the public API, so it has to be injected. */
+        bb.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(ImageSingletons.class, "lookup", Class.class)).setGuaranteeFolded();
+        bb.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(ImageSingletons.class, "contains", Class.class)).setGuaranteeFolded();
     }
 
-    public static void performSnippetGraphAnalysis(BigBang bb, SubstrateReplacements replacements, OptionValues options, Function<Object, Object> objectTransformer) {
-        Collection<StructuredGraph> snippetGraphs = replacements.getSnippetGraphs(GraalOptions.TrackNodeSourcePosition.getValue(options), options, objectTransformer);
-        if (bb instanceof NativeImagePointsToAnalysis pointsToAnalysis) {
-            for (StructuredGraph graph : snippetGraphs) {
-                MethodTypeFlowBuilder.registerUsedElements(pointsToAnalysis, graph, false);
-            }
-        } else if (bb instanceof NativeImageReachabilityAnalysisEngine reachabilityAnalysis) {
-            for (StructuredGraph graph : snippetGraphs) {
-                reachabilityAnalysis.processGraph(graph);
-            }
-        } else {
-            throw VMError.shouldNotReachHere("Unknown analysis type - please specify how to handle snippets");
+    public static void performSnippetGraphAnalysis(Inflation bb, SubstrateReplacements replacements, OptionValues options, Function<Object, Object> objectTransformer) {
+        boolean trackNodeSourcePosition = GraalOptions.TrackNodeSourcePosition.getValue(options);
+        for (var graph : replacements.getSnippetGraphs(trackNodeSourcePosition, options, objectTransformer)) {
+            bb.processSnippetGraph(graph);
         }
     }
 
-    private static HostedProviders createHostedProviders(TargetDescription target, AnalysisUniverse aUniverse,
-                    Providers originalProviders, SubstratePlatformConfigurationProvider platformConfig, AnalysisMetaAccess aMetaAccess, ClassInitializationSupport classInitializationSupport) {
+    private static HostedProviders createDefaultAnalysisProviders(AnalysisUniverse aUniverse,
+                    Providers guestProviders, SubstratePlatformConfigurationProvider platformConfig, AnalysisMetaAccess aMetaAccess, ClassInitializationSupport classInitializationSupport) {
 
         ForeignCallsProvider aForeignCalls = new SubstrateForeignCallsProvider(aMetaAccess, null);
         AnalysisConstantFieldProvider aConstantFieldProvider = new AnalysisConstantFieldProvider(aMetaAccess, (SVMHost) aUniverse.hostVM());
 
         AnalysisConstantReflectionProvider aConstantReflection = new AnalysisConstantReflectionProvider(aUniverse, aMetaAccess, classInitializationSupport);
 
-        WordTypes aWordTypes = new SubstrateWordTypes(aMetaAccess, ConfigurationValues.getWordKind());
+        WordTypes aWordTypes = new SubstrateWordTypes(aMetaAccess, SubstrateTarget.getWordKind());
 
         HostedSnippetReflectionProvider aSnippetReflection = new HostedSnippetReflectionProvider(null, aWordTypes);
 
@@ -1388,22 +1574,18 @@ public class NativeImageGenerator {
 
         StampProvider aStampProvider = new SubstrateStampProvider(aMetaAccess);
 
-        HostedProviders aProviders = new HostedProviders(aMetaAccess, null, aConstantReflection, aConstantFieldProvider, aForeignCalls, aLoweringProvider, null, aStampProvider, aSnippetReflection,
-                        aWordTypes, platformConfig, aMetaAccessExtensionProvider, originalProviders.getLoopsDataProvider());
+        HostedProviders analysisProviders = new HostedProviders(aMetaAccess, null, aConstantReflection, aConstantFieldProvider, aForeignCalls, aLoweringProvider, null, aStampProvider,
+                        aSnippetReflection,
+                        aWordTypes, platformConfig, aMetaAccessExtensionProvider, guestProviders.getLoopsDataProvider());
 
-        BytecodeProvider bytecodeProvider = new ResolvedJavaMethodBytecodeProvider();
-        SubstrateReplacements aReplacements = new SubstrateReplacements(aProviders, bytecodeProvider, target, new SubstrateGraphMakerFactory());
-        aProviders = (HostedProviders) aReplacements.getProviders();
-        assert aReplacements == aProviders.getReplacements();
-
-        return aProviders;
+        return HostedConfiguration.instance().createSnippetAnalysisProviders(analysisProviders);
     }
 
-    private static Inflation createBigBang(DebugContext debug, OptionValues options, AnalysisUniverse aUniverse, AnalysisMetaAccess aMetaAccess, HostedProviders aProviders,
+    private static Inflation createBigBang(DebugContext debug, OptionValues options, AnalysisUniverse aUniverse, AnalysisMetaAccess aMetaAccess, HostedProviders analysisProviders,
                     AnnotationSubstitutionProcessor annotationSubstitutionProcessor) {
-        SnippetReflectionProvider snippetReflectionProvider = aProviders.getSnippetReflection();
-        ConstantReflectionProvider constantReflectionProvider = aProviders.getConstantReflection();
-        WordTypes wordTypes = aProviders.getWordTypes();
+        SnippetReflectionProvider snippetReflectionProvider = analysisProviders.getSnippetReflection();
+        ConstantReflectionProvider constantReflectionProvider = analysisProviders.getConstantReflection();
+        WordTypes wordTypes = analysisProviders.getWordTypes();
         String reason = "included by " + SubstrateOptionsParser.commandArgument(LayerCreate, "");
         ClassInclusionPolicy classInclusionPolicy = ImageLayerBuildingSupport.buildingSharedLayer() ? new ClassInclusionPolicy.SharedLayerImageInclusionPolicy(reason) : null;
         if (PointstoOptions.UseExperimentalReachabilityAnalysis.getValue(options)) {
@@ -1425,12 +1607,14 @@ public class NativeImageGenerator {
     protected NativeLibraries setupNativeLibraries(HostedProviders providers, CEnumCallWrapperSubstitutionProcessor cEnumProcessor, ClassInitializationSupport classInitializationSupport,
                     DebugContext debug) {
         try (StopTimer _ = TimerCollection.createTimerAndStart("(cap)")) {
-            NativeLibraries nativeLibs = new NativeLibraries(providers, ConfigurationValues.getTarget(), classInitializationSupport,
+            NativeLibraries nativeLibs = new NativeLibraries(providers, SubstrateTarget.singleton(), classInitializationSupport,
                             ImageSingletons.lookup(TemporaryBuildDirectoryProvider.class).getTemporaryBuildDirectory(), debug);
             cEnumProcessor.setNativeLibraries(nativeLibs);
             processNativeLibraryImports(nativeLibs, classInitializationSupport);
 
-            ImageSingletons.add(SizeOfSupport.class, new SizeOfSupportImpl(nativeLibs));
+            var sizeOfSupport = new SizeOfSupportImpl(nativeLibs);
+            ImageSingletons.add(BuilderSizeOfSupport.class, sizeOfSupport);
+            GuestImageGeneratorSupport.installSizeOfSupport(sizeOfSupport);
             ImageSingletons.add(OffsetOf.Support.class, new OffsetOfSupportImpl(nativeLibs));
             ImageSingletons.add(CConstantValueSupport.class, new CConstantValueSupportImpl(nativeLibs));
 
@@ -1448,14 +1632,13 @@ public class NativeImageGenerator {
         }
     }
 
-    protected void registerEntryPoints(Map<Method, CEntryPointData> entryPoints) {
-        for (Method m : loader.findAnnotatedMethods(CEntryPoint.class)) {
-            if (!Modifier.isStatic(m.getModifiers())) {
-                throw UserError.abort("Entry point method %s.%s is not static. Add a static modifier to the method.", m.getDeclaringClass().getName(), m.getName());
+    protected void registerEntryPoints(Map<ResolvedJavaMethod, CEntryPointData> entryPoints) {
+        for (ResolvedJavaMethod m : loader.guestTypes.findAnnotatedMethods(CEntryPoint.class)) {
+            if (!m.isStatic()) {
+                throw UserError.abort("Entry point method %s is not static. Add a static modifier to the method.", m.format("%H.%n"));
             }
-
-            Class<? extends BooleanSupplier> cEntryPointIncludeClass = m.getAnnotation(CEntryPoint.class).include();
-            if (ReflectionUtil.newInstance(cEntryPointIncludeClass).getAsBoolean()) {
+            CEntryPointGuestValue cEntryPoint = CEntryPointGuestValue.get(m);
+            if (GuestAccess.get().callBooleanSupplier(cEntryPoint.include())) {
                 entryPoints.put(m, CEntryPointData.create(m));
             }
         }
@@ -1472,32 +1655,40 @@ public class NativeImageGenerator {
         return !SubstrateOptions.useLLVMBackend();
     }
 
-    public static void registerGraphBuilderPlugins(FeatureHandler featureHandler, RuntimeConfiguration runtimeConfig, HostedProviders providers, AnalysisMetaAccess aMetaAccess,
-                    AnalysisUniverse aUniverse, NativeLibraries nativeLibs, ImageClassLoader loader, ParsingReason reason,
-                    AnnotationSubstitutionProcessor annotationSubstitutionProcessor, ClassInitializationPlugin classInitializationPlugin,
-                    TargetDescription target, boolean supportsStubBasedPlugins) {
+    /**
+     * Registers plugins on the supplied providers and their replacements. Snippet reflection uses
+     * analysis metadata even when the supplied providers use hosted metadata for AOT compilation.
+     */
+    public static void registerGraphBuilderPlugins(FeatureHandler featureHandler, HostedProviders providers, AnalysisMetaAccess analysisMetaAccess,
+                    NativeLibraries nativeLibs, ImageClassLoader loader, ParsingReason reason, AnnotationSubstitutionProcessor annotationSubstitutionProcessor,
+                    ClassInitializationPlugin classInitializationPlugin, TargetDescription target, boolean supportsStubBasedPlugins) {
         GraphBuilderConfiguration.Plugins plugins = new GraphBuilderConfiguration.Plugins(new SubstitutionInvocationPlugins(annotationSubstitutionProcessor));
 
-        HostedSnippetReflectionProvider hostedSnippetReflection = new HostedSnippetReflectionProvider(aUniverse.getHeapScanner(),
-                        new SubstrateWordTypes(aMetaAccess, ConfigurationValues.getWordKind()));
-
-        WordOperationPlugin wordOperationPlugin = new SubstrateWordOperationPlugins(hostedSnippetReflection, providers.getConstantReflection(), providers.getWordTypes(),
-                        providers.getPlatformConfigurationProvider().getBarrierSet());
+        AnalysisUniverse analysisUniverse = analysisMetaAccess.getUniverse();
+        HostedSnippetReflectionProvider analysisSnippetReflection = new HostedSnippetReflectionProvider(analysisUniverse.getHeapScanner(),
+                        new SubstrateWordTypes(analysisMetaAccess, SubstrateTarget.getWordKind()));
 
         SubstrateReplacements replacements = (SubstrateReplacements) providers.getReplacements();
         plugins.appendInlineInvokePlugin(replacements);
 
         if (reason.duringAnalysis()) {
-            plugins.appendNodePlugin(new SVMMethodHandleWithExceptionPlugin(providers.getConstantReflection().getMethodHandleAccess(), false));
+            MethodHandleAccessProvider methodHandleAccess = providers.getConstantReflection().getMethodHandleAccess();
+            NodePlugin methodHandlePlugin = ForeignSupport.isAvailable() ? ForeignHostedSupport.singleton().createHandleWithExceptionPlugin(methodHandleAccess)
+                            : new SVMMethodHandleWithExceptionPlugin(methodHandleAccess, false);
+            plugins.appendNodePlugin(methodHandlePlugin);
+            plugins.appendNodePlugin(new DevirtualizeInterfaceCallPlugin());
         }
         plugins.appendNodePlugin(new DeletedFieldsPlugin());
         plugins.appendNodePlugin(new InjectedAccessorsPlugin());
         plugins.appendNodePlugin(new EarlyConstantFoldLoadFieldPlugin(providers.getMetaAccess()));
         plugins.appendNodePlugin(new ConstantFoldLoadFieldPlugin(reason));
+        plugins.appendNodePlugin(new GuestFoldInvocationPlugin());
         plugins.appendNodePlugin(new CInterfaceInvocationPlugin(providers.getMetaAccess(), nativeLibs));
         plugins.appendNodePlugin(new LocalizationFeature.CharsetNodePlugin());
         plugins.appendNodePlugin(new DynamicHubPlugin());
 
+        WordOperationPlugin wordOperationPlugin = new SubstrateWordOperationPlugins(analysisSnippetReflection, providers.getConstantReflection(), providers.getWordTypes(),
+                        providers.getPlatformConfigurationProvider().getBarrierSet());
         plugins.appendInlineInvokePlugin(wordOperationPlugin);
         plugins.appendTypePlugin(wordOperationPlugin);
         plugins.appendNodePlugin(wordOperationPlugin);
@@ -1506,8 +1697,33 @@ public class NativeImageGenerator {
 
         featureHandler.forEachGraalFeature(feature -> feature.registerGraphBuilderPlugins(providers, plugins, reason));
 
+        InvocationPlugins invocationPlugins = plugins.getInvocationPlugins();
+        registerGeneratedInvocationPlugins(loader, invocationPlugins, providers, analysisSnippetReflection, target);
+
+        final boolean useExactMathPlugins = SubstrateOptions.useLIRBackend();
+        final boolean explicitUnsafeNullChecks = true;
+        final boolean enableAesPlugins = true;
+        StandardGraphBuilderPlugins.registerInvocationPlugins(analysisSnippetReflection, invocationPlugins, useExactMathPlugins, explicitUnsafeNullChecks, supportsStubBasedPlugins, enableAesPlugins);
+
+        OptionValues options = analysisUniverse.hostVM().options();
+        ImageSingletons.lookup(TargetGraphBuilderPlugins.class).registerPlugins(plugins, options);
+
+        SubstrateGraphBuilderPlugins.registerInvocationPlugins(annotationSubstitutionProcessor, loader, invocationPlugins, reason, supportsStubBasedPlugins);
+
+        featureHandler.forEachGraalFeature(feature -> feature.registerInvocationPlugins(providers, plugins, reason));
+
+        providers.setGraphBuilderPlugins(plugins);
+        replacements.setGraphBuilderPlugins(plugins);
+    }
+
+    /**
+     * Discovers concrete {@link GeneratedPluginFactory} implementations and registers their invocation
+     * plugins. HotSpot-specific factories are excluded from Native Image registration.
+     */
+    private static void registerGeneratedInvocationPlugins(ImageClassLoader loader, InvocationPlugins invocationPlugins, Providers providers,
+                    SnippetReflectionProvider analysisSnippetReflection, TargetDescription target) {
         NodeIntrinsificationProvider nodeIntrinsificationProvider = new NodeIntrinsificationProvider(providers.getMetaAccess(),
-                        hostedSnippetReflection, providers.getForeignCalls(), providers.getWordTypes(), target);
+                        analysisSnippetReflection, providers.getForeignCalls(), providers.getWordTypes(), target);
         for (Class<? extends GeneratedPluginFactory> factoryClass : loader.findSubclasses(GeneratedPluginFactory.class, true)) {
             if (!Modifier.isAbstract(factoryClass.getModifiers()) && !factoryClass.getName().contains("hotspot")) {
                 GeneratedPluginFactory factory;
@@ -1516,37 +1732,49 @@ public class NativeImageGenerator {
                 } catch (Exception ex) {
                     throw VMError.shouldNotReachHere(ex);
                 }
-                factory.registerPlugins(plugins.getInvocationPlugins(), nodeIntrinsificationProvider);
-            }
-        }
-
-        final boolean useExactMathPlugins = SubstrateOptions.useLIRBackend();
-        registerInvocationPlugins(hostedSnippetReflection, plugins.getInvocationPlugins(), useExactMathPlugins, true, supportsStubBasedPlugins);
-
-        OptionValues options = aUniverse.hostVM().options();
-        ImageSingletons.lookup(TargetGraphBuilderPlugins.class).registerPlugins(plugins, options);
-
-        SubstrateGraphBuilderPlugins.registerInvocationPlugins(annotationSubstitutionProcessor,
-                        loader,
-                        plugins.getInvocationPlugins(),
-                        reason,
-                        supportsStubBasedPlugins);
-
-        featureHandler.forEachGraalFeature(feature -> feature.registerInvocationPlugins(providers, plugins, reason));
-
-        providers.setGraphBuilderPlugins(plugins);
-        replacements.setGraphBuilderPlugins(plugins);
-        if (runtimeConfig != null && runtimeConfig.getProviders() instanceof HostedProviders) {
-            ((HostedProviders) runtimeConfig.getProviders()).setGraphBuilderPlugins(plugins);
-            for (SubstrateBackend backend : runtimeConfig.getBackends()) {
-                ((HostedProviders) backend.getProviders()).setGraphBuilderPlugins(plugins);
+                factory.registerPlugins(invocationPlugins, nodeIntrinsificationProvider);
             }
         }
     }
 
-    public static void registerReplacements(DebugContext debug, FeatureHandler featureHandler, RuntimeConfiguration runtimeConfig, Providers providers,
-                    boolean hosted, boolean initForeignCalls, GraphEncoder encoder) {
-        OptionValues options = hosted ? HostedOptionValues.singleton() : RuntimeOptionValues.singleton();
+    /**
+     * Registers shared support using the default providers, then encodes each policy's snippets and
+     * registers their analysis dependencies.
+     */
+    private static void prepareAnalysisSnippetPolicies(DebugContext debug, FeatureHandler featureHandler, Inflation bb, HostedProviders defaultProviders,
+                    List<SnippetCompilationPolicy> policies, OptionValues options, boolean initForeignCalls) {
+        registerReplacementSupport(debug, featureHandler, null, defaultProviders, true, initForeignCalls);
+        for (SnippetCompilationPolicy policy : policies) {
+            SubstrateReplacements replacements = policy.getAnalysisReplacements();
+            assert checkInvocationPluginMethods(replacements);
+            replacements.encodeSnippets(new GraphEncoder(SubstrateTarget.getArchitecture()));
+            performSnippetGraphAnalysis(bb, replacements, options, Function.identity());
+        }
+    }
+
+    /** Initializes hosted lowering support, seals its shared registry, then transplants each policy's analyzed snippets. */
+    public static void prepareHostedSnippetPolicies(DebugContext debug, FeatureHandler featureHandler, RuntimeConfiguration runtimeConfig) {
+        registerReplacementSupport(debug, featureHandler, runtimeConfig, runtimeConfig.getProviders(), true, true);
+        HostedConfiguration configuration = HostedConfiguration.instance();
+        configuration.getDefaultSnippetCompilationPolicy().getHostedReplacements().sealSnippetTemplateRegistry();
+        for (SnippetCompilationPolicy policy : configuration.getSnippetCompilationPolicies()) {
+            policy.getHostedReplacements().transplantSnippets();
+        }
+    }
+
+    /** Registers runtime compiler foreign calls and lowerings, then encodes its snippets during image building. */
+    public static void prepareRuntimeReplacements(DebugContext debug, FeatureHandler featureHandler, RuntimeConfiguration runtimeConfig, GraphEncoder encoder) {
+        Providers providers = runtimeConfig.getProviders();
+        registerReplacementSupport(debug, featureHandler, runtimeConfig, providers, false, true);
+        SubstrateReplacements replacements = (SubstrateReplacements) providers.getReplacements();
+        assert checkInvocationPluginMethods(replacements);
+        replacements.encodeSnippets(encoder);
+    }
+
+    /** Registers shared foreign calls and lowerings once, independently of snippet encoding. */
+    private static void registerReplacementSupport(DebugContext debug, FeatureHandler featureHandler, RuntimeConfiguration runtimeConfig, Providers providers,
+                    boolean hosted, boolean initForeignCalls) {
+        OptionValues options = hosted ? HostedOptionValues.singleton().get() : RuntimeOptionValues.singleton().get();
 
         SubstrateForeignCallsProvider foreignCallsProvider = (SubstrateForeignCallsProvider) providers.getForeignCalls();
         if (initForeignCalls) {
@@ -1563,10 +1791,6 @@ public class NativeImageGenerator {
         } catch (Throwable e) {
             throw debug.handle(e);
         }
-
-        SubstrateReplacements replacements = (SubstrateReplacements) providers.getReplacements();
-        assert checkInvocationPluginMethods(replacements);
-        replacements.encodeSnippets(encoder);
     }
 
     private static boolean checkInvocationPluginMethods(SubstrateReplacements replacements) {
@@ -1597,9 +1821,10 @@ public class NativeImageGenerator {
         SubstrateBackend backend = runtimeConfig.getBackendForNormalMethod();
         Suites suites;
         if (hosted) {
-            suites = GraalConfiguration.hostedInstance().createSuites(optionsToUse == null ? HostedOptionValues.singleton() : optionsToUse, hosted, ConfigurationValues.getTarget().arch);
+            suites = GraalConfiguration.hostedInstance().createSuites(optionsToUse == null ? HostedOptionValues.singleton().get() : optionsToUse, hosted, SubstrateTarget.getArchitecture());
         } else {
-            suites = GraalConfiguration.runtimeInstance().createSuites(optionsToUse == null ? RuntimeOptionValues.singleton() : optionsToUse, hosted, ConfigurationValues.getTarget().arch);
+            suites = GraalConfiguration.runtimeInstance().createSuites(optionsToUse == null ? RuntimeOptionValues.singleton().get() : optionsToUse, hosted,
+                            SubstrateTarget.getArchitecture());
         }
         return modifySuites(backend, suites, featureHandler, hosted, false, false);
     }
@@ -1612,9 +1837,9 @@ public class NativeImageGenerator {
         SubstrateBackend backend = runtimeConfig.getBackendForNormalMethod();
         Suites suites;
         if (hosted) {
-            suites = GraalConfiguration.hostedInstance().createFirstTierSuites(HostedOptionValues.singleton(), hosted, ConfigurationValues.getTarget().arch);
+            suites = GraalConfiguration.hostedInstance().createFirstTierSuites(HostedOptionValues.singleton().get(), hosted, SubstrateTarget.getArchitecture());
         } else {
-            suites = GraalConfiguration.runtimeInstance().createFirstTierSuites(RuntimeOptionValues.singleton(), hosted, ConfigurationValues.getTarget().arch);
+            suites = GraalConfiguration.runtimeInstance().createFirstTierSuites(RuntimeOptionValues.singleton().get(), hosted, SubstrateTarget.getArchitecture());
         }
         return modifySuites(backend, suites, featureHandler, hosted, true, false);
     }
@@ -1628,9 +1853,9 @@ public class NativeImageGenerator {
         SubstrateBackend backend = runtimeConfig.getBackendForNormalMethod();
         Suites suites;
         if (hosted) {
-            suites = GraalConfiguration.hostedInstance().createFallbackSuites(HostedOptionValues.singleton(), hosted, ConfigurationValues.getTarget().arch);
+            suites = GraalConfiguration.hostedInstance().createFallbackSuites(HostedOptionValues.singleton().get(), hosted, SubstrateTarget.getArchitecture());
         } else {
-            suites = GraalConfiguration.runtimeInstance().createFallbackSuites(RuntimeOptionValues.singleton(), hosted, ConfigurationValues.getTarget().arch);
+            suites = GraalConfiguration.runtimeInstance().createFallbackSuites(RuntimeOptionValues.singleton().get(), hosted, SubstrateTarget.getArchitecture());
         }
         return modifySuites(backend, suites, featureHandler, hosted, false, true);
     }
@@ -1647,10 +1872,18 @@ public class NativeImageGenerator {
 
         ListIterator<BasePhase<? super HighTierContext>> position;
         if (hosted) {
+            /*
+             * Remove any existing method inliner before potentially adding an SVM specific
+             * inliner for AOT compilation. Even if `createHostedInliners` below returns
+             * null (e.g. when using `-Ob`), SVM still has its own basic inlining system
+             * (see com.oracle.svm.hosted.code.CompileQueue.TrivialInliningPlugin).
+             */
+            highTier.removePhase(AbstractInliningPhase.class);
+
             position = GraalConfiguration.hostedInstance().createHostedInliners(highTier);
         } else {
             /* Find the runtime inliner. */
-            position = highTier.findPhase(InliningPhase.class);
+            position = highTier.findPhase(AbstractInliningPhase.class);
         }
         if (position != null) {
             /* These two phases must be after all method inlining. */
@@ -1680,10 +1913,20 @@ public class NativeImageGenerator {
         midTier.findPhase(LoopSafepointInsertionPhase.class).set(new SubstrateSafepointInsertionPhase());
 
         if (hosted) {
+            /*
+             * Native debug info supports unavailable locals. Preserve all values only for
+             * source-level debugging; the phase itself restricts pruning to eligible handler roots.
+             * Keep this guard consistent with FrameInfoRetention.canPruneFrameStateValues.
+             */
+            if (!SubstrateOptions.getSourceLevelDebug()) {
+                var retentionPosition = lowTier.findPhase(FinalCanonicalizerPhase.class);
+                if (retentionPosition == null) {
+                    retentionPosition = lowTier.findPhase(SchedulePhase.FinalSchedulePhase.class);
+                }
+                retentionPosition.previous();
+                retentionPosition.add(new PruneFrameStateValuesPhase());
+            }
             lowTier.appendPhase(new VerifyNoGuardsPhase());
-
-            /* Disable the Graal method inlining, since we have our own inlining system. */
-            highTier.removePhase(InliningPhase.class);
 
             /* Remove phases that are not suitable for AOT compilation. */
             highTier.removePhase(ConvertDeoptimizeToGuardPhase.class);
@@ -1699,14 +1942,20 @@ public class NativeImageGenerator {
                 it.add(CanonicalizerPhase.createSingleShot());
             } else {
                 ListIterator<BasePhase<? super MidTierContext>> it = midTier.findPhase(DeoptimizationGroupingPhase.class);
-                it.previous();
-                it.add(new CollectDeoptimizationSourcePositionsPhase());
+                if (it != null) {
+                    it.previous();
+                    it.add(new CollectDeoptimizationSourcePositionsPhase());
+                } else {
+                    // after FSA
+                    it = midTier.findPhase(FrameStateAssignmentPhase.class);
+                    it.add(new CollectDeoptimizationSourcePositionsPhase());
+                }
             }
         }
 
         featureHandler.forEachGraalFeature(feature -> feature.registerGraalPhases(runtimeCallProviders, suites, hosted, fallback));
 
-        if (hosted && ImageBuildStatistics.Options.CollectImageBuildStatistics.getValue(HostedOptionValues.singleton())) {
+        if (hosted && ImageBuildStatistics.Options.CollectImageBuildStatistics.getValue(HostedOptionValues.singleton().get())) {
             highTier.prependPhase(new ImageBuildStatisticsCounterPhase(ImageBuildStatistics.CheckCountLocation.BEFORE_HIGH_TIER));
             highTier.prependPhase(CanonicalizerPhase.create());
             highTier.findLastPhase().add(CanonicalizerPhase.create());
@@ -1744,14 +1993,14 @@ public class NativeImageGenerator {
         LIRSuites lirSuites;
 
         if (hosted) {
-            lirSuites = GraalConfiguration.hostedInstance().createLIRSuites(HostedOptionValues.singleton());
+            lirSuites = GraalConfiguration.hostedInstance().createLIRSuites(HostedOptionValues.singleton().get());
             /*
              * Even though this is a verification phase, we want it enabled all the time and not
              * just when assertions are enabled.
              */
             lirSuites.getFinalCodeAnalysisStage().appendPhase(new VerifyCFunctionReferenceMapsLIRPhase());
         } else {
-            lirSuites = GraalConfiguration.runtimeInstance().createLIRSuites(RuntimeOptionValues.singleton());
+            lirSuites = GraalConfiguration.runtimeInstance().createLIRSuites(RuntimeOptionValues.singleton().get());
         }
 
         /* Add phases that just perform assertion checking. */
@@ -1763,10 +2012,10 @@ public class NativeImageGenerator {
     public static LIRSuites createFirstTierLIRSuites(FeatureHandler featureHandler, Providers providers, boolean hosted) {
         LIRSuites lirSuites;
         if (hosted) {
-            lirSuites = GraalConfiguration.hostedInstance().createFirstTierLIRSuites(HostedOptionValues.singleton());
+            lirSuites = GraalConfiguration.hostedInstance().createFirstTierLIRSuites(HostedOptionValues.singleton().get());
             lirSuites.getFinalCodeAnalysisStage().appendPhase(new VerifyCFunctionReferenceMapsLIRPhase());
         } else {
-            lirSuites = GraalConfiguration.runtimeInstance().createFirstTierLIRSuites(RuntimeOptionValues.singleton());
+            lirSuites = GraalConfiguration.runtimeInstance().createFirstTierLIRSuites(RuntimeOptionValues.singleton().get());
         }
 
         /* Add phases that just perform assertion checking. */
@@ -1778,10 +2027,10 @@ public class NativeImageGenerator {
     public static LIRSuites createFallbackLIRSuites(FeatureHandler featureHandler, Providers providers, boolean hosted) {
         LIRSuites lirSuites;
         if (hosted) {
-            lirSuites = GraalConfiguration.hostedInstance().createFallbackLIRSuites(HostedOptionValues.singleton());
+            lirSuites = GraalConfiguration.hostedInstance().createFallbackLIRSuites(HostedOptionValues.singleton().get());
             lirSuites.getFinalCodeAnalysisStage().appendPhase(new VerifyCFunctionReferenceMapsLIRPhase());
         } else {
-            lirSuites = GraalConfiguration.runtimeInstance().createFallbackLIRSuites(RuntimeOptionValues.singleton());
+            lirSuites = GraalConfiguration.runtimeInstance().createFallbackLIRSuites(RuntimeOptionValues.singleton().get());
         }
 
         /* Add phases that just perform assertion checking. */
@@ -1797,24 +2046,7 @@ public class NativeImageGenerator {
     }
 
     private void checkUniverse() {
-        if (SubstrateOptions.VerifyNamingConventions.getValue()) {
-            for (AnalysisMethod method : aUniverse.getMethods()) {
-                if ((method.isInvoked() || method.isReachable()) && AnnotationUtil.getAnnotation(method, Fold.class) == null) {
-                    checkName(bb, method);
-                }
-            }
-            for (AnalysisField field : aUniverse.getFields()) {
-                if (field.isAccessed()) {
-                    checkName(bb, field);
-                }
-            }
-            for (AnalysisType type : aUniverse.getTypes()) {
-                if (type.isReachable()) {
-                    checkName(bb, type);
-                }
-            }
-        }
-
+        NamingConventionVerifier.checkUniverse(bb, aUniverse);
         checkForInvalidCallsToEntryPoints();
     }
 
@@ -1842,109 +2074,52 @@ public class NativeImageGenerator {
         // the unsupported features are reported after checkUniverse is invoked
     }
 
-    public static void checkName(BigBang bb, AnalysisMethod method) {
-        String format = method.format("%H.%n(%p)");
-        checkName(bb, method, format);
-    }
-
-    public static void checkName(BigBang bb, ResolvedJavaField field) {
-        String format = field.format("%H.%n");
-        checkName(bb, null, format);
-    }
-
-    public static void checkName(BigBang bb, ResolvedJavaType type) {
-        String format = type.toJavaName(true);
-        checkName(bb, null, format);
-    }
-
-    /**
-     * These are legit elements from the JDK that have hotspot in their name.
-     */
-    private static final Set<String> CHECK_NAMING_EXCEPTIONS = Set.of(
-                    "java.awt.Cursor.DOT_HOTSPOT_SUFFIX",
-                    "sun.lwawt.macosx.CCustomCursor.fHotspot",
-                    "sun.lwawt.macosx.CCustomCursor.getHotSpot()",
-                    "sun.awt.shell.Win32ShellFolder2.ATTRIB_GHOSTED");
-
-    private static void checkName(BigBang bb, AnalysisMethod method, String name) {
-        /*
-         * We do not want any parts of the native image generator in the generated image. Therefore,
-         * no element whose name contains "hosted" must be seen as reachable by the static analysis.
-         * The same holds for "host VM" elements, which come from the hosting VM, unless they are
-         * JDK internal types.
-         */
-        String lcName = name.toLowerCase(Locale.ROOT);
-        if (!CHECK_NAMING_EXCEPTIONS.contains(name)) {
-            if (lcName.contains("hosted")) {
-                report(bb, name, method, "Hosted element used at run time: " + name + namingConventionsErrorMessageSuffix("hosted"));
-            } else if (!lcName.startsWith("jdk.internal") && lcName.contains("hotspot")) {
-                report(bb, name, method, "Element with HotSpot in its name used at run time: " + name + namingConventionsErrorMessageSuffix("HotSpot"));
-            }
-        }
-    }
-
-    private static String namingConventionsErrorMessageSuffix(String elementType) {
-        return """
-
-                        If this is a regular JDK value, and not a %s element that was accidentally included, you can add it to the NativeImageGenerator.CHECK_NAMING_EXCEPTIONS
-                        If this is a %s element that was accidentally included, find a way to exclude it from the image.""".formatted(elementType, elementType);
-    }
-
-    private static void report(BigBang bb, String key, AnalysisMethod method, String message) {
-        if (bb != null) {
-            bb.getUnsupportedFeatures().addMessage(key, method, message);
-        } else {
-            throw new UnsupportedFeatureException(message);
-        }
-    }
-
     protected void processNativeLibraryImports(NativeLibraries nativeLibs, ClassInitializationSupport classInitializationSupport) {
-        MetaAccessProvider metaAccess = nativeLibs.getMetaAccess();
-        for (Method method : loader.findAnnotatedMethods(CConstant.class)) {
+        GuestTypes guestTypes = loader.guestTypes;
+        for (ResolvedJavaMethod method : guestTypes.findAnnotatedMethods(CConstant.class)) {
             if (HostedLibCBase.isMethodProvidedInCurrentLibc(method)) {
                 initializeAtBuildTime(method.getDeclaringClass(), classInitializationSupport, CConstant.class);
-                nativeLibs.loadJavaMethod(metaAccess.lookupJavaMethod(method));
+                nativeLibs.loadJavaMethod(aUniverse.lookup(method));
             }
         }
-        for (Method method : loader.findAnnotatedMethods(CFunction.class)) {
+        for (ResolvedJavaMethod method : guestTypes.findAnnotatedMethods(CFunction.class)) {
             if (HostedLibCBase.isMethodProvidedInCurrentLibc(method)) {
-                nativeLibs.loadJavaMethod(metaAccess.lookupJavaMethod(method));
+                nativeLibs.loadJavaMethod(aUniverse.lookup(method));
             }
         }
-        for (Class<?> clazz : loader.findAnnotatedClasses(CStruct.class, false)) {
-            if (HostedLibCBase.isTypeProvidedInCurrentLibc(clazz)) {
-                initializeAtBuildTime(clazz, classInitializationSupport, CStruct.class);
-                nativeLibs.loadJavaType(metaAccess.lookupJavaType(clazz));
+        for (ResolvedJavaType type : guestTypes.findAnnotatedTypes(CStruct.class, false)) {
+            if (HostedLibCBase.isTypeProvidedInCurrentLibc(type)) {
+                initializeAtBuildTime(type, classInitializationSupport, CStruct.class);
+                nativeLibs.loadJavaType(aUniverse.lookup(type));
             }
         }
-        for (Class<?> clazz : loader.findAnnotatedClasses(RawStructure.class, false)) {
-            if (HostedLibCBase.isTypeProvidedInCurrentLibc(clazz)) {
-                initializeAtBuildTime(clazz, classInitializationSupport, RawStructure.class);
-                nativeLibs.loadJavaType(metaAccess.lookupJavaType(clazz));
+        for (ResolvedJavaType type : guestTypes.findAnnotatedTypes(RawStructure.class, false)) {
+            if (HostedLibCBase.isTypeProvidedInCurrentLibc(type)) {
+                initializeAtBuildTime(type, classInitializationSupport, RawStructure.class);
+                nativeLibs.loadJavaType(aUniverse.lookup(type));
             }
         }
-        for (Class<?> clazz : loader.findAnnotatedClasses(CPointerTo.class, false)) {
-            if (HostedLibCBase.isTypeProvidedInCurrentLibc(clazz)) {
-                initializeAtBuildTime(clazz, classInitializationSupport, CPointerTo.class);
-                nativeLibs.loadJavaType(metaAccess.lookupJavaType(clazz));
+        for (ResolvedJavaType type : guestTypes.findAnnotatedTypes(CPointerTo.class, false)) {
+            if (HostedLibCBase.isTypeProvidedInCurrentLibc(type)) {
+                initializeAtBuildTime(type, classInitializationSupport, CPointerTo.class);
+                nativeLibs.loadJavaType(aUniverse.lookup(type));
             }
         }
-        for (Class<?> clazz : loader.findAnnotatedClasses(RawPointerTo.class, false)) {
-            if (HostedLibCBase.isTypeProvidedInCurrentLibc(clazz)) {
-                initializeAtBuildTime(clazz, classInitializationSupport, RawPointerTo.class);
-                nativeLibs.loadJavaType(metaAccess.lookupJavaType(clazz));
+        for (ResolvedJavaType type : guestTypes.findAnnotatedTypes(RawPointerTo.class, false)) {
+            if (HostedLibCBase.isTypeProvidedInCurrentLibc(type)) {
+                initializeAtBuildTime(type, classInitializationSupport, RawPointerTo.class);
+                nativeLibs.loadJavaType(aUniverse.lookup(type));
             }
         }
-        for (Class<?> clazz : loader.findAnnotatedClasses(CEnum.class, false)) {
-            if (HostedLibCBase.isTypeProvidedInCurrentLibc(clazz)) {
-                ResolvedJavaType type = metaAccess.lookupJavaType(clazz);
-                initializeAtBuildTime(clazz, classInitializationSupport, CEnum.class);
-                nativeLibs.loadJavaType(type);
+        for (ResolvedJavaType type : guestTypes.findAnnotatedTypes(CEnum.class, false)) {
+            if (HostedLibCBase.isTypeProvidedInCurrentLibc(type)) {
+                initializeAtBuildTime(type, classInitializationSupport, CEnum.class);
+                nativeLibs.loadJavaType(aUniverse.lookup(type));
             }
         }
-        for (Class<?> clazz : loader.findAnnotatedClasses(CContext.class, false)) {
-            if (HostedLibCBase.isTypeProvidedInCurrentLibc(clazz)) {
-                initializeAtBuildTime(clazz, classInitializationSupport, CContext.class);
+        for (ResolvedJavaType type : guestTypes.findAnnotatedTypes(CContext.class, false)) {
+            if (HostedLibCBase.isTypeProvidedInCurrentLibc(type)) {
+                initializeAtBuildTime(type, classInitializationSupport, CContext.class);
             }
         }
         nativeLibs.processCLibraryAnnotations(loader);
@@ -1953,10 +2128,10 @@ public class NativeImageGenerator {
         nativeLibs.reportErrors();
     }
 
-    protected static void initializeAtBuildTime(Class<?> clazz, ClassInitializationSupport classInitializationSupport, Class<? extends Annotation> annotationForMessage) {
+    protected static void initializeAtBuildTime(ResolvedJavaType type, ClassInitializationSupport classInitializationSupport, Class<? extends Annotation> annotationForMessage) {
         String message = "classes annotated with " + ClassUtil.getUnqualifiedName(annotationForMessage) + " are always initialized at image build time";
-        classInitializationSupport.initializeAtBuildTime(clazz, message);
-        classInitializationSupport.forceInitializeHosted(clazz, message, false);
+        classInitializationSupport.initializeAtBuildTime(type, message);
+        classInitializationSupport.forceInitializeAtBuildTime(type, message, false);
     }
 
     public AbstractImage getBuiltImage() {
@@ -1968,7 +2143,7 @@ public class NativeImageGenerator {
     }
 
     public static Path getOutputDirectory() {
-        return NativeImageGenerator.generatedFiles(HostedOptionValues.singleton());
+        return NativeImageGenerator.generatedFiles(HostedOptionValues.singleton().get());
     }
 
     public static Path generatedFiles(OptionValues optionValues) {

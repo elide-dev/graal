@@ -31,36 +31,38 @@ import org.graalvm.nativeimage.hosted.FieldValueTransformer;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.hub.RuntimeClassLoading.NoRuntimeClassLoading;
 
 /**
- * Substitution to initialize {@link #JDKCATALOG} at build time.
+ * Substitution to preserve {@link #JDKCATALOG} when it is initialized at build time.
  *
  * JDK-8306055 introduced a built-in Catalog to JDK XML module in JDK 22. Without special treatment,
  * the initialization code would pull intermediate types (e.g. {@code CatalogReader}) into the image
- * heap. To avoid this, we initialize the catalog at build time.
+ * heap. To avoid this, the catalog can be initialized at build time.
  *
- * Ideally, we would initialize all of {@code jdk.xml} at run time, but that is too intrusive at the
- * current point in time (GR-50683).
+ * The catalog stays initialized at build time also when the rest of {@code java.xml} is initialized
+ * at run time ({@code --future-defaults=run-time-initialize-xml}): it is loaded from a {@code jrt:}
+ * URL, which an image cannot open at run time.
  */
-@TargetClass(className = "jdk.xml.internal.JdkXmlConfig$CatalogHolder")
+@TargetClass(className = "jdk.xml.internal.JdkXmlConfig$CatalogHolder", onlyWith = {NoRuntimeClassLoading.class, JavaXmlModulePresent.class})
 public final class Target_jdk_xml_internal_JdkXmlConfig_CatalogHolder {
     @Alias //
     @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Custom, declClass = JdkCatalogSupplier.class, isFinal = true) //
     public static Target_javax_xml_catalog_Catalog JDKCATALOG;
 }
 
-@TargetClass(className = "javax.xml.catalog.Catalog")
+@TargetClass(className = "javax.xml.catalog.Catalog", onlyWith = JavaXmlModulePresent.class)
 final class Target_javax_xml_catalog_Catalog {
 }
 
-@TargetClass(className = "javax.xml.catalog.CatalogImpl")
+@TargetClass(className = "javax.xml.catalog.CatalogImpl", onlyWith = JavaXmlModulePresent.class)
 final class Target_javax_xml_catalog_CatalogImpl {
     @Alias //
     @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset) //
     Target_javax_xml_parsers_SAXParser parser;
 }
 
-@TargetClass(className = "javax.xml.parsers.SAXParser")
+@TargetClass(className = "javax.xml.parsers.SAXParser", onlyWith = JavaXmlModulePresent.class)
 final class Target_javax_xml_parsers_SAXParser {
 }
 
@@ -68,8 +70,7 @@ final class JdkCatalogSupplier implements FieldValueTransformer {
 
     /**
      * Verifies that {@link Target_jdk_xml_internal_JdkXmlConfig_CatalogHolder#JDKCATALOG} is
-     * non-null. The initialization is triggered in
-     * {@code com.oracle.svm.hosted.xml.JavaxXmlClassAndResourcesLoaderFeature#initializeJdkCatalog()}
+     * non-null. Its holder class is initialized at build time, so the catalog must be loaded.
      */
     @Override
     public Object transform(Object receiver, Object originalValue) {

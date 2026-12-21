@@ -39,6 +39,7 @@ import jdk.graal.compiler.nodes.spi.Canonicalizable;
 import jdk.graal.compiler.nodes.spi.CanonicalizerTool;
 import jdk.graal.compiler.nodes.spi.NodeLIRBuilderTool;
 import jdk.graal.compiler.nodes.util.GraphUtil;
+import jdk.vm.ci.code.CodeUtil;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.PrimitiveConstant;
 
@@ -186,6 +187,18 @@ public final class AndNode extends BinaryArithmeticNode<And> implements Narrowab
                         return new ZeroExtendNode(ext.getValue(), ext.getResultBits());
                     }
                 }
+                if (forX instanceof RightShiftNode shift && forX.stamp(view) instanceof IntegerStamp integerStamp && shift.getY().isConstant()) {
+                    // (x >> c) & mask => (x >>> c) & mask if mask has no bits in the top c bits.
+                    // The shift is computed in the stack kind (which is wider than the stamp for
+                    // subword values), so the top c bits are counted from the stack kind width.
+                    int shiftAmount = shift.getConstantShiftAmount();
+                    int stackBits = integerStamp.getStackKind().getBitCount();
+                    long mask = rawY & CodeUtil.mask(integerStamp.getBits());
+                    if ((mask & ~CodeUtil.mask(stackBits - shiftAmount)) == 0) {
+                        ValueNode newShift = UnsignedRightShiftNode.create(shift.getX(), shift.getY(), view);
+                        return AndNode.create(newShift, forY, view);
+                    }
+                }
             }
 
             return reassociateMatchedValues(self != null ? self : (AndNode) new AndNode(forX, forY).maybeCommuteInputs(), ValueNode.isConstantPredicate(), forX, forY, view);
@@ -194,9 +207,19 @@ public final class AndNode extends BinaryArithmeticNode<And> implements Narrowab
             // ~x & ~y |-> ~(x | y)
             return new NotNode(OrNode.create(((NotNode) forX).getValue(), ((NotNode) forY).getValue(), view));
         }
-        if (forY instanceof NotNode && ((NotNode) forY).getValue() == forX && rawXStamp instanceof IntegerStamp) {
+        if (forY instanceof NotNode && ((NotNode) forY).getValue() == forX) {
             // x & ~x |-> 0
-            return ConstantNode.forIntegerStamp(rawXStamp, 0L);
+            return BinaryArithmeticNode.createIntegerConstant(rawXStamp, 0L);
+        }
+        if (forY instanceof AndNode innerAnd && (innerAnd.getX() == forX || innerAnd.getY() == forX)) {
+            // x & (x & y) |-> x & y
+            // x & (y & x) |-> y & x
+            return innerAnd;
+        }
+        if (forX instanceof AndNode innerAnd && (innerAnd.getX() == forY || innerAnd.getY() == forY)) {
+            // (y & x) & y |-> y & x
+            // (x & y) & y |-> x & y
+            return innerAnd;
         }
         return self != null ? self : new AndNode(forX, forY).maybeCommuteInputs();
     }

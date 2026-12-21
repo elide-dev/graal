@@ -35,16 +35,18 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.graal.pointsto.util.AnalysisFuture;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.util.ReflectionUtil;
 
 import jdk.vm.ci.meta.JavaConstant;
 
 /**
  * This class implements an instance object snapshot. It stores the field values in an Object[],
  * indexed by {@link AnalysisField#getPosition()}. Each array entry is either
+ * <ul>
  * <li>a not-yet-executed {@link AnalysisFuture} of {@link JavaConstant} which captures the
  * original, hosted field value and contains logic to transform and replace this value</li>, or
  * <li>the result of executing the future, a replaced {@link JavaConstant}, i.e., the snapshot.</li>
+ * </ul>
  * <p>
  * The future task is executed when the field is marked as read. Moreover, the future is
  * self-replacing, i.e., when it is executed it also calls
@@ -54,6 +56,7 @@ public final class ImageHeapInstance extends ImageHeapConstant {
 
     private static final VarHandle arrayHandle = MethodHandles.arrayElementVarHandle(Object[].class);
     public static final VarHandle valuesHandle = ReflectionUtil.unreflectField(InstanceData.class, "fieldValues", MethodHandles.lookup());
+    private static final Object[] EMPTY_FIELD_VALUES = new Object[0];
 
     private static final class InstanceData extends ConstantData {
 
@@ -86,7 +89,7 @@ public final class ImageHeapInstance extends ImageHeapConstant {
     }
 
     public ImageHeapInstance(AnalysisType type) {
-        super(new InstanceData(type, null, new Object[type.getInstanceFields(true).length], -1, -1), false);
+        super(new InstanceData(type, null, createFieldValues(type.getInstanceFields(true).length), -1, -1), false);
     }
 
     private ImageHeapInstance(ConstantData data, boolean compressed) {
@@ -99,8 +102,16 @@ public final class ImageHeapInstance extends ImageHeapConstant {
     }
 
     public void setFieldValues(Object[] fieldValues) {
-        boolean success = valuesHandle.compareAndSet(constantData, null, fieldValues);
+        boolean success = valuesHandle.compareAndSet(constantData, null, canonicalizeFieldValues(fieldValues));
         AnalysisError.guarantee(success, "Unexpected field values reference for constant %s", this);
+    }
+
+    static Object[] createFieldValues(int length) {
+        return length == 0 ? EMPTY_FIELD_VALUES : new Object[length];
+    }
+
+    private static Object[] canonicalizeFieldValues(Object[] fieldValues) {
+        return fieldValues.length == 0 ? EMPTY_FIELD_VALUES : fieldValues;
     }
 
     public boolean nullFieldValues() {
@@ -193,7 +204,7 @@ public final class ImageHeapInstance extends ImageHeapConstant {
 
         Object[] fieldValues = getFieldValues();
         Objects.requireNonNull(fieldValues, "Cannot clone an instance before the field values are set.");
-        Object[] newFieldValues = Arrays.copyOf(fieldValues, fieldValues.length);
+        Object[] newFieldValues = fieldValues.length == 0 ? EMPTY_FIELD_VALUES : Arrays.copyOf(fieldValues, fieldValues.length);
         /* The new constant is never backed by a hosted object, regardless of the input object. */
         return new ImageHeapInstance(new InstanceData(constantData.type, null, newFieldValues, -1, -1), compressed);
     }

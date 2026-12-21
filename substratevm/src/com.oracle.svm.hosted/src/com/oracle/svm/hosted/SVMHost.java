@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2016, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,12 +24,8 @@
  */
 package com.oracle.svm.hosted;
 
-import java.lang.ref.Reference;
 import java.lang.reflect.AnnotatedElement;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Comparator;
@@ -48,21 +44,18 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicSet;
-import org.graalvm.nativeimage.AnnotationAccess;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.c.constant.CConstant;
-import org.graalvm.nativeimage.c.function.CEntryPoint;
-import org.graalvm.nativeimage.c.function.CLibrary;
 import org.graalvm.nativeimage.hosted.Feature;
-import org.graalvm.word.WordBase;
+import org.graalvm.word.impl.Word.Operation;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.api.HostVM;
-import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.constraints.UnsupportedPlatformException;
+import com.oracle.graal.pointsto.flow.AnalysisParsedGraph.GraphMetadata;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
@@ -73,54 +66,44 @@ import com.oracle.graal.pointsto.meta.HostedProviders;
 import com.oracle.graal.pointsto.phases.InlineBeforeAnalysisGraphDecoder;
 import com.oracle.graal.pointsto.phases.InlineBeforeAnalysisPolicy;
 import com.oracle.graal.pointsto.util.AnalysisError;
-import com.oracle.svm.common.meta.GuaranteeFolded;
-import com.oracle.svm.common.meta.MultiMethod;
-import com.oracle.svm.core.AlwaysInline;
-import com.oracle.svm.core.BuildPhaseProvider;
+import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.core.MissingRegistrationSupport;
-import com.oracle.svm.core.NeverInline;
 import com.oracle.svm.core.NeverInlineTrivial;
-import com.oracle.svm.core.RuntimeAssertionsSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.OptimizationLevel;
-import com.oracle.svm.core.TrackDynamicAccessEnabled;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.code.FactoryMethodMarker;
 import com.oracle.svm.core.encoder.SymbolEncoder;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
-import com.oracle.svm.core.heap.FillerArray;
-import com.oracle.svm.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.Target_java_lang_ref_Reference;
-import com.oracle.svm.core.heap.UnknownClass;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.DynamicHubCompanion;
-import com.oracle.svm.core.hub.HubType;
-import com.oracle.svm.core.hub.Hybrid;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
-import com.oracle.svm.core.hub.ReferenceType;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
-import com.oracle.svm.core.jdk.InternalVMMethod;
-import com.oracle.svm.core.jdk.LambdaFormHiddenMethod;
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
-import com.oracle.svm.core.reflect.proxy.DynamicProxySupport;
+import com.oracle.svm.core.stringformat.StringFormatPhase;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
+import com.oracle.svm.core.threadlocal.VMThreadLocalSupport;
 import com.oracle.svm.core.util.Counter;
 import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
+import com.oracle.svm.guest.staging.core.heap.UnknownClass;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
+import com.oracle.svm.guest.staging.hub.HubType;
+import com.oracle.svm.guest.staging.hub.ReferenceType;
 import com.oracle.svm.hosted.analysis.SVMParsingSupport;
 import com.oracle.svm.hosted.c.libc.HostedLibCBase;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationFeature;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationOptions;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.classinitialization.SimulateClassInitializerSupport;
+import com.oracle.svm.hosted.code.CEntryPointGuestValue;
 import com.oracle.svm.hosted.code.InliningUtilities;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.code.UninterruptibleAnnotationChecker;
@@ -142,33 +125,51 @@ import com.oracle.svm.hosted.phases.ImplicitAssertionsPhase;
 import com.oracle.svm.hosted.phases.InlineBeforeAnalysisGraphDecoderImpl;
 import com.oracle.svm.hosted.phases.InlineBeforeAnalysisPolicyImpl;
 import com.oracle.svm.hosted.phases.InlineBeforeAnalysisPolicyUtils;
+import com.oracle.svm.hosted.sboutlining.SBOutliningFeature;
+import com.oracle.svm.hosted.sboutlining.SBOutliningPhase;
 import com.oracle.svm.hosted.substitute.AnnotationSubstitutionProcessor;
 import com.oracle.svm.hosted.substitute.AutomaticUnsafeTransformationSupport;
-import com.oracle.svm.util.AnnotationUtil;
-import com.oracle.svm.util.GraalAccess;
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.shared.AlwaysInline;
+import com.oracle.svm.shared.BuildPhaseProvider;
+import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.NeverStrengthenGraphWithConstants;
+import com.oracle.svm.shared.meta.GuaranteeFolded;
+import com.oracle.svm.shared.meta.GuestFold;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestAnnotationAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalFieldProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
-import com.oracle.svm.util.ReflectionUtil;
 
 import jdk.graal.compiler.annotation.AnnotationValueSupport;
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.core.common.spi.ForeignCallDescriptor;
 import jdk.graal.compiler.core.common.spi.ForeignCallsProvider;
 import jdk.graal.compiler.debug.DebugContext;
-import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.debug.MethodFilter;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.Node.NodeIntrinsic;
 import jdk.graal.compiler.hotspot.word.HotSpotOperation;
 import jdk.graal.compiler.java.GraphBuilderPhase.Instance;
+import jdk.graal.compiler.java.LambdaUtils;
 import jdk.graal.compiler.nodes.StaticDeoptimizingNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
+import jdk.graal.compiler.nodes.extended.FieldOffsetProvider;
+import jdk.graal.compiler.nodes.extended.RawStoreNode;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
 import jdk.graal.compiler.nodes.graphbuilderconf.IntrinsicContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
+import jdk.graal.compiler.nodes.java.AbstractUnsafeCompareAndSwapNode;
+import jdk.graal.compiler.nodes.java.AtomicReadAndAddNode;
+import jdk.graal.compiler.nodes.java.AtomicReadAndWriteNode;
+import jdk.graal.compiler.nodes.java.StoreFieldNode;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
@@ -176,7 +177,7 @@ import jdk.graal.compiler.phases.OptimisticOptimizations;
 import jdk.graal.compiler.phases.common.BoxNodeIdentityPhase;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 import jdk.graal.compiler.virtual.phases.ea.PartialEscapePhase;
-import jdk.graal.compiler.word.Word.Operation;
+import jdk.graal.compiler.vmaccess.InvocationException;
 import jdk.internal.loader.NativeLibraries;
 import jdk.internal.vm.annotation.DontInline;
 import jdk.internal.vm.annotation.ForceInline;
@@ -184,6 +185,8 @@ import jdk.internal.vm.annotation.Stable;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.DeoptimizationReason;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -192,8 +195,8 @@ import jdk.vm.ci.meta.annotation.Annotated;
 import jdk.vm.ci.runtime.JVMCI;
 
 public class SVMHost extends HostVM {
-    private final ConcurrentHashMap<AnalysisType, DynamicHub> typeToHub = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<DynamicHub, AnalysisType> hubToType = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<AnalysisType, JavaConstant> typeToHub = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<JavaConstant, AnalysisType> hubToType = new ConcurrentHashMap<>();
     private final boolean verifyNamingConventions;
 
     public enum UsageKind {
@@ -232,7 +235,7 @@ public class SVMHost extends HostVM {
      * results should still be deterministic.
      */
     private final Set<AnalysisField> stableFieldsToFoldBeforeAnalysis = ConcurrentHashMap.newKeySet();
-    private final MultiMethodAnalysisPolicy multiMethodAnalysisPolicy;
+    private final MethodVariantsAnalysisPolicy methodVariantsAnalysisPolicy;
     private final SVMParsingSupport parsingSupport;
     private final InlineBeforeAnalysisPolicy inlineBeforeAnalysisPolicy;
 
@@ -271,11 +274,14 @@ public class SVMHost extends HostVM {
     private final boolean isClosedTypeWorld = SubstrateOptions.useClosedTypeWorld();
     private final LayeredStaticFieldSupport layeredStaticFieldSupport;
     private final MetaAccessProvider originalMetaAccess;
+    private final ResolvedJavaMethod dynamicHubConstructor;
+    private final ResolvedJavaMethod dynamicHubSetCanUnsafeAllocate;
+    private final ResolvedJavaMethod computeReferenceType;
 
     private final ConstantExpressionRegistry constantExpressionRegistry;
 
     private final boolean trackDynamicAccess;
-    private DynamicAccessDetectionSupport dynamicAccessDetectionSupport = null;
+    private DynamicAccessMethodLookupSupport dynamicAccessMethodLookupSupport = null;
 
     @SuppressWarnings("this-escape")
     public SVMHost(OptionValues options, ImageClassLoader loader, ClassInitializationSupport classInitializationSupport, AnnotationSubstitutionProcessor annotationSubstitutions,
@@ -285,20 +291,31 @@ public class SVMHost extends HostVM {
         this.classInitializationSupport = classInitializationSupport;
         this.annotationSubstitutions = annotationSubstitutions;
         this.missingRegistrationSupport = missingRegistrationSupport;
-        this.originalMetaAccess = GraalAccess.getOriginalProviders().getMetaAccess();
+        this.originalMetaAccess = GuestAccess.get().getProviders().getMetaAccess();
+        /*
+         * Resolve the constructor before hub creation starts, including the bootstrap hubs for Object and
+         * Cloneable. The constructor belongs to the original guest type, not the analysis universe.
+         */
+        ResolvedJavaType dynamicHubType = originalMetaAccess.lookupJavaType(DynamicHub.class);
+        this.dynamicHubConstructor = JVMCIReflectionUtil.getDeclaredConstructor(false, originalMetaAccess, dynamicHubType,
+                        Class.class, String.class, byte.class, ReferenceType.class, DynamicHub.class, DynamicHub.class, boolean.class,
+                        String.class, int.class, short.class, ClassLoader.class, boolean.class,
+                        Class.class, String.class, Object.class, String.class, int.class);
+        this.dynamicHubSetCanUnsafeAllocate = JVMCIReflectionUtil.getUniqueDeclaredMethod(dynamicHubType, "setCanUnsafeAllocate");
+        this.computeReferenceType = JVMCIReflectionUtil.getUniqueDeclaredMethod(originalMetaAccess, ReferenceType.class, "computeReferenceType", Class.class);
         this.stringTable = HostedStringDeduplication.singleton();
         this.forbiddenTypes = setupForbiddenTypes(options);
         this.automaticUnsafeTransformations = new AutomaticUnsafeTransformationSupport(options, annotationSubstitutions, loader);
         this.platform = loader.platform;
         this.linkAtBuildTimeSupport = LinkAtBuildTimeSupport.singleton();
-        if (ImageSingletons.contains(MultiMethodAnalysisPolicy.class)) {
-            multiMethodAnalysisPolicy = ImageSingletons.lookup(MultiMethodAnalysisPolicy.class);
+        if (ImageSingletons.contains(MethodVariantsAnalysisPolicy.class)) {
+            methodVariantsAnalysisPolicy = ImageSingletons.lookup(MethodVariantsAnalysisPolicy.class);
         } else {
             /* Install the default so no other policy can be installed. */
-            ImageSingletons.add(HostVM.MultiMethodAnalysisPolicy.class, DEFAULT_MULTIMETHOD_ANALYSIS_POLICY);
-            multiMethodAnalysisPolicy = DEFAULT_MULTIMETHOD_ANALYSIS_POLICY;
+            ImageSingletons.add(MethodVariantsAnalysisPolicy.class, DEFAULT_METHOD_VARIANTS_ANALYSIS_POLICY);
+            methodVariantsAnalysisPolicy = DEFAULT_METHOD_VARIANTS_ANALYSIS_POLICY;
         }
-        InlineBeforeAnalysisPolicyUtils inliningUtils = getInlineBeforeAnalysisPolicyUtils();
+        InlineBeforeAnalysisPolicyUtils inliningUtils = new InlineBeforeAnalysisPolicyUtils();
         inlineBeforeAnalysisPolicy = new InlineBeforeAnalysisPolicyImpl(this, inliningUtils);
         if (ImageSingletons.contains(SVMParsingSupport.class)) {
             parsingSupport = ImageSingletons.lookup(SVMParsingSupport.class);
@@ -308,8 +325,12 @@ public class SVMHost extends HostVM {
         }
         layerId = buildingImageLayer ? DynamicImageLayerInfo.getCurrentLayerNumber() : 0;
 
-        /* In a closed-world analysis all fields are closed, so the set is null. */
-        closedWorldFields = isClosedTypeWorld ? null : getAlwaysClosedFields();
+        /*
+         * Only closed-world builds outside extension layers can omit this set. Extension
+         * layers need it for the shared-field write check.
+         */
+        boolean needsClosedWorldFieldSet = !isClosedTypeWorld || buildingExtensionLayer();
+        closedWorldFields = needsClosedWorldFieldSet ? getAlwaysClosedFields() : null;
         sharedLayerForbiddenModules = buildingSharedLayer ? initializeSharedLayerForbiddenModules() : null;
         layeredStaticFieldSupport = buildingImageLayer ? LayeredStaticFieldSupport.singleton() : null;
 
@@ -320,17 +341,22 @@ public class SVMHost extends HostVM {
 
         constantExpressionRegistry = StrictDynamicAccessInferenceFeature.isActive() ? ConstantExpressionRegistry.singleton() : null;
 
-        trackDynamicAccess = TrackDynamicAccessEnabled.isTrackDynamicAccessEnabled();
+        trackDynamicAccess = DynamicAccessDetectionSupport.isDynamicAccessTrackingEnabled();
     }
 
     /**
-     * Returns true if the type is part of the {@code svm.core} module. Note that builderModules
-     * also encloses the {@code svm.hosted} classes, but since those classes are not allowed at run
-     * time then they cannot be an {@link AnalysisType}.
+     * Returns true if the type is part of a module in
+     * {@link ImageClassLoader#getCoreGuestModules()} and is not annotated with
+     * {@link FactoryMethodMarker}. During the Terminus migration, non-isolated builds also treat
+     * host-side SVM modules that still own runtime code as core modules.
      */
     @Override
     public boolean isCoreType(ResolvedJavaType type) {
-        return loader.getBuilderModules().contains(OriginalClassProvider.getJavaClass(type).getModule());
+        ResolvedJavaType originalType = OriginalClassProvider.getOriginalType(type);
+        if (!loader.getCoreGuestModules().contains(GuestAccess.get().getModule(originalType))) {
+            return false;
+        }
+        return !GuestAnnotationAccess.isAnnotationPresent(originalType, FactoryMethodMarker.class);
     }
 
     @Override
@@ -375,10 +401,6 @@ public class SVMHost extends HostVM {
         return imageLayerLoader.hasStrengthenedGraph(method) || HostedDynamicLayerInfo.singleton().compiledInPriorLayer(method);
     }
 
-    protected InlineBeforeAnalysisPolicyUtils getInlineBeforeAnalysisPolicyUtils() {
-        return new InlineBeforeAnalysisPolicyUtils();
-    }
-
     private static Map<String, Set<UsageKind>> setupForbiddenTypes(OptionValues options) {
         List<String> forbiddenTypesOptionValues = SubstrateOptions.ReportAnalysisForbiddenType.getValue(options).values();
         Map<String, Set<UsageKind>> forbiddenTypes = new HashMap<>();
@@ -401,8 +423,8 @@ public class SVMHost extends HostVM {
     }
 
     private void checkForbidden(AnalysisType type, UsageKind kind) {
-        if (SubstrateOptions.VerifyNamingConventions.getValue()) {
-            NativeImageGenerator.checkName(null, type);
+        if (verifyNamingConventions) {
+            NamingConventionVerifier.checkName(null, type);
         }
 
         if (forbiddenTypes == null) {
@@ -439,7 +461,7 @@ public class SVMHost extends HostVM {
 
     @Override
     public void recordActivity() {
-        DeadlockWatchdog.singleton().recordActivity();
+        loader.watchdog.recordActivity();
     }
 
     @Override
@@ -448,24 +470,28 @@ public class SVMHost extends HostVM {
     }
 
     @Override
-    public void validateReachableObject(Object obj) {
+    public void validateReachableObject(BigBang bb, JavaConstant constant) {
+        Object obj = bb.getSnippetReflectionProvider().asObject(Object.class, constant);
         ImageSingletons.lookup(ClassInitializationFeature.class).checkImageHeapInstance(obj);
     }
 
     @Override
     public void registerType(AnalysisType analysisType) {
-        DynamicHub hub = createHub(analysisType);
+        JavaConstant hub = createHub(analysisType);
 
         registerType(analysisType, hub);
     }
 
     @Override
     public void registerType(AnalysisType analysisType, int identityHashCode) {
-        DynamicHub hub = createHub(analysisType);
+        JavaConstant hub = createHub(analysisType);
 
-        ConstantReflectionProvider constantReflection = GraalAccess.getOriginalProviders().getConstantReflection();
-        JavaConstant hubConstant = GraalAccess.getOriginalSnippetReflection().forObject(hub);
-        int actualHashCode = constantReflection.makeIdentityHashCode(hubConstant, identityHashCode);
+        /*
+         * The reverse-map key hashes the hub referent, so restore its persisted identity hash code
+         * before registering it in either map.
+         */
+        ConstantReflectionProvider constantReflection = GuestAccess.get().getProviders().getConstantReflection();
+        int actualHashCode = constantReflection.makeIdentityHashCode(hub, identityHashCode);
         if (actualHashCode != identityHashCode) {
             throw VMError.shouldNotReachHere("The identity hash code was already set to %d when trying to set it to %d from the base layer.",
                             actualHashCode, identityHashCode);
@@ -477,7 +503,7 @@ public class SVMHost extends HostVM {
     /**
      * Register the hub->type and type->hub mappings.
      */
-    private void registerType(AnalysisType analysisType, DynamicHub hub) {
+    private void registerType(AnalysisType analysisType, JavaConstant hub) {
         Object existing = typeToHub.put(analysisType, hub);
         assert existing == null;
         existing = hubToType.put(hub, analysisType);
@@ -498,7 +524,7 @@ public class SVMHost extends HostVM {
         classInitializationSupport.maybeInitializeAtBuildTime(analysisType);
 
         /* Compute the automatic substitutions. */
-        automaticUnsafeTransformations.computeTransformations(bb, this, lookupOriginalType(analysisType.getJavaClass()));
+        automaticUnsafeTransformations.computeTransformations(bb, this, OriginalClassProvider.getOriginalType(analysisType));
     }
 
     @Override
@@ -508,17 +534,21 @@ public class SVMHost extends HostVM {
         if (optionAllowUnsafeAllocationOfAllInstantiatedTypes != null) {
             if (optionAllowUnsafeAllocationOfAllInstantiatedTypes) {
                 type.registerAsUnsafeAllocated("All types are registered as Unsafe allocated via option -H:+AllowUnsafeAllocationOfAllInstantiatedTypes");
-                typeToHub.get(type).setCanUnsafeAllocate();
+                setCanUnsafeAllocate(type);
             } else {
                 /*
                  * No default registration for unsafe allocation, setting the explicit option has
                  * precedence over the generic ThrowMissingRegistrationError option.
                  */
             }
-        } else if (!missingRegistrationSupport.reportMissingRegistrationErrors(type.getJavaClass())) {
+        } else if (!missingRegistrationSupport.reportMissingRegistrationErrors(type)) {
             type.registerAsUnsafeAllocated("Type is not listed as ThrowMissingRegistrationError and therefore registered as Unsafe allocated automatically for compatibility reasons");
-            typeToHub.get(type).setCanUnsafeAllocate();
+            setCanUnsafeAllocate(type);
         }
+    }
+
+    private void setCanUnsafeAllocate(ResolvedJavaType type) {
+        GuestAccess.get().invoke(dynamicHubSetCanUnsafeAllocate, dynamicHubConstant(type));
     }
 
     @Override
@@ -553,12 +583,18 @@ public class SVMHost extends HostVM {
     public Optional<AnalysisMethod> handleForeignCall(ForeignCallDescriptor foreignCallDescriptor, ForeignCallsProvider foreignCallsProvider) {
         SubstrateForeignCallsProvider foreignCalls = (SubstrateForeignCallsProvider) foreignCallsProvider;
         /* In unit tests, we run with no registered foreign calls. */
-        Optional<AnalysisMethod> targetMethod = Optional.empty();
-        if (foreignCalls.getForeignCalls().size() > 0) {
-            SubstrateForeignCallLinkage linkage = foreignCalls.lookupForeignCall(foreignCallDescriptor);
-            targetMethod = Optional.of((AnalysisMethod) linkage.getMethod());
+        if (!foreignCalls.hasForeignCalls()) {
+            return Optional.empty();
         }
-        return targetMethod;
+        SubstrateForeignCallLinkage linkage = foreignCalls.lookupOptionalForeignCall(foreignCallDescriptor);
+        if (linkage == null && foreignCalls.hasForeignCall(foreignCallDescriptor)) {
+            /* CPU-feature variants are explicitly rooted and have no ordinary analysis target. */
+            return Optional.empty();
+        }
+        if (linkage == null) {
+            linkage = foreignCalls.lookupForeignCall(foreignCallDescriptor);
+        }
+        return Optional.of((AnalysisMethod) linkage.getMethod());
     }
 
     public DynamicHub dynamicHub(Class<?> type) {
@@ -566,6 +602,18 @@ public class SVMHost extends HostVM {
     }
 
     public DynamicHub dynamicHub(ResolvedJavaType type) {
+        JavaConstant hubConstant = dynamicHubConstant(type);
+        if (hubConstant.isNull()) {
+            return null;
+        }
+        return GuestAccess.get().asHostObject(DynamicHub.class, hubConstant);
+    }
+
+    /**
+     * Returns the raw guest hub constant, not an image-heap-wrapped constant. An unregistered
+     * supported type is represented by the guest null sentinel.
+     */
+    public JavaConstant dynamicHubConstant(ResolvedJavaType type) {
         AnalysisType aType;
         if (type instanceof AnalysisType) {
             aType = (AnalysisType) type;
@@ -575,132 +623,136 @@ public class SVMHost extends HostVM {
             throw VMError.shouldNotReachHere("Found unsupported type: " + type);
         }
         /* Ensure that the hub is registered in both typeToHub and hubToType. */
-        return typeToHub.get(aType);
+        JavaConstant hub = typeToHub.get(aType);
+        return hub == null ? JavaConstant.NULL_POINTER : hub;
     }
 
     public AnalysisType lookupType(DynamicHub hub) {
         assert hub != null : "Hub must not be null";
-        return hubToType.get(hub);
+        return lookupType(GuestAccess.get().getSnippetReflection().forObject(hub));
     }
 
-    private DynamicHub createHub(AnalysisType type) {
-        DynamicHub superHub = null;
+    public AnalysisType lookupType(JavaConstant hubConstant) {
+        return hubToType.get(hubConstant);
+    }
+
+    private JavaConstant createHub(AnalysisType type) {
+        GuestAccess guestAccess = GuestAccess.get();
+        ConstantReflectionProvider guestConstantReflection = guestAccess.getProviders().getConstantReflection();
+        JavaConstant superHub = JavaConstant.NULL_POINTER;
         if ((type.isInstanceClass() && type.getSuperclass() != null) || type.isArray()) {
-            superHub = dynamicHub(type.getSuperclass());
+            superHub = dynamicHubConstant(type.getSuperclass());
         }
-        Class<?> javaClass = type.getJavaClass();
-        DynamicHub componentHub = null;
+        ResolvedJavaType originalType = OriginalClassProvider.getOriginalType(type);
+        JavaConstant javaClassConstant = guestConstantReflection.asJavaClass(originalType);
+        /*
+         * Classes generated by DynamicProxySupport are proper proxy classes in the VM that
+         * defined them, so the guest Proxy.isProxyClass check also recognizes them.
+         */
+        boolean isProxyClass = JVMCIReflectionUtil.isProxyClass(originalType);
+        JavaConstant componentHub = JavaConstant.NULL_POINTER;
         if (type.isArray()) {
-            componentHub = dynamicHub(type.getComponentType());
-        } else if (javaClass == FillerArray.class) {
-            Hybrid hybrid = AnnotationAccess.getAnnotation(javaClass, Hybrid.class);
-            componentHub = dynamicHub(hybrid.componentType());
+            componentHub = dynamicHubConstant(type.getComponentType());
+        } else if (guestAccess.elements.FillerArray.equals(originalType)) {
+            componentHub = dynamicHubConstant(type.getUniverse().lookup(HybridGuestValue.get(originalType).componentType()));
         }
-        int modifiers = javaClass.getModifiers();
+        int modifiers = JVMCIReflectionUtil.getJavaLanguageModifiers(originalType);
 
-        ClassLoader hubClassLoader = DynamicProxySupport.singleton().getProxyClassClassloader(javaClass, loader::getDynamicHubClassLoader);
+        JavaConstant guestClassLoader = loader.getDynamicHubClassLoader(originalType, isProxyClass);
 
-        /* Class names must be interned strings according to the Java specification. */
-        String name = encoder.encodeClass(type.toClassName());
-        if (name.endsWith(BaseLayerType.BASE_LAYER_SUFFIX.substring(0, BaseLayerType.BASE_LAYER_SUFFIX.length() - 1))) {
-            name = name.substring(0, name.length() - BaseLayerType.BASE_LAYER_SUFFIX.length() + 1);
+        String className = encoder.encodeClass(type.toClassName());
+        if (className.endsWith(BaseLayerType.BASE_LAYER_SUFFIX.substring(0, BaseLayerType.BASE_LAYER_SUFFIX.length() - 1))) {
+            className = className.substring(0, className.length() - BaseLayerType.BASE_LAYER_SUFFIX.length() + 1);
         }
-        String className = name.intern();
         /*
          * There is no need to have file names and simple binary names as interned strings. So we
          * perform our own de-duplication.
          */
-        String sourceFileName = stringTable.deduplicate(encoder.encodeSourceFile(type.getSourceFileName(), javaClass), true);
-        String simpleBinaryName = stringTable.deduplicate(getSimpleBinaryName(javaClass), true);
+        JavaConstant sourceFileNameConstant = stringTable.deduplicateGuestString(encoder.encodeSourceFile(type.getSourceFileName(), type));
+        JavaConstant simpleBinaryNameConstant = stringTable.deduplicateGuestString(getSimpleBinaryName(originalType));
 
-        Class<?> nestHost = javaClass.getNestHost();
-        VMError.guarantee(platformSupported(nestHost), "The NestHost %s for %s is not available in this platform.", nestHost, javaClass);
+        ResolvedJavaType nestHostType = GuestAccess.get().getNestHost(originalType);
+        VMError.guarantee(platformSupported(nestHostType), "The NestHost %s for %s is not available in this platform.", nestHostType, originalType);
 
-        boolean isHidden = javaClass.isHidden();
-        boolean isRecord = javaClass.isRecord();
-        boolean assertionStatus = RuntimeAssertionsSupport.singleton().desiredAssertionStatus(javaClass);
-        boolean isSealed = javaClass.isSealed();
-        boolean isVMInternal = AnnotationUtil.isAnnotationPresent(type, InternalVMMethod.class);
-        boolean isLambdaFormHidden = AnnotationUtil.isAnnotationPresent(type, LambdaFormHiddenMethod.class);
+        boolean isHidden = originalType.isHidden();
+        boolean isRecord = JVMCIReflectionUtil.isRecord(originalType);
+        boolean isSealed = JVMCIReflectionUtil.isSealed(originalType);
+        boolean isVMInternal = GuestAnnotationAccess.isAnnotationPresent(type, GuestAccess.elements().InternalVMMethod);
         boolean isLinked = type.isLinked();
 
-        nestHost = PredefinedClassesSupport.maybeAdjustLambdaNestHost(className, javaClass, classLoader, nestHost);
-
-        /*
-         * All proxy classes, even the ones that we create artificially via DynamicProxySupport, are
-         * proper proxy classes in the host VM.
-         */
-        boolean isProxyClass = Proxy.isProxyClass(javaClass);
-
-        short flags = DynamicHub.makeFlags(javaClass.isPrimitive(), javaClass.isInterface(), isHidden, isRecord, assertionStatus,
-                        type.hasDefaultMethods(), type.declaresDefaultMethods(), isSealed, isVMInternal,
-                        isLambdaFormHidden, isLinked, isProxyClass);
-
-        return new DynamicHub(javaClass, className, computeHubType(type), ReferenceType.computeReferenceType(javaClass),
-                        superHub, componentHub, sourceFileName, modifiers, flags, hubClassLoader, nestHost,
-                        simpleBinaryName, getDeclaringClass(javaClass), getSignature(javaClass), layerId);
-    }
-
-    private static final Method getSignature = ReflectionUtil.lookupMethod(Class.class, "getGenericSignature0");
-
-    private static String getSignature(Class<?> javaClass) {
-        try {
-            return (String) getSignature.invoke(javaClass);
-        } catch (IllegalAccessException | InvocationTargetException e) {
-            throw GraalError.shouldNotReachHere(e); // ExcludeFromJacocoGeneratedReport
+        boolean isPredefined = PredefinedClassesSupport.isPredefined(originalType);
+        if (isPredefined && LambdaUtils.isLambdaClassName(className)) {
+            nestHostType = PredefinedClassesSupport.adjustLambdaNestHost(className, originalType, loader.classLoaderSupport.getGuestClassLoader());
         }
+        JavaConstant nestHostConstant = guestConstantReflection.asJavaClass(nestHostType);
+
+        short flags = DynamicHub.makeFlags(originalType.isPrimitive(), originalType.isInterface(), isHidden, isRecord,
+                        type.hasDefaultMethods(), type.declaresDefaultMethods(), isSealed, isVMInternal, isLinked, isProxyClass);
+
+        JavaConstant signatureConstant = JVMCIReflectionUtil.getGenericSignatureConstant(originalType);
+        JavaConstant declaringClassConstant = getDeclaringClass(originalType, javaClassConstant);
+        return invokeDynamicHubConstructor(javaClassConstant, guestConstantReflection.forString(className), computeHubType(type), guestAccess.invokeStatic(computeReferenceType, javaClassConstant),
+                        superHub, componentHub, type.isArray(), sourceFileNameConstant, modifiers, flags, guestClassLoader, isPredefined, nestHostConstant,
+                        simpleBinaryNameConstant, declaringClassConstant, signatureConstant, layerId);
     }
 
-    private final Method getDeclaringClass0 = ReflectionUtil.lookupMethod(Class.class, "getDeclaringClass0");
+    private JavaConstant invokeDynamicHubConstructor(JavaConstant javaClassConstant, JavaConstant classNameConstant, byte hubType, JavaConstant referenceTypeConstant,
+                    JavaConstant superHubConstant, JavaConstant componentHubConstant, boolean isArray, JavaConstant sourceFileNameConstant, int modifiers, short flags,
+                    JavaConstant classLoaderConstant, boolean isPredefined, JavaConstant nestHostConstant, JavaConstant simpleBinaryNameConstant,
+                    JavaConstant declaringClassConstant, JavaConstant signatureConstant, int hubLayerId) {
+        GuestAccess guestAccess = GuestAccess.get();
+        return guestAccess.invoke(dynamicHubConstructor, null,
+                        javaClassConstant,
+                        classNameConstant,
+                        JavaConstant.forByte(hubType),
+                        referenceTypeConstant,
+                        superHubConstant,
+                        componentHubConstant,
+                        JavaConstant.forBoolean(isArray),
+                        sourceFileNameConstant,
+                        JavaConstant.forInt(modifiers),
+                        JavaConstant.forShort(flags),
+                        classLoaderConstant,
+                        JavaConstant.forBoolean(isPredefined),
+                        nestHostConstant,
+                        simpleBinaryNameConstant,
+                        declaringClassConstant,
+                        signatureConstant,
+                        JavaConstant.forInt(hubLayerId));
+    }
 
-    private Object getDeclaringClass(Class<?> javaClass) {
+    private JavaConstant getDeclaringClass(ResolvedJavaType originalType, JavaConstant classMirror) {
+        GuestAccess access = GuestAccess.get();
+        ResolvedJavaMethod getDeclaringClass = access.elements.java_lang_Class_getDeclaringClass0;
         try {
-            return getDeclaringClass0.invoke(javaClass);
-        } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof LinkageError) {
-                if (cause instanceof IncompatibleClassChangeError) {
-                    /*
-                     * While `IncompatibleClassChangeError` is a `LinkageError`, it doesn't actually
-                     * mean that the class that is supposed to declare `javaClass` cannot be linked,
-                     * but rather that there is some sort of mismatch between that class and
-                     * `javaClass`, so we just rethrow the error at run time.
-                     *
-                     * For example, there have been cases where the Kotlin compiler generates
-                     * anonymous classes that do not agree with their declaring classes on the
-                     * `InnerClasses` attribute.
-                     */
-                    return cause;
-                }
-                return handleLinkageError(javaClass, getDeclaringClass0.getName(), (LinkageError) cause);
+            return access.invoke(getDeclaringClass, classMirror);
+        } catch (InvocationException e) {
+            JavaConstant exception = e.getExceptionObject();
+            if (exception == null || !access.lookupType(LinkageError.class).isInstance(exception)) {
+                throw VMError.shouldNotReachHere(e);
             }
-            throw VMError.shouldNotReachHere(e);
-        } catch (IllegalAccessException e) {
-            throw VMError.shouldNotReachHere(e);
+            /*
+             * An IncompatibleClassChangeError can mean that the two classes disagree on the
+             * InnerClasses attribute, not that the declaring class cannot be linked. Always defer
+             * that error to run time (some Kotlin-generated classes have such a mismatch).
+             */
+            if (access.lookupType(IncompatibleClassChangeError.class).isInstance(exception) || !linkAtBuildTimeSupport.linkAtBuildTime(originalType)) {
+                return exception;
+            }
+            String message = "Discovered a type for which " + getDeclaringClass.getName() + " cannot be called: " + JVMCIReflectionUtil.getTypeName(originalType) + ". " +
+                            linkAtBuildTimeSupport.errorMessageFor(originalType);
+            throw new UnsupportedFeatureException(message, e.getCause() instanceof LinkageError ? e.getCause() : e);
         }
     }
 
-    private LinkageError handleLinkageError(Class<?> javaClass, String methodName, LinkageError linkageError) {
-        if (!linkAtBuildTimeSupport.linkAtBuildTime(javaClass)) {
-            return linkageError; /* It's rethrown at run time. */
-        }
-        String message = "Discovered a type for which " + methodName + " cannot be called: " + javaClass.getTypeName() + ". " +
-                        linkAtBuildTimeSupport.errorMessageFor(javaClass);
-        throw new UnsupportedFeatureException(message, linkageError);
-    }
-
-    private final Method getSimpleBinaryName0 = ReflectionUtil.lookupMethod(Class.class, "getSimpleBinaryName0");
-
-    private String getSimpleBinaryName(Class<?> javaClass) {
-        try {
-            return (String) getSimpleBinaryName0.invoke(javaClass);
-        } catch (IllegalAccessException | InvocationTargetException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+    private static String getSimpleBinaryName(ResolvedJavaType originalType) {
+        GuestAccess access = GuestAccess.get();
+        JavaConstant classConstant = access.getProviders().getConstantReflection().asJavaClass(originalType);
+        return access.asHostString(access.invoke(access.elements.java_lang_Class_getSimpleBinaryName0, classConstant));
     }
 
     public static boolean isUnknownClass(ResolvedJavaType resolvedJavaType) {
-        return AnnotationUtil.getAnnotation(resolvedJavaType, UnknownClass.class) != null;
+        return GuestAnnotationAccess.isAnnotationPresent(resolvedJavaType, UnknownClass.class);
     }
 
     public ClassInitializationSupport getClassInitializationSupport() {
@@ -715,16 +767,17 @@ public class SVMHost extends HostVM {
                 return HubType.OBJECT_ARRAY;
             }
         } else if (type.isInstanceClass()) {
-            if (Reference.class.isAssignableFrom(type.getJavaClass())) {
+            if (GuestAccess.elements().java_lang_ref_Reference.isAssignableFrom(OriginalClassProvider.getOriginalType(type))) {
                 return HubType.REFERENCE_INSTANCE;
-            } else if (PodSupport.isPresent() && PodSupport.singleton().isPodClass(type.getJavaClass())) {
+            } else if (PodSupport.isPresent() && PodSupport.singleton().isPodClass(type)) {
                 return HubType.POD_INSTANCE;
-            } else if (ContinuationSupport.isSupported() && type.getJavaClass() == StoredContinuation.class) {
+            } else if (ContinuationSupport.isSupported() && GuestAccess.get().lookupType(StoredContinuation.class).equals(OriginalClassProvider.getOriginalType(type))) {
                 return HubType.STORED_CONTINUATION_INSTANCE;
-            } else if (type.getJavaClass() == FillerArray.class) {
+            } else if (GuestAccess.elements().FillerArray.equals(OriginalClassProvider.getOriginalType(type))) {
                 return HubType.PRIMITIVE_ARRAY;
             }
-            assert !Target_java_lang_ref_Reference.class.isAssignableFrom(type.getJavaClass()) : "should not see substitution type here";
+            assert !Target_java_lang_ref_Reference.class.descriptorString().equals(JVMCIReflectionUtil.getTypeDescriptor(OriginalClassProvider.getOriginalType(
+                            type))) : "should not see substitution type here";
             return HubType.INSTANCE;
         }
         return HubType.OTHER;
@@ -732,23 +785,26 @@ public class SVMHost extends HostVM {
 
     @Override
     public void checkType(ResolvedJavaType type, AnalysisUniverse universe) {
-        Class<?> originalClass = OriginalClassProvider.getJavaClass(type);
-        ClassLoader originalClassLoader = originalClass.getClassLoader();
+        GuestAccess guestAccess = GuestAccess.get();
+        ResolvedJavaType originalType = OriginalClassProvider.getOriginalType(type);
+        JavaConstant originalClass = guestAccess.getProviders().getConstantReflection().asJavaClass(originalType);
+        JavaConstant originalClassLoader = guestAccess.invoke(guestAccess.elements.java_lang_Class_getClassLoader, originalClass);
         if (NativeImageSystemClassLoader.singleton().isDisallowedClassLoader(originalClassLoader)) {
-            String message = "Class " + originalClass.getName() + " was loaded by " + originalClassLoader + " and not by the current image class loader " + classLoader + ". ";
+            String message = "Class " + originalType.toJavaName() + " was loaded by " + originalClassLoader + " and not by the current image class loader " + classLoader + ". ";
             message += "This usually means that some objects from a previous build leaked in the current build. ";
             message += "This can happen when using the image build server. ";
             message += "To fix the issue you must reset all static state from the bootclasspath and application classpath that points to the application objects. ";
             message += "If the offending code is in JDK code please file a bug with GraalVM. ";
             throw new UnsupportedFeatureException(message);
         }
-        if (originalClass.isRecord()) {
+        if (originalType.isRecord()) {
             try {
-                for (var recordComponent : originalClass.getRecordComponents()) {
-                    if (WordBase.class.isAssignableFrom(recordComponent.getType())) {
+                for (var recordComponent : originalType.getRecordComponents()) {
+                    ResolvedJavaType componentType = recordComponent.getType().resolve(originalType);
+                    if (guestAccess.elements.WordBase.isAssignableFrom(componentType)) {
                         throw UserError.abort("Records cannot use Word types. " +
                                         "The equals/hashCode/toString implementation of records uses method handles, and Word types are not supported as parameters of method handle invocations. " +
-                                        "Record type: `" + originalClass.getTypeName() + "`, component: `" + recordComponent.getName() + "` of type `" + recordComponent.getType().getTypeName() + "`");
+                                        "Record type: `" + originalType.toJavaName() + "`, component: `" + recordComponent.getName() + "` of type `" + componentType.toJavaName() + "`");
                     }
                 }
             } catch (LinkageError e) {
@@ -761,21 +817,41 @@ public class SVMHost extends HostVM {
         }
     }
 
+    /** Validate writes to always-closed fields from a newly parsed or loaded method graph. */
+    public void checkClosedFieldWrites(AnalysisMethod method, List<AnalysisField> closedFieldWrites) {
+        if (buildingExtensionLayer()) {
+            ExtensionLayerImageFeature.checkNewClosedFieldWrites(method, closedFieldWrites);
+        }
+    }
+
     protected boolean deoptsForbidden(AnalysisMethod method) {
         /*
          * Runtime compiled methods can deoptimize.
          */
-        return method.getMultiMethodKey() != SubstrateCompilationDirectives.RUNTIME_COMPILED_METHOD;
+        return method.getMethodVariantKey() != SubstrateCompilationDirectives.RUNTIME_COMPILED_METHOD;
     }
 
     @Override
-    public void methodAfterParsingHook(BigBang bb, AnalysisMethod method, StructuredGraph graph) {
+    public void methodAfterParsingHook(BigBang bb, AnalysisMethod method, StructuredGraph graph, GraphMetadata.Builder metadata) {
         if (graph != null) {
             if (deoptsForbidden(method)) {
                 graph.getGraphState().configureExplicitExceptionsNoDeoptIfNecessary();
             }
             if (parsingSupport != null) {
                 parsingSupport.afterParsingHook(method, graph);
+            }
+
+            if (buildingImageLayer()) {
+                /*
+                 * Conservatively retain writes observed after parsing and the parsing-support hook,
+                 * before static-final-field folding, optimizeAfterParsing, and final canonicalization.
+                 * Later elimination of a store does not discharge its validation obligation. Parsing
+                 * may already have simplified the graph, so this is not a bytecode-level write summary.
+                 */
+                List<AnalysisField> closedFieldWrites = graph.getNodes().stream().map(SVMHost::getWrittenField)
+                                .filter(field -> field != null && isAlwaysClosedField(field)).distinct().toList();
+                metadata.setClosedFieldWrites(closedFieldWrites);
+                checkClosedFieldWrites(method, closedFieldWrites);
             }
 
             if (!SubstrateCompilationDirectives.isRuntimeCompiledMethod(method)) {
@@ -785,14 +861,14 @@ public class SVMHost extends HostVM {
                  * StaticFinalFieldFoldingPhase and the nodes it references safe for execution at
                  * image run time.
                  */
-                if (StaticFinalFieldFoldingPhase.isEnabled() && !SubstrateCompilationDirectives.isDeoptTarget(method)) {
-                    new StaticFinalFieldFoldingPhase().apply(graph, getProviders(method.getMultiMethodKey()));
+                if (StaticFinalFieldFoldingPhase.isEnabled() && !SubstrateCompilationDirectives.isDeoptTarget(method) && allowAnalysisSpecialization(method)) {
+                    new StaticFinalFieldFoldingPhase().apply(graph, getProviders(method.getMethodVariantKey()));
                 }
                 /*
                  * Runtime compiled methods should not have assertions. If they do, then they should
                  * be caught via the blocklist instead of being converted to bytecode exceptions.
                  */
-                new ImplicitAssertionsPhase().apply(graph, getProviders(method.getMultiMethodKey()));
+                new ImplicitAssertionsPhase().apply(graph, getProviders(method.getMethodVariantKey()));
             }
             UninterruptibleAnnotationChecker.checkAfterParsing(method, graph, bb.getConstantReflectionProvider());
 
@@ -801,7 +877,7 @@ public class SVMHost extends HostVM {
              * Do a complete Canonicalizer run once before graph encoding, to clean up any leftover
              * uncanonicalized nodes.
              */
-            CanonicalizerPhase.create().apply(graph, getProviders(method.getMultiMethodKey()));
+            CanonicalizerPhase.create().apply(graph, getProviders(method.getMethodVariantKey()));
             /*
              * To avoid keeping the whole Graal graphs alive in production use cases, we extract the
              * necessary bits of information and store them in secondary storage maps.
@@ -811,20 +887,51 @@ public class SVMHost extends HostVM {
             }
 
             if (trackDynamicAccess) {
-                if (dynamicAccessDetectionSupport == null) {
-                    dynamicAccessDetectionSupport = DynamicAccessDetectionSupport.instance();
+                if (dynamicAccessMethodLookupSupport == null) {
+                    dynamicAccessMethodLookupSupport = DynamicAccessMethodLookupSupport.instance();
                 }
-                if (dynamicAccessDetectionSupport.lookupDynamicAccessMethod(graph.method()) != null) {
+                if (dynamicAccessMethodLookupSupport.lookupDynamicAccessMethod(graph.method()) != null) {
                     new DynamicAccessMarkingPhase().apply(graph, bb.getProviders(method));
                 }
             }
 
-            super.methodAfterParsingHook(bb, method, graph);
+            super.methodAfterParsingHook(bb, method, graph, metadata);
         }
     }
 
+    /**
+     * Resolve direct field stores and Unsafe writes whose offset implements
+     * {@link FieldOffsetProvider}, identifying the target field. Plain and volatile Unsafe writes can
+     * still be {@link RawStoreNode}s before canonicalization converts them to {@link StoreFieldNode}s,
+     * while atomic updates retain their own node classes. Opaque offsets and accesses without an
+     * object receiver do not identify a field here.
+     * <p>
+     * Points-to analysis uses the same criterion for precise field accesses. It can model other
+     * Unsafe accesses through indexed or generic unsafe flows, or conservative field summaries,
+     * without identifying a target field here. Such accesses can still be supported: returning
+     * {@code null} does not establish absence of field writes, grant write permission, or provide
+     * memory safety for arbitrary offsets.
+     */
+    private static AnalysisField getWrittenField(Node node) {
+        return (AnalysisField) switch (node) {
+            case StoreFieldNode store -> store.field();
+            case RawStoreNode store -> getFieldFromNode(store.object(), store.offset());
+            case AbstractUnsafeCompareAndSwapNode atomic -> getFieldFromNode(atomic.object(), atomic.offset());
+            case AtomicReadAndWriteNode atomic -> getFieldFromNode(atomic.object(), atomic.offset());
+            case AtomicReadAndAddNode atomic -> getFieldFromNode(atomic.object(), atomic.offset());
+            default -> null;
+        };
+    }
+
+    private static AnalysisField getFieldFromNode(ValueNode object, ValueNode offset) {
+        if (object.getStackKind() == JavaKind.Object && offset instanceof FieldOffsetProvider fieldOffset) {
+            return (AnalysisField) fieldOffset.getField();
+        }
+        return null;
+    }
+
     protected void optimizeAfterParsing(BigBang bb, AnalysisMethod method, StructuredGraph graph) {
-        if (PointstoOptions.EscapeAnalysisBeforeAnalysis.getValue(bb.getOptions())) {
+        if (bb.escapeAnalysisBeforeAnalysis()) {
             if (method.isOriginalMethod()) {
                 /*
                  * Deoptimization Targets cannot have virtual objects in frame states.
@@ -832,10 +939,28 @@ public class SVMHost extends HostVM {
                  * For runtime compiled methods, PEA should run after analysis, since
                  * InlinedInvokeArgumentNodes from early inlining would keep objects materialized.
                  */
-                new BoxNodeIdentityPhase().apply(graph, getProviders(method.getMultiMethodKey()));
-                new PartialEscapePhase(false, false, CanonicalizerPhase.create(), null, options).apply(graph, getProviders(method.getMultiMethodKey()));
+                new BoxNodeIdentityPhase().apply(graph, getProviders(method.getMethodVariantKey()));
+                new PartialEscapePhase(false, false, CanonicalizerPhase.create(), null, options).apply(graph, getProviders(method.getMethodVariantKey()));
             }
         }
+        if (shouldIntrinsifyStringFormat(method)) {
+            new StringFormatPhase(allowStringFormatFormatterFallback()).apply(graph, bb.getProviders(method));
+        }
+        if (method.isOriginalMethod() && SBOutliningFeature.outlineSBSequences()) {
+            /*
+             * SB outlining creates synthetic graphs into which deoptimizations cannot be inserted.
+             * It also alters frame states in a deoptimization-unsafe way.
+             */
+            new SBOutliningPhase().apply(graph, bb.getProviders(method));
+        }
+    }
+
+    protected boolean shouldIntrinsifyStringFormat(AnalysisMethod method) {
+        return method.isOriginalMethod() && StringFormatPhase.Options.IntrinsifyStringFormat.getValue();
+    }
+
+    protected boolean allowStringFormatFormatterFallback() {
+        return true;
     }
 
     @Override
@@ -905,11 +1030,11 @@ public class SVMHost extends HostVM {
 
     @Override
     public boolean hasNeverInlineDirective(ResolvedJavaMethod method) {
-        if (AnnotationUtil.isAnnotationPresent(method, NeverInline.class)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(method, NeverInline.class)) {
             return true;
         }
 
-        if (AnnotationUtil.isAnnotationPresent(method, DontInline.class)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(method, DontInline.class)) {
             return true;
         }
 
@@ -923,20 +1048,25 @@ public class SVMHost extends HostVM {
     }
 
     @Override
-    public boolean hasAlwaysInlineDirective(ResolvedJavaMethod method) {
-        return AnnotationUtil.isAnnotationPresent(method, AlwaysInline.class) || AnnotationUtil.isAnnotationPresent(method, ForceInline.class);
+    public boolean hasNeverStrengthenGraphWithConstantsDirective(ResolvedJavaMethod method) {
+        return GuestAnnotationAccess.isAnnotationPresent(method, NeverStrengthenGraphWithConstants.class);
     }
 
-    private InlineBeforeAnalysisPolicy inlineBeforeAnalysisPolicy(MultiMethod.MultiMethodKey multiMethodKey) {
+    @Override
+    public boolean hasAlwaysInlineDirective(ResolvedJavaMethod method) {
+        return GuestAnnotationAccess.isAnnotationPresent(method, AlwaysInline.class) || GuestAnnotationAccess.isAnnotationPresent(method, ForceInline.class);
+    }
+
+    private InlineBeforeAnalysisPolicy inlineBeforeAnalysisPolicy(MethodVariant.MethodVariantKey methodVariantKey) {
         if (parsingSupport != null) {
-            return parsingSupport.inlineBeforeAnalysisPolicy(multiMethodKey, inlineBeforeAnalysisPolicy);
+            return parsingSupport.inlineBeforeAnalysisPolicy(methodVariantKey, inlineBeforeAnalysisPolicy);
         }
         return inlineBeforeAnalysisPolicy;
     }
 
     @Override
     public InlineBeforeAnalysisGraphDecoder createInlineBeforeAnalysisGraphDecoder(BigBang bb, AnalysisMethod method, StructuredGraph resultGraph) {
-        return new InlineBeforeAnalysisGraphDecoderImpl(bb, inlineBeforeAnalysisPolicy(method.getMultiMethodKey()), resultGraph, bb.getProviders(method));
+        return new InlineBeforeAnalysisGraphDecoderImpl(bb, inlineBeforeAnalysisPolicy(method.getMethodVariantKey()), resultGraph, bb.getProviders(method));
     }
 
     public static class Options {
@@ -965,7 +1095,7 @@ public class SVMHost extends HostVM {
 
     @Override
     public boolean platformSupported(AnnotatedElement element) {
-        return platformSupported(GraalAccess.toAnnotated(element));
+        return platformSupported(GuestAccess.get().toAnnotated(element));
     }
 
     @Override
@@ -985,7 +1115,7 @@ public class SVMHost extends HostVM {
      * universe.
      */
     private ResolvedJavaField lookupOriginalDeclaredField(Class<?> declaringClass, String fieldName) {
-        return originalMetaAccess.lookupJavaField(ReflectionUtil.lookupField(declaringClass, fieldName));
+        return JVMCIReflectionUtil.getUniqueDeclaredField(originalMetaAccess, declaringClass, fieldName);
     }
 
     /**
@@ -1006,6 +1136,8 @@ public class SVMHost extends HostVM {
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "openTypeWorldInterfaceHashTable"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "interfaceID"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "typeIDDepth"));
+        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "arrayDimensions"));
+        closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "arrayElementalType"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "typeID"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "monitorOffset"));
         closedFields.add(lookupOriginalDeclaredField(DynamicHub.class, "hubType"));
@@ -1022,6 +1154,13 @@ public class SVMHost extends HostVM {
          * FastThreadLocalBytes.getSizeSupplier
          */
         closedFields.add(lookupOriginalDeclaredField(VMThreadLocalInfo.class, "sizeSupplier"));
+        /*
+         * These fields need to fold to constants when compiling the base layer. Including them as
+         * shared-layer root fields would mark them as accessed, which prevents constant folding.
+         */
+        closedFields.add(lookupOriginalDeclaredField(VMThreadLocalSupport.class, "vmThreadSize"));
+        closedFields.add(lookupOriginalDeclaredField(VMThreadLocalSupport.class, "vmThreadReferenceMapEncoding"));
+        closedFields.add(lookupOriginalDeclaredField(VMThreadLocalSupport.class, "vmThreadReferenceMapIndex"));
         /* This field cannot be written to (see documentation) */
         closedFields.add(lookupOriginalDeclaredField(Counter.Group.class, "enabled"));
         /* This field can contain a reference to a Thread, which is not allowed in the heap */
@@ -1036,6 +1175,7 @@ public class SVMHost extends HostVM {
         addForbiddenModule(forbiddenModules, "com.oracle.svm.shadowed.org.bytedeco.llvm.global.LLVM");
         addForbiddenModule(forbiddenModules, "com.oracle.svm.shadowed.org.bytedeco.javacpp.presets.javacpp");
         addForbiddenModule(forbiddenModules, "com.oracle.truffle.polyglot.JDKSupport");
+        addForbiddenModule(forbiddenModules, "com.oracle.truffle.polyglot.isolate.PolyglotIsolateAccessor");
         addForbiddenModule(forbiddenModules, "com.oracle.truffle.runtime.hotspot.libgraal.LibGraal");
         return forbiddenModules;
     }
@@ -1078,9 +1218,18 @@ public class SVMHost extends HostVM {
             return false;
         }
 
-        /* Substitution types should never be reachable directly. */
-        if (AnnotationUtil.isAnnotationPresent(type, TargetClass.class)) {
+        if (annotationSubstitutions.isDeleted(type)) {
             return false;
+        }
+
+        /* Substitution types should never be reachable directly. */
+        if (GuestAnnotationAccess.isAnnotationPresent(type, TargetClass.class)) {
+            return false;
+        }
+
+        /* Remaining types should match the naming conventions. */
+        if (verifyNamingConventions) {
+            NamingConventionVerifier.checkName(bb, type);
         }
 
         return super.isSupportedOriginalType(bb, type);
@@ -1088,7 +1237,7 @@ public class SVMHost extends HostVM {
 
     /**
      * Check if an {@link AnalysisMethod} should be included in the image. For checking its
-     * annotations we rely on the {@link AnnotationUtil} unwrapping mechanism to include any
+     * annotations we rely on the {@link GuestAnnotationAccess} unwrapping mechanism to include any
      * annotations injected in the substitution layer.
      */
     @Override
@@ -1099,6 +1248,16 @@ public class SVMHost extends HostVM {
         if (!isSupportedMethod(bb, method)) {
             return false;
         }
+        /* Methods that are always folded don't need to be included. */
+        if (method.isGuaranteeFolded()) {
+            return false;
+        }
+
+        /* Remaining methods should match the naming conventions. */
+        if (verifyNamingConventions) {
+            NamingConventionVerifier.checkName(bb, method);
+        }
+
         return super.isSupportedAnalysisMethod(bb, method);
     }
 
@@ -1120,26 +1279,72 @@ public class SVMHost extends HostVM {
             return false;
         }
 
-        /* If the method is substituted we need to check the substitution layer for @Fold. */
-        ResolvedJavaMethod substitutionMethod = bb.getUniverse().getSubstitutions().lookup(method);
-        if (!isSupportedMethod(bb, method) || !isSupportedMethod(bb, substitutionMethod)) {
+        if (!isSupportedMethod(bb, method)) {
             return false;
         }
+        if (!hasSupportedOriginalSignatureTypes(bb, method)) {
+            return false;
+        }
+        /* If the method is substituted we need to check the substitution layer for @Fold. */
+        ResolvedJavaMethod substitutionMethod = bb.getUniverse().getSubstitutions().lookup(method);
+        if (!isSupportedMethod(bb, substitutionMethod)) {
+            return false;
+        }
+
+        /* Remaining methods should match the naming conventions. */
+        if (verifyNamingConventions) {
+            NamingConventionVerifier.checkName(bb, method);
+        }
+
         return super.isSupportedOriginalMethod(bb, method);
+    }
+
+    /**
+     * Checks whether an original method's signature only references types that can be represented in
+     * the shared layer. This runs before substitution lookup so speculatively included base-layer
+     * methods do not create JNI wrappers or analysis methods whose signatures contain deleted types.
+     */
+    private boolean hasSupportedOriginalSignatureTypes(BigBang bb, ResolvedJavaMethod method) {
+        ResolvedJavaType accessingClass = method.getDeclaringClass();
+        if (!isSupportedOriginalDeclaredType(bb, method.getSignature().getReturnType(accessingClass), accessingClass)) {
+            return false;
+        }
+        for (int i = 0; i < method.getSignature().getParameterCount(false); i++) {
+            if (!isSupportedOriginalDeclaredType(bb, method.getSignature().getParameterType(i, accessingClass), accessingClass)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean isSupportedOriginalDeclaredType(BigBang bb, JavaType type, ResolvedJavaType accessingClass) {
+        ResolvedJavaType resolvedType;
+        try {
+            resolvedType = type instanceof ResolvedJavaType ? (ResolvedJavaType) type : type.resolve(accessingClass);
+        } catch (LinkageError e) {
+            return false;
+        }
+        ResolvedJavaType elementalType = resolvedType.getElementalType();
+        return elementalType.isPrimitive() || isSupportedOriginalType(bb, elementalType);
     }
 
     private boolean isSupportedMethod(BigBang bb, ResolvedJavaMethod method) {
         /*
-         * Methods annotated with @Fold should not be included in the base image as they are
-         * replaced by the invocation plugin with a constant. If reachable in an extension image,
-         * the plugin will replace it again.
+         * Methods annotated with @Fold or @GuestFold should not be included in the base image as
+         * they are replaced by the invocation plugin with a constant. If reachable in an extension
+         * image, the plugin will replace it again.
          */
-        if (AnnotationUtil.isAnnotationPresent(method, Fold.class)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(method, Fold.class) || GuestAnnotationAccess.isAnnotationPresent(method, GuestFold.class)) {
+            return false;
+        }
+
+        /* Methods that are always folded don't need to be included. */
+        if (GuestAnnotationAccess.isAnnotationPresent(method, GuaranteeFolded.class)) {
             return false;
         }
 
         /* Deleted methods should not be included in the image. */
-        if (AnnotationUtil.isAnnotationPresent(method, Delete.class)) {
+        if (annotationSubstitutions.isDeleted(method)) {
             return false;
         }
 
@@ -1147,13 +1352,13 @@ public class SVMHost extends HostVM {
          * Methods whose graph cannot be created should not be in the image. Those methods are
          * compiled in a different way and cannot be included in the same way as normal methods.
          */
-        if (AnnotationUtil.isAnnotationPresent(method, CConstant.class) || AnnotationUtil.isAnnotationPresent(method, Operation.class) ||
-                        AnnotationUtil.isAnnotationPresent(method, NodeIntrinsic.class) || AnnotationUtil.isAnnotationPresent(method, HotSpotOperation.class)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(method, CConstant.class) || GuestAnnotationAccess.isAnnotationPresent(method, Operation.class) ||
+                        GuestAnnotationAccess.isAnnotationPresent(method, NodeIntrinsic.class) || GuestAnnotationAccess.isAnnotationPresent(method, HotSpotOperation.class)) {
             return false;
         }
 
         /* Methods that are not provided in the current Libc should not be included. */
-        if (OriginalMethodProvider.getJavaMethod(method) instanceof Method m && !HostedLibCBase.isMethodProvidedInCurrentLibc(m)) {
+        if (!method.isConstructor() && !HostedLibCBase.isMethodProvidedInCurrentLibc(method)) {
             return false;
         }
 
@@ -1170,25 +1375,25 @@ public class SVMHost extends HostVM {
          * Methods from a CLibrary that is not included in the static libraries of the image should
          * not be included.
          */
-        CLibrary cLibrary = nativeLibraries.getCLibrary(method);
+        CLibraryGuestValue cLibrary = nativeLibraries.getCLibrary(method);
         if (cLibrary != null && allStaticLibNames.stream().noneMatch(lib -> lib.toString().contains(cLibrary.value()))) {
             return false;
         }
 
         /* Methods with an invocation plugin should not be included. */
-        InvocationPlugins invocationPlugins = getProviders(MultiMethod.ORIGINAL_METHOD).getGraphBuilderPlugins().getInvocationPlugins();
+        InvocationPlugins invocationPlugins = getProviders(MethodVariant.ORIGINAL_METHOD).getGraphBuilderPlugins().getInvocationPlugins();
         if (invocationPlugins.lookupInvocation(method, bb.getOptions()) != null) {
             return false;
         }
 
         /* CEntryPoint methods should not be included according to their predicate. */
-        CEntryPoint cEntryPoint = AnnotationUtil.getAnnotation(method, CEntryPoint.class);
-        return cEntryPoint == null || ReflectionUtil.newInstance(cEntryPoint.include()).getAsBoolean();
+        CEntryPointGuestValue cEntryPoint = CEntryPointGuestValue.get(method);
+        return cEntryPoint == null || GuestAccess.get().callBooleanSupplier(cEntryPoint.include());
     }
 
     /**
      * Check if an {@link AnalysisField} should be included in the image. For checking its
-     * annotations we rely on the {@link AnnotationUtil} unwrapping mechanism to include any
+     * annotations we rely on the {@link GuestAnnotationAccess} unwrapping mechanism to include any
      * annotations injected in the substitution layer.
      */
     @Override
@@ -1208,13 +1413,13 @@ public class SVMHost extends HostVM {
         }
 
         /* Fields that are deleted or substituted should not be in the image. */
-        if (AnnotationUtil.getAnnotation(field, Delete.class) != null || AnnotationUtil.getAnnotation(field, InjectAccessors.class) != null) {
+        if (GuestAnnotationAccess.isAnnotationPresent(field, Delete.class) || GuestAnnotationAccess.isAnnotationPresent(field, InjectAccessors.class)) {
             return false;
         }
 
         /* Remaining fields should match the naming conventions. */
         if (verifyNamingConventions) {
-            NativeImageGenerator.checkName(bb, field);
+            NamingConventionVerifier.checkName(bb, field);
         }
 
         return super.isSupportedAnalysisField(bb, field);
@@ -1244,7 +1449,7 @@ public class SVMHost extends HostVM {
         }
 
         /* Fields that are always folded don't need to be included. */
-        if (AnnotationUtil.isAnnotationPresent(field, GuaranteeFolded.class)) {
+        if (GuestAnnotationAccess.isAnnotationPresent(field, GuaranteeFolded.class)) {
             return false;
         }
 
@@ -1252,12 +1457,30 @@ public class SVMHost extends HostVM {
         if (annotationSubstitutions.isDeleted(field) || annotationSubstitutions.hasInjectAccessors(field)) {
             return false;
         }
+
+        if (!isSupportedOriginalDeclaredType(bb, field.getType(), field.getDeclaringClass())) {
+            return false;
+        }
+
         /* Remaining fields should match the naming conventions. */
         if (verifyNamingConventions) {
-            NativeImageGenerator.checkName(bb, field);
+            NamingConventionVerifier.checkName(bb, field);
         }
 
         return super.isSupportedOriginalField(bb, field);
+    }
+
+    /**
+     * Determine if a type should be included in the shared layer.
+     */
+    @Override
+    public boolean isTypeIncludedInSharedLayer(ResolvedJavaType type) {
+        // GR-71702 will prevent batch registering svm.core elements as roots
+        return !isJDKGraalCompilerType(type);
+    }
+
+    private static boolean isJDKGraalCompilerType(ResolvedJavaType type) {
+        return type.toJavaName().startsWith("jdk.graal.compiler");
     }
 
     /**
@@ -1268,8 +1491,7 @@ public class SVMHost extends HostVM {
         if (isAlwaysClosedField(field)) {
             return false;
         }
-        // GR-71702 will prevent batch registering svm.core fields as roots
-        return !field.getDeclaringClass().toJavaName().startsWith("jdk.graal.compiler");
+        return super.isFieldIncludedInSharedLayer(field);
     }
 
     @Override
@@ -1313,8 +1535,9 @@ public class SVMHost extends HostVM {
         if (!callee.canBeInlined()) {
             return true;
         }
-        if (AnnotationUtil.isAnnotationPresent(callee, NeverInlineTrivial.class)) {
-            Class<?>[] onlyWith = AnnotationUtil.getAnnotation(callee, NeverInlineTrivial.class).onlyWith();
+        NeverInlineTrivialGuestValue neverInlineTrivial = NeverInlineTrivialGuestValue.get(callee);
+        if (neverInlineTrivial != null) {
+            List<ResolvedJavaType> onlyWith = neverInlineTrivial.onlyWith();
             if (shouldEvaluateNeverInlineTrivialOnlyWith(onlyWith)) {
                 return evaluateOnlyWith(onlyWith, callee.toString(), null);
             }
@@ -1331,8 +1554,8 @@ public class SVMHost extends HostVM {
         return SubstrateOptions.NeverInlineTrivial.getValue().values().stream().anyMatch(re -> MethodFilter.parse(re).matches(callee));
     }
 
-    private static boolean shouldEvaluateNeverInlineTrivialOnlyWith(Class<?>[] onlyWith) {
-        return onlyWith.length != 1 || onlyWith[0] != NeverInlineTrivial.NeverInlined.class;
+    private static boolean shouldEvaluateNeverInlineTrivialOnlyWith(List<ResolvedJavaType> onlyWith) {
+        return onlyWith.size() != 1 || !onlyWith.getFirst().equals(GuestAccess.get().lookupType(NeverInlineTrivial.NeverInlined.class));
     }
 
     public static boolean evaluateOnlyWith(Class<?>[] onlyWith, String context, Class<?> originalClass) {
@@ -1356,6 +1579,27 @@ public class SVMHost extends HostVM {
                                 context, BooleanSupplier.class.getSimpleName(), Predicate.class.getSimpleName());
             }
 
+            if (!onlyWithResult) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static boolean evaluateOnlyWith(List<ResolvedJavaType> onlyWith, String context, ResolvedJavaType originalType) {
+        GuestAccess guestAccess = GuestAccess.get();
+        for (ResolvedJavaType onlyWithType : onlyWith) {
+            boolean onlyWithResult;
+            if (guestAccess.elements.java_util_function_BooleanSupplier.isAssignableFrom(onlyWithType)) {
+                onlyWithResult = guestAccess.callBooleanSupplier(onlyWithType);
+            } else if (guestAccess.elements.java_util_function_Predicate.isAssignableFrom(onlyWithType)) {
+                JavaConstant originalClass = originalType == null ? JavaConstant.NULL_POINTER
+                                : guestAccess.getProviders().getConstantReflection().asJavaClass(OriginalClassProvider.getOriginalType(originalType));
+                onlyWithResult = guestAccess.callPredicate(onlyWithType, originalClass);
+            } else {
+                throw UserError.abort("Class specified as onlyWith for %s does not implement %s or %s", context,
+                                BooleanSupplier.class.getSimpleName(), Predicate.class.getSimpleName());
+            }
             if (!onlyWithResult) {
                 return false;
             }
@@ -1427,7 +1671,7 @@ public class SVMHost extends HostVM {
     public boolean allowConstantFolding(ResolvedJavaField field) {
         AnalysisField aField = field instanceof HostedField ? ((HostedField) field).getWrapped() : (AnalysisField) field;
         if (!BuildPhaseProvider.isAnalysisFinished() && !aField.isFinal() &&
-                        AnnotationUtil.isAnnotationPresent(aField, Stable.class)) {
+                        GuestAnnotationAccess.isAnnotationPresent(aField, Stable.class)) {
             return stableFieldsToFoldBeforeAnalysis.contains(aField);
         }
         return !finalFieldsInitializedOutsideOfConstructor.contains(aField);
@@ -1499,7 +1743,7 @@ public class SVMHost extends HostVM {
     }
 
     @Override
-    public HostedProviders getProviders(MultiMethod.MultiMethodKey key) {
+    public HostedProviders getProviders(MethodVariant.MethodVariantKey key) {
         if (parsingSupport != null) {
             HostedProviders p = parsingSupport.getHostedProviders(key);
             if (p != null) {
@@ -1510,8 +1754,8 @@ public class SVMHost extends HostVM {
     }
 
     @Override
-    public MultiMethodAnalysisPolicy getMultiMethodAnalysisPolicy() {
-        return multiMethodAnalysisPolicy;
+    public MethodVariantsAnalysisPolicy getMethodVariantsAnalysisPolicy() {
+        return methodVariantsAnalysisPolicy;
     }
 
     @Override
@@ -1529,7 +1773,7 @@ public class SVMHost extends HostVM {
     }
 
     @Override
-    public Predicate<AnalysisType> getStrengthenGraphsTypePredicate(MultiMethod.MultiMethodKey key) {
+    public Predicate<AnalysisType> getStrengthenGraphsTypePredicate(MethodVariant.MethodVariantKey key) {
         if (parsingSupport != null) {
             var result = parsingSupport.getStrengthenGraphsTypePredicate(key);
             if (result != null) {
@@ -1564,8 +1808,8 @@ public class SVMHost extends HostVM {
 
     @Override
     public String loaderName(AnalysisType type) {
-        var originalLoader = type.getJavaClass().getClassLoader();
-        var runtimeLoader = typeToHub.get(type).getClassLoader();
+        var originalLoader = OriginalClassProvider.getJavaClass(type).getClassLoader();
+        var runtimeLoader = dynamicHub(type).getClassLoader();
         if (Objects.equals(originalLoader, runtimeLoader)) {
             return loaderName(originalLoader);
         }

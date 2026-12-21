@@ -42,21 +42,21 @@ import java.util.stream.Stream;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.nativeimage.Platform;
 
-import com.oracle.svm.core.option.LayerVerifiedOption;
-import com.oracle.svm.core.option.LayerVerifiedOption.Kind;
-import com.oracle.svm.core.option.LayerVerifiedOption.Severity;
-import com.oracle.svm.core.option.OptionOrigin;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
 import com.oracle.svm.core.util.ArchiveSupport;
 import com.oracle.svm.core.util.EnvVariableUtils;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.hosted.NativeImageClassLoaderSupport;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport.OptionLayerVerificationRequests;
 import com.oracle.svm.hosted.imagelayer.LoadLayerArchiveSupport.ArgumentOrigin.NameValue;
 import com.oracle.svm.hosted.util.DiffTool;
 import com.oracle.svm.hosted.util.DiffTool.DiffResult;
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.shared.option.LayerVerifiedOption;
+import com.oracle.svm.shared.option.LayerVerifiedOption.Kind;
+import com.oracle.svm.shared.option.LayerVerifiedOption.Severity;
+import com.oracle.svm.shared.option.OptionOrigin;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.util.LogUtils;
+import com.oracle.svm.shared.util.VMError;
 
 public class LoadLayerArchiveSupport extends LayerArchiveSupport {
 
@@ -65,6 +65,10 @@ public class LoadLayerArchiveSupport extends LayerArchiveSupport {
         super(layerName, layerFile, tempDir.resolve(LAYER_TEMP_DIR_PREFIX + "load"), archiveSupport, enableLogging);
         this.archiveSupport.expandJarToDir(layerFile, layerDir);
         layerProperties.loadAndVerify(current);
+    }
+
+    public void verifyXmlInitialization(boolean current) {
+        layerProperties.verifyXmlInitialization(current);
     }
 
     private static <T> List<T> loadBuildEntries(Path path, Function<String, T> stringParser, String buildEntryTypeDescription) {
@@ -99,7 +103,7 @@ public class LoadLayerArchiveSupport extends LayerArchiveSupport {
         verifyEnvironmentVariablesCompatibility(previousEnvironmentVariables, parseEnvVariables(), strict);
 
         List<PathDigestEntry> previousPathDigestEntries = loadBuildEntries(getBuildPathDigestsFilePath(), PathDigestEntry::of, "build path digests");
-        verifyBuildPathDigestsCompatibility(previousPathDigestEntries, classLoaderSupport.computePathEntryDigests(), strict);
+        verifyBuildPathDigestsCompatibility(previousPathDigestEntries, classLoaderSupport.getPathEntryDigests(), strict);
     }
 
     private static boolean verifyBuilderArgumentsCompatibility(List<String> previousArgs, List<String> currentArgs, Function<String, String> filterFunction,

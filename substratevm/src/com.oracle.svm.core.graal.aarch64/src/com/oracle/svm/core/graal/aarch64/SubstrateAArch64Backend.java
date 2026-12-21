@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,11 +27,9 @@ package com.oracle.svm.core.graal.aarch64;
 import static com.oracle.svm.core.graal.aarch64.SubstrateAArch64RegisterConfig.fp;
 import static com.oracle.svm.core.graal.code.SubstrateBackend.SubstrateMarkId.PROLOGUE_DECD_RSP;
 import static com.oracle.svm.core.graal.code.SubstrateBackend.SubstrateMarkId.PROLOGUE_END;
-import static com.oracle.svm.core.util.VMError.shouldNotReachHere;
-import static com.oracle.svm.core.util.VMError.unsupportedFeature;
+import static com.oracle.svm.shared.util.VMError.unsupportedFeature;
 import static jdk.graal.compiler.core.common.GraalOptions.ZapStackOnMethodEntry;
 import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.REG;
-import static jdk.graal.compiler.lir.LIRValueUtil.asConstantValue;
 import static jdk.graal.compiler.lir.LIRValueUtil.differentRegisters;
 import static jdk.vm.ci.aarch64.AArch64.lr;
 import static jdk.vm.ci.aarch64.AArch64.sp;
@@ -40,59 +38,88 @@ import static jdk.vm.ci.code.ValueUtil.asRegister;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
-import com.oracle.svm.core.pltgot.GOTAccess;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.CGlobalDataPointerSingleton;
+import com.oracle.svm.core.CalleeSavedRegisters;
 import com.oracle.svm.core.FrameAccess;
+import com.oracle.svm.core.InterpreterJNIUpcallStubGuestValue;
 import com.oracle.svm.core.ReservedRegisters;
+import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.SubstrateUtil;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.aarch64.SubstrateAArch64MacroAssembler;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.core.c.BoxedRelocatedPointer;
+import com.oracle.svm.core.c.CGlobalDataLoadPolicy;
+import com.oracle.svm.core.code.ImageCodeInfoProvider;
 import com.oracle.svm.core.deopt.DeoptimizationRuntime;
 import com.oracle.svm.core.deopt.DeoptimizationSupport;
-import com.oracle.svm.core.deopt.Deoptimizer;
-import com.oracle.svm.core.graal.code.AssignedLocation;
+import com.oracle.svm.core.graal.code.MethodRefCodeConstantPLTLoadUtil;
 import com.oracle.svm.core.graal.code.PatchConsumerFactory;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
+import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.code.SubstrateBackendWithAssembler;
 import com.oracle.svm.core.graal.code.SubstrateCallingConvention;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionKind;
-import com.oracle.svm.core.graal.code.SubstrateCallingConventionType;
 import com.oracle.svm.core.graal.code.SubstrateCompiledCode;
 import com.oracle.svm.core.graal.code.SubstrateDataBuilder;
 import com.oracle.svm.core.graal.code.SubstrateDebugInfoBuilder;
+import com.oracle.svm.core.graal.code.SubstrateFrameContextSupport;
+import com.oracle.svm.core.graal.code.SubstrateFrameContextSupport.FrameContextWithTailCallTrampolines;
 import com.oracle.svm.core.graal.code.SubstrateLIRGenerator;
 import com.oracle.svm.core.graal.code.SubstrateNodeLIRBuilder;
 import com.oracle.svm.core.graal.lir.VerificationMarkerOp;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.meta.SharedConstantReflectionProvider;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
+import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.meta.SubstrateRegisterConfig;
 import com.oracle.svm.core.graal.nodes.CGlobalDataLoadAddressNode;
 import com.oracle.svm.core.graal.nodes.ComputedIndirectCallTargetNode;
+import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.heap.SubstrateReferenceMapBuilder;
+import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
+import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.meta.CompressedNullConstant;
-import com.oracle.svm.core.meta.SharedField;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
+import com.oracle.svm.core.meta.SubstrateMethodRefConstant;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.nodes.SafepointCheckNode;
+import com.oracle.svm.core.nodes.SubstrateIndirectCallTargetNode;
+import com.oracle.svm.core.pltgot.GOTAccess;
+import com.oracle.svm.core.pltgot.GOTCall;
 import com.oracle.svm.core.pltgot.PLTGOTConfiguration;
+import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.VMThreads.StatusSupport;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
+import com.oracle.svm.jvmci.shared.code.AssignedLocation;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionKind;
+import com.oracle.svm.jvmci.shared.code.SubstrateCallingConventionType;
+import com.oracle.svm.jvmci.shared.meta.DeoptStub;
+import com.oracle.svm.jvmci.shared.meta.SharedField;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
+import com.oracle.svm.shared.config.ObjectLayout;
+import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.asm.BranchTargetOutOfBoundsException;
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.aarch64.AArch64Address;
 import jdk.graal.compiler.asm.aarch64.AArch64Address.AddressingMode;
+import jdk.graal.compiler.asm.aarch64.AArch64Assembler.ConditionFlag;
 import jdk.graal.compiler.asm.aarch64.AArch64Assembler.PrefetchMode;
 import jdk.graal.compiler.asm.aarch64.AArch64Assembler.ShiftType;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler;
+import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.JumpTableOutOfBoundsException;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.ScratchRegister;
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.aarch64.AArch64AddressLoweringByUse;
@@ -105,6 +132,7 @@ import jdk.graal.compiler.core.aarch64.AArch64NodeMatchRules;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.LIRKind;
+import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.alloc.RegisterAllocationConfig;
 import jdk.graal.compiler.core.common.calc.Condition;
 import jdk.graal.compiler.core.common.memory.MemoryExtendKind;
@@ -126,6 +154,7 @@ import jdk.graal.compiler.lir.LabelRef;
 import jdk.graal.compiler.lir.Opcode;
 import jdk.graal.compiler.lir.StandardOp.BlockEndOp;
 import jdk.graal.compiler.lir.StandardOp.LoadConstantOp;
+import jdk.graal.compiler.lir.SwitchStrategy;
 import jdk.graal.compiler.lir.Variable;
 import jdk.graal.compiler.lir.aarch64.AArch64AddressValue;
 import jdk.graal.compiler.lir.aarch64.AArch64BreakpointOp;
@@ -166,6 +195,7 @@ import jdk.graal.compiler.nodes.spi.NodeLIRBuilderTool;
 import jdk.graal.compiler.nodes.spi.NodeValueMap;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.BasePhase;
+import jdk.graal.compiler.phases.PreLIRGraphVerifier;
 import jdk.graal.compiler.phases.common.AddressLoweringByUsePhase;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.vector.lir.aarch64.AArch64SimdLIRKindTool;
@@ -185,6 +215,8 @@ import jdk.vm.ci.code.RegisterConfig;
 import jdk.vm.ci.code.RegisterValue;
 import jdk.vm.ci.code.StackSlot;
 import jdk.vm.ci.code.ValueUtil;
+import jdk.vm.ci.code.site.ConstantReference;
+import jdk.vm.ci.code.site.InfopointReason;
 import jdk.vm.ci.meta.AllocatableValue;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
@@ -196,13 +228,26 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.Value;
 
 public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<SubstrateAArch64MacroAssembler> implements LIRGenerationProvider {
+    public static final Register HIDDEN_ARGUMENT_REGISTER = AArch64.r12;
+
+    protected static void emitCFIPrologue(AArch64MacroAssembler masm) {
+        if (SubstrateControlFlowIntegrity.enabled()) {
+            masm.paciasp();
+        }
+    }
+
+    protected static void emitCFIEpilogue(AArch64MacroAssembler masm) {
+        if (SubstrateControlFlowIntegrity.enabled()) {
+            masm.autiasp();
+        }
+    }
 
     protected static CompressEncoding getCompressEncoding() {
         return ImageSingletons.lookup(CompressEncoding.class);
     }
 
     public SubstrateAArch64Backend(Providers providers) {
-        super(providers);
+        super(providers, true);
     }
 
     @Opcode("CALL_DIRECT")
@@ -220,9 +265,10 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
          */
         @Temp({REG}) private Value linkReg;
 
-        public SubstrateAArch64DirectCallOp(ResolvedJavaMethod callTarget, Value result, Value[] parameters, Value[] temps, LIRFrameState state,
+        public SubstrateAArch64DirectCallOp(ResolvedJavaMethod callTarget, Value result,
+                        Value[] parameters, Value[] temps, Value[] additionalReturns, LIRFrameState state,
                         Value javaFrameAnchor, int newThreadStatus, boolean destroysCallerSavedRegisters, Value exceptionTemp) {
-            super(TYPE, callTarget, result, parameters, temps, state);
+            super(TYPE, callTarget, result, parameters, temps, additionalReturns, state);
             this.javaFrameAnchor = javaFrameAnchor;
             this.newThreadStatus = newThreadStatus;
             this.destroysCallerSavedRegisters = destroysCallerSavedRegisters;
@@ -260,9 +306,14 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
         @Def({REG}) private Value[] multipleResults;
 
-        public SubstrateAArch64IndirectCallOp(ResolvedJavaMethod callTarget, Value result, Value[] parameters, Value[] temps, Value targetAddress,
-                        LIRFrameState state, Value javaFrameAnchor, int newThreadStatus, boolean destroysCallerSavedRegisters, Value exceptionTemp,
-                        BiConsumer<CompilationResultBuilder, Integer> offsetRecorder, Value[] multipleResults) {
+        @Use({REG, OperandFlag.ILLEGAL}) private Value hiddenArgument;
+        /* Make HIDDEN_ARGUMENT_REGISTER usage explicit */
+        @Temp({REG, OperandFlag.ILLEGAL}) private Value hiddenArgumentTemp;
+
+        public SubstrateAArch64IndirectCallOp(ResolvedJavaMethod callTarget, Value result,
+                        Value[] parameters, Value[] temps, Value targetAddress, LIRFrameState state,
+                        Value javaFrameAnchor, int newThreadStatus, boolean destroysCallerSavedRegisters, Value exceptionTemp,
+                        BiConsumer<CompilationResultBuilder, Integer> offsetRecorder, Value[] multipleResults, Value hiddenArgument) {
             super(TYPE, callTarget, result, parameters, temps, targetAddress, state);
             this.javaFrameAnchor = javaFrameAnchor;
             this.newThreadStatus = newThreadStatus;
@@ -271,12 +322,15 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             this.linkReg = lr.asValue(LIRKind.value(AArch64Kind.QWORD));
             this.offsetRecorder = offsetRecorder;
             this.multipleResults = multipleResults;
+            this.hiddenArgument = hiddenArgument;
+            this.hiddenArgumentTemp = hiddenArgument;
         }
 
         @Override
         public void emitCode(CompilationResultBuilder crb, AArch64MacroAssembler masm) {
             maybeTransitionToNative(crb, masm, javaFrameAnchor, state, newThreadStatus);
             Register target = asRegister(targetAddress);
+
             int offset = AArch64Call.indirectCall(crb, masm, target, callTarget, state);
             if (offsetRecorder != null) {
                 offsetRecorder.accept(crb, offset);
@@ -306,7 +360,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         public SubstrateAArch64ComputedIndirectCallOp(ResolvedJavaMethod callTarget, Value result, Value[] parameters, Value[] temps,
                         Value addressBase, ComputedIndirectCallTargetNode.Computation[] addressComputation,
                         LIRFrameState state, Value exceptionTemp, LIRKindTool lirKindTool, ConstantReflectionProvider constantReflection) {
-            super(TYPE, callTarget, result, parameters, temps, state);
+            super(TYPE, callTarget, result, parameters, temps, Value.NO_VALUES, state);
             this.addressBase = this.addressBaseTemp = addressBase;
             this.exceptionTemp = exceptionTemp;
             this.addressComputation = addressComputation;
@@ -317,7 +371,6 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
         @Override
         public void emitCode(CompilationResultBuilder crb, AArch64MacroAssembler masm) {
-            VMError.guarantee(SubstrateOptions.SpawnIsolates.getValue(), "Memory access without isolates is not implemented");
             try (ScratchRegister sc1 = masm.getScratchRegister(); ScratchRegister sc2 = masm.getScratchRegister()) {
                 Register immediateScratch = sc1.getRegister();
                 Register addressScratch = sc2.getRegister();
@@ -369,7 +422,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                          */
                         if (SubstrateUtil.HOSTED) {
                             crb.recordInlineDataInCode(object);
-                            int referenceSize = ConfigurationValues.getObjectLayout().getReferenceSize();
+                            int referenceSize = ObjectLayout.singleton().getReferenceSize();
                             if (referenceSize == 4) {
                                 masm.mov(addressScratch, 0xDEADDEAD, true);
                             } else {
@@ -427,7 +480,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         /*
          * We record the instruction to load the current instruction pointer as a Call infopoint, so
          * that the same metadata is emitted in the machine code as for a normal call instruction.
-         * The adr loads the offset 8 relative to the begin of the adr instruction, which is the
+         * The adr loads the offset 4 relative to the begin of the adr instruction, which is the
          * same as for a blr instruction. So the usual AArch64 specific semantics that all the
          * metadata is registered for the end of the instruction just works.
          */
@@ -439,11 +492,11 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             masm.adr(tempRegister, 4); // Read PC + 4
             crb.recordIndirectCall(startPos, masm.position(), null, state);
             masm.str(64, tempRegister,
-                            AArch64Address.createImmediateAddress(64, AArch64Address.AddressingMode.IMMEDIATE_UNSIGNED_SCALED, anchor, knownOffsets.getJavaFrameAnchorLastIPOffset()));
+                            AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_UNSIGNED_SCALED, anchor, knownOffsets.getJavaFrameAnchorLastIPOffset()));
             // Save SP
             masm.mov(64, tempRegister, sp);
             masm.str(64, tempRegister,
-                            AArch64Address.createImmediateAddress(64, AArch64Address.AddressingMode.IMMEDIATE_UNSIGNED_SCALED, anchor, knownOffsets.getJavaFrameAnchorLastSPOffset()));
+                            AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_UNSIGNED_SCALED, anchor, knownOffsets.getJavaFrameAnchorLastSPOffset()));
         }
 
         /*
@@ -514,11 +567,27 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
     }
 
     protected class SubstrateAArch64LIRGenerator extends AArch64LIRGenerator implements SubstrateLIRGenerator {
-        private final PLTGOTConfiguration pltGotConfiguration;
+        private final PLTGOTConfiguration pltGOTConfiguration;
 
         public SubstrateAArch64LIRGenerator(LIRKindTool lirKindTool, AArch64ArithmeticLIRGenerator arithmeticLIRGen, MoveFactory moveFactory, Providers providers, LIRGenerationResult lirGenRes) {
             super(lirKindTool, arithmeticLIRGen, null, moveFactory, providers, lirGenRes);
-            this.pltGotConfiguration = PLTGOTConfiguration.isEnabled() ? PLTGOTConfiguration.singleton() : null;
+            this.pltGOTConfiguration = PLTGOTConfiguration.isEnabled() ? PLTGOTConfiguration.singleton() : null;
+        }
+
+        @Override
+        public void emitRawCopy(boolean disjoint, int elementByteSize, Value source, Value target, Value length, Enum<?> runtimeCheckedCPUFeature) {
+            append(AArch64RawMemCopyOp.create(disjoint, elementByteSize, this, source, target, length));
+        }
+
+        @Override
+        public void emitStrategySwitch(SwitchStrategy strategy, AllocatableValue key, LabelRef[] keyTargets, LabelRef defaultTarget) {
+            append(new SubstrateAArch64StrategySwitchOp(strategy, keyTargets, defaultTarget, key, AArch64LIRGenerator::toIntConditionFlag));
+        }
+
+        @Override
+        protected AArch64ControlFlow.StrategySwitchOp createStrategySwitchOp(SwitchStrategy strategy, LabelRef[] keyTargets, LabelRef defaultTarget, AllocatableValue key,
+                        Function<Condition, ConditionFlag> converter) {
+            return new SubstrateAArch64StrategySwitchOp(strategy, keyTargets, defaultTarget, key, converter);
         }
 
         @Override
@@ -529,6 +598,17 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         @Override
         public SubstrateRegisterConfig getRegisterConfig() {
             return (SubstrateRegisterConfig) super.getRegisterConfig();
+        }
+
+        private AllocatableValue resultOperandForReturn(JavaKind kind, Value input) {
+            if (getResult().getCallingConvention() instanceof SubstrateCallingConvention callingConvention &&
+                            callingConvention.getType() instanceof SubstrateCallingConventionType callingConventionType && callingConventionType.customABI()) {
+                AllocatableValue returnLocation = callingConvention.getReturn();
+                if (!Value.ILLEGAL.equals(returnLocation)) {
+                    return returnLocation;
+                }
+            }
+            return resultOperandFor(kind, input.getValueKind());
         }
 
         protected boolean getDestroysCallerSavedRegisters(ResolvedJavaMethod targetMethod) {
@@ -542,7 +622,17 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                  */
                 return true;
             }
-            return targetMethod == null || !((SharedMethod) targetMethod).hasCalleeSavedRegisters();
+            if (targetMethod == null) {
+                return true;
+            }
+            SharedMethod sharedMethod = (SharedMethod) targetMethod;
+            if (sharedMethod.hasCalleeSavedRegisters()) {
+                return false;
+            }
+            if (sharedMethod.getCallingConventionKind().isCustom()) {
+                return sharedMethod.getCustomCallingConventionType().destroysCallerSavedRegisters();
+            }
+            return true;
         }
 
         protected Value emitIndirectForeignCallAddress(ForeignCallLinkage linkage) {
@@ -553,9 +643,28 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 return getGOTEntryAddress(targetMethod);
             }
 
+            if (SubstrateUtil.HOSTED && targetMethod.forceIndirectCall()) {
+                DynamicImageLayerInfo dynamicImageLayerInfo = DynamicImageLayerInfo.singleton();
+                if (dynamicImageLayerInfo.isMethodCompilationDelayed(targetMethod)) {
+                    AllocatableValue methodAddress = newVariable(getLIRKindTool().getWordKind());
+                    append(new AArch64CGlobalDataDirectLoadAddressOp(dynamicImageLayerInfo.getSymbolForDelayedMethod(targetMethod), methodAddress));
+                    return methodAddress;
+                } else {
+                    /*
+                     * Load the address for the start of the text section and then add in the offset
+                     * for this specific method.
+                     */
+                    var methodLocation = dynamicImageLayerInfo.getPriorLayerMethodLocation(targetMethod);
+                    AllocatableValue basePointerAddress = newVariable(getLIRKindTool().getWordKind());
+                    append(new AArch64CGlobalDataDirectLoadAddressOp(methodLocation.base(), basePointerAddress));
+                    Value codeOffsetInSection = emitConstant(getLIRKindTool().getWordKind(), JavaConstant.forLong(methodLocation.offset()));
+                    return getArithmetic().emitAdd(basePointerAddress, codeOffsetInSection, false);
+                }
+            }
+
             LIRKind wordKind = getLIRKindTool().getWordKind();
             Value codeOffsetInImage = emitConstant(wordKind, JavaConstant.forLong(targetMethod.getImageCodeOffset()));
-            Value codeInfo = emitJavaConstant(SubstrateObjectConstant.forObject(targetMethod.getImageCodeInfo()));
+            Value codeInfo = emitJavaConstant(SubstrateObjectConstant.forObject(ImageCodeInfoProvider.getImageCodeInfo(targetMethod)));
             int wordBits = wordKind.getPlatformKind().getSizeInBytes() * Byte.SIZE;
             int codeStartFieldOffset = KnownOffsets.singleton().getImageCodeInfoCodeStartOffset();
             Value codeStartField = AArch64AddressValue.makeAddress(wordKind, wordBits, asAllocatable(codeInfo), codeStartFieldOffset);
@@ -570,34 +679,46 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             Value exceptionTemp = getExceptionTemp(info != null && info.exceptionEdge != null);
 
             if (shouldEmitIndirectCall(targetMethod)) {
-                RegisterValue targetRegister = AArch64.lr.asValue(FrameAccess.getWordStamp().getLIRKind(getLIRKindTool()));
+                RegisterValue targetRegister = lr.asValue(SubstrateTarget.getWordStamp().getLIRKind(getLIRKindTool()));
                 Value targetAddress = emitIndirectForeignCallAddress(linkage);
                 emitMove(targetRegister, targetAddress);
                 Value[] multipleResults = Value.NO_VALUES;
                 append(new SubstrateAArch64IndirectCallOp(targetMethod, result, arguments, temps, targetRegister, info, Value.ILLEGAL, StatusSupport.STATUS_ILLEGAL,
-                                getDestroysCallerSavedRegisters(targetMethod), exceptionTemp, null, multipleResults));
+                                getDestroysCallerSavedRegisters(targetMethod), exceptionTemp, null, multipleResults, Value.ILLEGAL));
             } else {
-                append(new SubstrateAArch64DirectCallOp(targetMethod, result, arguments, temps, info, Value.ILLEGAL, StatusSupport.STATUS_ILLEGAL,
+                append(new SubstrateAArch64DirectCallOp(targetMethod, result, arguments, temps, Value.NO_VALUES, info, Value.ILLEGAL, StatusSupport.STATUS_ILLEGAL,
                                 getDestroysCallerSavedRegisters(targetMethod), exceptionTemp));
             }
         }
 
         private Variable getGOTEntryAddress(SharedMethod callee) {
-            assert pltGotConfiguration != null : "Foreign call through the GOT table is only possible if the PLT/GOT is enabled.";
+            if (!SubstrateUtil.HOSTED) {
+                throw VMError.shouldNotReachHere("PLT/GOT allocation is only supported during image generation.");
+            }
+            assert pltGOTConfiguration != null : "Foreign call through the GOT table is only possible if the PLT/GOT is enabled.";
             LIRKind wordKind = getLIRKindTool().getWordKind();
             var heapBase = ReservedRegisters.singleton().getHeapBaseRegister().asValue(wordKind);
-            var heapBaseOffset = GOTAccess.getGotEntryOffsetFromHeapRegister(pltGotConfiguration.getMethodGotEntry(callee));
+            var heapBaseOffset = GOTAccess.getGOTEntryOffsetFromHeapRegister(pltGOTConfiguration.getOrAddMethodGOTEntry(callee));
             int wordBits = wordKind.getPlatformKind().getSizeInBytes() * Byte.SIZE;
-            Value gotEntryAddress = AArch64AddressValue.makeAddress(wordKind, wordBits, heapBase, heapBaseOffset);
+            Value gotEntryAddress;
+            if (AArch64AddressValue.canMakeImmediateAddress(wordBits, heapBaseOffset)) {
+                gotEntryAddress = AArch64AddressValue.makeAddress(wordKind, wordBits, heapBase, heapBaseOffset);
+            } else {
+                // GOT entries are addressed backwards from the GOT end, so large tables can exceed
+                // AArch64's immediate load range.
+                Value gotEntryOffset = emitConstant(wordKind, JavaConstant.forLong(heapBaseOffset));
+                Value gotEntryBase = getArithmetic().emitAdd(heapBase, gotEntryOffset, false);
+                gotEntryAddress = AArch64AddressValue.makeAddress(wordKind, wordBits, asAllocatable(gotEntryBase));
+            }
             return getArithmetic().emitLoad(wordKind, gotEntryAddress, null, MemoryOrderMode.PLAIN, MemoryExtendKind.DEFAULT);
         }
 
         private boolean shouldEmitIndirectCall(SharedMethod callee) {
-            return shouldEmitOnlyIndirectCalls() || shouldEmitPLTGOTCall(callee);
+            return shouldEmitOnlyIndirectCalls() || callee.forceIndirectCall() || shouldEmitPLTGOTCall(callee);
         }
 
         private boolean shouldEmitPLTGOTCall(SharedMethod callee) {
-            return pltGotConfiguration != null && pltGotConfiguration.shouldCallViaPLTGOT(getResult().getMethod(), callee);
+            return pltGOTConfiguration != null && pltGOTConfiguration.shouldCallViaPLTGOT(getResult().getMethod(), callee);
         }
 
         /**
@@ -616,7 +737,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
         @Override
         public void emitUnwind(Value operand) {
-            throw shouldNotReachHere("handled by lowering");
+            throw VMError.shouldNotReachHere("handled by lowering");
         }
 
         @Override
@@ -626,7 +747,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 emitForeignCall(linkage, state, actionAndReason, failedSpeculation);
                 append(new DeadEndOp());
             } else {
-                throw shouldNotReachHere("Substrate VM does not use deoptimization");
+                throw VMError.shouldNotReachHere("Substrate VM does not use deoptimization");
             }
         }
 
@@ -658,8 +779,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         @Override
         public Value emitCompress(Value pointer, CompressEncoding encoding, boolean isNonNull) {
             Variable result = newVariable(getLIRKindTool().getNarrowOopKind());
-            boolean nonNull = useLinearPointerCompression() || isNonNull;
-            append(new AArch64Move.CompressPointerOp(result, asAllocatable(pointer), ReservedRegisters.singleton().getHeapBaseRegister().asValue(), encoding, nonNull, getLIRKindTool()));
+            append(new AArch64Move.CompressPointerOp(result, asAllocatable(pointer), ReservedRegisters.singleton().getHeapBaseRegister().asValue(), encoding, true, getLIRKindTool()));
             return result;
         }
 
@@ -667,42 +787,33 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         public Value emitUncompress(Value pointer, CompressEncoding encoding, boolean isNonNull) {
             assert pointer.getValueKind(LIRKind.class).getPlatformKind() == getLIRKindTool().getNarrowOopKind().getPlatformKind();
             Variable result = newVariable(getLIRKindTool().getObjectKind());
-            boolean nonNull = useLinearPointerCompression() || isNonNull;
-            append(new AArch64Move.UncompressPointerOp(result, asAllocatable(pointer), ReservedRegisters.singleton().getHeapBaseRegister().asValue(), encoding, nonNull, getLIRKindTool()));
+            append(new AArch64Move.UncompressPointerOp(result, asAllocatable(pointer), ReservedRegisters.singleton().getHeapBaseRegister().asValue(), encoding, true, getLIRKindTool()));
             return result;
         }
 
         @Override
         public void emitConvertNullToZero(AllocatableValue result, AllocatableValue value) {
-            if (useLinearPointerCompression()) {
-                append(new AArch64Move.ConvertNullToZeroOp(result, value));
-            } else {
-                emitMove(result, value);
-            }
+            append(new AArch64Move.ConvertNullToZeroOp(result, value));
         }
 
         @Override
         public void emitConvertZeroToNull(AllocatableValue result, Value value) {
-            if (useLinearPointerCompression()) {
-                append(new AArch64Move.ConvertZeroToNullOp(result, (AllocatableValue) value));
-            } else {
-                emitMove(result, value);
-            }
+            append(new AArch64Move.ConvertZeroToNullOp(result, (AllocatableValue) value));
         }
 
         @Override
-        public void emitReturn(JavaKind kind, Value input) {
+        public void emitReturn(JavaKind kind, Value input, AllocatableValue tailCallTarget, AllocatableValue[] additionalReturns) {
             AllocatableValue operand = Value.ILLEGAL;
             if (input != null) {
-                operand = resultOperandFor(kind, input.getValueKind());
+                operand = resultOperandForReturn(kind, input);
                 emitMove(operand, input);
             }
-            append(new AArch64ControlFlow.ReturnOp(operand));
+            append(new AArch64ControlFlow.ReturnOp(operand, tailCallTarget, additionalReturns));
         }
 
         @Override
         public int getArrayLengthOffset() {
-            return ConfigurationValues.getObjectLayout().getArrayLengthOffset();
+            return ObjectLayout.singleton().getArrayLengthOffset();
         }
 
         @Override
@@ -711,12 +822,20 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         }
 
         @Override
-        protected int getVMPageSize() {
-            return SubstrateOptions.getPageSize();
+        protected int getPageSizeForReadBoundaryCheck() {
+            /*
+             * Native images are built for an image page size that can be larger than the run-time
+             * page size. Use the minimum supported run-time page size so read-boundary checks are
+             * conservative for every compatible run-time page size.
+             */
+            return SubstrateOptions.MINIMUM_PAGE_SIZE;
         }
 
         @Override
         public void emitExitMethodAddressResolution(Value ip) {
+            if (!SubstrateUtil.HOSTED) {
+                throw VMError.shouldNotReachHere("Method address resolution exits are only supported during image generation.");
+            }
             PLTGOTConfiguration configuration = PLTGOTConfiguration.singleton();
             RegisterValue exitThroughRegisterValue = configuration.getExitMethodAddressResolutionRegister(getRegisterConfig()).asValue(ip.getValueKind());
             emitMove(exitThroughRegisterValue, ip);
@@ -725,13 +844,16 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
     }
 
     public class SubstrateAArch64NodeLIRBuilder extends AArch64NodeLIRBuilder implements SubstrateNodeLIRBuilder {
+
+        private AllocatableValue[] callerReturnLocations = AllocatableValue.NONE;
+
         public SubstrateAArch64NodeLIRBuilder(StructuredGraph graph, LIRGeneratorTool gen, AArch64NodeMatchRules nodeMatchRules) {
             super(graph, gen, nodeMatchRules);
         }
 
         @Override
         public void visitSafepointNode(SafepointNode node) {
-            throw shouldNotReachHere("handled by lowering");
+            throw VMError.shouldNotReachHere("handled by lowering");
         }
 
         @Override
@@ -742,7 +864,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             }
 
             CallingConvention convention = gen.getRegisterConfig().getCallingConvention(SubstrateCallingConventionKind.Java.toType(true), null, sig, gen);
-            append(new AArch64BreakpointOp(visitInvokeArguments(convention, node.arguments())));
+            append(new AArch64BreakpointOp(visitInvokeArguments(convention, node.arguments(), null)));
         }
 
         @Override
@@ -751,9 +873,17 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         }
 
         @Override
-        public Value[] visitInvokeArguments(CallingConvention invokeCc, Collection<ValueNode> arguments) {
-            Value[] values = super.visitInvokeArguments(invokeCc, arguments);
-            SubstrateCallingConventionType type = (SubstrateCallingConventionType) ((SubstrateCallingConvention) invokeCc).getType();
+        public Value[] visitInvokeArguments(CallingConvention invokeCc, Collection<ValueNode> arguments, LoweredCallTargetNode callTarget) {
+            if (callTarget instanceof SubstrateIndirectCallTargetNode substrateCallTarget && substrateCallTarget.getHiddenArgument() != null) {
+                // See SubstrateAArch64NodeLIRBuilder#emitIndirectCall
+                Value hiddenArgument = HIDDEN_ARGUMENT_REGISTER.asValue(LIRKind.value(AArch64Kind.QWORD));
+                gen.emitMove((AllocatableValue) hiddenArgument, operand(substrateCallTarget.getHiddenArgument()));
+            }
+
+            Value[] values = super.visitInvokeArguments(invokeCc, arguments, callTarget);
+            SubstrateCallingConvention convention = (SubstrateCallingConvention) invokeCc;
+            callerReturnLocations = convention.getAdditionalReturnLocations();
+            SubstrateCallingConventionType type = (SubstrateCallingConventionType) convention.getType();
 
             if (type.usesReturnBuffer()) {
                 /*
@@ -830,6 +960,16 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             return assignedLocation.register().asValue(kind);
         }
 
+        private Value[] getCallerReturns(SubstrateCallingConventionType callingConventionType, Value result, Value[] parameters) {
+            Value[] parameterReturns = callingConventionType.getAdditionalReturns(result, parameters);
+            if (callerReturnLocations.length == 0) {
+                return parameterReturns;
+            }
+            Value[] callerReturns = Arrays.copyOf(parameterReturns, parameterReturns.length + callerReturnLocations.length);
+            System.arraycopy(callerReturnLocations, 0, callerReturns, parameterReturns.length, callerReturnLocations.length);
+            return callerReturns;
+        }
+
         @Override
         protected void emitInvoke(LoweredCallTargetNode callTarget, Value[] parameters, LIRFrameState callState, Value result) {
             var cc = (SubstrateCallingConventionType) callTarget.callType();
@@ -858,35 +998,61 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
         @Override
         protected void emitDirectCall(DirectCallTargetNode callTarget, Value result, Value[] parameters, Value[] temps, LIRFrameState callState) {
+            SubstrateCallingConventionType cc = (SubstrateCallingConventionType) callTarget.callType();
             ResolvedJavaMethod targetMethod = callTarget.targetMethod();
-            append(new SubstrateAArch64DirectCallOp(targetMethod, result, parameters, temps, callState, setupJavaFrameAnchor(callTarget),
+
+            Value[] actualTemps = temps;
+            Value[] additionalReturns = Value.NO_VALUES;
+
+            if (cc.customABI()) {
+                VMError.guarantee(temps.length == 0, "existing temps");
+                actualTemps = cc.getKilledRegister(getCodeCache().getRegisterConfig().getCallerSaveRegisters());
+                additionalReturns = getCallerReturns(cc, result, parameters);
+            }
+
+            append(new SubstrateAArch64DirectCallOp(targetMethod, result, parameters,
+                            actualTemps, additionalReturns, callState, setupJavaFrameAnchor(callTarget),
                             getNewThreadStatus(callTarget), getDestroysCallerSavedRegisters(targetMethod), getExceptionTemp(callTarget)));
         }
 
         @Override
         protected void emitIndirectCall(IndirectCallTargetNode callTarget, Value result, Value[] parameters, Value[] temps, LIRFrameState callState) {
             // The register allocator cannot handle variables at call sites, need a fixed register.
-            Register targetRegister = AArch64.lr;
-            AllocatableValue targetAddress = targetRegister.asValue(FrameAccess.getWordStamp().getLIRKind(getLIRGeneratorTool().getLIRKindTool()));
+            Register targetRegister = lr;
+            AllocatableValue targetAddress = targetRegister.asValue(SubstrateTarget.getWordStamp().getLIRKind(getLIRGeneratorTool().getLIRKindTool()));
             gen.emitMove(targetAddress, operand(callTarget.computedAddress()));
             ResolvedJavaMethod targetMethod = callTarget.targetMethod();
             SubstrateCallingConventionType cc = (SubstrateCallingConventionType) callTarget.callType();
 
-            Value[] multipleResults = new Value[0];
-            if (cc.customABI() && cc.usesReturnBuffer()) {
-                multipleResults = Arrays.stream(cc.returnSaving)
-                                .map(SubstrateAArch64NodeLIRBuilder::asReturnedValue)
-                                .toList().toArray(new Value[0]);
+            Value[] actualTemps = temps;
+            Value[] multipleResults = Value.NO_VALUES;
+            if (cc.customABI()) {
+                if (cc.usesReturnBuffer()) {
+                    multipleResults = Arrays.stream(cc.returnSaving)
+                                    .map(SubstrateAArch64NodeLIRBuilder::asReturnedValue)
+                                    .toList().toArray(new Value[0]);
+                } else {
+                    VMError.guarantee(temps.length == 0, "existing temps");
+                    actualTemps = cc.getKilledRegister(getCodeCache().getRegisterConfig().getCallerSaveRegisters());
+                    multipleResults = getCallerReturns(cc, result, parameters);
+                }
             }
 
-            append(new SubstrateAArch64IndirectCallOp(targetMethod, result, parameters, temps, targetAddress, callState, setupJavaFrameAnchor(callTarget),
-                            getNewThreadStatus(callTarget), getDestroysCallerSavedRegisters(targetMethod), getExceptionTemp(callTarget), getOffsetRecorder(callTarget), multipleResults));
+            Value hiddenArgument = Value.ILLEGAL;
+            if (callTarget instanceof SubstrateIndirectCallTargetNode substrateCallTarget && substrateCallTarget.getHiddenArgument() != null) {
+                // See SubstrateAArch64NodeLIRBuilder#visitInvokeArguments
+                hiddenArgument = HIDDEN_ARGUMENT_REGISTER.asValue(LIRKind.value(AArch64Kind.QWORD));
+            }
+
+            append(new SubstrateAArch64IndirectCallOp(targetMethod, result, parameters, actualTemps, targetAddress, callState, setupJavaFrameAnchor(callTarget),
+                            getNewThreadStatus(callTarget), getDestroysCallerSavedRegisters(targetMethod), getExceptionTemp(callTarget), getOffsetRecorder(callTarget), multipleResults,
+                            hiddenArgument));
         }
 
         protected void emitComputedIndirectCall(ComputedIndirectCallTargetNode callTarget, Value result, Value[] parameters, Value[] temps, LIRFrameState callState) {
             assert !((SubstrateCallingConventionType) callTarget.callType()).nativeABI();
             // The register allocator cannot handle variables at call sites, need a fixed register.
-            AllocatableValue addressBase = AArch64.lr.asValue(callTarget.getAddressBase().stamp(NodeView.DEFAULT).getLIRKind(getLIRGeneratorTool().getLIRKindTool()));
+            AllocatableValue addressBase = lr.asValue(callTarget.getAddressBase().stamp(NodeView.DEFAULT).getLIRKind(getLIRGeneratorTool().getLIRKindTool()));
             gen.emitMove(addressBase, operand(callTarget.getAddressBase()));
             ResolvedJavaMethod targetMethod = callTarget.targetMethod();
             append(new SubstrateAArch64ComputedIndirectCallOp(targetMethod, result, parameters, temps, addressBase, callTarget.getAddressComputation(),
@@ -899,7 +1065,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             }
             /* Register allocator cannot handle variables at call sites, need a fixed register. */
             Register frameAnchorRegister = AArch64.r13;
-            AllocatableValue frameAnchor = frameAnchorRegister.asValue(FrameAccess.getWordStamp().getLIRKind(getLIRGeneratorTool().getLIRKindTool()));
+            AllocatableValue frameAnchor = frameAnchorRegister.asValue(SubstrateTarget.getWordStamp().getLIRKind(getLIRGeneratorTool().getLIRKindTool()));
             gen.emitMove(frameAnchor, operand(getJavaFrameAnchor(callTarget)));
             return frameAnchor;
         }
@@ -907,24 +1073,56 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         @Override
         public void emitBranch(LogicNode node, LabelRef trueSuccessor, LabelRef falseSuccessor, double trueSuccessorProbability) {
             if (node instanceof SafepointCheckNode) {
-                AArch64SafepointCheckOp op = new AArch64SafepointCheckOp();
-                append(op);
-                append(new AArch64ControlFlow.BranchOp(op.getConditionFlag(), trueSuccessor, falseSuccessor, trueSuccessorProbability));
+                if (RecurringCallbackSupport.isEnabled()) {
+                    AArch64SafepointCheckOp op = new AArch64SafepointCheckOp();
+                    append(op);
+                    append(new AArch64ControlFlow.BranchOp(op.getConditionFlag(), trueSuccessor, falseSuccessor, trueSuccessorProbability));
+                } else {
+                    /*
+                     * Without recurring callbacks, safepoint checks only distinguish 0 from
+                     * MAX_VALUE, so the compare and branch can use AArch64's cbz/cbnz form.
+                     */
+                    append(new AArch64SafepointCheckBranchOp(trueSuccessor, falseSuccessor, trueSuccessorProbability));
+                }
             } else {
                 super.emitBranch(node, trueSuccessor, falseSuccessor, trueSuccessorProbability);
             }
         }
 
         @Override
+        @Platforms(Platform.HOSTED_ONLY.class)
         public void emitCGlobalDataLoadAddress(CGlobalDataLoadAddressNode node) {
-            Variable result = gen.newVariable(gen.getLIRKindTool().getWordKind());
-            append(new AArch64CGlobalDataLoadAddressOp(node.getDataInfo(), result));
+            SharedMethod compilationRoot = (SharedMethod) node.graph().method();
+            LIRKind wordKind = gen.getLIRKindTool().getWordKind();
+            Variable result = gen.newVariable(wordKind);
+            if (CGlobalDataLoadPolicy.singleton().shouldAccessViaImageHeap(compilationRoot)) {
+                Variable baseAddress = readCGlobalDataBaseAddressFromImageHeap(wordKind);
+                Variable offset = gen.newVariable(wordKind);
+                append(new AArch64CGlobalDataIndirectLoadAddressOp(node.getDataInfo(), result, baseAddress, offset));
+            } else {
+                append(new AArch64CGlobalDataDirectLoadAddressOp(node.getDataInfo(), result));
+            }
             setResult(node, result);
+        }
+
+        @Platforms(Platform.HOSTED_ONLY.class)
+        private Variable readCGlobalDataBaseAddressFromImageHeap(LIRKind wordKind) {
+            assert !ImageLayerBuildingSupport.buildingImageLayer() : "Indirect CGlobalData access via the image heap is not yet implemented for layered images.";
+            JavaConstant runtimeBaseAddress = getProviders()
+                            .getSnippetReflection()
+                            .forObject(CGlobalDataPointerSingleton.currentLayer().getRuntimeBaseAddress());
+            AllocatableValue base = gen.emitLoadConstant(gen.getValueKind(runtimeBaseAddress.getJavaKind()), runtimeBaseAddress);
+            int offset = getProviders()
+                            .getMetaAccess()
+                            .lookupJavaField(ReflectionUtil.lookupField(BoxedRelocatedPointer.class, "pointer"))
+                            .getOffset();
+            int wordBits = wordKind.getPlatformKind().getSizeInBytes() * Byte.SIZE;
+            return gen.getArithmetic().emitLoad(wordKind, AArch64AddressValue.makeAddress(wordKind, wordBits, base, offset), null, MemoryOrderMode.PLAIN, MemoryExtendKind.DEFAULT);
         }
 
         @Override
         public Variable emitReadReturnAddress() {
-            return getLIRGeneratorTool().emitMove(StackSlot.get(getLIRGeneratorTool().getLIRKind(FrameAccess.getWordStamp()), -FrameAccess.returnAddressSize(), true));
+            return getLIRGeneratorTool().emitMove(StackSlot.get(getLIRGeneratorTool().getLIRKind(SubstrateTarget.getWordStamp()), -FrameAccess.returnAddressSize(), true));
         }
 
         @Override
@@ -935,7 +1133,8 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 return null;
             }
             // Assume the SVM ForeignCallSignature are identical to the Graal ones.
-            return gen.getForeignCalls().lookupForeignCall(foreignCallDescriptor);
+            SubstrateForeignCallsProvider foreignCalls = (SubstrateForeignCallsProvider) gen.getForeignCalls();
+            return foreignCalls.lookupForeignCallWithCPUFeatures(foreignCallDescriptor, ((AArch64) gen.target().arch).getFeatures());
         }
     }
 
@@ -964,7 +1163,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                     Register scratch = sc.getRegister();
                     int longSize = Long.BYTES;
                     masm.mov(64, scratch, sp);
-                    AArch64Address address = AArch64Address.createImmediateAddress(64, AArch64Address.AddressingMode.IMMEDIATE_POST_INDEXED, scratch, longSize);
+                    AArch64Address address = AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_POST_INDEXED, scratch, longSize);
                     try (ScratchRegister sc2 = masm.getScratchRegister()) {
                         Register value = sc2.getRegister();
                         masm.mov(value, 0xBADDECAFFC0FFEEL);
@@ -972,7 +1171,6 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                             masm.str(64, value, address);
                         }
                     }
-
                 }
             }
 
@@ -984,12 +1182,28 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         }
 
         protected void makeFrame(CompilationResultBuilder crb, AArch64MacroAssembler masm, int totalFrameSize, int frameSize) {
+            if (SubstrateBackend.shouldRandomizeRuntimeCodeOffset(method)) {
+                SubstrateBackend.randomizeRuntimeCodeOffset(crb, offset -> {
+                    int instructionSize = Integer.BYTES;
+                    int instructionCount = NumUtil.divideAndRoundUp(offset, instructionSize);
+                    for (int i = 0; i < instructionCount; i++) {
+                        masm.brk(0);
+                    }
+                });
+            }
+
+            emitCFIPrologue(masm);
+            makeFrameWithoutRuntimeCodeOffset(crb, masm, totalFrameSize, frameSize);
+        }
+
+        protected void makeFrameWithoutRuntimeCodeOffset(CompilationResultBuilder crb, AArch64MacroAssembler masm, int totalFrameSize, int frameSize) {
             boolean preserveFramePointer = ((SubstrateAArch64RegisterConfig) crb.frameMap.getRegisterConfig()).shouldPreserveFramePointer();
             // based on HotSpot's macroAssembler_aarch64.cpp MacroAssembler::build_frame
+
             try (ScratchRegister sc = masm.getScratchRegister()) {
                 Register scratch = sc.getRegister();
                 assert totalFrameSize > 0;
-                AArch64Address.AddressingMode addressingMode = AArch64Address.AddressingMode.IMMEDIATE_PAIR_SIGNED_SCALED;
+                AddressingMode addressingMode = AddressingMode.IMMEDIATE_PAIR_SIGNED_SCALED;
                 if (AArch64Address.isValidImmediateAddress(64, addressingMode, frameSize)) {
                     masm.sub(64, sp, sp, totalFrameSize);
                     masm.stp(64, fp, lr, AArch64Address.createImmediateAddress(64, addressingMode, sp, frameSize));
@@ -999,7 +1213,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 } else {
                     // frameRecordSize = 2 * wordSize (space for fp & lr)
                     int frameRecordSize = totalFrameSize - frameSize;
-                    masm.stp(64, fp, lr, AArch64Address.createImmediateAddress(64, AArch64Address.AddressingMode.IMMEDIATE_PAIR_PRE_INDEXED, sp, -frameRecordSize));
+                    masm.stp(64, fp, lr, AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_PAIR_PRE_INDEXED, sp, -frameRecordSize));
                     if (preserveFramePointer) {
                         masm.mov(64, fp, sp);
                     }
@@ -1031,7 +1245,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             try (ScratchRegister sc = masm.getScratchRegister()) {
                 Register scratch = sc.getRegister();
                 assert totalFrameSize > 0;
-                AArch64Address.AddressingMode addressingMode = AArch64Address.AddressingMode.IMMEDIATE_PAIR_SIGNED_SCALED;
+                AddressingMode addressingMode = AddressingMode.IMMEDIATE_PAIR_SIGNED_SCALED;
                 if (AArch64Address.isValidImmediateAddress(64, addressingMode, frameSize)) {
                     masm.ldp(64, fp, lr, AArch64Address.createImmediateAddress(64, addressingMode, sp, frameSize));
                     masm.add(64, sp, sp, totalFrameSize);
@@ -1039,10 +1253,11 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                     // frameRecordSize = 2 * wordSize (space for fp & lr)
                     int frameRecordSize = totalFrameSize - frameSize;
                     masm.add(64, sp, sp, totalFrameSize - frameRecordSize, scratch);
-                    masm.ldp(64, fp, lr, AArch64Address.createImmediateAddress(64, AArch64Address.AddressingMode.IMMEDIATE_PAIR_POST_INDEXED, sp, frameRecordSize));
+                    masm.ldp(64, fp, lr, AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_PAIR_POST_INDEXED, sp, frameRecordSize));
                 }
             }
 
+            emitCFIEpilogue(masm);
             crb.recordMark(SubstrateMarkId.EPILOGUE_INCD_RSP);
         }
 
@@ -1054,7 +1269,234 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
     }
 
     /**
-     * Generates the prologue of a {@link com.oracle.svm.core.deopt.Deoptimizer.StubType#EntryStub}
+     * A caller selected for PLT/GOT dispatch cannot use a direct PC-relative jump. The target must
+     * be loaded from its GOT entry.
+     *
+     * @param targetRegister clobbered only on the taken slow path. The fast path skips the GOT
+     *            load.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static void conditionalTailCallViaGOT(CompilationResultBuilder crb, AArch64MacroAssembler masm, ConditionFlag condition, SharedMethod callTarget, Register targetRegister) {
+        Label fastPath = new Label();
+        masm.branchConditionally(condition.negate(), fastPath);
+        tailCallViaGOT(crb, masm, callTarget, targetRegister);
+        masm.bind(fastPath);
+    }
+
+    /**
+     * Uses the same GOT tail-call sequence as {@link #conditionalTailCallViaGOT}, but with a
+     * different link-register state. The stack overflow check runs after {@code paciasp} in the
+     * prologue and before the epilogue, so the slow path must authenticate the link register before
+     * jumping. A safepoint check runs after the epilogue has already authenticated it.
+     *
+     * @param targetRegister clobbered only on the taken slow path. The fast path skips the GOT
+     *            load.
+     */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static void conditionalStackOverflowTailCallViaGOT(CompilationResultBuilder crb, AArch64MacroAssembler masm, ConditionFlag condition, SharedMethod callTarget,
+                    Register targetRegister) {
+        Label fastPath = new Label();
+        masm.branchConditionally(condition.negate(), fastPath);
+        emitCFIEpilogue(masm);
+        tailCallViaGOT(crb, masm, callTarget, targetRegister);
+        masm.bind(fastPath);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static void tailCallViaGOT(CompilationResultBuilder crb, AArch64MacroAssembler masm, SharedMethod callTarget, Register targetRegister) {
+        int gotEntry = PLTGOTConfiguration.singleton().getOrAddMethodGOTEntry(callTarget);
+        int gotEntryOffset = GOTAccess.getGOTEntryOffsetFromHeapRegister(gotEntry);
+
+        int before = masm.position();
+        try (ScratchRegister scratch = masm.getScratchRegister()) {
+            Register heapBase = ReservedRegisters.singleton().getHeapBaseRegister();
+            AArch64Address gotAddress = masm.makeAddress(64, heapBase, gotEntryOffset, scratch.getRegister());
+            masm.ldr(64, targetRegister, gotAddress);
+        }
+        masm.jmp(targetRegister);
+        int after = masm.position();
+        crb.recordIndirectCall(before, after, callTarget, null);
+        crb.compilationResult.addInfopoint(new GOTCall(before, null, InfopointReason.BYTECODE_POSITION, callTarget));
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private static boolean shouldCallViaPLTGOT(SharedMethod compilationRoot, SharedMethod callee) {
+        return PLTGOTConfiguration.isEnabled() && PLTGOTConfiguration.singleton().shouldCallViaPLTGOT(compilationRoot, callee);
+    }
+
+    protected class TailCallSubstrateAArch64FrameContext extends SubstrateAArch64FrameContext implements FrameContextWithTailCallTrampolines {
+        /* Template operation so that frame-context code can invoke instance methods. */
+        private static final AArch64SafepointCheckOp SAFEPOINT_CHECK_OP = new AArch64SafepointCheckOp();
+
+        private final SubstrateFrameContextSupport.TailCallTrampolines trampolines = new SubstrateFrameContextSupport.TailCallTrampolines();
+
+        TailCallSubstrateAArch64FrameContext(SharedMethod method) {
+            super(method);
+        }
+
+        @Override
+        protected void makeFrame(CompilationResultBuilder crb, AArch64MacroAssembler masm, int totalFrameSize, int frameSize) {
+            if (!frameContextSupport.emitStackOverflowCheckInPrologue(method)) {
+                super.makeFrame(crb, masm, totalFrameSize, frameSize);
+                return;
+            }
+
+            if (SubstrateBackend.shouldRandomizeRuntimeCodeOffset(method)) {
+                SubstrateBackend.randomizeRuntimeCodeOffset(crb, offset -> {
+                    int instructionCount = NumUtil.divideAndRoundUp(offset, Integer.BYTES);
+                    for (int i = 0; i < instructionCount; i++) {
+                        masm.brk(0);
+                    }
+                });
+            }
+
+            emitCFIPrologue(masm);
+            makeFrameWithStackOverflowCheck(crb, masm, totalFrameSize, frameSize);
+        }
+
+        /**
+         * Emits the stack overflow check in the method prologue with a tail call to the slow path.
+         * The tail call avoids creating an additional frame for the slow path. The jump is still
+         * recorded as a call without debug information.
+         * <p>
+         * The stack trace starts at the caller frame. This is valid for a stack overflow because
+         * its top frame is not specified. The check includes the additional space needed by every
+         * possible deoptimization frame.
+         */
+        private void makeFrameWithStackOverflowCheck(CompilationResultBuilder crb, AArch64MacroAssembler masm, int totalFrameSize, int frameSize) {
+            boolean preserveFramePointer = ((SubstrateAArch64RegisterConfig) crb.frameMap.getRegisterConfig()).shouldPreserveFramePointer();
+            try (ScratchRegister scratch1 = masm.getScratchRegister()) {
+                Register tempReg = scratch1.getRegister();
+
+                int deoptFrameSize = SubstrateFrameContextSupport.getDeoptFrameSize(crb);
+                masm.sub(64, tempReg, AArch64.sp, totalFrameSize + deoptFrameSize);
+
+                try (ScratchRegister scratch2 = masm.getScratchRegister()) {
+                    Register stackBoundaryReg = scratch2.getRegister();
+                    AArch64Address stackBoundaryAddr = AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_UNSIGNED_SCALED,
+                                    ReservedRegisters.singleton().getThreadRegister(), VMThreadLocalOffsetProvider.getOffset(StackOverflowCheckImpl.stackBoundaryTL));
+                    masm.ldr(64, stackBoundaryReg, stackBoundaryAddr);
+                    masm.cmp(64, tempReg, stackBoundaryReg);
+                }
+
+                ConditionFlag condition = ConditionFlag.LS;
+                if (SubstrateUtil.HOSTED) {
+                    SharedMethod callTarget = (SharedMethod) SubstrateFrameContextSupport.getStackOverflowCallTarget(crb, method);
+                    if (shouldCallViaPLTGOT(method, callTarget)) {
+                        conditionalStackOverflowTailCallViaGOT(crb, masm, condition, callTarget, tempReg);
+                    } else {
+                        branchToTrampoline(crb, masm, condition, trampolines.createOrGetStackOverflowTrampoline());
+                    }
+                } else {
+                    branchToTrampoline(crb, masm, condition, trampolines.createOrGetStackOverflowTrampoline());
+                }
+
+                if (deoptFrameSize == 0) {
+                    /* The temporary value is the new stack pointer. */
+                    int frameRecordSize = totalFrameSize - frameSize;
+                    masm.stp(64, fp, lr, AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_PAIR_SIGNED_SCALED, sp, -frameRecordSize));
+                    if (preserveFramePointer) {
+                        masm.sub(64, fp, sp, frameRecordSize);
+                    }
+                    masm.mov(64, sp, tempReg);
+                    return;
+                }
+            }
+
+            /* The temporary value includes check-only deoptimization space. */
+            makeFrameWithoutRuntimeCodeOffset(crb, masm, totalFrameSize, frameSize);
+        }
+
+        @Override
+        public void leave(CompilationResultBuilder crb) {
+            super.leave(crb);
+            AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+
+            if (frameContextSupport.emitSafepointCheckInEpilogue(method)) {
+                /*
+                 * The return value must survive the tail call. The stub calling convention
+                 * preserves primitive return values in callee-saved registers. An object return
+                 * value must also be present in the slow-path reference map, so it uses a
+                 * dedicated target with the ForwardReturnValue calling convention.
+                 */
+                VMError.guarantee(CalleeSavedRegisters.supportedByPlatform(), "Non-object return value is preserved via callee saved registers");
+                SAFEPOINT_CHECK_OP.emitCode(crb, masm);
+                ConditionFlag condition = SAFEPOINT_CHECK_OP.getConditionFlag();
+                if (SubstrateUtil.HOSTED) {
+                    SharedMethod callTarget = (SharedMethod) SubstrateFrameContextSupport.getSlowPathSafepointCallTarget(crb, method);
+                    if (shouldCallViaPLTGOT(method, callTarget)) {
+                        try (ScratchRegister scratch = masm.getScratchRegister()) {
+                            conditionalTailCallViaGOT(crb, masm, condition, callTarget, scratch.getRegister());
+                        }
+                    } else {
+                        branchToTrampoline(crb, masm, condition, trampolines.createOrGetSlowPathSafepointTrampoline());
+                    }
+                } else {
+                    branchToTrampoline(crb, masm, condition, trampolines.createOrGetSlowPathSafepointTrampoline());
+                }
+            }
+        }
+
+        @Override
+        public void emitTailCallTrampolines(CompilationResultBuilder crb) {
+            AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+            if (trampolines.isStackOverflowTrampolinePresent()) {
+                masm.bind(trampolines.createOrGetStackOverflowTrampoline());
+                /*
+                 * The prologue has signed the link register. Authenticate it before jumping to
+                 * the stack overflow target. The epilogue already authenticated it before a
+                 * safepoint tail call.
+                 */
+                emitCFIEpilogue(masm);
+                emitTrampolineCall(crb, masm, SubstrateFrameContextSupport.getStackOverflowCallTarget(crb, method));
+            }
+            if (trampolines.isSlowPathSafepointTrampolinePresent()) {
+                masm.bind(trampolines.createOrGetSlowPathSafepointTrampoline());
+                emitTrampolineCall(crb, masm, SubstrateFrameContextSupport.getSlowPathSafepointCallTarget(crb, method));
+            }
+        }
+
+        private void emitTrampolineCall(CompilationResultBuilder crb, AArch64MacroAssembler masm, ResolvedJavaMethod callTarget) {
+            int before = masm.position();
+            if (SubstrateUtil.HOSTED) {
+                /*
+                 * The AOT tail jump uses a direct-call relocation and therefore has the same range
+                 * as a direct call. Method layout inserts another trampoline in the rare case
+                 * where the target is out of range.
+                 */
+                masm.jmp();
+                int after = masm.position();
+                crb.recordDirectCall(before, after, callTarget, null);
+            } else {
+                /*
+                 * Runtime-installed code can be outside the range of a direct jump to AOT code.
+                 * Load the target address into a register and jump through that register.
+                 */
+                try (ScratchRegister scratch = masm.getScratchRegister()) {
+                    Register targetReg = scratch.getRegister();
+                    masm.mov(targetReg, SubstrateFrameContextSupport.getCallTargetAddress(callTarget));
+                    masm.jmp(targetReg);
+                    int after = masm.position();
+                    crb.recordIndirectCall(before, after, callTarget, null);
+                }
+            }
+        }
+
+        private void branchToTrampoline(CompilationResultBuilder crb, AArch64MacroAssembler masm, ConditionFlag condition, Label trampoline) {
+            if (crb.usesConservativeLabelRanges()) {
+                /* Use an unconditional branch for the longer range. */
+                Label fastPath = new Label();
+                masm.branchConditionally(condition.negate(), fastPath);
+                masm.jmp(trampoline);
+                masm.bind(fastPath);
+            } else {
+                masm.branchConditionally(condition, trampoline);
+            }
+        }
+    }
+
+    /**
+     * Generates the prologue of a {@link com.oracle.svm.jvmci.shared.meta.DeoptStub.StubType#EntryStub}
      * method.
      */
     protected static class DeoptEntryStubContext extends SubstrateAArch64FrameContext {
@@ -1082,23 +1524,23 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
              */
 
             /* Pass the general purpose and floating point registers to the deopt stub. */
-            Register secondParameter = ValueUtil.asRegister(callingConvention.getArgument(1));
+            Register secondParameter = asRegister(callingConvention.getArgument(1));
             masm.mov(64, secondParameter, gpReturnReg);
 
-            Register thirdParameter = ValueUtil.asRegister(callingConvention.getArgument(2));
+            Register thirdParameter = asRegister(callingConvention.getArgument(2));
             masm.fmov(64, thirdParameter, fpReturnReg);
 
             /*
              * Pass the address of the frame to deoptimize as first argument. Do this last, because
              * the first argument register may overlap with the object return register.
              */
-            Register firstParameter = ValueUtil.asRegister(callingConvention.getArgument(0));
+            Register firstParameter = asRegister(callingConvention.getArgument(0));
             masm.add(64, firstParameter, frameRegister, crb.frameMap.totalFrameSize());
         }
     }
 
     /**
-     * Generates the epilogue of a {@link com.oracle.svm.core.deopt.Deoptimizer.StubType#ExitStub}
+     * Generates the epilogue of a {@link com.oracle.svm.jvmci.shared.meta.DeoptStub.StubType#ExitStub}
      * method.
      */
     protected static class DeoptExitStubContext extends SubstrateAArch64FrameContext {
@@ -1137,7 +1579,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         public void enter(CompilationResultBuilder crb) {
             AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
 
-            Register firstParameter = ValueUtil.asRegister(callingConvention.getArgument(0));
+            Register firstParameter = asRegister(callingConvention.getArgument(0));
 
             /*
              * The new stack pointer is passed in as the first method parameter. Sets SP to newSp.
@@ -1147,7 +1589,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             /*
              * Save the floating point return value register. Sets SP to frameSp.
              */
-            Register thirdParameter = ValueUtil.asRegister(callingConvention.getArgument(2));
+            Register thirdParameter = asRegister(callingConvention.getArgument(2));
             masm.str(64, thirdParameter, AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_PRE_INDEXED, sp, -32));
 
             super.enter(crb);
@@ -1172,6 +1614,11 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
             /* Reread the fp and lr registers from the overwritten. Sets SP to newSp (+0). */
             masm.ldp(64, fp, lr, AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_PAIR_POST_INDEXED, sp, 16));
+            /*
+             * The common epilogue authenticated the stub's original lr before this load. Authenticate
+             * the reconstructed return address with newSp before transferring to the deopt target.
+             */
+            emitCFIEpilogue(masm);
         }
     }
 
@@ -1182,20 +1629,47 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         }
     }
 
-    protected static class SubstrateAArch64MoveFactory extends AArch64MoveFactory {
+    public static final class SubstrateAArch64StrategySwitchOp extends AArch64ControlFlow.StrategySwitchOp {
+        public static final LIRInstructionClass<SubstrateAArch64StrategySwitchOp> TYPE = LIRInstructionClass.create(SubstrateAArch64StrategySwitchOp.class);
 
-        private final SharedMethod method;
+        private SubstrateAArch64StrategySwitchOp(SwitchStrategy strategy, LabelRef[] keyTargets, LabelRef defaultTarget, AllocatableValue key,
+                        Function<Condition, ConditionFlag> converter) {
+            super(TYPE, strategy, keyTargets, defaultTarget, key, converter);
+        }
+
+        @Override
+        protected void emitObjectComparison(CompilationResultBuilder crb, AArch64MacroAssembler masm, Value keyValue, Register keyRegister, JavaConstant jc) {
+            if (jc instanceof CompressibleConstant constant && !jc.isNull()) {
+                /*
+                 * Strategy-switch object keys are uncompressed hub references, so compressed object
+                 * constants must be uncompressed before the pointer compare.
+                 */
+                assert keyValue.getPlatformKind().getSizeInBytes() == Long.BYTES : keyValue;
+                assert !constant.isCompressed() : constant;
+                int cmpSize = keyValue.getPlatformKind().getSizeInBytes() * Byte.SIZE;
+                try (ScratchRegister scratch = masm.getScratchRegister()) {
+                    Register scratchReg = scratch.getRegister();
+                    LoadCompressedObjectConstantOp.emitLoadObjectConstant(crb, masm, scratchReg, constant, ReservedRegisters.singleton().getHeapBaseRegister(), getCompressEncoding().getShift());
+                    masm.cmp(cmpSize, keyRegister, scratchReg);
+                }
+            } else {
+                super.emitObjectComparison(crb, masm, keyValue, keyRegister, jc);
+            }
+        }
+    }
+
+    private static class SubstrateAArch64MoveFactory extends AArch64MoveFactory {
+        private final SharedMethod compilationRoot;
         private final LIRKindTool lirKindTool;
 
-        protected SubstrateAArch64MoveFactory(SharedMethod method, LIRKindTool lirKindTool) {
-            super();
-            this.method = method;
+        SubstrateAArch64MoveFactory(SharedMethod compilationRoot, LIRKindTool lirKindTool) {
+            this.compilationRoot = compilationRoot;
             this.lirKindTool = lirKindTool;
         }
 
         @Override
         public boolean allowConstantToStackMove(Constant constant) {
-            if (constant instanceof SubstrateObjectConstant && method.isDeoptTarget()) {
+            if (constant instanceof SubstrateObjectConstant && compilationRoot.isDeoptTarget()) {
                 return false;
             }
             return super.allowConstantToStackMove(constant);
@@ -1213,15 +1687,30 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             }
         }
 
-        public AArch64LIRInstruction createLoadMethodPointerConstant(AllocatableValue dst, SubstrateMethodPointerConstant constant) {
+        private static AArch64LIRInstruction createLoadMethodRefConstant(AllocatableValue dst, SharedMethod compilationRoot, SubstrateMethodRefConstant targetMethodConstant) {
             if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
-                if (constant.pointer().getMethod() instanceof SharedMethod sharedMethod && sharedMethod.forceIndirectCall()) {
-                    // GR-53498 AArch64 layered image support
-                    throw VMError.unimplemented("AArch64 does not currently support layered images.");
+                var target = MethodRefSupport.getMethod(targetMethodConstant.getMethodRef());
+                if (target instanceof SharedMethod targetMethod && targetMethod.forceIndirectCall()) {
+                    DynamicImageLayerInfo dynamicImageLayerInfo = DynamicImageLayerInfo.singleton();
+                    boolean isOffset = targetMethodConstant instanceof SubstrateMethodOffsetConstant;
+                    if (dynamicImageLayerInfo.isMethodCompilationDelayed(targetMethod)) {
+                        var symbol = dynamicImageLayerInfo.getSymbolForDelayedMethod(targetMethod);
+                        return isOffset ? new AArch64LoadLayeredMethodOffsetConstantOp(symbol, dst, 0)
+                                        : new AArch64CGlobalDataDirectLoadAddressOp(symbol, dst);
+                    } else {
+                        /*
+                         * The inline-relocation fallback uses a PC-relative load, which cannot
+                         * refer to methods defined in prior layers.
+                         */
+                        var methodLocation = dynamicImageLayerInfo.getPriorLayerMethodLocation(targetMethod);
+                        return isOffset ? new AArch64LoadLayeredMethodOffsetConstantOp(methodLocation.base(), dst, methodLocation.offset())
+                                        : new AArch64CGlobalDataDirectLoadAddressOp(methodLocation.base(), dst, methodLocation.offset());
+                    }
                 }
             }
 
-            return new AArch64LoadMethodPointerConstantOp(dst, constant);
+            boolean loadPLTStub = MethodRefCodeConstantPLTLoadUtil.shouldLoadPLTStubRelativeToCodeBase(compilationRoot, targetMethodConstant);
+            return new AArch64LoadMethodRefConstantOp(dst, targetMethodConstant, loadPLTStub);
         }
 
         @Override
@@ -1230,8 +1719,8 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 return super.createLoad(dst, getZeroConstant(dst));
             } else if (src instanceof CompressibleConstant constant) {
                 return loadObjectConstant(dst, constant);
-            } else if (src instanceof SubstrateMethodPointerConstant constant) {
-                return createLoadMethodPointerConstant(dst, constant);
+            } else if (src instanceof SubstrateMethodRefConstant targetMethodConstant) {
+                return createLoadMethodRefConstant(dst, compilationRoot, targetMethodConstant);
             }
             return super.createLoad(dst, src);
         }
@@ -1242,18 +1731,15 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 return super.createStackLoad(dst, getZeroConstant(dst));
             } else if (src instanceof CompressibleConstant constant) {
                 return loadObjectConstant(dst, constant);
-            } else if (src instanceof SubstrateMethodPointerConstant constant) {
-                return createLoadMethodPointerConstant(dst, constant);
+            } else if (src instanceof SubstrateMethodRefConstant targetMethodConstant) {
+                return createLoadMethodRefConstant(dst, compilationRoot, targetMethodConstant);
             }
             return super.createStackLoad(dst, src);
         }
 
-        protected AArch64LIRInstruction loadObjectConstant(AllocatableValue dst, CompressibleConstant constant) {
-            if (ReferenceAccess.singleton().haveCompressedReferences()) {
-                RegisterValue heapBase = ReservedRegisters.singleton().getHeapBaseRegister().asValue();
-                return new LoadCompressedObjectConstantOp(dst, constant, heapBase, getCompressEncoding(), lirKindTool);
-            }
-            return new AArch64Move.LoadInlineConstant(constant, dst);
+        private AArch64LIRInstruction loadObjectConstant(AllocatableValue dst, CompressibleConstant constant) {
+            RegisterValue heapBase = ReservedRegisters.singleton().getHeapBaseRegister().asValue();
+            return new LoadCompressedObjectConstantOp(dst, constant, heapBase, getCompressEncoding(), lirKindTool);
         }
     }
 
@@ -1292,9 +1778,12 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             /*
              * WARNING: must NOT have side effects. Preserve the flags register!
              */
-            Register resultReg = getResultRegister();
-            int referenceSize = ConfigurationValues.getObjectLayout().getReferenceSize();
-            Constant inputConstant = asConstantValue(getInput()).getConstant();
+            emitLoadObjectConstant(crb, masm, getResultRegister(), constant, getBaseRegister(), getShift());
+        }
+
+        static void emitLoadObjectConstant(CompilationResultBuilder crb, AArch64MacroAssembler masm, Register resultReg, CompressibleConstant constant, Register baseReg, int shift) {
+            int referenceSize = ObjectLayout.singleton().getReferenceSize();
+            Constant inputConstant = asCompressed(constant);
             if (masm.inlineObjects()) {
                 crb.recordInlineDataInCode(inputConstant);
                 if (referenceSize == 4) {
@@ -1308,9 +1797,8 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                 masm.adrpLdr(srcSize, resultReg, resultReg);
             }
             if (!constant.isCompressed()) { // the result is expected to be uncompressed
-                Register baseReg = getBaseRegister();
-                assert !baseReg.equals(Register.None) || getShift() != 0 : "no compression in place";
-                masm.add(64, resultReg, baseReg, resultReg, ShiftType.LSL, getShift());
+                assert !baseReg.equals(Register.None) || shift != 0 : "no compression in place";
+                masm.add(64, resultReg, baseReg, resultReg, ShiftType.LSL, shift);
             }
         }
 
@@ -1326,8 +1814,35 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         return new AArch64FrameMapBuilder(newFrameMap(registerConfigNonNull), getCodeCache(), registerConfigNonNull);
     }
 
+    static class SubstrateAArch64FrameMap extends AArch64FrameMap {
+        private StackSlot interpreterData;
+        private StackSlot interpreterLeaveData;
+
+        SubstrateAArch64FrameMap(CodeCacheProvider codeCache, RegisterConfig registerConfig, ReferenceMapBuilderFactory referenceMapFactory) {
+            super(codeCache, registerConfig, referenceMapFactory);
+        }
+
+        void allocateInterpreterData() {
+            assert interpreterData == null;
+            interpreterData = allocateStackMemory(AArch64InterpreterStubs.sizeOfInterpreterData(), getTarget().wordSize);
+        }
+
+        StackSlot getInterpreterData() {
+            return interpreterData;
+        }
+
+        void allocateInterpreterLeaveData() {
+            assert interpreterLeaveData == null;
+            interpreterLeaveData = allocateStackMemory(2 * getTarget().wordSize, getTarget().wordSize);
+        }
+
+        StackSlot getInterpreterLeaveData() {
+            return interpreterLeaveData;
+        }
+    }
+
     public FrameMap newFrameMap(RegisterConfig registerConfig) {
-        return new AArch64FrameMap(getProviders().getCodeCache(), registerConfig, new SubstrateReferenceMapBuilderFactory());
+        return new SubstrateAArch64FrameMap(getProviders().getCodeCache(), registerConfig, new SubstrateReferenceMapBuilderFactory());
     }
 
     @Override
@@ -1342,14 +1857,14 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         }
         masm.setCodePatchingAnnotationConsumer(patchConsumerFactory.newConsumer(compilationResult));
         SharedMethod method = ((SubstrateLIRGenerationResult) lirGenResult).getMethod();
-        Deoptimizer.StubType stubType = method.getDeoptStubType();
+        DeoptStub.StubType stubType = method.getDeoptStubType();
         DataBuilder dataBuilder = new SubstrateDataBuilder();
         CallingConvention callingConvention = lirGenResult.getCallingConvention();
         FrameContext frameContext = createFrameContext(method, stubType, callingConvention);
         LIR lir = lirGenResult.getLIR();
         OptionValues options = lir.getOptions();
         DebugContext debug = lir.getDebug();
-        Register uncompressedNullRegister = useLinearPointerCompression() ? ReservedRegisters.singleton().getHeapBaseRegister() : Register.None;
+        Register uncompressedNullRegister = ReservedRegisters.singleton().getHeapBaseRegister();
         CompilationResultBuilder crb = factory.createBuilder(getProviders(), lirGenResult.getFrameMap(), masm, dataBuilder, frameContext, options, debug, compilationResult,
                         uncompressedNullRegister, lir);
         crb.setTotalFrameSize(lirGenResult.getFrameMap().totalFrameSize());
@@ -1360,24 +1875,57 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         return crb;
     }
 
-    protected FrameContext createFrameContext(SharedMethod method, Deoptimizer.StubType stubType, CallingConvention callingConvention) {
-        if (stubType == Deoptimizer.StubType.EntryStub) {
-            return new DeoptEntryStubContext(method, callingConvention);
-        } else if (stubType == Deoptimizer.StubType.ExitStub) {
-            return new DeoptExitStubContext(method, callingConvention);
-        } else if (stubType == Deoptimizer.StubType.InterpreterEnterStub) {
-            assert InterpreterSupport.isEnabled();
-            return new AArch64InterpreterStubs.InterpreterEnterStubContext(method);
-        } else if (stubType == Deoptimizer.StubType.InterpreterLeaveStub) {
-            assert InterpreterSupport.isEnabled();
-            return new AArch64InterpreterStubs.InterpreterLeaveStubContext(method);
+    protected FrameContext createFrameContext(SharedMethod method, DeoptStub.StubType stubType, CallingConvention callingConvention) {
+        // GR-60556: This should compose better with custom stub frame contexts.
+        if (stubType == DeoptStub.StubType.NoDeoptStub && frameContextSupport.canEmitTailCalls(method)) {
+            return new TailCallSubstrateAArch64FrameContext(method);
         }
-
-        return new SubstrateAArch64FrameContext(method);
+        return switch (stubType) {
+            case EntryStub -> new DeoptEntryStubContext(method, callingConvention);
+            case ExitStub -> new DeoptExitStubContext(method, callingConvention);
+            case InterpreterEnterStub -> {
+                assert InterpreterSupport.isEnabled();
+                yield new AArch64InterpreterStubs.InterpreterEnterStubContext(method);
+            }
+            case InterpreterJNIUpcallStub -> {
+                /*
+                 * Ristretto currently makes this frame context reachable during analysis. As it uses a hosted type explicitly
+                 * avoid it in that case until GR-74744 is fixed.
+                 */
+                if (SubstrateUtil.HOSTED) {
+                    assert InterpreterSupport.isEnabled();
+                    yield new AArch64InterpreterStubs.InterpreterJNIUpcallStubContext(method);
+                } else {
+                    throw VMError.shouldNotReachHere("JNI interpreter stubs cannot be generated at run-time");
+                }
+            }
+            case InterpreterFFMUpcallStub -> {
+                if (SubstrateUtil.HOSTED) {
+                    assert InterpreterSupport.isEnabled();
+                    yield new AArch64InterpreterStubs.InterpreterFFMUpcallStubContext(method);
+                } else {
+                    throw VMError.shouldNotReachHere("FFM interpreter stubs cannot be generated at run-time");
+                }
+            }
+            case InterpreterLeaveStub -> {
+                assert InterpreterSupport.isEnabled();
+                yield new AArch64InterpreterStubs.InterpreterLeaveStubContext(method);
+            }
+            case InterpreterNativeDowncallStub -> {
+                assert InterpreterSupport.isEnabled();
+                yield new AArch64InterpreterStubs.InterpreterNativeDowncallStubContext(method);
+            }
+            case InterpreterDeoptEntryPointStub -> {
+                assert InterpreterSupport.isEnabled();
+                assert SubstrateOptions.useRistretto();
+                yield new AArch64InterpreterStubs.InterpreterDeoptEntryPointStubFrameContext(method, callingConvention);
+            }
+            case NoDeoptStub -> new SubstrateAArch64FrameContext(method);
+        };
     }
 
     protected static boolean isVectorizationTarget() {
-        return ((AArch64) ConfigurationValues.getTarget().arch).getFeatures().contains(AArch64.CPUFeature.ASIMD);
+        return ((AArch64) SubstrateTarget.getArchitecture()).getFeatures().contains(AArch64.CPUFeature.ASIMD);
     }
 
     protected AArch64ArithmeticLIRGenerator createArithmeticLIRGen(AllocatableValue nullRegisterValue) {
@@ -1397,10 +1945,11 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
         return factory;
     }
 
-    protected static class SubstrateAArch64LIRKindTool extends AArch64LIRKindTool implements AArch64SimdLIRKindTool {
+    private static final class SubstrateAArch64LIRKindTool extends AArch64LIRKindTool implements AArch64SimdLIRKindTool {
         @Override
         public LIRKind getNarrowOopKind() {
-            return LIRKind.compressedReference(AArch64Kind.QWORD);
+            PlatformKind kind = SubstrateOptions.useCompressedReferences() ? AArch64Kind.DWORD : AArch64Kind.QWORD;
+            return LIRKind.compressedReference(kind);
         }
 
         @Override
@@ -1444,9 +1993,14 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
             int length = kind.getPlatformKind().getVectorLength();
             if (length == 1) {
                 return super.emitConstant(kind, constant);
-            } else if (constant instanceof SimdConstant) {
-                assert ((SimdConstant) constant).getVectorLength() == length;
-                return super.emitConstant(kind, constant);
+            } else if (constant instanceof SimdConstant simd) {
+                /*
+                 * JVMCI doesn't have a 16-bit vector kind. Two-byte constants are assigned a 32-bit
+                 * kind instead.
+                 */
+                boolean specialCaseTwoBytes = kind.getPlatformKind().equals(AArch64Kind.V32_BYTE) && simd.getSerializedSize() == 2;
+                assert specialCaseTwoBytes || simd.getVectorLength() == length : constant + " " + length;
+                return super.emitConstant(kind, simd);
             } else {
                 return super.emitConstant(kind, SimdConstant.broadcast(constant, length));
             }
@@ -1465,7 +2019,7 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
     @Override
     public LIRGeneratorTool newLIRGenerator(LIRGenerationResult lirGenRes) {
-        RegisterValue nullRegisterValue = useLinearPointerCompression() ? ReservedRegisters.singleton().getHeapBaseRegister().asValue(LIRKind.unknownReference(AArch64Kind.QWORD)) : null;
+        RegisterValue nullRegisterValue = ReservedRegisters.singleton().getHeapBaseRegister().asValue(LIRKind.unknownReference(AArch64Kind.QWORD));
         AArch64ArithmeticLIRGenerator arithmeticLIRGen = createArithmeticLIRGen(nullRegisterValue);
         AArch64MoveFactory moveFactory = createMoveFactory(lirGenRes);
         if (isVectorizationTarget()) {
@@ -1485,12 +2039,9 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
     @Override
     public NodeLIRBuilderTool newNodeLIRBuilder(StructuredGraph graph, LIRGeneratorTool lirGen) {
+        assert PreLIRGraphVerifier.createInstance(graph.getOptions()).verify(graph);
         AArch64NodeMatchRules nodeMatchRules = createMatchRules(lirGen);
         return new SubstrateAArch64NodeLIRBuilder(graph, lirGen, nodeMatchRules);
-    }
-
-    protected static boolean useLinearPointerCompression() {
-        return SubstrateOptions.SpawnIsolates.getValue();
     }
 
     @Override
@@ -1501,13 +2052,25 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
     @Override
     public CompilationResult createJNITrampolineMethod(ResolvedJavaMethod method, CompilationIdentifier identifier,
-                    RegisterValue threadArg, int threadIsolateOffset, RegisterValue methodIdArg, int methodObjEntryPointOffset) {
+                    RegisterValue threadArg, int threadIsolateOffset, int threadCodeBaseOffset, RegisterValue methodIdArg, int methodObjEntryPointOffset,
+                    InterpreterJNITrampolineData interpreterData) {
 
         CompilationResult result = new CompilationResult(identifier);
         AArch64MacroAssembler asm = new SubstrateAArch64MacroAssembler(getTarget());
+        PatchConsumerFactory patchConsumerFactory = PatchConsumerFactory.HostedPatchConsumerFactory.factory();
+        asm.setCodePatchingAnnotationConsumer(patchConsumerFactory.newConsumer(result));
         try (ScratchRegister scratch = asm.getScratchRegister()) {
             Register scratchRegister = scratch.getRegister();
-            asm.ldr(64, scratchRegister, AArch64Address.createImmediateAddress(64, AArch64Address.AddressingMode.IMMEDIATE_UNSIGNED_SCALED, threadArg.getRegister(), threadIsolateOffset));
+            if (interpreterData != null) {
+                Label nonInterpreterMethodId = new Label();
+                // Negative method IDs encode InterpreterResolvedJavaMethod instances.
+                asm.tbz(methodIdArg.getRegister(), 63, nonInterpreterMethodId);
+                result.recordDataPatch(asm.position(), new ConstantReference(new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(interpreterData.wrapperMethod()))));
+                asm.adrpAdd(scratchRegister);
+                asm.jmp(scratchRegister);
+                asm.bind(nonInterpreterMethodId);
+            }
+            asm.ldr(64, scratchRegister, AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_UNSIGNED_SCALED, threadArg.getRegister(), threadIsolateOffset));
             /*
              * Load the isolate pointer from the JNIEnv argument (same as the isolate thread). The
              * isolate pointer is equivalent to the heap base address (which would normally be
@@ -1515,7 +2078,14 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
              * method object and read the entry point.
              */
             asm.add(64, scratchRegister, scratchRegister, methodIdArg.getRegister());
-            asm.ldr(64, scratchRegister, AArch64Address.createImmediateAddress(64, AArch64Address.AddressingMode.IMMEDIATE_UNSIGNED_SCALED, scratchRegister, methodObjEntryPointOffset));
+            asm.ldr(64, scratchRegister, AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_UNSIGNED_SCALED, scratchRegister, methodObjEntryPointOffset));
+            if (threadCodeBaseOffset >= 0) {
+                try (ScratchRegister codeBaseScratch = asm.getScratchRegister()) {
+                    Register codeBaseRegister = codeBaseScratch.getRegister();
+                    asm.ldr(64, codeBaseRegister, AArch64Address.createImmediateAddress(64, AddressingMode.IMMEDIATE_UNSIGNED_SCALED, threadArg.getRegister(), threadCodeBaseOffset));
+                    asm.add(64, scratchRegister, scratchRegister, codeBaseRegister);
+                }
+            }
             asm.jmp(scratchRegister);
         }
         result.recordMark(asm.position(), PROLOGUE_DECD_RSP);
@@ -1533,29 +2103,58 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
 
     @Override
     public void emitCode(CompilationResultBuilder crb, ResolvedJavaMethod installedCodeOwner, EntryPointDecorator entryPointDecorator) {
-        try {
-            crb.buildLabelOffsets();
-            crb.emitLIR();
-            finalizeCode(crb);
-        } catch (BranchTargetOutOfBoundsException e) {
-            // A branch estimation was wrong, now retry with conservative label ranges, this
-            // should always work
+        AArch64MacroAssembler masm = (AArch64MacroAssembler) crb.asm;
+        boolean conservativeBranches = crb.usesConservativeLabelRanges();
+        boolean farJumpTables = false;
+        while (true) { // TERMINATION ARGUMENT: Two fallbacks, each enabled at most once: at most three attempts.
+            if (conservativeBranches) {
+                crb.setConservativeLabelRanges();
+            } else {
+                crb.buildLabelOffsets();
+            }
+            if (farJumpTables) {
+                masm.setUseFarJumpTableAddresses();
+            }
+            try {
+                crb.emitLIR();
+                finalizeCode(crb);
+                return;
+            } catch (BranchTargetOutOfBoundsException e) {
+                if (conservativeBranches) {
+                    throw e;
+                }
+                conservativeBranches = true;
+            } catch (JumpTableOutOfBoundsException e) {
+                if (farJumpTables) {
+                    throw e;
+                }
+                farJumpTables = true;
+            }
             resetForEmittingCode(crb);
             crb.resetForEmittingCode();
-            crb.setConservativeLabelRanges();
-            crb.emitLIR();
-            finalizeCode(crb);
         }
     }
 
-    @SuppressWarnings("unused")
     protected void finalizeCode(CompilationResultBuilder crb) {
-
+        if (crb.frameContext instanceof FrameContextWithTailCallTrampolines frameContext) {
+            frameContext.emitTailCallTrampolines(crb);
+        }
     }
 
-    @SuppressWarnings("unused")
     protected void resetForEmittingCode(CompilationResultBuilder crb) {
+        if (crb.frameContext instanceof TailCallSubstrateAArch64FrameContext frameContext) {
+            frameContext.trampolines.clear();
+        }
+    }
 
+    @Override
+    public boolean stackOverflowCheckedInPrologue(SharedMethod method) {
+        return frameContextSupport.stackOverflowCheckedInPrologue(method);
+    }
+
+    @Override
+    public boolean safepointCheckedInEpilogue(SharedMethod method) {
+        return frameContextSupport.safepointCheckedInEpilogue(method);
     }
 
     @Override
@@ -1568,13 +2167,28 @@ public class SubstrateAArch64Backend extends SubstrateBackendWithAssembler<Subst
                         callingConvention, method);
 
         FrameMap frameMap = ((FrameMapBuilderTool) lirGenerationResult.getFrameMapBuilder()).getFrameMap();
-        Deoptimizer.StubType stubType = method.getDeoptStubType();
-        if (stubType == Deoptimizer.StubType.InterpreterEnterStub) {
+        DeoptStub.StubType stubType = method.getDeoptStubType();
+        /*
+         * Ristretto currently makes this path reachable during analysis. Avoid accessing the
+         * hosted-only CallVariant in that case until GR-74744 is fixed.
+         */
+        if (SubstrateUtil.HOSTED) {
+            InterpreterJNIUpcallStubGuestValue jniAnnotation = InterpreterJNIUpcallStubGuestValue.get(method);
+            if (jniAnnotation != null && jniAnnotation.callVariant() == CallVariant.VARARGS && !Platform.includedIn(Platform.DARWIN.class)) {
+                assert InterpreterSupport.isEnabled();
+                ((SubstrateAArch64FrameMap) frameMap).allocateInterpreterData();
+            }
+            if (stubType == DeoptStub.StubType.InterpreterFFMUpcallStub) {
+                assert InterpreterSupport.isEnabled();
+                ((SubstrateAArch64FrameMap) frameMap).allocateInterpreterData();
+            }
+        }
+        if (stubType == DeoptStub.StubType.InterpreterEnterStub) {
             assert InterpreterSupport.isEnabled();
-            frameMap.reserveOutgoing(AArch64InterpreterStubs.additionalFrameSizeEnterStub());
-        } else if (stubType == Deoptimizer.StubType.InterpreterLeaveStub) {
+            ((SubstrateAArch64FrameMap) frameMap).allocateInterpreterData();
+        } else if (stubType == DeoptStub.StubType.InterpreterLeaveStub || stubType == DeoptStub.StubType.InterpreterNativeDowncallStub) {
             assert InterpreterSupport.isEnabled();
-            frameMap.reserveOutgoing(AArch64InterpreterStubs.additionalFrameSizeLeaveStub());
+            ((SubstrateAArch64FrameMap) frameMap).allocateInterpreterLeaveData();
         }
         return lirGenerationResult;
     }

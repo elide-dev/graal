@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,9 +42,13 @@ package com.oracle.truffle.api.test.polyglot;
 
 import static com.oracle.truffle.api.test.common.AbstractExecutableTestLanguage.evalTestLanguage;
 import static com.oracle.truffle.api.test.common.TestUtils.getDefaultLanguageId;
+import static org.hamcrest.CoreMatchers.containsString;
+import static org.hamcrest.CoreMatchers.instanceOf;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -91,6 +95,7 @@ import com.oracle.truffle.api.dsl.NodeChild;
 import com.oracle.truffle.api.dsl.Specialization;
 import com.oracle.truffle.api.exception.AbstractTruffleException;
 import com.oracle.truffle.api.frame.VirtualFrame;
+import com.oracle.truffle.api.interop.InteropException;
 import com.oracle.truffle.api.interop.InteropLibrary;
 import com.oracle.truffle.api.interop.TruffleObject;
 import com.oracle.truffle.api.interop.UnknownIdentifierException;
@@ -239,6 +244,97 @@ public class PolyglotExceptionTest extends AbstractPolyglotTest {
             } else {
                 throw UnsupportedMessageException.create();
             }
+        }
+    }
+
+    @ExportLibrary(InteropLibrary.class)
+    @SuppressWarnings("serial")
+    static class TestGuestErrorWithHostObject extends TestGuestError {
+
+        private final Object hostObject;
+
+        TestGuestErrorWithHostObject(Object hostObject) {
+            this.hostObject = hostObject;
+        }
+
+        @ExportMessage
+        @SuppressWarnings("static-method")
+        boolean isHostObject() {
+            return true;
+        }
+
+        @ExportMessage
+        Object asHostObject() {
+            return hostObject;
+        }
+    }
+
+    @Test
+    public void testGuestExceptionWithNonThrowableHostObject() throws IOException {
+        Object hostObject = new Object();
+        CauseErrorTruffleObject throwError = new CauseErrorTruffleObject();
+        throwError.thrownError = new TestGuestErrorWithHostObject(hostObject);
+
+        try (Context testContext = Context.create()) {
+            PolyglotException exception = Assert.assertThrows(PolyglotException.class, () -> testContext.asValue(throwError).execute());
+            assertTrue(exception.isGuestException());
+            assertFalse(exception.isHostException());
+            assertTrue(exception.getGuestObject().isHostObject());
+            assertSame(hostObject, exception.getGuestObject().asHostObject());
+            assertStackTraceStart(exception, PolyglotException.class.getName() + ": MyError");
+        }
+    }
+
+    @Test
+    public void testGuestExceptionWithThrowableHostObject() {
+        RuntimeException hostException = new RuntimeException("Host exception");
+        CauseErrorTruffleObject throwError = new CauseErrorTruffleObject();
+        throwError.thrownError = new TestGuestErrorWithHostObject(hostException);
+
+        try (Context testContext = Context.create()) {
+            PolyglotException exception = Assert.assertThrows(PolyglotException.class, () -> testContext.asValue(throwError).execute());
+            assertTrue(exception.isHostException());
+            assertSame(hostException, exception.asHostException());
+        }
+    }
+
+    @ExportLibrary(InteropLibrary.class)
+    @SuppressWarnings("serial")
+    static final class ContextBoundHostError extends TestGuestErrorWithHostObject {
+        private final Context owner;
+
+        ContextBoundHostError(Context owner, Throwable hostException) {
+            super(hostException);
+            this.owner = owner;
+        }
+
+        @ExportMessage
+        @TruffleBoundary
+        boolean isException() {
+            assertEquals(owner, Context.getCurrent());
+            return true;
+        }
+
+        @ExportMessage
+        RuntimeException throwException() {
+            throw this;
+        }
+    }
+
+    @Test
+    public void testRethrowContextBoundHostError() {
+        try (Context source = Context.create(); Context receiver = Context.create()) {
+            RuntimeException hostException = new RuntimeException("host cause");
+            CauseErrorTruffleObject thrower = new CauseErrorTruffleObject();
+            thrower.thrownError = new ContextBoundHostError(source, hostException);
+            PolyglotException original = Assert.assertThrows(PolyglotException.class, () -> source.asValue(thrower).execute());
+            assertSame(hostException, original.asHostException());
+
+            Value callback = receiver.asValue((ProxyExecutable) args -> {
+                throw original;
+            });
+            PolyglotException propagated = Assert.assertThrows(PolyglotException.class, () -> callback.execute());
+            assertSame(hostException, propagated.asHostException());
         }
     }
 
@@ -526,10 +622,8 @@ public class PolyglotExceptionTest extends AbstractPolyglotTest {
                             assertEquals("testRootName", frame.getRootName());
                         }
                     }
-                    if (TruffleTestAssumptions.isNoIsolateEncapsulation()) { // GR-35913
-                        // No guest stack trace injected into OutOfMemoryError.
-                        assertFalse(foundFrame);
-                    }
+                    // No guest stack trace injected into OutOfMemoryError.
+                    assertFalse(foundFrame);
                 });
             }
         };
@@ -641,7 +735,12 @@ public class PolyglotExceptionTest extends AbstractPolyglotTest {
                 vmOptions.add("-Dpolyglot.engine.CompileImmediately=true");
                 vmOptions.add("-Dpolyglot.engine.BackgroundCompilation=false");
             }
-            SubprocessTestUtils.newBuilder(PolyglotExceptionTest.class, test).prefixVmOption(vmOptions.toArray(new String[0])).postfixVmOption("-Djdk.graal.CompilationFailureAction=Print").run();
+            /*
+             * Graal host compilation shares the heap exhausted by this test. Disable it to prevent
+             * unrelated OOMs in JVMCI compiler threads, even if enabled by the parent VM.
+             */
+            SubprocessTestUtils.newBuilder(PolyglotExceptionTest.class, test).prefixVmOption(vmOptions.toArray(new String[0])).postfixVmOption("-XX:+UnlockExperimentalVMOptions",
+                            "-XX:-UseJVMCICompiler").run();
         }
     }
 
@@ -693,9 +792,6 @@ public class PolyglotExceptionTest extends AbstractPolyglotTest {
                         break;
                     }
                     prev = element;
-                    if (TruffleTestAssumptions.isIsolateEncapsulation()) { // GR-35913
-                        break;
-                    }
                 }
                 assertNotNull("No host frame found.", prev);
                 assertEquals(BrokenList.class.getName(), prev.getClassName());
@@ -765,7 +861,7 @@ public class PolyglotExceptionTest extends AbstractPolyglotTest {
     }
 
     @TruffleLanguage.Registration
-    static class InternalErrorNotMaskedLanguage extends AbstractExecutableTestLanguage {
+    static class InternalErrorDuringCancelLanguage extends AbstractExecutableTestLanguage {
 
         @Override
         protected String getRootName(ParsingRequest request, Env env, Object[] contextArguments) throws Exception {
@@ -778,24 +874,19 @@ public class PolyglotExceptionTest extends AbstractPolyglotTest {
             return null;
         }
 
-        @SuppressWarnings("SynchronizationOnLocalVariableOrMethodParameter")
         @TruffleBoundary
         private void waitForever(Object[] contextArguments) {
-            Object detectWaitingStartedExecutable = contextArguments[0];
-            final Object waitObject = new Object();
             try {
-                interop.execute(detectWaitingStartedExecutable);
-            } catch (Exception e) {
-                throw new AssertionError(e);
-            }
-            synchronized (waitObject) {
+                throw new AssertionError("internal error during cancellation");
+            } finally {
+                // Signal the host only once the assertion is already unwinding.
                 try {
-                    waitObject.wait();
-                } catch (InterruptedException ie) {
-                    /*
-                     * This is the internal error.
-                     */
-                    Assert.fail();
+                    interop.execute(contextArguments[0]);
+                    new CountDownLatch(1).await();
+                } catch (InterruptedException expected) {
+                    // close(true) interrupted the wait. Resume the exceptional exit.
+                } catch (InteropException e) {
+                    throw new AssertionError(e);
                 }
             }
         }
@@ -807,17 +898,22 @@ public class PolyglotExceptionTest extends AbstractPolyglotTest {
     }
 
     @Test
-    public void testCancelDoesNotMaskInternalError() throws InterruptedException, ExecutionException {
+    public void testInternalErrorDuringCancel() throws InterruptedException, ExecutionException {
         DetectWaitingStartedExecutable detectWaitingStartedExecutable = new DetectWaitingStartedExecutable();
         try (Context c = Context.newBuilder().allowHostAccess(HostAccess.ALL).build()) {
             ExecutorService executorService = Executors.newSingleThreadExecutor();
             Future<?> future = executorService.submit(() -> {
-                assertFails(() -> evalTestLanguage(c, InternalErrorNotMaskedLanguage.class, "", detectWaitingStartedExecutable),
+                assertFails(() -> evalTestLanguage(c, InternalErrorDuringCancelLanguage.class, "", detectWaitingStartedExecutable),
                                 PolyglotException.class, (e) -> {
-                                    assertTrue(e.isInternalError());
                                     assertTrue(e.isGuestException());
                                     assertFalse(e.isHostException());
-                                    assertFalse(e.isCancelled());
+                                    if (e.isCancelled()) {
+                                        // An asynchronous cancellation may replace the internal error during unwind.
+                                        assertFalse(e.isInternalError());
+                                        return;
+                                    }
+                                    assertTrue(e.isInternalError());
+                                    assertTrue(e.getMessage(), e.getMessage().contains("internal error during cancellation"));
                                     Iterator<StackFrame> iterator = e.getPolyglotStackTrace().iterator();
                                     boolean foundGuestFrame = false;
                                     boolean foundHostFrame = false;
@@ -937,6 +1033,30 @@ public class PolyglotExceptionTest extends AbstractPolyglotTest {
                     out.writeObject(polyglotExceptionHolder.get());
                     return null;
                 }, NotSerializableException.class);
+            }
+        }
+    }
+
+    @Test
+    public void testCause() {
+        try (Context ctx = Context.create()) {
+            try {
+                ctx.eval(ITL_ID, "ROOT(THROW(a,\"an error with no cause\"))");
+            } catch (PolyglotException e) {
+                assertTrue("Expected a guest exception", e.isGuestException());
+                assertThat(e.getMessage(), containsString("an error with no cause"));
+                assertNull(e.getCause());
+            }
+
+            try {
+                ctx.eval(ITL_ID, "ROOT(THROW(with_cause,\"an error with cause\"))");
+            } catch (PolyglotException e) {
+                assertTrue("Expected a guest exception", e.isGuestException());
+                assertThat(e.getMessage(), containsString("an error with cause"));
+                Throwable cause = e.getCause();
+                assertThat(cause, instanceOf(PolyglotException.class));
+                PolyglotException polyglotCause = (PolyglotException) cause;
+                assertTrue("Expected a guest cause", polyglotCause.isGuestException());
             }
         }
     }

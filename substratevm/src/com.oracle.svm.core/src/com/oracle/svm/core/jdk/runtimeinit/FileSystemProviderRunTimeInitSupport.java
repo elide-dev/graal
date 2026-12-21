@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -27,24 +27,24 @@ package com.oracle.svm.core.jdk.runtimeinit;
 
 import java.nio.file.FileSystem;
 import java.nio.file.spi.FileSystemProvider;
+import java.util.List;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
-import com.oracle.svm.core.FutureDefaultsOptions;
-import com.oracle.svm.core.SubstrateUtil;
+import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.InjectAccessors;
+import com.oracle.svm.core.annotate.KeepOriginal;
+import com.oracle.svm.core.annotate.Substitute;
+import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.core.annotate.TargetClass;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
-import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.jdk.FileSystemProvidersInitializedAtRunTime;
 import com.oracle.svm.core.jdk.buildtimeinit.FileSystemProviderBuildTimeInitSupport;
 import com.oracle.svm.core.jdk.resources.NativeImageResourceFileSystemProvider;
-import com.oracle.svm.core.util.BasedOnJDKFile;
-import com.oracle.svm.core.util.VMError;
-import com.oracle.svm.util.ReflectionUtil;
+import com.oracle.svm.shared.util.BasedOnJDKFile;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.shared.util.ReflectionUtil;
 
 /**
  * This file contains substitutions that are required for initializing {@link FileSystemProvider} at
@@ -54,26 +54,25 @@ import com.oracle.svm.util.ReflectionUtil;
 public final class FileSystemProviderRunTimeInitSupport {
 }
 
-@AutomaticallyRegisteredFeature
-final class FileSystemProviderRunTimeInitFeature implements InternalFeature {
+@TargetClass(value = FileSystemProvider.class, onlyWith = FileSystemProvidersInitializedAtRunTime.class)
+final class Target_java_nio_file_spi_FileSystemProvider_RunTime {
+    @Alias
+    @KeepOriginal
+    @TargetElement(name = "loadInstalledProviders")
+    private static native List<FileSystemProvider> loadInstalledProvidersOriginal();
 
-    @Override
-    public boolean isInConfiguration(IsInConfigurationAccess access) {
-        return FutureDefaultsOptions.fileSystemProvidersInitializedAtRunTime();
-    }
-
-    @Override
-    public void beforeAnalysis(BeforeAnalysisAccess access) {
-        if (FutureDefaultsOptions.fileSystemProvidersInitializedAtRunTime()) {
-            /*
-             * Explicitly register NativeImageResourceFileSystemProvider for reflective
-             * instantiation. Normally, the ServiceLoaderFeature does this as well, but in case it
-             * is turned off (-H:-UseServiceLoaderFeature), we should still at least register our
-             * own provider.
-             */
-            RuntimeReflection.register(NativeImageResourceFileSystemProvider.class);
-            RuntimeReflection.registerForReflectiveInstantiation(NativeImageResourceFileSystemProvider.class);
-        }
+    /// Preserve JDK discovery for application providers, then reserve this image's configured
+    /// resource scheme for the embedded-resource provider.
+    @Substitute
+    private static List<FileSystemProvider> loadInstalledProviders() {
+        List<FileSystemProvider> providers = loadInstalledProvidersOriginal();
+        NativeImageResourceFileSystemProvider resourceProvider = new NativeImageResourceFileSystemProvider();
+        String resourceScheme = resourceProvider.getScheme();
+        // Collision handling must match build-time initialization: the embedded-resource provider
+        // takes precedence for its configured scheme.
+        providers.removeIf(provider -> provider.getScheme().equalsIgnoreCase(resourceScheme));
+        providers.add(resourceProvider);
+        return providers;
     }
 }
 
@@ -103,8 +102,8 @@ final class Target_java_io_DefaultFileSystem_RunTime {
  * {@link Target_java_io_DefaultFileSystem_RunTime#getFileSystem()} creates a new instance for every
  * time. In the JDK, this method is called only once.
  */
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+25/src/java.base/unix/classes/java/io/DefaultFileSystem.java#L39-L41")
-@BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+25/src/java.base/windows/classes/java/io/DefaultFileSystem.java#L39-L41")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+25/src/java.base/unix/classes/java/io/DefaultFileSystem.java#L39-L41")
+@BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+25/src/java.base/windows/classes/java/io/DefaultFileSystem.java#L39-L41")
 class DefaultFileSystemHolder {
     static final Object FS;
     static {

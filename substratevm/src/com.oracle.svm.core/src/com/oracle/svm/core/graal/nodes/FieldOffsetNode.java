@@ -28,8 +28,8 @@ import static jdk.graal.compiler.nodeinfo.NodeCycles.CYCLES_0;
 import static jdk.graal.compiler.nodeinfo.NodeSize.SIZE_1;
 
 import com.oracle.svm.core.StaticFieldsSupport;
-import com.oracle.svm.core.meta.SharedField;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.jvmci.shared.meta.SharedField;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.debug.GraalError;
@@ -95,7 +95,10 @@ public final class FieldOffsetNode extends FloatingNode implements FieldOffsetPr
     @Override
     public Node canonical(CanonicalizerTool tool) {
         if (field instanceof SharedField sharedField) {
-            long fieldOffset = sharedField.getLocation();
+            int fieldOffset = sharedField.getLocation();
+            if (field.isStatic()) {
+                fieldOffset = tool.getMetaAccessExtensionProvider().getStaticFieldOffset(field, fieldOffset);
+            }
             if (fieldOffset <= 0) {
                 throw VMError.shouldNotReachHere("No offset for field " + field);
             }

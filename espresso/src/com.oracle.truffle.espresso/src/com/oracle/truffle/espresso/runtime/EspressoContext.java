@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -103,6 +103,8 @@ import com.oracle.truffle.espresso.libs.InformationLeak;
 import com.oracle.truffle.espresso.libs.JNU;
 import com.oracle.truffle.espresso.libs.LibsMeta;
 import com.oracle.truffle.espresso.libs.LibsState;
+import com.oracle.truffle.espresso.libs.libzip.LibZipState;
+import com.oracle.truffle.espresso.libs.libzip.PureJavaLibZipFilter;
 import com.oracle.truffle.espresso.meta.EspressoError;
 import com.oracle.truffle.espresso.meta.Meta;
 import com.oracle.truffle.espresso.nodes.interop.EspressoForeignProxyGenerator;
@@ -204,6 +206,7 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
 
     @CompilationFinal private TruffleIO truffleIO = null;
     @CompilationFinal private LibsState libsState = null;
+    @CompilationFinal private LibZipState libZipState = null;
     @CompilationFinal private LibsMeta libsMeta = null;
     @CompilationFinal private JNU jnu = null;
     @CompilationFinal private InformationLeak informationLeak = null;
@@ -333,10 +336,9 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
     }
 
     public void initializeContext() throws ContextPatchingException {
-        EspressoError.guarantee(getEnv().isNativeAccessAllowed(),
-                        "Native access is not allowed by the host environment but it's required to load Espresso/Java native libraries. " +
-                                        "Allow native access on context creation e.g. contextBuilder.allowNativeAccess(true). If you are attempting to pre-initialize " +
-                                        "an Espresso context, allow native access for pre-initialized languages through Truffle's image-build-time options.");
+        if (!getEnv().isNativeAccessAllowed()) {
+            getLogger().info("NativeAccess is not allowed. Functionality is limited (e.g. there is no access to LibAWT)!");
+        }
         assert !this.initialized;
         startupClockNanos = System.nanoTime();
 
@@ -370,7 +372,10 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
     }
 
     @TruffleBoundary
-    public Source findOrCreateSource(ObjectKlass klass) {
+    public synchronized Source findOrCreateSource(ObjectKlass klass) {
+        if (isFinalized) {
+            return null;
+        }
         String sourceFile = klass.getSourceFile();
         if (sourceFile == null) {
             return null;
@@ -406,6 +411,10 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
 
     public LibsState getLibsState() {
         return libsState;
+    }
+
+    public LibZipState getLibZipState() {
+        return libZipState;
     }
 
     public LibsMeta getLibsMeta() {
@@ -453,8 +462,11 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
                 getLanguage().tryInitializeJavaVersion(contextJavaVersion);
             }
 
-            if (!getJavaVersion().java21Or25() && getLanguage().useEspressoLibs()) {
-                throw EspressoError.fatal("Unsupported Java version for EspressoLibs. Use Java 21 or 25");
+            if (getLanguage().useEspressoLibs()) {
+                if (!getJavaVersion().java21Or25()) {
+                    throw EspressoError.fatal("Unsupported Java version for EspressoLibs. Use Java 21 or 25");
+                }
+                TruffleIO.checkOverlay(this);
             }
 
             // Spawn JNI first, then the VM.
@@ -498,12 +510,16 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
 
             this.interpreterToVM = new InterpreterToVM(this);
             this.lazyCaches = new LazyContextCaches(this);
+            if (PureJavaLibZipFilter.INSTANCE.isValidFor(language)) {
+                this.libZipState = new LibZipState(meta);
+            }
             if (language.useEspressoLibs()) {
                 this.libsMeta = new LibsMeta(this);
                 this.libsState = new LibsState(this, libsMeta);
                 this.truffleIO = new TruffleIO(this);
                 this.informationLeak = new InformationLeak(this);
             }
+
             this.jnu = new JNU();
 
             try (DebugCloseable knownClassInit = KNOWN_CLASS_INIT.scope(espressoEnv.getTimers())) {
@@ -517,10 +533,9 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
                     initializeKnownClass(type);
                 }
             }
-
             if (meta.jdk_internal_misc_UnsafeConstants != null) {
                 initializeKnownClass(Types.jdk_internal_misc_UnsafeConstants);
-                UnsafeAccess.initializeGuestUnsafeConstants(meta);
+                UnsafeAccess.initializeGuestUnsafeConstants(meta, nativeAccess.nativeMemory());
             }
 
             // Create main thread as soon as Thread class is initialized.
@@ -585,9 +600,9 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
             StaticObject outOfMemoryErrorInstance = meta.java_lang_OutOfMemoryError.allocateInstance(this);
 
             // Preemptively set stack trace.
-            meta.HIDDEN_FRAMES.setHiddenObject(stackOverflowErrorInstance, VM.StackTrace.EMPTY_STACK_TRACE);
+            meta.java_lang_Throwable_0frames.setHiddenObject(stackOverflowErrorInstance, VM.StackTrace.EMPTY_STACK_TRACE);
             meta.java_lang_Throwable_backtrace.setObject(stackOverflowErrorInstance, stackOverflowErrorInstance);
-            meta.HIDDEN_FRAMES.setHiddenObject(outOfMemoryErrorInstance, VM.StackTrace.EMPTY_STACK_TRACE);
+            meta.java_lang_Throwable_0frames.setHiddenObject(outOfMemoryErrorInstance, VM.StackTrace.EMPTY_STACK_TRACE);
             meta.java_lang_Throwable_backtrace.setObject(outOfMemoryErrorInstance, outOfMemoryErrorInstance);
 
             this.stackOverflow = EspressoException.wrap(stackOverflowErrorInstance, meta);
@@ -889,7 +904,8 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
         } else {
             assert espressoEnv.JImageMode == EspressoOptions.JImageMode.JAVA;
             try {
-                return new JavaJImageHelper(BasicImageReader.open(Paths.get(jimagePath)), this);
+                TruffleFile jimageTruffleFile = getEnv().getInternalTruffleFile(jimagePath);
+                return new JavaJImageHelper(BasicImageReader.open(jimageTruffleFile, Paths.get(jimagePath)), this);
             } catch (BasicImageReader.NotAnImageFile e) {
                 return null;
             } catch (IOException e) {
@@ -946,6 +962,24 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
                 return;
             }
             disposeCalled = true;
+        }
+
+        // dispose LibsState
+        if (language.useEspressoLibs()) {
+            libsState.disposeLibsState();
+        }
+        // dispose bootClassPath
+        if (bootClasspath != null) {
+            for (ClasspathEntry entry : bootClasspath.entries()) {
+                try {
+                    entry.close();
+                } catch (IOException e) {
+                    getLogger().log(Level.WARNING,
+                                    "While disposing the context, closing ClasspathEntry " +
+                                                    entry + " threw an exception",
+                                    e);
+                }
+            }
         }
     }
 
@@ -1315,7 +1349,7 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
         return isFinalized;
     }
 
-    public void setFinalized() {
+    public synchronized void setFinalized() {
         isFinalized = true;
     }
 
@@ -1416,6 +1450,7 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
 
     private ObjectKlass errorTypeToExceptionKlass(ErrorType errorType) {
         return switch (errorType) {
+            case AbstractMethodError -> meta.java_lang_AbstractMethodError;
             case IllegalAccessError -> meta.java_lang_IllegalAccessError;
             case NoSuchFieldError -> meta.java_lang_NoSuchFieldError;
             case NoSuchMethodError -> meta.java_lang_NoSuchMethodError;
@@ -1444,6 +1479,9 @@ public final class EspressoContext implements RuntimeAccess<Klass, Method, Field
         }
         if (klass == meta.java_lang_LinkageError) {
             return ErrorType.LinkageError;
+        }
+        if (klass == meta.java_lang_AbstractMethodError) {
+            return ErrorType.AbstractMethodError;
         }
         return null;
     }

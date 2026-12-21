@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -45,6 +45,7 @@ import jdk.graal.compiler.core.common.NumUtil;
 import jdk.graal.compiler.core.common.alloc.RegisterAllocationConfig;
 import jdk.graal.compiler.core.common.spi.ForeignCallLinkage;
 import jdk.graal.compiler.core.gen.LIRGenerationProvider;
+import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.hotspot.GraalHotSpotVMConfig;
@@ -73,6 +74,8 @@ import jdk.graal.compiler.lir.gen.LIRGeneratorTool;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.spi.NodeLIRBuilderTool;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.phases.PreLIRGraphVerifier;
+import jdk.graal.compiler.phases.constantblinding.ConstantBlindingInstance;
 import jdk.graal.compiler.vector.lir.VectorLIRGeneratorTool;
 import jdk.graal.compiler.vector.lir.amd64.AMD64VectorNodeMatchRules;
 import jdk.graal.compiler.vector.lir.hotspot.amd64.AMD64HotSpotVectorLIRGenerator;
@@ -114,6 +117,7 @@ public class AMD64HotSpotBackend extends HotSpotHostBackend implements LIRGenera
 
     @Override
     public NodeLIRBuilderTool newNodeLIRBuilder(StructuredGraph graph, LIRGeneratorTool lirGen) {
+        assert PreLIRGraphVerifier.createInstance(graph.getOptions()).verify(graph) : "Graph must verify pre LIR";
         if (lirGen.getArithmetic() instanceof VectorLIRGeneratorTool) {
             return new AMD64HotSpotNodeLIRBuilder(graph, lirGen, new AMD64VectorNodeMatchRules(lirGen));
         } else {
@@ -293,6 +297,9 @@ public class AMD64HotSpotBackend extends HotSpotHostBackend implements LIRGenera
 
         Stub stub = gen.getStub();
         AMD64MacroAssembler masm = new AMD64HotSpotMacroAssembler(config, getTarget(), options, getProviders(), config.CPU_HAS_INTEL_JCC_ERRATUM);
+        if (ConstantBlindingInstance.shouldForce4ByteDisplacements(options)) {
+            masm.setForce4ByteNonZeroDisplacements(true);
+        }
         HotSpotFrameContext frameContext = new HotSpotFrameContext(stub != null, entryPointDecorator);
         DataBuilder dataBuilder = new HotSpotDataBuilder(getCodeCache().getTarget());
         CompilationResultBuilder crb = factory.createBuilder(getProviders(), frameMap, masm, dataBuilder, frameContext, options, debug, compilationResult, Register.None, lir);
@@ -343,85 +350,92 @@ public class AMD64HotSpotBackend extends HotSpotHostBackend implements LIRGenera
      *
      * @param installedCodeOwner see {@link LIRGenerationProvider#emitCode}
      */
+    @SuppressWarnings("try")
     public void emitCodePrefix(ResolvedJavaMethod installedCodeOwner, CompilationResultBuilder crb, AMD64MacroAssembler asm, RegisterConfig regConfig) {
         HotSpotProviders providers = getProviders();
         if (installedCodeOwner != null && !installedCodeOwner.isStatic()) {
-            JavaType[] parameterTypes = {providers.getMetaAccess().lookupJavaType(Object.class)};
-            CallingConvention cc = regConfig.getCallingConvention(HotSpotCallingConventionType.JavaCallee, null, parameterTypes, this);
-            Register receiver = asRegister(cc.getArgument(0));
-            int before;
-            if (config.icSpeculatedKlassOffset == Integer.MAX_VALUE) {
-                crb.recordMark(HotSpotMarkId.UNVERIFIED_ENTRY);
-                // c1_LIRAssembler_x86.cpp: const Register IC_Klass = rax;
-                Register inlineCacheKlass = rax;
+            /*
+             * HotSpot expects the unverified-entry inline-cache check to have a fixed layout.
+             * Branch-boundary padding must not be inserted into this method entrance sequence.
+             */
+            try (DebugCloseable jccErratumMitigation = asm.disableJCCErratumMitigation()) {
+                JavaType[] parameterTypes = {providers.getMetaAccess().lookupJavaType(Object.class)};
+                CallingConvention cc = regConfig.getCallingConvention(HotSpotCallingConventionType.JavaCallee, null, parameterTypes, this);
+                Register receiver = asRegister(cc.getArgument(0));
+                int before;
+                if (config.icSpeculatedKlassOffset == Integer.MAX_VALUE) {
+                    crb.recordMark(HotSpotMarkId.UNVERIFIED_ENTRY);
+                    // c1_LIRAssembler_x86.cpp: const Register IC_Klass = rax;
+                    Register inlineCacheKlass = rax;
 
-                if (config.useCompressedClassPointers) {
-                    Register register = r10;
-                    Register heapBase = providers.getRegisters().getHeapBaseRegister();
-                    if (config.useCompactObjectHeaders) {
-                        ((AMD64HotSpotMacroAssembler) asm).loadCompactClassPointer(register, receiver);
-                    } else {
-                        asm.movl(register, new AMD64Address(receiver, config.hubOffset));
-                    }
-                    AMD64HotSpotMove.decodeKlassPointer(asm, register, heapBase, config);
-                    if (config.narrowKlassBase != 0) {
-                        // The heap base register was destroyed above, so restore it
-                        if (config.narrowOopBase == 0L) {
-                            asm.xorl(heapBase, heapBase);
+                    if (config.useCompressedClassPointers) {
+                        Register register = r10;
+                        Register heapBase = providers.getRegisters().getHeapBaseRegister();
+                        if (config.useCompactObjectHeaders) {
+                            ((AMD64HotSpotMacroAssembler) asm).loadCompactClassPointer(register, receiver);
                         } else {
-                            asm.movq(heapBase, config.narrowOopBase);
+                            asm.movl(register, new AMD64Address(receiver, config.hubOffset));
                         }
-                    }
-                    before = asm.cmpqAndJcc(inlineCacheKlass, register, ConditionFlag.NotEqual, null, false);
-                } else {
-                    before = asm.cmpqAndJcc(inlineCacheKlass, new AMD64Address(receiver, config.hubOffset), ConditionFlag.NotEqual, null, false);
-                }
-                crb.recordDirectCall(before, asm.position(), getForeignCalls().lookupForeignCall(IC_MISS_HANDLER), null);
-            } else {
-                // JDK-8322630 (removed ICStubs)
-                Register data = rax;
-                Register temp = r10;
-                ForeignCallLinkage icMissHandler = getForeignCalls().lookupForeignCall(IC_MISS_HANDLER);
-
-                // Size of IC check sequence checked with a guarantee below.
-                int inlineCacheCheckSize = 14;
-                if (asm.force4ByteNonZeroDisplacements()) {
-                    /*
-                     * The mov and cmp below each contain a 1-byte displacement that is emitted as 4
-                     * bytes instead, thus we have 3 extra bytes for each of these instructions.
-                     */
-                    inlineCacheCheckSize += 3 + 3;
-                }
-                if (config.useCompactObjectHeaders) {
-                    // 4 bytes for extra shift instruction, 1 byte less for 0-displacement address
-                    inlineCacheCheckSize += 3;
-                }
-                asm.align(config.codeEntryAlignment, asm.position() + inlineCacheCheckSize);
-
-                int startICCheck = asm.position();
-                crb.recordMark(HotSpotMarkId.UNVERIFIED_ENTRY);
-                AMD64Address icSpeculatedKlass = new AMD64Address(data, config.icSpeculatedKlassOffset);
-
-                AMD64BaseAssembler.OperandSize size;
-                if (config.useCompressedClassPointers) {
-                    if (config.useCompactObjectHeaders) {
-                        ((AMD64HotSpotMacroAssembler) asm).loadCompactClassPointer(temp, receiver);
+                        AMD64HotSpotMove.decodeKlassPointer(asm, register, heapBase, config);
+                        if (config.narrowKlassBase != 0) {
+                            // The heap base register was destroyed above, so restore it
+                            if (config.narrowOopBase == 0L) {
+                                asm.xorl(heapBase, heapBase);
+                            } else {
+                                asm.movq(heapBase, config.narrowOopBase);
+                            }
+                        }
+                        before = asm.cmpqAndJcc(inlineCacheKlass, register, ConditionFlag.NotEqual, null, false);
                     } else {
-                        asm.movl(temp, new AMD64Address(receiver, config.hubOffset));
+                        before = asm.cmpqAndJcc(inlineCacheKlass, new AMD64Address(receiver, config.hubOffset), ConditionFlag.NotEqual, null, false);
                     }
-                    size = AMD64BaseAssembler.OperandSize.DWORD;
+                    crb.recordDirectCall(before, asm.position(), getForeignCalls().lookupForeignCall(IC_MISS_HANDLER), null);
                 } else {
-                    asm.movptr(temp, new AMD64Address(receiver, config.hubOffset));
-                    size = AMD64BaseAssembler.OperandSize.QWORD;
-                }
-                before = asm.cmpAndJcc(size, temp, icSpeculatedKlass, ConditionFlag.NotEqual, null, false);
-                crb.recordDirectCall(before, asm.position(), icMissHandler, null);
+                    // JDK-8322630 (removed ICStubs)
+                    Register data = rax;
+                    Register temp = r10;
+                    ForeignCallLinkage icMissHandler = getForeignCalls().lookupForeignCall(IC_MISS_HANDLER);
 
-                int actualInlineCacheCheckSize = asm.position() - startICCheck;
-                if (actualInlineCacheCheckSize != inlineCacheCheckSize) {
-                    // Code emission pattern has changed: adjust `inlineCacheCheckSize`
-                    // initialization above accordingly.
-                    throw new GraalError("%s != %s", actualInlineCacheCheckSize, inlineCacheCheckSize);
+                    // Size of IC check sequence checked with a guarantee below.
+                    int inlineCacheCheckSize = 14;
+                    if (asm.force4ByteNonZeroDisplacements()) {
+                        /*
+                         * The mov and cmp below each contain a 1-byte displacement that is emitted as
+                         * 4 bytes instead, thus we have 3 extra bytes for each of these instructions.
+                         */
+                        inlineCacheCheckSize += 3 + 3;
+                    }
+                    if (config.useCompactObjectHeaders) {
+                        // 4 bytes for extra shift instruction, 1 byte less for 0-displacement address
+                        inlineCacheCheckSize += 3;
+                    }
+                    asm.align(config.codeEntryAlignment, asm.position() + inlineCacheCheckSize);
+
+                    int startICCheck = asm.position();
+                    crb.recordMark(HotSpotMarkId.UNVERIFIED_ENTRY);
+                    AMD64Address icSpeculatedKlass = new AMD64Address(data, config.icSpeculatedKlassOffset);
+
+                    AMD64BaseAssembler.OperandSize size;
+                    if (config.useCompressedClassPointers) {
+                        if (config.useCompactObjectHeaders) {
+                            ((AMD64HotSpotMacroAssembler) asm).loadCompactClassPointer(temp, receiver);
+                        } else {
+                            asm.movl(temp, new AMD64Address(receiver, config.hubOffset));
+                        }
+                        size = AMD64BaseAssembler.OperandSize.DWORD;
+                    } else {
+                        asm.movptr(temp, new AMD64Address(receiver, config.hubOffset));
+                        size = AMD64BaseAssembler.OperandSize.QWORD;
+                    }
+                    before = asm.cmpAndJcc(size, temp, icSpeculatedKlass, ConditionFlag.NotEqual, null, false);
+                    crb.recordDirectCall(before, asm.position(), icMissHandler, null);
+
+                    int actualInlineCacheCheckSize = asm.position() - startICCheck;
+                    if (actualInlineCacheCheckSize != inlineCacheCheckSize) {
+                        // Code emission pattern has changed: adjust `inlineCacheCheckSize`
+                        // initialization above accordingly.
+                        throw new GraalError("%s != %s", actualInlineCacheCheckSize, inlineCacheCheckSize);
+                    }
                 }
             }
         }
@@ -517,7 +531,8 @@ public class AMD64HotSpotBackend extends HotSpotHostBackend implements LIRGenera
     @Override
     public RegisterAllocationConfig newRegisterAllocationConfig(RegisterConfig registerConfig, String[] allocationRestrictedTo, Object stub) {
         RegisterConfig registerConfigNonNull = registerConfig == null ? getCodeCache().getRegisterConfig() : registerConfig;
-        return new AMD64HotSpotRegisterAllocationConfig(registerConfigNonNull, allocationRestrictedTo, config.preserveFramePointer(stub != null));
+        boolean useExtendedAvx512Registers = AMD64BaseAssembler.supportsFullAVX512(((AMD64) getTarget().arch).getFeatures());
+        return new AMD64HotSpotRegisterAllocationConfig(registerConfigNonNull, allocationRestrictedTo, config.preserveFramePointer(stub != null), useExtendedAvx512Registers);
     }
 
     /**

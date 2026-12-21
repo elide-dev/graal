@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -34,17 +34,22 @@ import static jdk.vm.ci.aarch64.AArch64.SIMD;
 import static jdk.vm.ci.aarch64.AArch64.sp;
 import static jdk.vm.ci.aarch64.AArch64.zr;
 
+import java.util.Objects;
+
 import jdk.graal.compiler.asm.BranchTargetOutOfBoundsException;
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.aarch64.AArch64ASIMDAssembler.ASIMDSize;
 import jdk.graal.compiler.asm.aarch64.AArch64Address.AddressingMode;
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler.MovSequenceAnnotation.MovAction;
+import jdk.graal.compiler.core.common.GraalBailoutException;
 import jdk.graal.compiler.core.common.NumUtil;
+import jdk.graal.compiler.core.common.PermanentBailoutException;
 import jdk.graal.compiler.debug.Assertions;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.vm.ci.aarch64.AArch64;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.code.TargetDescription;
+import jdk.vm.ci.code.site.Reference;
 
 public abstract class AArch64MacroAssembler extends AArch64Assembler {
 
@@ -54,6 +59,8 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
     // Last immediate ldr/str instruction, which is a candidate to be merged.
     private AArch64MemoryEncoding lastImmLoadStoreEncoding;
     private boolean isImmLoadStoreMerged = false;
+
+    private boolean useFarJumpTableAddresses;
 
     public final AArch64ASIMDMacroAssembler neon;
 
@@ -476,6 +483,25 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
             movz(32, dst, low16, 0);
             movk(32, dst, high16, 16);
         }
+    }
+
+    /**
+     * Generates a patchable 32-bit immediate move sequence with an associated reference. This
+     * always emits a fixed two-instruction {@code movz}/{@code movk} sequence for reference-aware
+     * patch consumers.
+     */
+    public void movWithReferenceAnnotation(Register dst, int imm, Reference reference) {
+        Objects.requireNonNull(reference, "MOV sequence reference must not be null");
+        int pos = position();
+
+        // Split 32-bit imm into low16 and high16 parts.
+        int low16 = imm & 0xFFFF;
+        int high16 = (imm >>> 16) & 0xFFFF;
+
+        movz(32, dst, low16, 0);
+        movk(32, dst, high16, 16);
+        MovAction[] includeSet = {MovAction.USED, MovAction.USED};
+        annotateImmediateMovSequence(pos, includeSet, reference);
     }
 
     /**
@@ -1086,7 +1112,7 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
         } else {
             assert scratch != null;
             assert !scratch.equals(zr);
-            mov(scratch, immediate);
+            movAddSubImmediate(size, scratch, immediate);
             add(size, dst, src, scratch);
         }
     }
@@ -1115,8 +1141,16 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
             super.add(size, dst, dst, immediate & NumUtil.getNbitNumberInt(12));
         } else {
             assert !dst.equals(src);
-            mov(dst, immediate);
+            movAddSubImmediate(size, dst, immediate);
             add(size, dst, src, dst);
+        }
+    }
+
+    private void movAddSubImmediate(int size, Register dst, int immediate) {
+        if (size == 64 && immediate < 0) {
+            mov(dst, (long) immediate);
+        } else {
+            mov(dst, immediate);
         }
     }
 
@@ -1173,13 +1207,12 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
         assert (!dst.equals(zr) && !src.equals(zr)) : dst + " " + src;
         if (-immediate > 0) {
             add(size, dst, src, -immediate, scratch);
-        }
-        if (NumUtil.isUnsignedNbit(24, immediate) || !dst.equals(src)) {
+        } else if (NumUtil.isUnsignedNbit(24, immediate) || !dst.equals(src)) {
             sub(size, dst, src, immediate);
         } else {
             assert scratch != null;
             assert !scratch.equals(zr);
-            mov(scratch, immediate);
+            movAddSubImmediate(size, scratch, immediate);
             sub(size, dst, src, scratch);
         }
     }
@@ -1208,7 +1241,7 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
             super.sub(size, dst, dst, immediate & NumUtil.getNbitNumberInt(12));
         } else {
             assert !dst.equals(src);
-            mov(dst, immediate);
+            movAddSubImmediate(size, dst, immediate);
             sub(size, dst, src, dst);
         }
     }
@@ -1390,7 +1423,8 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
      * @param dst general purpose register. May not be null or stackpointer.
      * @param src1 general purpose register. May not be null or stackpointer.
      * @param src2 general purpose register. It holds a shift amount from 0 to (size - 1) in its
-     *            bottom 5 bits. May not be null or stackpointer.
+     *            bottom 5 bits for 32-bit operands or bottom 6 bits for 64-bit operands. May not be
+     *            null or stackpointer.
      */
     public void ror(int size, Register dst, Register src1, Register src2) {
         super.rorv(size, dst, src1, src2);
@@ -1716,7 +1750,8 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
         TEST_BIT_BRANCH_NONZERO(0x4), // (TBNZ)
         TEST_BIT_BRANCH_ZERO(0x5), // (TBZ)
         ADR(0x6), // (ADR)
-        JUMP_TABLE_TARGET_OFFSET(0x7); // (signed 32-bit integer value)
+        JUMP_TABLE_TARGET_OFFSET(0x7), // (signed 32-bit integer value)
+        JUMP_TABLE_ADDRESS(0x8); // (ADR or ADR + ADD)
 
         /**
          * Offset by which additional information encoded within the instruction to be patched must
@@ -1755,6 +1790,33 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
             label.addPatchAt(position(), this);
             int extraInformation = dst.encoding;
             emitInt(PatchLabelKind.encode(PatchLabelKind.ADR, extraInformation));
+        }
+    }
+
+    @SuppressWarnings("serial")
+    public static final class JumpTableOutOfBoundsException extends GraalBailoutException {
+        private JumpTableOutOfBoundsException(int offset) {
+            super(true, "Jump table offset %d is out of ADR range", offset);
+        }
+    }
+
+    /**
+     * Enables long jump table addresses for an emission retry. This setting survives a reset.
+     */
+    public void setUseFarJumpTableAddresses() {
+        useFarJumpTableAddresses = true;
+    }
+
+    /**
+     * Loads the address of a jump table that will be emitted in a slow path. On retry, reserve one
+     * extra instruction to extend the forward reach to nearly 17 MiB without another register.
+     */
+    public void loadJumpTableAddress(Register dst, Label jumpTable) {
+        assert !jumpTable.isBound();
+        jumpTable.addPatchAt(position(), this);
+        emitInt(PatchLabelKind.encode(PatchLabelKind.JUMP_TABLE_ADDRESS, dst.encoding));
+        if (useFarJumpTableAddresses) {
+            nop();
         }
     }
 
@@ -2144,6 +2206,25 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
                 super.adr(reg, pcRelativeOffset, patchPos);
                 break;
             }
+            case JUMP_TABLE_ADDRESS: {
+                Register reg = AArch64.cpuRegisters.get(extraInformation);
+                if (useFarJumpTableAddresses) {
+                    // Cap the shifted ADD at its largest immediate and use ADR for the remainder.
+                    int addPart = Math.min(pcRelativeOffset >>> 12, 0xfff) << 12;
+                    int adrPart = pcRelativeOffset - addPart;
+                    if (pcRelativeOffset < 0 || !NumUtil.isSignedNbit(21, adrPart)) {
+                        throw new PermanentBailoutException("Jump table offset %d is out of range for ADR + ADD", pcRelativeOffset);
+                    }
+                    super.adr(reg, adrPart, patchPos);
+                    super.add(64, reg, reg, addPart, patchPos + Integer.BYTES);
+                } else {
+                    if (!NumUtil.isSignedNbit(21, pcRelativeOffset)) {
+                        throw new JumpTableOutOfBoundsException(pcRelativeOffset);
+                    }
+                    super.adr(reg, pcRelativeOffset, patchPos);
+                }
+                break;
+            }
             case JUMP_TABLE_TARGET_OFFSET: {
                 int offsetToJumpTableBase = extraInformation;
                 int jumpTableBase = patchPos - offsetToJumpTableBase;
@@ -2265,6 +2346,12 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
         }
     }
 
+    private void annotateImmediateMovSequence(int pos, MovSequenceAnnotation.MovAction[] includeSet, Reference reference) {
+        if (codePatchingAnnotationConsumer != null) {
+            codePatchingAnnotationConsumer.accept(new MovSequenceReferenceAnnotation(pos, includeSet, reference));
+        }
+    }
+
     public static class MovSequenceAnnotation extends AArch64Assembler.PatchableCodeAnnotation {
 
         /**
@@ -2278,11 +2365,13 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
         }
 
         /**
-         * The size of the operand, in bytes.
+         * Action for each 16-bit chunk in the MOV sequence, ordered from least significant to
+         * most significant chunk. Each entry determines whether the chunk is patched in an
+         * emitted MOV instruction, skipped, or encoded through a negated MOVN instruction.
          */
         public final MovAction[] includeSet;
 
-        MovSequenceAnnotation(int instructionPosition, MovAction[] includeSet) {
+        public MovSequenceAnnotation(int instructionPosition, MovAction[] includeSet) {
             super(instructionPosition);
             this.includeSet = includeSet;
         }
@@ -2327,6 +2416,35 @@ public abstract class AArch64MacroAssembler extends AArch64Assembler {
                 PatcherUtil.writeInstruction(code, instOffset, newInst);
                 siteOffset += 4;
             }
+        }
+    }
+
+    public static final class MovSequenceReferenceAnnotation extends CodeAnnotation {
+        private final int instructionPosition;
+        private final MovAction[] includeSet;
+        private final Reference reference;
+
+        MovSequenceReferenceAnnotation(int instructionPosition, MovAction[] includeSet, Reference reference) {
+            this.instructionPosition = instructionPosition;
+            this.includeSet = includeSet;
+            this.reference = Objects.requireNonNull(reference, "MOV sequence reference must not be null");
+        }
+
+        public int getInstructionPosition() {
+            return instructionPosition;
+        }
+
+        public MovAction[] getIncludeSet() {
+            return includeSet;
+        }
+
+        public Reference getReference() {
+            return reference;
+        }
+
+        @Override
+        public String toString() {
+            return "MOV_SEQ_REF";
         }
     }
 

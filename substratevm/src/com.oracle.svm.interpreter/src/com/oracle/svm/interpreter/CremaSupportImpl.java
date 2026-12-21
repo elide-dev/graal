@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,12 +24,14 @@
  */
 package com.oracle.svm.interpreter;
 
-import static com.oracle.svm.core.hub.registry.AbstractRuntimeClassRegistry.UNINITIALIZED_DECLARING_CLASS_SENTINEL;
+import static com.oracle.svm.guest.staging.core.hub.DynamicHub.UNINITIALIZED_DECLARING_CLASS_SENTINEL;
 import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.MN_CALLER_SENSITIVE;
+import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.MN_HIDDEN_MEMBER;
 import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.MN_IS_CONSTRUCTOR;
 import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.MN_IS_FIELD;
 import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.MN_IS_METHOD;
 import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.MN_REFERENCE_KIND_SHIFT;
+import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.MN_TRUSTED_FINAL;
 import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.REF_getField;
 import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.REF_getStatic;
 import static com.oracle.svm.core.methodhandles.Target_java_lang_invoke_MethodHandleNatives_Constants.REF_invokeInterface;
@@ -49,36 +51,42 @@ import static com.oracle.svm.espresso.classfile.Constants.JVM_ACC_WRITTEN_FLAGS;
 import static com.oracle.svm.espresso.shared.meta.SignaturePolymorphicIntrinsic.InvokeGeneric;
 import static com.oracle.svm.interpreter.Interpreter.unbasic;
 import static com.oracle.svm.interpreter.InterpreterStubSection.getCremaStubForVTableIndex;
+import static com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod.ITBL_SELECTION_FAILURE;
+import static com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod.VTBL_UNINITIALIZED;
 
 import java.io.Serializable;
 import java.lang.invoke.MethodType;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Executable;
+import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.UnmodifiableEconomicMap;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
+import org.graalvm.nativeimage.c.function.CFunctionPointer;
 import org.graalvm.word.Pointer;
-import org.graalvm.word.WordBase;
+import org.graalvm.word.impl.Word;
 
-import com.oracle.graal.pointsto.constraints.UnsupportedPlatformException;
-import com.oracle.graal.pointsto.meta.AnalysisField;
-import com.oracle.graal.pointsto.meta.AnalysisMethod;
-import com.oracle.graal.pointsto.meta.AnalysisType;
-import com.oracle.graal.pointsto.meta.AnalysisUniverse;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
-import com.oracle.svm.core.hub.DynamicHub;
 import com.oracle.svm.core.hub.DynamicHubUtils;
 import com.oracle.svm.core.hub.DynamicHubUtils.TypeCheckData;
-import com.oracle.svm.core.hub.LayoutEncoding;
-import com.oracle.svm.core.hub.RuntimeClassLoading.ClassDefinitionInfo;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
 import com.oracle.svm.core.hub.RuntimeDynamicHubMetadata;
 import com.oracle.svm.core.hub.RuntimeReflectionMetadata;
 import com.oracle.svm.core.hub.crema.CremaSupport;
@@ -86,11 +94,9 @@ import com.oracle.svm.core.hub.registry.AbstractClassRegistry;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.hub.registry.SymbolsSupport;
 import com.oracle.svm.core.hub.registry.TypeIDs;
+import com.oracle.svm.core.invoke.ResolvedMember;
 import com.oracle.svm.core.invoke.Target_java_lang_invoke_MemberName;
-import com.oracle.svm.core.log.Log;
-import com.oracle.svm.core.meta.MethodPointer;
-import com.oracle.svm.core.util.BasedOnJDKFile;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.espresso.classfile.ConstantPool;
 import com.oracle.svm.espresso.classfile.Constants;
 import com.oracle.svm.espresso.classfile.JavaKind;
@@ -98,7 +104,6 @@ import com.oracle.svm.espresso.classfile.ParserConstantPool;
 import com.oracle.svm.espresso.classfile.ParserField;
 import com.oracle.svm.espresso.classfile.ParserKlass;
 import com.oracle.svm.espresso.classfile.ParserMethod;
-import com.oracle.svm.espresso.classfile.attributes.Attribute;
 import com.oracle.svm.espresso.classfile.attributes.ConstantValueAttribute;
 import com.oracle.svm.espresso.classfile.attributes.InnerClassesAttribute;
 import com.oracle.svm.espresso.classfile.attributes.PermittedSubclassesAttribute;
@@ -112,145 +117,68 @@ import com.oracle.svm.espresso.classfile.descriptors.Signature;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.classfile.descriptors.Type;
 import com.oracle.svm.espresso.classfile.descriptors.TypeSymbols;
+import com.oracle.svm.espresso.shared.constraints.LoadingConstraintViolationException;
+import com.oracle.svm.espresso.shared.meta.ErrorType;
 import com.oracle.svm.espresso.shared.meta.MethodHandleIntrinsics;
 import com.oracle.svm.espresso.shared.meta.SignaturePolymorphicIntrinsic;
+import com.oracle.svm.espresso.shared.resolver.CallKind;
 import com.oracle.svm.espresso.shared.resolver.CallSiteType;
 import com.oracle.svm.espresso.shared.resolver.ResolvedCall;
 import com.oracle.svm.espresso.shared.vtable.MethodTableException;
-import com.oracle.svm.espresso.shared.vtable.PartialMethod;
 import com.oracle.svm.espresso.shared.vtable.PartialType;
+import com.oracle.svm.espresso.shared.vtable.TableEntry;
+import com.oracle.svm.espresso.shared.vtable.TableEntryRef;
 import com.oracle.svm.espresso.shared.vtable.Tables;
 import com.oracle.svm.espresso.shared.vtable.VTable;
-import com.oracle.svm.hosted.substitute.DeletedElementException;
+import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
+import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
+import com.oracle.svm.guest.staging.jdk.InternalVMMethod;
+import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.interpreter.fieldlayout.FieldLayout;
+import com.oracle.svm.interpreter.metadata.AccessChecks;
+import com.oracle.svm.interpreter.metadata.CremaFieldAccess;
+import com.oracle.svm.interpreter.metadata.CremaMethodAccess;
 import com.oracle.svm.interpreter.metadata.CremaResolvedJavaFieldImpl;
 import com.oracle.svm.interpreter.metadata.CremaResolvedJavaMethodImpl;
 import com.oracle.svm.interpreter.metadata.CremaResolvedObjectType;
+import com.oracle.svm.interpreter.metadata.CremaResolvedObjectType.EnclosingMethodInfo;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
 import com.oracle.svm.interpreter.metadata.InterpreterUnresolvedSignature;
+import com.oracle.svm.interpreter.metadata.RuntimeLoadedClassHierarchy;
+import com.oracle.svm.shared.BuildPhaseProvider.ReadyForCompilation;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.BasedOnJDKFile;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.nodes.extended.MembarNode;
-import jdk.graal.compiler.word.Word;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+@InternalVMMethod
 public class CremaSupportImpl implements CremaSupport {
     private static final int[] EMPTY_INT_ARRAY = new int[0];
     private final MethodHandleIntrinsics<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> methodHandleIntrinsics = new MethodHandleIntrinsics<>();
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    @Override
-    public ResolvedJavaType createInterpreterType(DynamicHub hub, ResolvedJavaType type) {
-        BuildTimeInterpreterUniverse btiUniverse = BuildTimeInterpreterUniverse.singleton();
-        AnalysisType analysisType = (AnalysisType) type;
-        AnalysisUniverse analysisUniverse = analysisType.getUniverse();
-
-        /* query type from universe, maybe already exists (due to method creation) */
-        InterpreterResolvedJavaType interpreterType = btiUniverse.getOrCreateType(analysisType);
-
-        ResolvedJavaMethod[] declaredMethods = interpreterType.getDeclaredMethods(false);
-        assert declaredMethods == null || declaredMethods == InterpreterResolvedJavaMethod.EMPTY_ARRAY : "should only be set once";
-
-        if (analysisType.isPrimitive()) {
-            return interpreterType;
-        }
-
-        List<InterpreterResolvedJavaMethod> methods = buildInterpreterMethods(analysisType, analysisUniverse, btiUniverse);
-        List<InterpreterResolvedJavaField> fields = buildInterpreterFields(analysisType, analysisUniverse, btiUniverse);
-
-        ((InterpreterResolvedObjectType) interpreterType).setDeclaredMethods(methods.toArray(InterpreterResolvedJavaMethod.EMPTY_ARRAY));
-        ((InterpreterResolvedObjectType) interpreterType).setDeclaredFields(fields.toArray(InterpreterResolvedJavaField.EMPTY_ARRAY));
-
-        return interpreterType;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    private static List<InterpreterResolvedJavaMethod> buildInterpreterMethods(AnalysisType analysisType, AnalysisUniverse analysisUniverse, BuildTimeInterpreterUniverse btiUniverse) {
-        List<InterpreterResolvedJavaMethod> methods = new ArrayList<>();
-
-        // add declared methods
-        for (ResolvedJavaMethod wrappedMethod : analysisType.getWrapped().getDeclaredMethods(false)) {
-            addSupportedElements(btiUniverse, analysisUniverse, methods, wrappedMethod);
-        }
-        // add declared constructors
-        for (ResolvedJavaMethod wrappedMethod : analysisType.getWrapped().getDeclaredConstructors(false)) {
-            addSupportedElements(btiUniverse, analysisUniverse, methods, wrappedMethod);
-        }
-
-        return methods;
-    }
-
-    private static void addSupportedElements(BuildTimeInterpreterUniverse btiUniverse, AnalysisUniverse analysisUniverse, List<InterpreterResolvedJavaMethod> methods,
-                    ResolvedJavaMethod wrappedMethod) {
-        if (!analysisUniverse.hostVM().platformSupported(wrappedMethod)) {
-            /* ignore e.g. hosted methods */
-            return;
-        }
-
-        AnalysisMethod analysisMethod;
-        try {
-            analysisMethod = analysisUniverse.lookup(wrappedMethod);
-        } catch (DeletedElementException e) {
-            /* deleted via substitution */
-            return;
-        } catch (UnsupportedPlatformException e) {
-            /* Method has hosted type in signature */
-            return;
-        }
-        InterpreterResolvedJavaMethod method = btiUniverse.getOrCreateMethod(analysisMethod);
-        if (!method.isAbstract()) {
-            method.setNativeEntryPoint(new MethodPointer(analysisMethod));
-        }
-        methods.add(method);
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    private static List<InterpreterResolvedJavaField> buildInterpreterFields(AnalysisType analysisType, AnalysisUniverse analysisUniverse, BuildTimeInterpreterUniverse btiUniverse) {
-        List<InterpreterResolvedJavaField> fields = new ArrayList<>();
-        buildInterpreterFieldsFromArray(analysisUniverse, btiUniverse, analysisType.getWrapped().getInstanceFields(false), fields);
-        buildInterpreterFieldsFromArray(analysisUniverse, btiUniverse, analysisType.getWrapped().getStaticFields(), fields);
-        return fields;
-    }
-
-    @Platforms(Platform.HOSTED_ONLY.class)
-    private static void buildInterpreterFieldsFromArray(AnalysisUniverse analysisUniverse, BuildTimeInterpreterUniverse btiUniverse, ResolvedJavaField[] declaredFields,
-                    List<InterpreterResolvedJavaField> fields) {
-        for (ResolvedJavaField wrappedField : declaredFields) {
-            if (wrappedField.isInternal()) {
-                /* ignore internal fields */
-                continue;
-            }
-            if (!analysisUniverse.hostVM().platformSupported(wrappedField)) {
-                /* ignore e.g. hosted fields */
-                continue;
-            }
-            if (wrappedField.getType() instanceof ResolvedJavaType resolvedFieldType && !analysisUniverse.hostVM().platformSupported(resolvedFieldType)) {
-                /* ignore fields with unsupported types */
-                continue;
-            }
-            AnalysisField analysisField;
-            try {
-                analysisField = analysisUniverse.lookup(wrappedField);
-            } catch (DeletedElementException e) {
-                /* deleted */
-                continue;
-            }
-            InterpreterResolvedJavaField field = btiUniverse.getOrCreateField(analysisField);
-            fields.add(field);
-        }
-    }
+    private final CremaLoadingConstraints loadingConstraints = new CremaLoadingConstraints();
+    private final CanonicalMetaspaceLongArrayCache canonicalMetaspaceInterfaceHashTableCache = new CanonicalMetaspaceLongArrayCache();
+    @UnknownPrimitiveField(availability = ReadyForCompilation.class) //
+    private CFunctionPointer enterDirectInterpreterStubEntryPoint;
 
     @Override
-    public DynamicHub createHub(ParserKlass parsed, ClassDefinitionInfo info, int typeID, String externalName, Module module, ClassLoader classLoader, Class<?> superClass,
+    public DynamicHub createHub(ParserKlass parsed, ClassDefinitionInfo info, int typeID, String externalName,
+                    Module module, ClassLoader classLoader,
+                    Class<?> superClass,
                     Class<?>[] superInterfaces) {
         String simpleBinaryName = getSimpleBinaryName(parsed);
         String sourceFile = getSourceFile(parsed);
         // The declaring class must be computed lazily
-        Object declaringClass = UNINITIALIZED_DECLARING_CLASS_SENTINEL;
         String classSignature = getClassSignature(parsed);
         boolean isValueBased = (parsed.getFlags() & Constants.ACC_VALUE_BASED) != 0;
         int modifiers = getClassModifiers(parsed);
@@ -261,20 +189,16 @@ public class CremaSupportImpl implements CremaSupport {
          */
         boolean isInterface = Modifier.isInterface(modifiers);
         boolean isRecord = Modifier.isFinal(modifiers) && superClass == Record.class && parsed.getAttribute(RecordAttribute.NAME) != null;
-        // GR-62320 This should be set based on build-time and run-time arguments.
-        boolean assertionsEnabled = true;
         boolean isSealed = isSealed(parsed);
         boolean declaresDefaultMethods = isInterface && declaresDefaultMethods(parsed);
         boolean hasDefaultMethods = declaresDefaultMethods || hasInheritedDefaultMethods(superClass, superInterfaces);
-        boolean isLambdaFormHidden = false;
         boolean isProxyClass = false;
-        short hubFlags = DynamicHub.makeFlags(false, isInterface, info.isHidden(), isRecord, assertionsEnabled, hasDefaultMethods, declaresDefaultMethods, isSealed, false, isLambdaFormHidden, false,
-                        isProxyClass);
+        short hubFlags = DynamicHub.makeFlags(false, isInterface, info.isHidden(), isRecord, hasDefaultMethods, declaresDefaultMethods, isSealed, false, false, isProxyClass);
 
         Object interfacesEncoding = getInterfaceEncodings(superInterfaces);
 
-        Class<?>[] transitiveSuperInterfaces = getSortedTransitiveSuperInterfaces(superClass, superInterfaces);
-        AbstractCremaDispatchTable dispatchTable = createDispatchTable(parsed, superClass, transitiveSuperInterfaces);
+        Class<?>[] dispatchTransitiveSuperInterfaces = getSortedTransitiveSuperInterfaces(superClass, superInterfaces);
+        AbstractCremaDispatchTable dispatchTable = createDispatchTable(parsed, classLoader, superClass, dispatchTransitiveSuperInterfaces);
 
         /*
          * Compute the type check slots depending on the kind of type
@@ -296,17 +220,18 @@ public class CremaSupportImpl implements CremaSupport {
          * - Interfaces with interfaceIDs > THRESHOLD are covered by the type check slot array above.
          * @formatter:on
          */
-        DynamicHub superHub = DynamicHub.fromClass(superClass);
+        DynamicHub typeCheckSuperHub = DynamicHub.fromClass(superClass);
+        DynamicHub superHub = isInterface ? null : typeCheckSuperHub;
         int interfaceID = isInterface ? TypeIDs.singleton().nextInterfaceId() : DynamicHub.NO_INTERFACE_ID;
         short numClassTypes;
         short typeIDDepth;
         if (isInterface) {
-            assert superHub.getNumClassTypes() == 1;
-            typeIDDepth = -1;
+            assert typeCheckSuperHub.getNumClassTypes() == 1;
+            typeIDDepth = DynamicHub.INTERFACE_TYPE_ID_DEPTH;
             numClassTypes = 1;
         } else {
-            int intDepth = superHub.getTypeIDDepth() + 1;
-            int intNumClassTypes = superHub.getNumClassTypes() + 1;
+            int intDepth = typeCheckSuperHub.getTypeIDDepth() + 1;
+            int intNumClassTypes = typeCheckSuperHub.getNumClassTypes() + 1;
             VMError.guarantee(intDepth == (short) intDepth, "Type depth overflow");
             VMError.guarantee(intNumClassTypes == (short) intNumClassTypes, "Num class types overflow");
             typeIDDepth = (short) intDepth;
@@ -314,17 +239,21 @@ public class CremaSupportImpl implements CremaSupport {
         }
 
         /* Compute type check data, which might be based on interface hashing. */
-        TypeCheckData typeCheckData = computeTypeCheckData(typeID, isInterface, numClassTypes, superHub, dispatchTable, transitiveSuperInterfaces, transitiveSuperInterfaces);
+        int[] typeCheckInterfaceIDs = getTypeCheckInterfaceIDs(dispatchTransitiveSuperInterfaces, isInterface ? interfaceID : DynamicHub.NO_INTERFACE_ID);
+        TypeCheckData typeCheckData = computeTypeCheckData(typeID, isInterface, numClassTypes, typeCheckSuperHub, dispatchTable, typeCheckInterfaceIDs, dispatchTransitiveSuperInterfaces);
 
         int[] openTypeWorldTypeCheckSlots = typeCheckData.openTypeWorldTypeCheckSlots();
-        int[] openTypeWorldInterfaceHashTable = typeCheckData.openTypeWorldInterfaceHashTable();
+        long[] openTypeWorldInterfaceHashTable = typeCheckData.openTypeWorldInterfaceHashTable();
         int openTypeWorldInterfaceHashParam = typeCheckData.openTypeWorldInterfaceHashParam();
         // number of interfaces which are not covered by hashing and need to be iterated
         short numIterableInterfaces = typeCheckData.numIterableInterfaces();
 
+        int[] metaspaceTypeCheckSlots = Metaspace.singleton().copyToMetaspace(openTypeWorldTypeCheckSlots);
+        long[] metaspaceInterfaceHashTable = canonicalMetaspaceInterfaceHashTableCache.getOrCreate(openTypeWorldInterfaceHashTable);
+
         // Compute fields layout
-        InterpreterResolvedObjectType superType = (InterpreterResolvedObjectType) superHub.getInterpreterType();
-        FieldLayout fieldLayout = FieldLayout.build(parsed.getFields(), superType.getAfterFieldsOffset());
+        InterpreterResolvedObjectType typeCheckSuperType = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(typeCheckSuperHub);
+        FieldLayout fieldLayout = FieldLayout.build(parsed.getFields(), typeCheckSuperType.getAfterFieldsOffset());
 
         int afterFieldsOffset;
         if (isInterface) {
@@ -334,42 +263,43 @@ public class CremaSupportImpl implements CremaSupport {
         }
 
         /* Allocate DynamicHub. */
-        int hubNumVTableEntries = dispatchTable.cremaVTableLength(transitiveSuperInterfaces);
+        int hubNumVTableEntries = dispatchTable.needsSvmVTable() ? dispatchTable.svmVTableLength(dispatchTransitiveSuperInterfaces) : 0;
         DynamicHub hub = DynamicHub.allocate(externalName, superHub, interfacesEncoding, null,
-                        sourceFile, modifiers, hubFlags, classLoader, simpleBinaryName, module, declaringClass, classSignature,
+                        sourceFile, modifiers, hubFlags, classLoader, simpleBinaryName, module, UNINITIALIZED_DECLARING_CLASS_SENTINEL, classSignature,
                         typeID, interfaceID,
-                        hasClassInitializer(parsed), numClassTypes, typeIDDepth, numIterableInterfaces, openTypeWorldTypeCheckSlots, openTypeWorldInterfaceHashTable, openTypeWorldInterfaceHashParam,
+                        hasClassInitializer(parsed), numClassTypes, typeIDDepth, numIterableInterfaces, metaspaceTypeCheckSlots, metaspaceInterfaceHashTable, openTypeWorldInterfaceHashParam,
                         hubNumVTableEntries,
                         fieldLayout.getReferenceFieldsOffsets(), afterFieldsOffset, isValueBased, info);
 
         /* Allocate Crema type. */
-        assert superHub == DynamicHub.fromClass(superClass);
+        assert typeCheckSuperHub == DynamicHub.fromClass(superClass);
         InterpreterResolvedObjectType[] interfaces = getInterpreterInterfaces(hub);
 
         InterpreterResolvedJavaType componentType = null;
         DynamicHub componentHub = hub.getComponentHub();
         if (componentHub != null) {
-            componentType = (InterpreterResolvedJavaType) componentHub.getInterpreterType();
+            componentType = (InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(componentHub);
         }
         CremaResolvedObjectType thisType = InterpreterResolvedObjectType.createForCrema(
                         parsed,
-                        hub.getModifiers(),
-                        componentType, superType, interfaces,
+                        componentType, isInterface ? null : typeCheckSuperType, interfaces,
                         DynamicHub.toClass(hub),
                         fieldLayout.getStaticReferenceFieldCount(), fieldLayout.getStaticPrimitiveFieldSize());
 
         thisType.setConstantPool(new RuntimeInterpreterConstantPool(thisType, parsed));
 
-        dispatchTable.registerClass(thisType);
+        dispatchTable.registerClass(thisType, dispatchTransitiveSuperInterfaces);
 
         /*
          * Set vtable and methods. Compute the vtable first, because it will assign vtable indices
          * to methods.
          */
-        InterpreterResolvedJavaMethod[] completeVTable = dispatchTable.cremaVTable(transitiveSuperInterfaces).toArray(InterpreterResolvedJavaMethod.EMPTY_ARRAY);
-        assert completeVTable.length == hubNumVTableEntries;
-        thisType.setVtable(completeVTable);
-        fillVTable(hub, completeVTable);
+        InterpreterResolvedJavaMethod[] completeVTable = dispatchTable.cremaVTable().toArray(InterpreterResolvedJavaMethod.EMPTY_ARRAY);
+        assert completeVTable.length == hubNumVTableEntries || !dispatchTable.needsSvmVTable();
+        thisType.setVtable(completeVTable, dispatchTable.vtableLength(), dispatchTable.mirandaMethodsStart());
+        if (dispatchTable.needsSvmVTable()) {
+            fillVTable(hub, completeVTable);
+        }
 
         thisType.setDeclaredMethods(dispatchTable.declaredMethods());
 
@@ -382,17 +312,24 @@ public class CremaSupportImpl implements CremaSupport {
         }
         thisType.setAfterFieldsOffset(fieldLayout.afterInstanceFieldsOffset());
         thisType.setDeclaredFields(declaredFields);
+        thisType.sortDeclaredFields();
 
-        initStaticFields(thisType, parsed.getFields());
+        Class<?> dynamicNestHost = info.dynamicNest;
+        if (dynamicNestHost != null) {
+            thisType.setNestHost((InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(dynamicNestHost)));
+        }
 
         // Done
-        hub.setInterpreterType(thisType);
+        DynamicHubUtils.setInterpreterType(hub, thisType);
 
         hub.getCompanion().setHubMetadata(new RuntimeDynamicHubMetadata(thisType));
         hub.getCompanion().setReflectionMetadata(new RuntimeReflectionMetadata(thisType));
 
         // Ensure all metadata is stored before publication
         MembarNode.memoryBarrier(MembarNode.FenceKind.STORE_STORE);
+        if (SubstrateOptions.useRistretto()) {
+            RuntimeLoadedClassHierarchy.registerRuntimeType(thisType);
+        }
 
         return hub;
     }
@@ -400,7 +337,7 @@ public class CremaSupportImpl implements CremaSupport {
     private static InterpreterResolvedObjectType[] getInterpreterInterfaces(DynamicHub hub) {
         InterpreterResolvedObjectType[] interfaces = new InterpreterResolvedObjectType[hub.getInterfaces().length];
         for (int i = 0; i < interfaces.length; i++) {
-            interfaces[i] = (InterpreterResolvedObjectType) hub.getInterfaces()[i].getInterpreterType();
+            interfaces[i] = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(hub.getInterfaces()[i]);
         }
         return interfaces;
     }
@@ -447,7 +384,7 @@ public class CremaSupportImpl implements CremaSupport {
     }
 
     private static TypeCheckData computeTypeCheckData(int typeID, boolean typeIsInterface, short numClassTypes, DynamicHub superHub,
-                    AbstractCremaDispatchTable dispatchTable, Class<?>[] typeCheckTransitiveSuperInterfaces, Class<?>[] dispatchTransitiveSuperInterfaces) {
+                    AbstractCremaDispatchTable dispatchTable, int[] typeCheckInterfaceIDs, Class<?>[] dispatchTransitiveSuperInterfaces) {
         /*
          * The dispatch table will look like:
          * @formatter:off
@@ -468,16 +405,33 @@ public class CremaSupportImpl implements CremaSupport {
             iTableStartingIndices = null;
         }
 
-        return computeTypeCheckData(typeID, typeIsInterface, numClassTypes, superHub, typeCheckTransitiveSuperInterfaces, iTableStartingIndices);
+        return computeTypeCheckData(typeID, typeIsInterface, numClassTypes, superHub, typeCheckInterfaceIDs, iTableStartingIndices);
     }
 
-    private static TypeCheckData computeTypeCheckData(int typeID, boolean typeIsInterface, short numClassTypes, DynamicHub superHub, Class<?>[] typeCheckTransitiveSuperInterfaces,
-                    int[] iTableStartingIndices) {
-        int[] interfaceIDs = new int[typeCheckTransitiveSuperInterfaces.length];
-        for (int i = 0; i < typeCheckTransitiveSuperInterfaces.length; i++) {
-            interfaceIDs[i] = DynamicHub.fromClass(typeCheckTransitiveSuperInterfaces[i]).getInterfaceID();
+    private static int[] getTypeCheckInterfaceIDs(Class<?>[] transitiveSuperInterfaces, int currentInterfaceID) {
+        int[] interfaceIDs = new int[transitiveSuperInterfaces.length + (currentInterfaceID != DynamicHub.NO_INTERFACE_ID ? 1 : 0)];
+        for (int i = 0; i < transitiveSuperInterfaces.length; i++) {
+            interfaceIDs[i] = DynamicHub.fromClass(transitiveSuperInterfaces[i]).getInterfaceID();
+            VMError.guarantee(interfaceIDs[i] != DynamicHub.NO_INTERFACE_ID, "Interface-like type must have an interface ID");
         }
+        if (currentInterfaceID != DynamicHub.NO_INTERFACE_ID) {
+            /*
+             * Open-world type check data require interfaces to contain themselves.
+             * `transitiveSuperInterfaces` only contains inherited superinterfaces. Therefore, when
+             * building the type-check metadata for an interface, insert the interface's own ID into
+             * the sorted inherited-superinterface ID list.
+             */
+            int insertionIndex = Arrays.binarySearch(interfaceIDs, 0, transitiveSuperInterfaces.length, currentInterfaceID);
+            VMError.guarantee(insertionIndex < 0, "Current interface must not already be present in transitive superinterfaces");
+            insertionIndex = -insertionIndex - 1;
+            System.arraycopy(interfaceIDs, insertionIndex, interfaceIDs, insertionIndex + 1, transitiveSuperInterfaces.length - insertionIndex);
+            interfaceIDs[insertionIndex] = currentInterfaceID;
+        }
+        return interfaceIDs;
+    }
 
+    private static TypeCheckData computeTypeCheckData(int typeID, boolean typeIsInterface, short numClassTypes, DynamicHub superHub, int[] typeCheckInterfaceIDs,
+                    int[] iTableStartingIndices) {
         int[] typeHierarchy = new int[numClassTypes];
         System.arraycopy(superHub.getOpenTypeWorldTypeCheckSlots(), 0, typeHierarchy, 0, superHub.getNumClassTypes());
 
@@ -489,12 +443,12 @@ public class CremaSupportImpl implements CremaSupport {
         long vTableBaseOffset = KnownOffsets.singleton().getVTableBaseOffset();
         long vTableEntrySize = KnownOffsets.singleton().getVTableEntrySize();
 
-        return DynamicHubUtils.computeOpenTypeWorldTypeCheckData(!typeIsInterface && iTableStartingIndices != null, typeHierarchy, interfaceIDs, iTableStartingIndices, vTableBaseOffset,
+        return DynamicHubUtils.computeOpenTypeWorldTypeCheckData(!typeIsInterface && iTableStartingIndices != null, typeHierarchy, typeCheckInterfaceIDs, iTableStartingIndices, vTableBaseOffset,
                         vTableEntrySize);
     }
 
     private static void fillVTable(DynamicHub hub, InterpreterResolvedJavaMethod[] vtable) {
-        int wordSize = ConfigurationValues.getTarget().wordSize;
+        int wordSize = SubstrateTarget.getWordSize();
         assert KnownOffsets.singleton().getVTableEntrySize() == wordSize : "only word size is implemented at the moment";
 
         Pointer hubStart = Word.objectToUntrackedPointer(hub);
@@ -503,7 +457,16 @@ public class CremaSupportImpl implements CremaSupport {
         Pointer pos = hubStart.add(KnownOffsets.singleton().getVTableBaseOffset());
         for (int i = 0; i < vtable.length; i++) {
             InterpreterResolvedJavaMethod method = vtable[i];
-            WordBase entry = method.hasNativeEntryPoint() ? method.getNativeEntryPoint() : getCremaStubForVTableIndex(i);
+            Pointer entry = method.hasNativeEntryPoint() ? (Pointer) method.getNativeEntryPoint() : getCremaStubForVTableIndex(i);
+
+            if (SubstrateOptions.useRelativeCodePointers()) {
+                /*
+                 * vtables contain offsets from the code base. It's fine for them to be negative
+                 * (overflow/underflow) when the code is loaded below the code base, which can
+                 * include interpreter stubs that are not part of the text section.
+                 */
+                entry = entry.subtract(KnownIntrinsics.codeBase());
+            }
 
             pos.writeWord(0, entry);
             pos = pos.add(wordSize);
@@ -511,18 +474,14 @@ public class CremaSupportImpl implements CremaSupport {
         }
     }
 
-    private static AbstractCremaDispatchTable createDispatchTable(ParserKlass parsed, Class<?> superClass, Class<?>[] transitiveSuperInterfaces) {
-        CremaPartialType partialType = new CremaPartialType(parsed, superClass, transitiveSuperInterfaces);
+    private static AbstractCremaDispatchTable createDispatchTable(ParserKlass parsed, ClassLoader loader, Class<?> superClass, Class<?>[] transitiveSuperInterfaces) {
+        CremaPartialType partialType = new CremaPartialType(parsed, loader, superClass, transitiveSuperInterfaces);
         try {
             if (Modifier.isInterface(parsed.getFlags())) {
-                return new CremaInterfaceDispatchTable(partialType);
+                var tables = VTable.create(partialType, false, false, true, false);
+                return new CremaInterfaceDispatchTable(tables, partialType);
             } else {
-                /*
-                 * GR-70607: once we handle vtable indicies better in crema we should enable
-                 * mirandas.
-                 */
-                boolean addMirandas = false;
-                var tables = VTable.create(partialType, false, false, addMirandas);
+                var tables = VTable.create(partialType, false, false, true, false);
                 return new CremaInstanceDispatchTable(tables, partialType);
             }
         } catch (MethodTableException e) {
@@ -532,7 +491,7 @@ public class CremaSupportImpl implements CremaSupport {
 
     @Override
     public DynamicHub getOrCreateArrayHub(DynamicHub componentHub) {
-        InterpreterResolvedJavaType componentType = (InterpreterResolvedJavaType) componentHub.getInterpreterType();
+        InterpreterResolvedJavaType componentType = (InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(componentHub);
         synchronized (componentType) {
             DynamicHub existingArrayHub = componentHub.getArrayHub();
             if (existingArrayHub != null) {
@@ -542,73 +501,112 @@ public class CremaSupportImpl implements CremaSupport {
         }
     }
 
-    private static DynamicHub createArrayHub(DynamicHub componentHub) {
+    private DynamicHub createArrayHub(DynamicHub componentHub) {
+        int dimensions = componentHub.getArrayDimensions() + 1;
+        DynamicHub elementalHub = dimensions == 1 ? componentHub : componentHub.getArrayElementalHub();
+        if (dimensions > Constants.MAX_ARRAY_DIMENSIONS) {
+            throw new IllegalArgumentException();
+        }
+
         String name;
         if (componentHub.isArray()) {
             name = '[' + componentHub.getName();
-        } else {
+        } else if (componentHub.isPrimitive()) {
             name = '[' + DynamicHub.toClass(componentHub).descriptorString();
+        } else {
+            name = "[L" + componentHub.getName() + ';';
         }
         DynamicHub superHub = DynamicHub.fromClass(Object.class);
-        int modifiers = (componentHub.getModifiers() & (ACC_PUBLIC | ACC_PRIVATE | ACC_PROTECTED)) | ACC_FINAL | ACC_ABSTRACT;
-        short flags = DynamicHub.makeFlags(false, false, false, false, false, false, false, false, false, false, true, false);
+        int javaModifiers = (componentHub.getModifiers() & (ACC_PUBLIC | ACC_PRIVATE | ACC_PROTECTED)) | ACC_FINAL | ACC_ABSTRACT;
+        int jvmModifiers = (DynamicHubUtils.getInterpreterType(componentHub).getModifiers() & (ACC_PUBLIC | ACC_PRIVATE | ACC_PROTECTED)) | ACC_FINAL | ACC_ABSTRACT;
+        short flags = DynamicHub.makeFlags(false, false, false, false, false, false, false, false, true, false);
         ClassLoader loader = componentHub.getClassLoader();
         Module module = componentHub.getModule();
         int typeID = TypeIDs.singleton().nextTypeId();
 
-        int dimensions = 1;
-        DynamicHub elementalHub = componentHub;
-        while (elementalHub.isArray()) {
-            dimensions += 1;
-            elementalHub = elementalHub.getComponentHub();
-        }
         DynamicHub typeCheckSuperHub = getArrayTypeCheckSuperHub(elementalHub, dimensions);
-        Class<?>[] transitiveSuperInterfaces = getSortedTransitiveArrayInterfaces(elementalHub, dimensions);
 
-        int intDepth = typeCheckSuperHub.getTypeIDDepth() + 1;
-        int intNumClassTypes = typeCheckSuperHub.getNumClassTypes() + 1;
-        VMError.guarantee(intDepth == (short) intDepth, "Type depth overflow");
-        VMError.guarantee(intNumClassTypes == (short) intNumClassTypes, "Num class types overflow");
-        short typeIDDepth = (short) intDepth;
-        short numClassTypes = (short) intNumClassTypes;
+        int interfaceID = DynamicHub.NO_INTERFACE_ID;
+        short typeIDDepth;
+        short numClassTypes;
+        boolean isInterfaceLikeArray = elementalHub.isInterface();
+        if (isInterfaceLikeArray) {
+            numClassTypes = (short) typeCheckSuperHub.getNumClassTypes();
+            typeIDDepth = DynamicHub.INTERFACE_ARRAY_TYPE_ID_DEPTH;
+        } else {
+            int intDepth = typeCheckSuperHub.getTypeIDDepth() + 1;
+            int intNumClassTypes = typeCheckSuperHub.getNumClassTypes() + 1;
+            VMError.guarantee(intDepth == (short) intDepth, "Type depth overflow");
+            VMError.guarantee(intNumClassTypes == (short) intNumClassTypes, "Num class types overflow");
+            typeIDDepth = (short) intDepth;
+            numClassTypes = (short) intNumClassTypes;
+        }
 
         // use Object[] as a prototype for interfaceEncodings and vtables
         DynamicHub objectArrayHub = DynamicHub.fromClass(Object[].class);
-        InterpreterResolvedObjectType objectArrayType = (InterpreterResolvedObjectType) objectArrayHub.getInterpreterType();
+        InterpreterResolvedObjectType objectArrayType = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(objectArrayHub);
         DynamicHub[] interfaceEncodings = (DynamicHub[]) objectArrayHub.getInterfacesEncoding();
 
-        TypeCheckData typeCheckData = computeTypeCheckData(typeID, false, numClassTypes, typeCheckSuperHub, transitiveSuperInterfaces, null);
-        int[] openTypeWorldTypeCheckSlots = typeCheckData.openTypeWorldTypeCheckSlots();
-        int[] openTypeWorldInterfaceHashTable = typeCheckData.openTypeWorldInterfaceHashTable();
-        int openTypeWorldInterfaceHashParam = typeCheckData.openTypeWorldInterfaceHashParam();
-        // number of interfaces which are not covered by hashing and need to be iterated
-        short numIterableInterfaces = typeCheckData.numIterableInterfaces();
+        int[] typeCheckSlots;
+        long[] interfaceHashTable;
+        int openTypeWorldInterfaceHashParam;
+        short numIterableInterfaces;
+        if (isInterfaceLikeArray) {
+            /*
+             * Interface-array membership is derived from the array rank and elemental type. The
+             * class display and ordinary marker-interface memberships match the Object array of
+             * the same dimension, so their immutable storage can be shared, including any iterative
+             * marker-interface entries.
+             * Both image-heap and metaspace arrays remain at fixed addresses and can be read by
+             * GC code.
+             */
+            typeCheckSlots = typeCheckSuperHub.getOpenTypeWorldTypeCheckSlots();
+            interfaceHashTable = typeCheckSuperHub.getOpenTypeWorldInterfaceHashTable();
+            openTypeWorldInterfaceHashParam = typeCheckSuperHub.getOpenTypeWorldInterfaceHashParam();
+            numIterableInterfaces = (short) typeCheckSuperHub.getNumIterableInterfaceTypes();
+        } else {
+            // Only the two ordinary marker interfaces need membership entries at each dimension.
+            int[] typeCheckInterfaceIDs = {DynamicHub.fromClass(Cloneable.class).getInterfaceID(), DynamicHub.fromClass(Serializable.class).getInterfaceID()};
+            Arrays.sort(typeCheckInterfaceIDs);
+            TypeCheckData typeCheckData = computeTypeCheckData(typeID, isInterfaceLikeArray, numClassTypes, typeCheckSuperHub, typeCheckInterfaceIDs, null);
+            typeCheckSlots = Metaspace.singleton().copyToMetaspace(typeCheckData.openTypeWorldTypeCheckSlots());
+            interfaceHashTable = canonicalMetaspaceInterfaceHashTableCache.getOrCreate(typeCheckData.openTypeWorldInterfaceHashTable());
+            openTypeWorldInterfaceHashParam = typeCheckData.openTypeWorldInterfaceHashParam();
+            numIterableInterfaces = typeCheckData.numIterableInterfaces();
+        }
 
         InterpreterResolvedJavaMethod[] cremaVTable = objectArrayType.getVtable();
         int vTableEntries = cremaVTable.length;
         ClassDefinitionInfo info = ClassDefinitionInfo.EMPTY;
 
-        DynamicHub arrayHub = DynamicHub.allocate(name, superHub, interfaceEncodings, componentHub, null, modifiers, flags,
-                        loader, null, module, null, null, typeID, DynamicHub.NO_INTERFACE_ID, false, numClassTypes, typeIDDepth,
-                        numIterableInterfaces, openTypeWorldTypeCheckSlots, openTypeWorldInterfaceHashTable, openTypeWorldInterfaceHashParam,
+        DynamicHub arrayHub = DynamicHub.allocate(name, superHub, interfaceEncodings, componentHub, null, javaModifiers, flags,
+                        loader, null, module, null, null, typeID, interfaceID, false, numClassTypes, typeIDDepth,
+                        numIterableInterfaces, typeCheckSlots, interfaceHashTable, openTypeWorldInterfaceHashParam,
                         vTableEntries, EMPTY_INT_ARRAY, -1, false, info);
-        InterpreterResolvedJavaType componentType = (InterpreterResolvedJavaType) componentHub.getInterpreterType();
-        InterpreterResolvedObjectType superType = (InterpreterResolvedObjectType) superHub.getInterpreterType();
+        InterpreterResolvedJavaType componentType = (InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(componentHub);
+        InterpreterResolvedObjectType superType = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(superHub);
         InterpreterResolvedObjectType[] interfaces = getInterpreterInterfaces(arrayHub);
 
         InterpreterResolvedObjectType thisType = InterpreterResolvedObjectType.createForInterpreter(
                         '[' + componentType.getName(),
-                        arrayHub.getModifiers(),
+                        jvmModifiers,
                         componentType, superType, interfaces, null,
                         DynamicHub.toClass(arrayHub), false);
 
-        thisType.setVtable(cremaVTable);
+        thisType.setVtable(cremaVTable, objectArrayType.getClassVtableLength(),
+                        // Cloneable and Serializable do not declare any method, the miranda list is thus empty.
+                        objectArrayType.getClassVtableLength());
+        thisType.setDeclaredMethods(InterpreterResolvedJavaMethod.EMPTY_ARRAY);
+        thisType.setDeclaredFields(InterpreterResolvedJavaField.EMPTY_ARRAY);
         fillVTable(arrayHub, cremaVTable);
 
-        arrayHub.setInterpreterType(thisType);
+        DynamicHubUtils.setInterpreterType(arrayHub, thisType);
 
         // Ensure all metadata is stored before publication
         MembarNode.memoryBarrier(MembarNode.FenceKind.STORE_STORE);
+        if (SubstrateOptions.useRistretto()) {
+            RuntimeLoadedClassHierarchy.registerRuntimeType(thisType);
+        }
 
         componentHub.setArrayHub(arrayHub);
         return arrayHub;
@@ -647,67 +645,15 @@ public class CremaSupportImpl implements CremaSupport {
         return typeCheckSuperHub;
     }
 
-    private static Class<?>[] getSortedTransitiveArrayInterfaces(DynamicHub elementalHub, int dimensions) {
-        // All arrays implicitly implement Cloneable and Serializable
-        // Foo[] also "implements" I[] if Foo implements I
-        // As a result Foo[][] also "implements" Cloneable[] and Serializable[]
-        HashSet<Class<?>> map = new HashSet<>();
-        DynamicHub cloneableHub = DynamicHub.fromClass(Cloneable.class);
-        DynamicHub serializableHub = DynamicHub.fromClass(Serializable.class);
-        map.add(DynamicHub.toClass(cloneableHub));
-        map.add(DynamicHub.toClass(serializableHub));
-        for (int i = 0; i < dimensions - 1; i++) {
-            cloneableHub = cloneableHub.getOrCreateArrayHub();
-            serializableHub = serializableHub.getOrCreateArrayHub();
-            map.add(DynamicHub.toClass(cloneableHub));
-            map.add(DynamicHub.toClass(serializableHub));
-        }
-
-        Class<?> current = DynamicHub.toClass(elementalHub);
-        while (current != null) {
-            for (Class<?> interfaceClass : current.getInterfaces()) {
-                collectArrayInterfaces(interfaceClass, map, dimensions);
-            }
-            current = current.getSuperclass();
-        }
-
-        Class<?>[] result = map.toArray(new Class<?>[0]);
-        Arrays.sort(result, Comparator.comparing(c -> DynamicHub.fromClass(c).getInterfaceID()));
-        return result;
-    }
-
-    private static void collectArrayInterfaces(Class<?> interfaceClass, HashSet<Class<?>> result, int dimensions) {
-        DynamicHub arrayOfInterfaceClass = DynamicHub.fromClass(interfaceClass);
-        for (int i = 0; i < dimensions; i++) {
-            arrayOfInterfaceClass = arrayOfInterfaceClass.getOrCreateArrayHub();
-        }
-        if (result.add(DynamicHub.toClass(arrayOfInterfaceClass))) {
-            for (Class<?> superInterface : interfaceClass.getInterfaces()) {
-                collectArrayInterfaces(superInterface, result, dimensions);
-            }
-        }
-    }
-
-    private static void initStaticFields(CremaResolvedObjectType type, ParserField[] fields) {
-        // GR-61367: Currently done eagerly, but should be done during linking.
-        InterpreterResolvedJavaField[] declaredFields = type.getDeclaredFields();
+    private static void initStaticFields(CremaResolvedObjectType type) {
+        CremaResolvedJavaFieldImpl[] declaredFields = type.getDeclaredFields();
         for (int i = 0; i < declaredFields.length; i++) {
-            InterpreterResolvedJavaField resolvedField = declaredFields[i];
-            ParserField parsedField = fields[i];
-            assert resolvedField.getSymbolicName() == parsedField.getName();
-            assert resolvedField.isStatic() == parsedField.isStatic();
+            CremaResolvedJavaFieldImpl resolvedField = declaredFields[i];
             if (resolvedField.isStatic()) {
-                ConstantValueAttribute cva = null;
-                for (Attribute attribute : parsedField.getAttributes()) {
-                    if (attribute.getName() == ConstantValueAttribute.NAME) {
-                        assert attribute instanceof ConstantValueAttribute;
-                        cva = (ConstantValueAttribute) attribute;
-                        break;
-                    }
-                }
+                ConstantValueAttribute cva = resolvedField.getAttribute(ConstantValueAttribute.NAME, ConstantValueAttribute.class);
                 if (cva != null) {
                     int constantValueIndex = cva.getConstantValueIndex();
-                    switch (parsedField.getKind()) {
+                    switch (TypeSymbols.getJavaKind(resolvedField.getSymbolicType())) {
                         case Boolean: {
                             assert type.getConstantPool().tagAt(constantValueIndex) == ConstantPool.Tag.INTEGER;
                             boolean c = type.getConstantPool().intAt(constantValueIndex) != 0;
@@ -811,7 +757,7 @@ public class CremaSupportImpl implements CremaSupport {
 
     private static boolean hasClassInitializer(ParserKlass parsed) {
         for (ParserMethod method : parsed.getMethods()) {
-            if (method.getName() == ParserSymbols.ParserNames._clinit_) {
+            if (method.isClassInitializer()) {
                 return true;
             }
         }
@@ -829,8 +775,7 @@ public class CremaSupportImpl implements CremaSupport {
     }
 
     private static boolean isSealed(ParserKlass parsed) {
-        PermittedSubclassesAttribute permittedSubclasses = (PermittedSubclassesAttribute) parsed.getAttribute(PermittedSubclassesAttribute.NAME);
-        return permittedSubclasses != null && permittedSubclasses.getClasses().length > 0;
+        return parsed.getAttribute(PermittedSubclassesAttribute.NAME, PermittedSubclassesAttribute.class) != null;
     }
 
     private static boolean hasInheritedDefaultMethods(Class<?> superClass, Class<?>[] superInterfaces) {
@@ -865,40 +810,40 @@ public class CremaSupportImpl implements CremaSupport {
     }
 
     static final class CremaPartialType implements PartialType<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> {
+
         private final ParserKlass parserKlass;
+        private final ClassLoader loader;
+        private final Symbol<Name> symbolicRuntimePackage;
         private final List<CremaPartialMethod> declared;
+        private final InterpreterResolvedObjectType superType;
         private final List<InterpreterResolvedJavaMethod> parentTable;
         private final EconomicMap<InterpreterResolvedJavaType, List<InterpreterResolvedJavaMethod>> interfacesData = EconomicMap.create(Equivalence.IDENTITY);
+
         private InterpreterResolvedObjectType thisJavaType;
 
         @SuppressWarnings("this-escape")
-        CremaPartialType(ParserKlass parsed, Class<?> superClass, Class<?>[] superInterfaces) {
+        CremaPartialType(ParserKlass parsed, ClassLoader loader, Class<?> superClass, Class<?>[] superInterfaces) {
             this.parserKlass = parsed;
-            parentTable = computeParentTable(superClass);
+            this.loader = loader;
+            this.symbolicRuntimePackage = SymbolsSupport.getNames().getOrCreate(TypeSymbols.getRuntimePackage(parsed.getType()));
+            this.superType = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(superClass));
+            this.parentTable = computeParentTable(superType);
             for (Class<?> intf : superInterfaces) {
                 DynamicHub intfHub = DynamicHub.fromClass(intf);
-                InterpreterResolvedObjectType interpreterType = (InterpreterResolvedObjectType) intfHub.getInterpreterType();
+                InterpreterResolvedObjectType interpreterType = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(intfHub);
                 // "vtable" contains the interface table prototype for interfaces
                 interfacesData.put(interpreterType, Arrays.asList(interpreterType.getVtable()));
             }
-            declared = new ArrayList<>();
+            this.declared = new ArrayList<>();
             for (ParserMethod m : parsed.getMethods()) {
                 declared.add(new CremaPartialMethod(this, m));
             }
         }
 
-        private static List<InterpreterResolvedJavaMethod> computeParentTable(Class<?> superClass) {
-            DynamicHub superHub = DynamicHub.fromClass(superClass);
-            InterpreterResolvedObjectType superType = (InterpreterResolvedObjectType) superHub.getInterpreterType();
+        private static List<InterpreterResolvedJavaMethod> computeParentTable(InterpreterResolvedObjectType superType) {
             InterpreterResolvedJavaMethod[] superVTableMirror = superType.getVtable();
-            // Computes the size of the parent's vtable, without the trailing itables.
-            long vTableEntrySize = KnownOffsets.singleton().getVTableEntrySize();
-            long minOffset = superVTableMirror.length * vTableEntrySize;
-            int[] typeSlots = superHub.getOpenTypeWorldTypeCheckSlots();
-            for (int i = superHub.getNumClassTypes(); i < typeSlots.length; i += 2) {
-                minOffset = Math.min(minOffset, typeSlots[i + 1]);
-            }
-            int superTableLen = Math.toIntExact(minOffset / vTableEntrySize);
+            int superTableLen = superType.getClassVtableLength();
+            VMError.guarantee(superTableLen >= 0 && superTableLen <= superVTableMirror.length, "Invalid parent table length");
             InterpreterResolvedJavaMethod[] superTable = Arrays.copyOf(superVTableMirror, superTableLen);
             return Arrays.asList(superTable);
         }
@@ -920,10 +865,8 @@ public class CremaSupportImpl implements CremaSupport {
 
         @Override
         public boolean sameRuntimePackage(InterpreterResolvedJavaType otherType) {
-            // GR-62339 runtime packages
-            ByteSequence thisRuntimePackage = TypeSymbols.getRuntimePackage(parserKlass.getType());
-            Symbol<Name> thatRuntimePackage = otherType.getSymbolicRuntimePackage();
-            return thisRuntimePackage.equals(thatRuntimePackage);
+            return loader == otherType.getClassLoader() &&
+                            symbolicRuntimePackage == otherType.getSymbolicRuntimePackage();
         }
 
         @Override
@@ -931,17 +874,41 @@ public class CremaSupportImpl implements CremaSupport {
             return parserKlass.getName();
         }
 
+        @Override
+        public String toString() {
+            return "CremaPartialType<" + getSymbolicName() + ">";
+        }
+
+        @Override
+        public int getModifiers() {
+            return parserKlass.getFlags() & Constants.JVM_RECOGNIZED_CLASS_MODIFIERS;
+        }
+
         InterpreterResolvedObjectType getThisJavaType() {
             return thisJavaType;
         }
 
         @Override
-        public String toString() {
-            return "CremaPartialType<" + getSymbolicName() + ">";
+        public TableEntry<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> fallbackLookup(Symbol<Name> name, Symbol<Signature> signature,
+                        boolean includePrivate) {
+            for (CremaPartialMethod m : declared) {
+                if ((!m.isPrivate() || includePrivate) && !m.isStatic() && m.getSymbolicName() == name && m.getSymbolicSignature() == signature) {
+                    return m;
+                }
+            }
+            InterpreterResolvedObjectType current = superType;
+            while (current != null) {
+                InterpreterResolvedJavaMethod m = current.lookupDeclaredMethod(name, signature);
+                if (m != null && !m.isStatic() && (!m.isPrivate() || includePrivate)) {
+                    return m;
+                }
+                current = current.getSuperClass();
+            }
+            return null;
         }
     }
 
-    static final class CremaPartialMethod implements PartialMethod<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> {
+    static final class CremaPartialMethod implements TableEntry<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> {
         private final CremaPartialType partialType;
         private final ParserMethod m;
         private int vtableIndex = -1;
@@ -954,27 +921,10 @@ public class CremaSupportImpl implements CremaSupport {
             this.m = m;
         }
 
-        @Override
-        public CremaPartialMethod withVTableIndex(int index) {
-            assert vtableIndex == -1;
-            this.vtableIndex = index;
-            return this;
-        }
-
         public CremaPartialMethod withITableIndex(int index) {
             assert itableIndex == -1;
             this.itableIndex = index;
             return this;
-        }
-
-        @Override
-        public boolean isConstructor() {
-            return m.getName() == ParserSymbols.ParserNames._init_;
-        }
-
-        @Override
-        public boolean isClassInitializer() {
-            return m.getName() == ParserSymbols.ParserNames._clinit_;
         }
 
         @Override
@@ -992,25 +942,38 @@ public class CremaSupportImpl implements CremaSupport {
             return m.getSignature();
         }
 
-        @Override
-        public InterpreterResolvedJavaMethod asMethodAccess() {
+        int getDispatchIndex() {
+            if (vtableIndex != VTBL_UNINITIALIZED) {
+                assert itableIndex == VTBL_UNINITIALIZED;
+                return vtableIndex;
+            } else if (itableIndex != VTBL_UNINITIALIZED) {
+                return itableIndex;
+            }
+            return VTBL_UNINITIALIZED;
+        }
+
+        void setVTableSlotIndex(int index) {
+            assert vtableIndex == VTBL_UNINITIALIZED || vtableIndex == index;
+            this.vtableIndex = index;
+        }
+
+        private InterpreterResolvedJavaMethod toMethodAccess() {
             if (resolved != null) {
                 return resolved;
             }
-            int dispatchIndex = InterpreterResolvedJavaMethod.VTBL_NO_ENTRY;
-            if (vtableIndex != -1) {
-                assert itableIndex == -1;
-                dispatchIndex = vtableIndex;
-            } else if (itableIndex != -1) {
-                dispatchIndex = itableIndex;
+            resolved = CremaResolvedJavaMethodImpl.create(partialType.getThisJavaType(), m, getDispatchIndex());
+            if (resolved.isAbstract()) {
+                resolved.setNativeEntryPoint(InterpreterKnownCompiledEntryPoints.getThrowAbstractMethodErrorStub());
             }
-            resolved = CremaResolvedJavaMethodImpl.create(partialType.getThisJavaType(), m, dispatchIndex);
             return resolved;
         }
     }
 
     private abstract static class AbstractCremaDispatchTable {
         protected final CremaPartialType partialType;
+        private final HashMap<FailingMethodKey, InterpreterResolvedJavaMethod> failingMethods = new HashMap<>();
+        private InterpreterResolvedJavaMethod[] declaredMethods;
+        private List<InterpreterResolvedJavaMethod> cremaVTable;
 
         AbstractCremaDispatchTable(CremaPartialType partialType) {
             this.partialType = partialType;
@@ -1020,59 +983,189 @@ public class CremaSupportImpl implements CremaSupport {
 
         public abstract int itableLength(Class<?> iface);
 
-        public final void registerClass(InterpreterResolvedObjectType thisType) {
+        protected final boolean isTypeInitialized() {
+            return partialType.getThisJavaType() != null;
+        }
+
+        public final void registerClass(InterpreterResolvedObjectType thisType, Class<?>[] interfaces) {
+            assert !isTypeInitialized();
             partialType.thisJavaType = thisType;
+            assert isTypeInitialized();
+            /*
+             * Compute the dispatch table before materializing declared methods so resolved methods
+             * observe their final vtable/itable indices.
+             */
+            cremaVTable = createInterpreterVTable(interfaces);
+            declaredMethods = createDeclaredMethods();
         }
 
         public final InterpreterResolvedJavaMethod[] declaredMethods() {
-            InterpreterResolvedJavaMethod[] result = new CremaResolvedJavaMethodImpl[partialType.getDeclaredMethodsList().size()];
-            int i = 0;
-            for (var m : partialType.getDeclaredMethodsList()) {
-                result[i] = m.asMethodAccess();
-                i++;
-            }
-            return result;
+            assert isTypeInitialized();
+            return declaredMethods;
         }
 
-        protected static List<InterpreterResolvedJavaMethod> toSimpleTable(List<PartialMethod<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField>> table) {
+        public final List<InterpreterResolvedJavaMethod> cremaVTable() {
+            assert isTypeInitialized();
+            return cremaVTable;
+        }
+
+        protected final List<InterpreterResolvedJavaMethod> toVTable(List<TableEntryRef<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField>> table) {
+            assert isTypeInitialized();
+            /*
+             * First pass over the vtable: Assign vtable indexes to our partial methods
+             */
+            for (int index = 0; index < table.size(); index++) {
+                TableEntry<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> entry = table.get(index).getEntry();
+                if (table.get(index).canUseVTableSlotIndex()) {
+                    assert entry instanceof CremaPartialMethod;
+                    ((CremaPartialMethod) entry).setVTableSlotIndex(index);
+                }
+            }
+            /*
+             * Second pass: create methods as necessary and construct the interpreter vtable.
+             */
             List<InterpreterResolvedJavaMethod> result = new ArrayList<>();
-            for (var pm : table) {
-                result.add(pm.asMethodAccess());
+            for (int i = 0; i < table.size(); i++) {
+                TableEntryRef<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> entry = table.get(i);
+                result.add(toMethod(entry, i));
             }
             return result;
         }
 
-        public abstract int cremaVTableLength(Class<?>[] interfaces);
+        protected final List<InterpreterResolvedJavaMethod> toITable(List<TableEntryRef<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField>> table) {
+            assert isTypeInitialized();
+            List<InterpreterResolvedJavaMethod> result = new ArrayList<>();
+            for (var entry : table) {
+                assert !entry.canUseVTableSlotIndex();
+                result.add(toMethod(entry, ITBL_SELECTION_FAILURE));
+            }
+            return result;
+        }
 
-        public abstract List<InterpreterResolvedJavaMethod> cremaVTable(Class<?>[] interfaces);
+        private InterpreterResolvedJavaMethod failingMethod(InterpreterResolvedJavaMethod resolved, ErrorType errorType, int vtablePosForFailure) {
+            FailingMethodKey key = new FailingMethodKey(resolved.getSymbolicName(), resolved.getSymbolicSignature(), errorType);
+            return failingMethods.computeIfAbsent(key,
+                            _ -> resolved.forFailing(
+                                            partialType.getThisJavaType(),
+                                            InterpreterKnownCompiledEntryPoints.forErrorType(errorType),
+                                            InterpreterKnownCompiledEntryPoints.getStubSignature(),
+                                            vtablePosForFailure));
+        }
+
+        protected abstract InterpreterResolvedJavaMethod[] createDeclaredMethods();
+
+        /**
+         * Whether the dynamic hub needs to reserve memory to store the native svm vtable.
+         */
+        public abstract boolean needsSvmVTable();
+
+        /**
+         * The size of the actual svm VTable that will be put in the {@link DynamicHub}.
+         * <p>
+         * Said size include the regular VTable (ie: the table used for virtual dispatch), and the
+         * size of all the ITables (ie: the tables used for interface dispatch).
+         */
+        public abstract int svmVTableLength(Class<?>[] interfaces);
+
+        /**
+         * Creates the SVM VTable associated with {@link #partialType}. This table will ultimately
+         * correspond 1-to-1 to the vtable put in the {@link DynamicHub}.
+         * <p>
+         * The correspondence works as follows:
+         * <ul>
+         * <li>If at index {@code i} in the hub vtable is a {@link CFunctionPointer}, then</li>
+         * <li>The entry at index {@code i} in this constructed table contains the
+         * {@link InterpreterResolvedJavaMethod} corresponding to that function pointer.</li>
+         * </ul>
+         * <p>
+         * In particular, the returned table must be formed by the regular VTable, to which are
+         * concatenated all the ITables (Sorted by their {@code interfaceId}).
+         */
+        protected abstract List<InterpreterResolvedJavaMethod> createInterpreterVTable(Class<?>[] interfaces);
+
+        /**
+         * The index in the vtable at which the implicit interface methods started to be added.
+         */
+        public abstract int mirandaMethodsStart();
+
+        private record FailingMethodKey(Symbol<Name> name, Symbol<Signature> signature, ErrorType errorType) {
+        }
+
+        protected final InterpreterResolvedJavaMethod toMethod(TableEntryRef<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> ref, int vtablePos) {
+            assert isTypeInitialized();
+            InterpreterResolvedJavaMethod resolved;
+            TableEntry<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> entry = ref.getEntry();
+            if (entry instanceof CremaPartialMethod partialMethod) {
+                assert partialMethod.getDispatchIndex() != VTBL_UNINITIALIZED;
+                resolved = partialMethod.toMethodAccess();
+            } else {
+                resolved = (InterpreterResolvedJavaMethod) entry;
+            }
+            if (ref.isSelectionFailure()) {
+                resolved = failingMethod(resolved, ErrorType.IncompatibleClassChangeError, vtablePos);
+            } else if (ref.isNonPublicInterfaceSelection()) {
+                resolved = failingMethod(resolved, ErrorType.IllegalAccessError, vtablePos);
+            }
+            return resolved;
+        }
     }
 
     private static final class CremaInterfaceDispatchTable extends AbstractCremaDispatchTable {
-        CremaInterfaceDispatchTable(CremaPartialType partialType) {
+        private final Tables<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> table;
+        private final List<InterpreterResolvedJavaMethod> additionalDeclaredMethods = new ArrayList<>();
+
+        CremaInterfaceDispatchTable(Tables<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> table, CremaPartialType partialType) {
             super(partialType);
+            this.table = table;
         }
 
         @Override
-        public int cremaVTableLength(Class<?>[] interfaces) {
-            int result = 0;
-            for (CremaPartialMethod method : partialType.getDeclaredMethodsList()) {
-                if (VTable.isVirtualEntry(method)) {
-                    result++;
-                }
-            }
-            return result;
+        public boolean needsSvmVTable() {
+            return false;
         }
 
         @Override
-        public List<InterpreterResolvedJavaMethod> cremaVTable(Class<?>[] interfaces) {
+        public int svmVTableLength(Class<?>[] interfaces) {
+            // No need to create a svm vtable in the dynamic hub of interfaces.
+            return 0;
+        }
+
+        @Override
+        protected List<InterpreterResolvedJavaMethod> createInterpreterVTable(Class<?>[] interfaces) {
             List<InterpreterResolvedJavaMethod> itable = new ArrayList<>();
             for (CremaPartialMethod method : partialType.getDeclaredMethodsList()) {
                 if (VTable.isVirtualEntry(method)) {
-                    itable.add(method.withITableIndex(itable.size()).asMethodAccess());
+                    itable.add(method.withITableIndex(itable.size()).toMethodAccess());
                 }
             }
-            assert itable.size() == cremaVTableLength(interfaces);
+            for (TableEntryRef<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> entry : table.getImplicitInterfaceMethods()) {
+                if (entry.isSelectionFailure()) {
+                    InterpreterResolvedJavaMethod failing = toMethod(entry, itable.size());
+                    itable.add(failing);
+                    additionalDeclaredMethods.add(failing);
+                }
+            }
             return itable;
+        }
+
+        @Override
+        protected InterpreterResolvedJavaMethod[] createDeclaredMethods() {
+            assert isTypeInitialized();
+            List<InterpreterResolvedJavaMethod> result = new ArrayList<>();
+            for (CremaPartialMethod m : partialType.getDeclaredMethodsList()) {
+                assert (!VTable.isVirtualEntry(m) || m.itableIndex != VTBL_UNINITIALIZED);
+                result.add(m.toMethodAccess());
+            }
+            for (InterpreterResolvedJavaMethod method : additionalDeclaredMethods) {
+                assert method.isInternal();
+                result.add(method);
+            }
+            return result.toArray(InterpreterResolvedJavaMethod.EMPTY_ARRAY);
+        }
+
+        @Override
+        public int mirandaMethodsStart() {
+            return InterpreterResolvedObjectType.VTableHolder.UNKNOWN;
         }
 
         @Override
@@ -1095,7 +1188,21 @@ public class CremaSupportImpl implements CremaSupport {
         }
 
         @Override
-        public int cremaVTableLength(Class<?>[] interfaces) {
+        public boolean needsSvmVTable() {
+            // Abstract classes do not need to materialize the SVM vtable, as they are never a
+            // receiver of virtual invocation.
+            return !partialType.isAbstract();
+        }
+
+        @Override
+        public int svmVTableLength(Class<?>[] interfaces) {
+            if (partialType.isAbstract()) {
+                return 0;
+            }
+            return concatenatedTableLength(interfaces);
+        }
+
+        private int concatenatedTableLength(Class<?>[] interfaces) {
             int result = table.getVtable().size();
             for (Class<?> intf : interfaces) {
                 result += getItableFor(intf).size();
@@ -1104,14 +1211,27 @@ public class CremaSupportImpl implements CremaSupport {
         }
 
         @Override
-        public List<InterpreterResolvedJavaMethod> cremaVTable(Class<?>[] interfaces) {
-            List<InterpreterResolvedJavaMethod> vtable = toSimpleTable(table.getVtable());
+        protected List<InterpreterResolvedJavaMethod> createInterpreterVTable(Class<?>[] interfaces) {
+            List<InterpreterResolvedJavaMethod> vtable = toVTable(table.getVtable());
             List<InterpreterResolvedJavaMethod> result = new ArrayList<>(vtable);
             for (Class<?> intf : interfaces) {
-                List<InterpreterResolvedJavaMethod> itable = toSimpleTable(getItableFor(intf));
+                List<InterpreterResolvedJavaMethod> itable = toITable(getItableFor(intf));
                 result.addAll(itable);
             }
-            assert cremaVTableLength(interfaces) == result.size();
+            assert concatenatedTableLength(interfaces) == result.size();
+            return result;
+        }
+
+        @Override
+        protected InterpreterResolvedJavaMethod[] createDeclaredMethods() {
+            assert isTypeInitialized();
+            InterpreterResolvedJavaMethod[] result = new CremaResolvedJavaMethodImpl[partialType.getDeclaredMethodsList().size()];
+            int i = 0;
+            for (CremaPartialMethod m : partialType.getDeclaredMethodsList()) {
+                assert (!VTable.isVirtualEntry(m) || m.vtableIndex != VTBL_UNINITIALIZED);
+                result[i] = m.toMethodAccess();
+                i++;
+            }
             return result;
         }
 
@@ -1121,24 +1241,21 @@ public class CremaSupportImpl implements CremaSupport {
         }
 
         @Override
+        public int mirandaMethodsStart() {
+            return table.getImplicitInterfaceMethodsStart();
+        }
+
+        @Override
         public int itableLength(Class<?> iface) {
             var itable = getItableFor(iface);
             assert itable != null : "Missing itable for " + iface;
             return itable.size();
         }
 
-        private List<PartialMethod<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField>> getItableFor(Class<?> iface) {
-            return table.getItables().get((InterpreterResolvedJavaType) DynamicHub.fromClass(iface).getInterpreterType());
+        private List<TableEntryRef<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField>> getItableFor(Class<?> iface) {
+            return table.getItables().get((InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(iface)));
         }
-    }
 
-    @Override
-    public Class<?> toClass(ResolvedJavaType resolvedJavaType) {
-        /*
-         * A resolved java type, at runtime, will always have a Java class. Hence, the below will
-         * never throw the implicit NPE as checked by getJavaClass().
-         */
-        return ((InterpreterResolvedJavaType) resolvedJavaType).getJavaClass();
     }
 
     @Override
@@ -1195,26 +1312,28 @@ public class CremaSupportImpl implements CremaSupport {
 
     private static Class<?> loadClass(Symbol<Type> type, InterpreterResolvedJavaType accessingClass) throws ClassNotFoundException {
         JavaKind kind = TypeSymbols.getJavaKind(type);
-        return switch (kind) {
-            case Object -> {
-                AbstractClassRegistry registry = ClassRegistries.singleton().getRegistry(accessingClass.getJavaClass().getClassLoader());
-                yield registry.loadClass(type);
+        if (kind.isPrimitive()) {
+            return kind.toJavaClass();
+        }
+        assert kind == JavaKind.Object;
+        ClassLoader loader = accessingClass.getJavaClass().getClassLoader();
+        for (var singleton : ClassRegistries.layeredSingletons()) {
+            AbstractClassRegistry registry = singleton.getRegistry(loader);
+            Class<?> result = registry.findLoadedClass(type);
+            if (result != null) {
+                return result;
             }
-            case Boolean -> boolean.class;
-            case Byte -> byte.class;
-            case Short -> short.class;
-            case Char -> char.class;
-            case Int -> int.class;
-            case Long -> long.class;
-            case Float -> float.class;
-            case Double -> double.class;
-            case Void -> void.class;
-            default -> throw VMError.shouldNotReachHere(kind.toString());
-        };
+        }
+        return ClassRegistries.runtimeLastLayer().getRegistry(loader).loadClass(type);
     }
 
     @Override
     public Class<?> findLoadedClass(Symbol<Type> type, ResolvedJavaType accessingClass) {
+        return findLoadedClass(type, ((InterpreterResolvedJavaType) accessingClass).getHub().getClassLoader());
+    }
+
+    @Override
+    public Class<?> findLoadedClass(Symbol<Type> type, ClassLoader loader) {
         int arrayDimensions = TypeSymbols.getArrayDimensions(type);
         Symbol<Type> elementalType;
         if (arrayDimensions == 0) {
@@ -1226,10 +1345,23 @@ public class CremaSupportImpl implements CremaSupport {
             // type is not loaded
             return null;
         }
-        AbstractClassRegistry registry = ClassRegistries.singleton().getRegistry(((InterpreterResolvedJavaType) accessingClass).getJavaClass().getClassLoader());
-        Class<?> result = registry.findLoadedClass(elementalType);
-        if (result == null) {
-            return null;
+        JavaKind kind = TypeSymbols.getJavaKind(elementalType);
+        Class<?> result;
+        if (kind.isPrimitive()) {
+            result = kind.toJavaClass();
+        } else {
+            result = null;
+            for (var singleton : ClassRegistries.layeredSingletons()) {
+                AbstractClassRegistry registry = singleton.getRegistry(loader);
+                Class<?> newResult = registry.findLoadedClass(elementalType);
+                if (newResult != null) {
+                    result = newResult;
+                    break;
+                }
+            }
+            if (result == null) {
+                return null;
+            }
         }
         if (arrayDimensions > 0) {
             while (arrayDimensions-- > 0) {
@@ -1241,7 +1373,7 @@ public class CremaSupportImpl implements CremaSupport {
 
     @Override
     public Object getStaticStorage(Class<?> cls, boolean primitives, int layerNum) {
-        return ((InterpreterResolvedObjectType) DynamicHub.fromClass(cls).getInterpreterType()).getStaticStorage(primitives, layerNum);
+        return ((InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(cls))).getStaticStorage(primitives, layerNum);
     }
 
     @Override
@@ -1251,18 +1383,36 @@ public class CremaSupportImpl implements CremaSupport {
     }
 
     @Override
-    public Object execute(ResolvedJavaMethod targetMethod, Object[] args, boolean isVirtual) {
+    public Object execute(ResolvedJavaMethod targetMethod, Object[] args, CallKind callKind) {
         InterpreterResolvedJavaMethod iMethod = (InterpreterResolvedJavaMethod) targetMethod;
         try {
-            return InterpreterToVM.dispatchInvocation(iMethod, args, isVirtual, false, false, iMethod.isInterface(), false);
+            return InterpreterToVM.dispatchInvocation(iMethod, args, callKind, false, false);
         } catch (SemanticJavaException e) {
             throw uncheckedThrow(e.getCause());
         }
     }
 
     @Override
-    public Object allocateInstance(ResolvedJavaType type) {
-        return InterpreterToVM.createNewReference((InterpreterResolvedJavaType) type);
+    public void executeClassInitializer(DynamicHub hub) {
+        ResolvedJavaMethod classInitializer = DynamicHubUtils.getInterpreterType(hub).getClassInitializer();
+        VMError.guarantee(classInitializer != null, "Class initializer not found for class that declares `hasClassInitializer`.");
+        execute(classInitializer, new Object[0], CallKind.STATIC);
+    }
+
+    @Override
+    public Object allocateInstance(ResolvedJavaType type) throws InstantiationException {
+        try {
+            return InterpreterToVM.createNewReference((InterpreterResolvedJavaType) type);
+        } catch (SemanticJavaException e) {
+            if (e.getCause() instanceof InstantiationError error) {
+                /*
+                 * This path is used by reflection, so convert the VM-level error to the
+                 * reflection-level exception expected by callers.
+                 */
+                throw new InstantiationException(error.getMessage());
+            }
+            throw uncheckedThrow(e.getCause());
+        }
     }
 
     @Override
@@ -1292,9 +1442,9 @@ public class CremaSupportImpl implements CremaSupport {
         }
         InterpreterResolvedObjectType holder;
         if (declaringClass.isArray()) {
-            holder = (InterpreterResolvedObjectType) DynamicHub.fromClass(Object.class).getInterpreterType();
+            holder = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(Object.class));
         } else {
-            holder = (InterpreterResolvedObjectType) DynamicHub.fromClass(declaringClass).getInterpreterType();
+            holder = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(declaringClass));
         }
         ByteSequence desc = asDescriptor(type);
         boolean doAccessChecks = false;
@@ -1302,7 +1452,7 @@ public class CremaSupportImpl implements CremaSupport {
         boolean doConstraintsChecks = false;
         InterpreterResolvedJavaType accessingType = null;
         if (caller != null && !caller.isPrimitive()) {
-            accessingType = (InterpreterResolvedJavaType) DynamicHub.fromClass(caller).getInterpreterType();
+            accessingType = (InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(caller));
         }
         int refKind = mn.getReferenceKind();
         if (mn.isField()) {
@@ -1338,26 +1488,47 @@ public class CremaSupportImpl implements CremaSupport {
         return mn;
     }
 
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T extends ResolvedJavaMethod & ResolvedMember> T toJVMCI(Executable executable) {
+        return (T) CremaMethodAccess.toJVMCI(executable);
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T extends ResolvedJavaField & ResolvedMember> T toJVMCI(Field field) {
+        return (T) CremaFieldAccess.toJVMCI(field);
+    }
+
+    @Override
+    public int getExtraFieldMemberNameFlags(ResolvedJavaField field) {
+        return getExtraFieldMemberNameFlags((InterpreterResolvedJavaField) field);
+    }
+
+    @Override
+    public int getExtraMethodMemberNameFlags(ResolvedJavaMethod method) {
+        return getExtraMethodMemberNameFlags((InterpreterResolvedJavaMethod) method);
+    }
+
     private static void plantResolvedMethod(Target_java_lang_invoke_MemberName mn,
                     ResolvedCall<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> resolvedCall) {
-        int methodFlags = getMethodFlags(resolvedCall);
+        int methodFlags = getMethodMemberNameFlags(resolvedCall);
         InterpreterResolvedJavaMethod target = resolvedCall.getResolvedMethod();
         mn.resolved = target;
         mn.flags = methodFlags;
         mn.clazz = target.getDeclaringClass().getJavaClass();
     }
 
-    private static int getMethodFlags(ResolvedCall<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> resolvedCall) {
+    private static int getMethodMemberNameFlags(ResolvedCall<InterpreterResolvedJavaType, InterpreterResolvedJavaMethod, InterpreterResolvedJavaField> resolvedCall) {
         InterpreterResolvedJavaMethod resolvedMethod = resolvedCall.getResolvedMethod();
-        int flags = resolvedMethod.getModifiers();
-        if (resolvedMethod.isCallerSensitive()) {
-            flags |= MN_CALLER_SENSITIVE;
-        }
+        int flags = resolvedMethod.getOriginalModifiers();
         if (resolvedMethod.isConstructor() || resolvedMethod.isClassInitializer()) {
+            flags |= getExtraMethodMemberNameFlags(resolvedMethod);
             flags |= MN_IS_CONSTRUCTOR;
             flags |= (REF_newInvokeSpecial << MN_REFERENCE_KIND_SHIFT);
             return flags;
         }
+        flags |= getExtraMethodMemberNameFlags(resolvedMethod);
         flags |= MN_IS_METHOD;
         switch (resolvedCall.getCallKind()) {
             case STATIC:
@@ -1378,18 +1549,35 @@ public class CremaSupportImpl implements CremaSupport {
 
     private static void plantResolvedField(Target_java_lang_invoke_MemberName mn, InterpreterResolvedJavaField field, int refKind) {
         mn.resolved = field;
-        mn.flags = getFieldFlags(refKind, field);
+        mn.flags = getFieldMemberNameFlags(refKind, field);
         mn.clazz = field.getDeclaringClass().getJavaClass();
     }
 
-    private static int getFieldFlags(int refKind, InterpreterResolvedJavaField field) {
-        int res = field.getModifiers();
-        boolean isSetter = (refKind <= REF_putStatic) && !(refKind <= REF_getStatic);
-        res |= MN_IS_FIELD | ((field.isStatic() ? REF_getStatic : REF_getField) << MN_REFERENCE_KIND_SHIFT);
-        if (isSetter) {
-            res += ((REF_putField - REF_getField) << MN_REFERENCE_KIND_SHIFT);
+    private static int getFieldMemberNameFlags(int refKind, InterpreterResolvedJavaField field) {
+        int flags = field.getModifiers();
+        assert refKind == REF_getField || refKind == REF_getStatic || refKind == REF_putField || refKind == REF_putStatic;
+        flags |= MN_IS_FIELD | (refKind << MN_REFERENCE_KIND_SHIFT);
+        flags |= getExtraFieldMemberNameFlags(field);
+        return flags;
+    }
+
+    private static int getExtraFieldMemberNameFlags(InterpreterResolvedJavaField field) {
+        int flags = 0;
+        if (field.isTrustedFinal()) {
+            flags |= MN_TRUSTED_FINAL;
         }
-        return res;
+        return flags;
+    }
+
+    private static int getExtraMethodMemberNameFlags(InterpreterResolvedJavaMethod method) {
+        int flags = 0;
+        if (method.isCallerSensitive()) {
+            flags |= MN_CALLER_SENSITIVE;
+        }
+        if (method.isHidden()) {
+            flags |= MN_HIDDEN_MEMBER;
+        }
+        return flags;
     }
 
     private static Symbol<Signature> lookupSignature(ByteSequence desc, SignaturePolymorphicIntrinsic iid) {
@@ -1421,7 +1609,7 @@ public class CremaSupportImpl implements CremaSupport {
         throw VMError.shouldNotReachHere("refKind: " + refKind);
     }
 
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+36/src/hotspot/share/prims/methodHandles.cpp#L735-L749")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+36/src/hotspot/share/prims/methodHandles.cpp#L735-L749")
     private static SignaturePolymorphicIntrinsic getSignaturePolymorphicIntrinsicID(InterpreterResolvedObjectType resolutionKlass, int refKind, Symbol<Name> name) {
         SignaturePolymorphicIntrinsic mhMethodId = null;
         if (ParserKlass.isSignaturePolymorphicHolderType(resolutionKlass.getSymbolicType())) {
@@ -1448,7 +1636,7 @@ public class CremaSupportImpl implements CremaSupport {
     }
 
     private static Symbol<Type> typeAsDescriptor(Class<?> c) {
-        return ((InterpreterResolvedJavaType) DynamicHub.fromClass(c).getInterpreterType()).getSymbolicType();
+        return ((InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(c))).getSymbolicType();
     }
 
     private static ByteSequence methodTypeAsSignature(MethodType mt) {
@@ -1485,7 +1673,7 @@ public class CremaSupportImpl implements CremaSupport {
         System.arraycopy(args, 0, basicArgs, 1, args.length);
         logIntrinsic("[from compiled] invokeBasic ", vmentry, basicArgs);
         try {
-            return InterpreterToVM.dispatchInvocation(vmentry, basicArgs, false, false, false, false, true);
+            return InterpreterToVM.dispatchInvocation(vmentry, basicArgs, CallKind.DIRECT, false, true);
         } catch (SemanticJavaException e) {
             throw uncheckedThrow(e.getCause());
         }
@@ -1501,7 +1689,7 @@ public class CremaSupportImpl implements CremaSupport {
         Object[] basicArgs = unbasic(args, signature, true);
         logIntrinsic("[from compiled] linkToVirtual ", target, basicArgs);
         try {
-            Object result = InterpreterToVM.dispatchInvocation(target, basicArgs, true, false, false, false, true);
+            Object result = InterpreterToVM.dispatchInvocation(target, basicArgs, CallKind.VTABLE_LOOKUP, false, true);
             return Interpreter.rebasic(result, signature.getReturnKind());
         } catch (SemanticJavaException e) {
             throw uncheckedThrow(e.getCause());
@@ -1518,7 +1706,7 @@ public class CremaSupportImpl implements CremaSupport {
         Object[] basicArgs = unbasic(args, signature, false);
         logIntrinsic("[from compiled] linkToStatic ", target, basicArgs);
         try {
-            Object result = InterpreterToVM.dispatchInvocation(target, basicArgs, false, false, false, false, true);
+            Object result = InterpreterToVM.dispatchInvocation(target, basicArgs, CallKind.STATIC, false, true);
             return Interpreter.rebasic(result, signature.getReturnKind());
         } catch (SemanticJavaException e) {
             throw uncheckedThrow(e.getCause());
@@ -1535,7 +1723,7 @@ public class CremaSupportImpl implements CremaSupport {
         Object[] basicArgs = unbasic(args, signature, true);
         logIntrinsic("[from compiled] linkToSpecial ", target, basicArgs);
         try {
-            Object result = InterpreterToVM.dispatchInvocation(target, basicArgs, false, false, false, false, true);
+            Object result = InterpreterToVM.dispatchInvocation(target, basicArgs, CallKind.DIRECT, false, true);
             return Interpreter.rebasic(result, signature.getReturnKind());
         } catch (SemanticJavaException e) {
             throw uncheckedThrow(e.getCause());
@@ -1552,7 +1740,7 @@ public class CremaSupportImpl implements CremaSupport {
         Object[] basicArgs = unbasic(args, signature, true);
         logIntrinsic("[from compiled] linkToInterface ", target, basicArgs);
         try {
-            Object result = InterpreterToVM.dispatchInvocation(target, basicArgs, true, false, false, true, true);
+            Object result = InterpreterToVM.dispatchInvocation(target, basicArgs, CallKind.ITABLE_LOOKUP, false, true);
             return Interpreter.rebasic(result, signature.getReturnKind());
         } catch (SemanticJavaException e) {
             throw uncheckedThrow(e.getCause());
@@ -1584,13 +1772,243 @@ public class CremaSupportImpl implements CremaSupport {
     }
 
     @Override
-    public Object computeEnclosingClass(DynamicHub hub) {
-        CremaResolvedObjectType type = (CremaResolvedObjectType) hub.getInterpreterType();
-        InnerClassesAttribute innerClassesAttribute = type.getAttribute(InnerClassesAttribute.NAME, InnerClassesAttribute.class);
-        if (innerClassesAttribute == null) {
+    public Class<?> computeDeclaringClass(DynamicHub hub) {
+        CremaResolvedObjectType type = (CremaResolvedObjectType) DynamicHubUtils.getInterpreterType(hub);
+        return type.getDeclaringClass();
+    }
+
+    @Override
+    public Object[] computeEnclosingMethod(DynamicHub hub) {
+        CremaResolvedObjectType type = (CremaResolvedObjectType) DynamicHubUtils.getInterpreterType(hub);
+        EnclosingMethodInfo info = type.getEnclosingMethodInfo();
+        return info == null ? null : info.toJDKInfo();
+    }
+
+    @Override
+    public void prepareAndVerify(DynamicHub hub) {
+        if (!(DynamicHubUtils.getInterpreterType(hub) instanceof CremaResolvedObjectType type)) {
+            // This hub does not represent a class derived from a classfile.
+            return;
+        }
+        // Preparation involves creating the static fields for a class or interface and initializing
+        // such fields to their default values (JVMS 2.3, 2.4).
+        initStaticFields(type);
+        // During preparation of a class or interface C, the Java Virtual Machine also imposes
+        // loading constraints (JVMS 5.3.4)
+        type.imposeLoadingConstraints();
+
+        CremaVerifier.verifyClass(type);
+    }
+
+    @Override
+    public void recordLoadingConstraint(Symbol<Type> type, DynamicHub hub, ClassLoader loader) {
+        try {
+            loadingConstraints.recordConstraint(type, hub, loader);
+        } catch (LoadingConstraintViolationException e) {
+            throw new LinkageError(e.getMessage());
+        }
+    }
+
+    @Override
+    public void checkLoadingConstraint(Symbol<Type> type, ClassLoader loader1, ClassLoader loader2) {
+        if (loader1 == loader2) {
+            return;
+        }
+        Symbol<Type> elementalType = SymbolsSupport.getTypes().getElementalType(type);
+        if (TypeSymbols.isPrimitive(elementalType)) {
+            return;
+        }
+        try {
+            loadingConstraints.checkConstraint(elementalType, loader1, loader2);
+        } catch (LoadingConstraintViolationException e) {
+            throw new LinkageError(e.getMessage());
+        }
+    }
+
+    @Override
+    public void purgeLoadingConstraints() {
+        loadingConstraints.purge();
+    }
+
+    @Override
+    public CFunctionPointer getEnterDirectInterpreterStubEntryPoint() {
+        VMError.guarantee(enterDirectInterpreterStubEntryPoint.isNonNull(), "entry point for enterDirectInterpreterStub was not setup at build-time");
+        return enterDirectInterpreterStubEntryPoint;
+    }
+
+    @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setEnterDirectInterpreterStubEntryPoint(CFunctionPointer stubEntryPoint) {
+        enterDirectInterpreterStubEntryPoint = stubEntryPoint;
+    }
+
+    @Override
+    @SuppressWarnings("unchecked")
+    public <T extends com.oracle.svm.espresso.classfile.ConstantPool & jdk.vm.ci.meta.ConstantPool> T getConstantPool(DynamicHub hub) {
+        InterpreterResolvedObjectType type = (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(hub);
+        assert type instanceof CremaResolvedObjectType;
+        return (T) type.getConstantPool();
+    }
+
+    @Override
+    public void verifySuperAccesses(String externalName, Symbol<Name> internalName, int classModifiers, ClassLoader loader, ByteSequence pkgName, Module module,
+                    Class<?> superClass, Class<?>[] superInterfaces) {
+        InterpreterResolvedJavaType resolvedSuperClass = InterpreterResolvedJavaType.fromClass(superClass);
+        AccessChecks.ensureTypeAccess(externalName, loader, pkgName, module, resolvedSuperClass);
+        checkSealedSuper(externalName, internalName, classModifiers, pkgName, module, superClass, resolvedSuperClass);
+        for (Class<?> superInterface : superInterfaces) {
+            InterpreterResolvedJavaType resolvedSuperInterface = InterpreterResolvedJavaType.fromClass(superInterface);
+            AccessChecks.ensureTypeAccess(externalName, loader, pkgName, module, resolvedSuperInterface);
+            checkSealedSuper(externalName, internalName, classModifiers, pkgName, module, superInterface, resolvedSuperInterface);
+        }
+    }
+
+    /**
+     * Checks that the runtime-defined class named by {@code externalName} and {@code internalName},
+     * with modifiers {@code classModifiers}, runtime package {@code pkgName}, and runtime module
+     * {@code module}, may directly extend or implement {@code sealedSuper}. The symbolic permitted
+     * subtype names in {@code resolvedSuper} are used because the runtime-defined class may not have
+     * a Java {@link Class} object yet.
+     */
+    private static void checkSealedSuper(String externalName,
+                    Symbol<Name> internalName,
+                    int classModifiers,
+                    ByteSequence pkgName,
+                    Module module,
+                    Class<?> sealedSuper,
+                    InterpreterResolvedJavaType resolvedSuper) {
+        InterpreterResolvedObjectType resolvedSuperType = (InterpreterResolvedObjectType) resolvedSuper;
+        if (!resolvedSuperType.hasPermittedSubclasses()) {
+            return;
+        }
+        if (sealedSuper.getModule() != module) {
+            throw new IncompatibleClassChangeError("Class " + externalName + " cannot inherit from sealed type " + sealedSuper.getName() +
+                            " because it is in a different runtime module");
+        }
+        if (!resolvedSuperType.declaresPermittedSubclass(internalName)) {
+            throw new IncompatibleClassChangeError("Class " + externalName + " is not a permitted subtype of sealed type " + sealedSuper.getName());
+        }
+        // A package-private permitted subtype is only accessible from a sealed type in the same runtime package.
+        if (!Modifier.isPublic(classModifiers) && !pkgName.equals(resolvedSuper.getSymbolicRuntimePackage())) {
+            throw new IncompatibleClassChangeError("Class " + externalName + " cannot inherit from sealed type " + sealedSuper.getName() +
+                            " because it is not accessible from the sealed type");
+        }
+    }
+
+    /**
+     * This cache allows sharing {@code long[]} stored in the metaspace across multiple users. This
+     * is used for example for interface hash tables which can be quite large and are sometimes
+     * similar (e.g., classes that have the same marker interfaces such as arrays).
+     * <p>
+     * The cache entries are only weakly held so the cache does not become an additional root once
+     * runtime-loaded hubs become unloadable.
+     */
+    private static final class CanonicalMetaspaceLongArrayCache {
+        private final ConcurrentHashMap<Entry, Entry> canonicalMap = new ConcurrentHashMap<>();
+        private final ReferenceQueue<long[]> queue = new ReferenceQueue<>();
+
+        private long[] getOrCreate(long[] heapArray) {
+            // No hash table is created when interface hashing is disabled.
+            if (heapArray == null) {
+                return null;
+            }
+            drainQueue();
+
+            Entry probe = new Entry(heapArray, null);
+            Entry canonical = canonicalMap.get(probe);
+            if (canonical != null) {
+                long[] metaspaceArray = canonical.get();
+                if (metaspaceArray != null) {
+                    return metaspaceArray;
+                }
+                canonicalMap.remove(canonical, canonical);
+            }
+
+            long[] metaspaceArray = Metaspace.singleton().copyToMetaspace(heapArray);
+            Entry entry = new Entry(metaspaceArray, queue);
+            while (true) {
+                Entry concurrent = canonicalMap.putIfAbsent(entry, entry);
+                if (concurrent == null) {
+                    return metaspaceArray;
+                }
+
+                long[] concurrentArray = concurrent.get();
+                if (concurrentArray != null) {
+                    return concurrentArray;
+                }
+                canonicalMap.remove(concurrent, concurrent);
+            }
+        }
+
+        private void drainQueue() {
+            Reference<?> reference;
+            while ((reference = queue.poll()) != null) {
+                canonicalMap.remove(reference, reference);
+            }
+        }
+
+        private static final class Entry extends WeakReference<long[]> {
+            private final int hash;
+
+            private Entry(long[] referent, ReferenceQueue<long[]> queue) {
+                super(referent, queue);
+                hash = Arrays.hashCode(referent);
+            }
+
+            @Override
+            public boolean equals(Object obj) {
+                return obj instanceof Entry other && hash == other.hash && Arrays.equals(get(), other.get());
+            }
+
+            @Override
+            public int hashCode() {
+                return hash;
+            }
+        }
+    }
+
+    @Override
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public InterpreterResolvedJavaMethod[] getAllDeclaredMethods(ResolvedJavaType interpreterType) {
+        if (interpreterType instanceof InterpreterResolvedObjectType objectType) {
+            return objectType.getAllDeclaredMethods();
+        }
+        return InterpreterResolvedJavaMethod.EMPTY_ARRAY;
+    }
+
+    @Override
+    public ResolvedJavaMethod findCallerSensitiveAdapter(ResolvedJavaMethod callerSensitiveMethod) {
+        InterpreterResolvedJavaMethod callerSensitiveInterpreterMethod = (InterpreterResolvedJavaMethod) callerSensitiveMethod;
+        assert callerSensitiveInterpreterMethod.isCallerSensitive();
+        Symbol<Signature> signature = callerSensitiveInterpreterMethod.getSymbolicSignature();
+        // insert j.l.Class as last argument
+        // we cannot use lastIndexOf since `)` is valid in class names
+        int parameterEnd = 1;
+        while (signature.byteAt(parameterEnd) != ')') {
+            if (signature.byteAt(parameterEnd) == 'L') {
+                parameterEnd = signature.indexOf((byte) ';', parameterEnd);
+            } else {
+                parameterEnd += 1;
+            }
+        }
+        int jlClassLength = ParserSymbols.ParserTypes.java_lang_Class.length();
+        int newLen = signature.length() + jlClassLength;
+        byte[] adapterSignatureBytes = new byte[newLen];
+        signature.writeTo(adapterSignatureBytes, 0);
+        System.arraycopy(adapterSignatureBytes, parameterEnd, adapterSignatureBytes, parameterEnd + jlClassLength, signature.length() - parameterEnd);
+        ParserSymbols.ParserTypes.java_lang_Class.writeTo(adapterSignatureBytes, parameterEnd);
+
+        Symbol<Signature> adapterSignature = SymbolsSupport.getSignatures().lookupValidSignature(ByteSequence.wrap(adapterSignatureBytes));
+        if (adapterSignature == null) {
             return null;
         }
-        // GR-70363
-        throw VMError.unimplemented("computeEnclosingClass");
+
+        InterpreterResolvedObjectType declaringType = callerSensitiveInterpreterMethod.getDeclaringClass();
+        Symbol<Name> name = callerSensitiveInterpreterMethod.getSymbolicName();
+        InterpreterResolvedJavaMethod candidate = declaringType.lookupDeclaredMethod(name, adapterSignature);
+        if (candidate == null || candidate.isStatic() != callerSensitiveInterpreterMethod.isStatic()) {
+            return null;
+        }
+        return candidate;
     }
 }

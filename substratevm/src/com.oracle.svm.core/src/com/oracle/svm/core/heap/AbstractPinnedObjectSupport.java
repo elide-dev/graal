@@ -24,7 +24,7 @@
  */
 package com.oracle.svm.core.heap;
 
-import static com.oracle.svm.core.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
+import static com.oracle.svm.shared.Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.PinnedObject;
@@ -34,17 +34,20 @@ import org.graalvm.nativeimage.impl.PinnedObjectSupport;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.Uninterruptible;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.LayoutEncoding;
-import com.oracle.svm.core.jdk.UninterruptibleUtils.AtomicReference;
-import com.oracle.svm.core.metaspace.Metaspace;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
+import com.oracle.svm.guest.staging.core.heap.Heap;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.core.imagelayer.LayeredFoldResolver;
+import com.oracle.svm.guest.staging.core.metaspace.Metaspace;
 import com.oracle.svm.core.thread.VMOperation;
+import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils.AtomicReference;
+import com.oracle.svm.shared.Uninterruptible;
 
 import jdk.graal.compiler.api.replacements.Fold;
-import jdk.graal.compiler.word.Word;
 
 public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport {
     private final AtomicReference<PinnedObjectImpl> pinnedObjects = new AtomicReference<>();
@@ -53,7 +56,7 @@ public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport
     public AbstractPinnedObjectSupport() {
     }
 
-    @Fold
+    @Fold(resolver = LayeredFoldResolver.InitialLayer.class)
     public static AbstractPinnedObjectSupport singleton() {
         return (AbstractPinnedObjectSupport) ImageSingletons.lookup(PinnedObjectSupport.class);
     }
@@ -67,7 +70,7 @@ public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport
         return result;
     }
 
-    @Uninterruptible(reason = "Ensure that pinned object counts and PinnedObjects are consistent.")
+    @Uninterruptible(reason = "Ensure that object pin counts and PinnedObjects are consistent.")
     private void pushPinnedObject(PinnedObjectImpl pinned) {
         /*
          * To avoid ABA problems, the application may only push data. Other operations may only be
@@ -82,24 +85,22 @@ public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport
         pinObject(pinned.referent);
     }
 
-    @Uninterruptible(reason = "Ensure that pinned object counts and PinnedObjects are consistent.", callerMustBe = true)
+    @Uninterruptible(reason = "Ensure that object pin counts and PinnedObjects are consistent.", callerMustBe = true)
     protected abstract void pinObject(Object object);
 
-    @Uninterruptible(reason = "Ensure that pinned object counts and PinnedObjects are consistent.", callerMustBe = true)
+    @Uninterruptible(reason = "Ensure that object pin counts and PinnedObjects are consistent.", callerMustBe = true)
     protected abstract void unpinObject(Object object);
 
-    /**
-     * Removes all closed pinned objects. Returns the first open {@link PinnedObject} or null if
-     * there are no more open pinned objects. Note that this method may only be called by the GC.
-     */
+    /** Removes all closed pinned objects. This method may only be called by GC. */
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public PinnedObjectImpl removeClosedObjectsAndGetFirstOpenObject() {
+    public void removeClosedObjects() {
         VMOperation.guaranteeGCInProgress("would cause various race conditions otherwise");
         PinnedObjectImpl cur = pinnedObjects.get();
         PinnedObjectImpl lastOpen = null;
         PinnedObjectImpl newHead = null;
 
         while (cur != null) {
+            PinnedObjectImpl next = cur.next;
             if (cur.open) {
                 if (newHead == null) {
                     newHead = cur;
@@ -108,8 +109,11 @@ public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport
                     lastOpen.next = cur;
                 }
                 lastOpen = cur;
+            } else if (next != null) {
+                /* Clear the link so a PinnedObject retained elsewhere does not keep other PinnedObjects alive. */
+                cur.next = null;
             }
-            cur = cur.next;
+            cur = next;
         }
 
         if (lastOpen != null) {
@@ -117,9 +121,17 @@ public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport
         }
 
         pinnedObjects.set(newHead);
-        return newHead;
     }
 
+    /**
+     * Returns whether the given object is currently tracked as pinned, indicating an intent that it
+     * must not move. Objects that are implicitly non-moving are not tracked and therefore return
+     * {@code false}. These include image heap objects (including auxiliary images), metaspace
+     * objects, and, with Epsilon GC, all objects.
+     *
+     * Consequently, {@code false} does not imply that the object can move or that no code relies on
+     * its address remaining stable.
+     */
     public boolean isPinnedSlow(Object object) {
         PinnedObjectImpl pin = pinnedObjects.get();
         while (pin != null) {
@@ -159,13 +171,8 @@ public abstract class AbstractPinnedObjectSupport implements PinnedObjectSupport
             return referent;
         }
 
-        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public PinnedObjectImpl getNext() {
-            return next;
-        }
-
         @Override
-        @Uninterruptible(reason = "Ensure that pinned object counts and PinnedObjects are consistent.")
+        @Uninterruptible(reason = "Ensure that object pin counts and PinnedObjects are consistent.")
         public void close() {
             assert open : "Should not call close() on a closed PinnedObject.";
             open = false;

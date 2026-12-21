@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2019, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2019, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -46,24 +46,31 @@ import org.graalvm.nativeimage.c.function.CEntryPoint;
 import org.graalvm.nativeimage.c.function.CEntryPoint.IsolateThreadContext;
 import org.graalvm.nativeimage.c.type.CTypeConversion;
 import org.graalvm.word.PointerBase;
+import org.graalvm.word.impl.Word;
 
+import jdk.graal.compiler.core.ProfileReplaySupport;
+import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.GlobalMetrics;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.debug.TTY;
 import jdk.graal.compiler.hotspot.CompilationContext;
 import jdk.graal.compiler.hotspot.CompilationTask;
+import jdk.graal.compiler.hotspot.HotSpotCompilationIdentifier;
 import jdk.graal.compiler.hotspot.HotSpotGraalCompiler;
 import jdk.graal.compiler.hotspot.HotSpotGraalRuntime;
 import jdk.graal.compiler.hotspot.HotSpotGraalServices;
-import jdk.graal.compiler.hotspot.ProfileReplaySupport;
+import jdk.graal.compiler.hotspot.meta.HotSpotProviders;
 import jdk.graal.compiler.hotspot.replaycomp.HardwarePerformanceCounters;
 import jdk.graal.compiler.hotspot.replaycomp.ReplayCompilationRunner;
+import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.nodes.extended.ForeignCallNode;
+import jdk.graal.compiler.nodes.spi.StableProfileProvider;
 import jdk.graal.compiler.options.OptionDescriptors;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.options.OptionsParser;
+import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.util.OptionsEncoder;
-import jdk.graal.compiler.word.Word;
 import jdk.internal.misc.Unsafe;
 import jdk.vm.ci.hotspot.HotSpotCompilationRequest;
 import jdk.vm.ci.hotspot.HotSpotCompilationRequestResult;
@@ -134,22 +141,23 @@ final class LibGraalEntryPoints {
      * @param optionsSize the number of bytes in the buffer
      * @param optionsHash hash code of bytes in the buffer (computed with
      *            {@link Arrays#hashCode(byte[])})
-     * @param stackTraceAddress a native buffer in which a serialized stack trace can be returned.
-     *            The caller will only read from this buffer if this method returns 0. A returned
-     *            serialized stack trace is returned in this buffer with the following format:
+     * @param compilationFailureBufferAddress a native buffer in which failure information can be
+     *            returned. The caller will only read from this buffer if this method returns 0. The
+     *            buffer has the following format:
      *
      *            <pre>
      *               struct {
-     *                   int   length;
-     *                   byte  data[length]; // Bytes from a stack trace printed to a ByteArrayOutputStream.
+     *                   int   retry;
+     *                   int   stackTraceLength;
+     *                   byte  stackTrace[stackTraceLength]; // Bytes from a stack trace printed to a ByteArrayOutputStream.
      *               }
      *            </pre>
      *
-     *            where {@code length} is truncated to {@code stackTraceCapacity - 4} if necessary
+     *            where {@code stackTraceLength} is truncated to
+     *            {@code compilationFailureBufferCapacity - 8} if necessary
      *
-     * @param stackTraceCapacity the size of the stack trace buffer
-     * @param timeAndMemBufferAddress 16-byte native buffer to store result of time and memory
-     *            measurements of the compilation
+     * @param compilationFailureBufferCapacity the size of the compilation failure buffer
+     * @param timeAndMemBufferAddress 16-byte native buffer to store memory and time measurements
      * @param profilePathBufferAddress native buffer containing a 0-terminated C string representing
      *            {@code Options#LoadProfiles} path.
      * @return a handle to a {@code InstalledCode} in HotSpot's heap or 0 if compilation failed
@@ -167,10 +175,11 @@ final class LibGraalEntryPoints {
                     long optionsAddress,
                     int optionsSize,
                     int optionsHash,
-                    long stackTraceAddress,
-                    int stackTraceCapacity,
+                    long compilationFailureBufferAddress,
+                    int compilationFailureBufferCapacity,
                     long timeAndMemBufferAddress,
                     long profilePathBufferAddress) {
+        boolean retry = false;
         try (JNIMethodScope jniScope = new JNIMethodScope("compileMethod", jniEnv)) {
             HotSpotJVMCIRuntime runtime = HotSpotJVMCIRuntime.runtime();
             HotSpotGraalCompiler compiler = (HotSpotGraalCompiler) runtime.getCompiler();
@@ -196,6 +205,7 @@ final class LibGraalEntryPoints {
                 }
                 HotSpotCompilationRequestResult compilationRequestResult = task.runCompilation(options);
                 if (compilationRequestResult.getFailure() != null) {
+                    retry = compilationRequestResult.getRetry();
                     throw new GraalError(compilationRequestResult.getFailureMessage());
                 }
                 if (timeAndMemBufferAddress != 0) {
@@ -215,12 +225,16 @@ final class LibGraalEntryPoints {
                 return runtime.translate(installedCode);
             }
         } catch (Throwable t) {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            t.printStackTrace(new PrintStream(baos));
-            byte[] stackTrace = baos.toByteArray();
-            int length = Math.min(stackTraceCapacity - Integer.BYTES, stackTrace.length);
-            Unsafe.getUnsafe().putInt(stackTraceAddress, length);
-            Unsafe.getUnsafe().copyMemory(stackTrace, Unsafe.ARRAY_BYTE_BASE_OFFSET, null, stackTraceAddress + Integer.BYTES, length);
+            if (compilationFailureBufferAddress != 0) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                t.printStackTrace(new PrintStream(baos));
+                byte[] stackTrace = baos.toByteArray();
+                int headerSize = 2 * Integer.BYTES;
+                int length = Math.min(compilationFailureBufferCapacity - headerSize, stackTrace.length);
+                Unsafe.getUnsafe().putInt(compilationFailureBufferAddress, retry ? 1 : 0);
+                Unsafe.getUnsafe().putInt(compilationFailureBufferAddress + Integer.BYTES, length);
+                Unsafe.getUnsafe().copyMemory(stackTrace, Unsafe.ARRAY_BYTE_BASE_OFFSET, null, compilationFailureBufferAddress + headerSize, length);
+            }
             return 0L;
         } finally {
             /*
@@ -428,6 +442,52 @@ final class LibGraalEntryPoints {
             } finally {
                 JNIUtil.DeleteLocalRef(env, result);
             }
+        }
+    }
+
+    /**
+     * Compiles the supplied method with libgraal and verifies that Vector API library operations
+     * expand to foreign calls. In particular, resolving the library symbol must work for string
+     * constants in the application JVM, rather than only for objects in the compiler's runtime.
+     */
+    @CEntryPoint(name = "Java_jdk_graal_compiler_hotspot_test_LibGraalCompilerTest_checkVectorAPILibraryCalls", include = LibGraalFeature.IsEnabled.class)
+    @SuppressWarnings({"unused", "try"})
+    private static void checkVectorAPILibraryCalls(JNIEnv jniEnv,
+                    PointerBase jclass,
+                    @IsolateThreadContext long isolateThreadAddress,
+                    long methodHandle,
+                    int expectedUnaryCalls,
+                    int expectedBinaryCalls) {
+        try (JNIMethodScope scope = new JNIMethodScope("checkVectorAPILibraryCalls", jniEnv)) {
+            HotSpotJVMCIRuntime runtime = HotSpotJVMCIRuntime.runtime();
+            HotSpotGraalCompiler compiler = (HotSpotGraalCompiler) runtime.getCompiler();
+            HotSpotResolvedJavaMethod method = runtime.unhand(HotSpotResolvedJavaMethod.class, methodHandle);
+            HotSpotCompilationRequest request = new HotSpotCompilationRequest(method, JVMCICompiler.INVOCATION_ENTRY_BCI, 0L);
+            HotSpotCompilationIdentifier compilationId = new HotSpotCompilationIdentifier(request);
+            OptionValues options = compiler.getGraalRuntime().getOptions();
+            HotSpotProviders providers = compiler.getGraalRuntime().getHostProviders();
+            try (CompilationContext ignored = HotSpotGraalServices.openLocalCompilationContext(request);
+                            DebugContext debug = compiler.getGraalRuntime().openDebugContext(options, compilationId, method, compiler.getDebugHandlersFactories(),
+                                            DebugContext.getDefaultLogStream())) {
+                StructuredGraph graph = compiler.createGraph(method, JVMCICompiler.INVOCATION_ENTRY_BCI, new StableProfileProvider(), compilationId, options, debug);
+                Suites suites = providers.getSuites().getDefaultSuites(options, providers.getLowerer().getTarget().arch);
+                compiler.compile(graph, false, false, true, compilationId, debug, suites);
+                int unaryCalls = 0;
+                int binaryCalls = 0;
+                /* Match the library call checks in VectorAPITest.checkLowTierGraph. */
+                for (ForeignCallNode call : graph.getNodes().filter(ForeignCallNode.class)) {
+                    if (call.getDescriptor().isLazilyResolved()) {
+                        switch (call.getDescriptor().getArgumentTypes().length) {
+                            case 1 -> unaryCalls++;
+                            case 2 -> binaryCalls++;
+                        }
+                    }
+                }
+                GraalError.guarantee(unaryCalls == expectedUnaryCalls, "expected %s unary Vector API library calls, got %s", expectedUnaryCalls, unaryCalls);
+                GraalError.guarantee(binaryCalls == expectedBinaryCalls, "expected %s binary Vector API library calls, got %s", expectedBinaryCalls, binaryCalls);
+            }
+        } catch (Throwable t) {
+            JNIExceptionWrapper.throwInHotSpot(jniEnv, t);
         }
     }
 }

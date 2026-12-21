@@ -38,7 +38,8 @@ import com.oracle.svm.configure.command.ConfigurationGenerateFiltersCommand;
 import com.oracle.svm.configure.command.ConfigurationHelpCommand;
 import com.oracle.svm.configure.command.ConfigurationProcessTraceCommand;
 import com.oracle.svm.configure.command.ConfigurationUnknownCommand;
-import com.oracle.svm.util.LogUtils;
+import com.oracle.svm.configure.command.SBOMExtractorCommand;
+import com.oracle.svm.shared.util.LogUtils;
 
 /**
  * A standalone tool for native-image. It is shipped as `native-image-utils` (previously
@@ -58,6 +59,7 @@ public class ConfigurationTool {
         ConfigurationCommand processTraceCommand = new ConfigurationProcessTraceCommand();
         ConfigurationCommand generateFiltersCommand = new ConfigurationGenerateFiltersCommand();
         ConfigurationCommand conditionalsCommand = new ConfigurationGenerateConditionalsCommand();
+        ConfigurationCommand sbomExtractorCommand = new SBOMExtractorCommand();
 
         commands.put(helpCommand.getName(), helpCommand);
         commands.put(generateCommand.getName(), generateCommand);
@@ -65,6 +67,7 @@ public class ConfigurationTool {
         commands.put(processTraceCommand.getName(), processTraceCommand);
         commands.put(conditionalsCommand.getName(), conditionalsCommand);
         commands.put(generateFiltersCommand.getName(), generateFiltersCommand);
+        commands.put(sbomExtractorCommand.getName(), sbomExtractorCommand);
     }
 
     public static Collection<ConfigurationCommand> getCommands() {
@@ -92,11 +95,15 @@ public class ConfigurationTool {
             }
             commands.getOrDefault(command, unknownCommand).apply(argumentsIterator);
         } catch (ConfigurationUsageException e) {
+            // Checkstyle: allow System.err (agent class)
             System.err.println(e.getMessage() + System.lineSeparator() +
                             "Use 'native-image-utils help' for usage.");
+            // Checkstyle: disallow System.err
             System.exit(USAGE_ERROR_CODE);
         } catch (Throwable e) {
-            e.printStackTrace();
+            // Checkstyle: allow System.err (agent class)
+            e.printStackTrace(System.err);
+            // Checkstyle: disallow System.err
             System.exit(INTERNAL_ERROR_CODE);
         }
     }

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -45,10 +45,13 @@ import jdk.graal.compiler.nodeinfo.InputType;
 import jdk.graal.compiler.nodeinfo.NodeInfo;
 import jdk.graal.compiler.nodes.calc.AddNode;
 import jdk.graal.compiler.nodes.extended.GuardingNode;
+import jdk.graal.compiler.nodes.loop.Loop;
+import jdk.graal.compiler.nodes.loop.LoopsData;
 import jdk.graal.compiler.nodes.spi.LIRLowerable;
 import jdk.graal.compiler.nodes.spi.NodeLIRBuilderTool;
 import jdk.graal.compiler.nodes.spi.SimplifierTool;
 import jdk.graal.compiler.nodes.util.GraphUtil;
+import jdk.graal.compiler.phases.common.util.LoopUtility;
 import jdk.graal.compiler.serviceprovider.SpeculationReasonGroup;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.SpeculationLog;
@@ -63,9 +66,46 @@ public final class LoopBeginNode extends AbstractMergeNode implements IterableNo
     protected int unswitches;
     protected int splits;
     protected int peelings;
-    protected boolean compilerInverted;
+
+    /**
+     * Identifies one compiler inversion and the tail test moved by it. Immutable node data allows
+     * body-only duplication to replace the header with an ordinary begin without remapping a graph
+     * edge. Cloned headers retain their inversion history, but cloned tests clear the association
+     * because their entry protection may differ. An unrelated replacement exit must also prove
+     * entry protection independently.
+     */
+    static final class InversionId {
+        private InversionId() {
+        }
+    }
+
+    /**
+     * Identifies the counted test that was selected when creating a pre, main, or post loop. Partial
+     * unrolling duplicates the body and its tests, then removes the test between the two bodies:
+     * <ul>
+     * <li>For a head-counted loop, unrolling removes the copied head test. The original head test
+     * controls the expanded body and has the original ID.</li>
+     * <li>For a tail-counted loop, unrolling removes the original tail test. The copied tail test
+     * controls the expanded body and must have the same ID so detection can recognize the copied
+     * test as the replacement for the selected test.</li>
+     * </ul>
+     * Whole-loop duplication copies the ID of both the header and the selected test. The ID then
+     * identifies tests with the same origin across multiple loops. Counted-loop detection obtains
+     * candidate tests from the head or backedge of the loop being analyzed.
+     *
+     * <p>This is node data so body duplication can replace the header with an ordinary begin
+     * without remapping a graph edge.
+     */
+    static final class PartialUnrollTestId {
+        private PartialUnrollTestId() {
+        }
+    }
+
+    private InversionId inversionId;
     protected LoopType loopType;
+    private PartialUnrollTestId partialUnrollTestId;
     protected int unrollFactor;
+    protected int countedDescendantCloneFactor;
     protected boolean osrLoop;
     protected boolean mayEmitThreadedCode = false;
     protected boolean nonCountedStripMinedOuter;
@@ -179,6 +219,16 @@ public final class LoopBeginNode extends AbstractMergeNode implements IterableNo
     SafepointState guestLoopEndsSafepointState;
 
     /**
+     * State of guest safepoint insertion at the loop head. The default is
+     * {@link SafepointState#OPTIMIZER_DISABLED}. It is enabled when guest safepoint insertion should
+     * emit one safepoint at the loop head instead of emitting safepoints at this loop's back-edges.
+     * Guest safepoints at the loop head and loop ends are mutually exclusive; setters on
+     * {@link LoopBeginNode} and {@link LoopEndNode} enforce that both locations cannot safepoint for
+     * the same loop.
+     */
+    SafepointState guestLoopBeginSafepointState;
+
+    /**
      * A guard that proves that this loop's counter never overflows and wraps around (either in the
      * positive or negative direction).
      */
@@ -214,8 +264,10 @@ public final class LoopBeginNode extends AbstractMergeNode implements IterableNo
         loopEndsSafepointState = SafepointState.ENABLED;
         loopExitsSafepointState = SafepointState.ENABLED;
         guestLoopEndsSafepointState = SafepointState.ENABLED;
+        guestLoopBeginSafepointState = SafepointState.OPTIMIZER_DISABLED;
         loopType = LoopType.SIMPLE_LOOP;
         unrollFactor = 1;
+        countedDescendantCloneFactor = 1;
     }
 
     @SuppressWarnings("deprecation")
@@ -265,6 +317,27 @@ public final class LoopBeginNode extends AbstractMergeNode implements IterableNo
 
     public boolean canEndsGuestSafepoint() {
         return guestLoopEndsSafepointState.canSafepoint();
+    }
+
+    public SafepointState getGuestLoopBeginSafepointState() {
+        return guestLoopBeginSafepointState;
+    }
+
+    public void setGuestLoopBeginSafepoint(SafepointState newState) {
+        if (guestLoopBeginSafepointState == SafepointState.MUST_NEVER_SAFEPOINT) {
+            GraalError.guarantee(!newState.canSafepoint(), "Safepoints have been disabled for this loop, cannot re-enable them old=%s, new=%s", guestLoopBeginSafepointState, newState);
+        }
+        if (newState.canSafepoint()) {
+            GraalError.guarantee(!guestLoopEndsSafepointState.canSafepoint(),
+                            "Cannot enable a guest safepoint at the loop begin while guest safepoints at loop ends are enabled, loopBeginState=%s, loopEndsState=%s",
+                            newState, guestLoopEndsSafepointState);
+            for (LoopEndNode loopEnd : loopEnds()) {
+                GraalError.guarantee(!loopEnd.getGuestSafepointState().canSafepoint(),
+                                "Cannot enable a guest safepoint at the loop begin while a guest safepoint at a loop end is enabled, loopBeginState=%s, loopEndState=%s",
+                                newState, loopEnd.getGuestSafepointState());
+            }
+        }
+        this.guestLoopBeginSafepointState = newState;
     }
 
     public boolean canExitsSafepoint() {
@@ -371,12 +444,85 @@ public final class LoopBeginNode extends AbstractMergeNode implements IterableNo
         return (loopType == LoopType.POST_LOOP);
     }
 
+    /**
+     * Records the counted test that was selected when creating this pre, main, or post loop. The
+     * selected exit of the pre loop leads to the main loop, and the selected exit of the main loop
+     * leads to the post loop. Other exits bypass the later loops.
+     *
+     * <p>All three loops may inherit a non-overflow proof for the selected counter through
+     * {@link #setCanNeverOverflow()}. Changing the counted test could incorrectly apply the proof to
+     * a different counter. This is a reason to restrict the counted test in all three loops.
+     *
+     * <p>For pre and main loops, the restriction also preserves exit destinations, rather than
+     * preferring head or tail counting for optimization. For example, a loop can initially be counted
+     * by {@code ++trips < 400}, while its head test {@code (int) i < limit} narrows a {@code long}
+     * counter. After the pre loop, that narrowing can become lossless and expose a head-counted IV.
+     * The main/post control flow is then schematically:
+     *
+     * <pre>{@code
+     * mainAndPost: {
+     *     do { // main loop
+     *         if (i >= limit) {
+     *             break mainAndPost; // original head exit: all iterations are done
+     *         }
+     *         use(i++);
+     *     } while (++trips < mainLimit);
+     *     postLoop(i, trips); // tail exit: finish the remaining iterations
+     * }
+     * }</pre>
+     *
+     * <p>Partial unrolling adjusts the counted limit to leave iterations for the post loop. If it
+     * switched to the newly countable head test and adjusted {@code limit}, that earlier exit would
+     * skip the post loop instead. Likewise, a loop that was originally head-counted must continue
+     * being head-counted even if its tail becomes countable. If the selected test disappears or
+     * becomes uncountable, detection must reject other tests as counted tests for this loop.
+     */
+    public void setCountedLoopTest(IfNode test) {
+        GraalError.guarantee(isPreLoop() || isMainLoop() || isPostLoop(), "Only pre, main, and post loops have a fixed counted test");
+        GraalError.guarantee(partialUnrollTestId == null, "The counted test is chosen once when splitting a loop");
+        partialUnrollTestId = new PartialUnrollTestId();
+        test.setCountedLoop(this);
+    }
+
+    PartialUnrollTestId getPartialUnrollTestId() {
+        return partialUnrollTestId;
+    }
+
+    /**
+     * Returns whether this header has no recorded partial unroll test ID or {@code test} has the
+     * same ID as this header. Counted-loop detection uses this check to reject other candidate
+     * tests for pre, main, and post loops.
+     */
+    public boolean isAllowedCountedLoopTest(IfNode test) {
+        return partialUnrollTestId == null || test.isCountedLoopTest(this);
+    }
+
     public int getUnrollFactor() {
         return unrollFactor;
     }
 
     public void setUnrollFactor(int currentUnrollFactor) {
         unrollFactor = currentUnrollFactor;
+    }
+
+    /**
+     * Returns the number of copies of this counted loop that were already created by full or
+     * partial unrolling of ancestor loops.
+     *
+     * @see LoopUtility#updateDescendantLoopCloneFactors(LoopsData, Loop, int)
+     */
+    public int getCountedDescendantCloneFactor() {
+        return countedDescendantCloneFactor;
+    }
+
+    /**
+     * Records the ancestor-created copy count used by full-unroll policy when estimating the cost
+     * of unrolling this counted loop again.
+     *
+     * @see #getCountedDescendantCloneFactor()
+     */
+    public void setCountedDescendantCloneFactor(int countedDescendantCloneFactor) {
+        this.countedDescendantCloneFactor = countedDescendantCloneFactor;
     }
 
     public void setLoopEndSafepoint(SafepointState newState) {
@@ -408,8 +554,14 @@ public final class LoopBeginNode extends AbstractMergeNode implements IterableNo
     public void setGuestSafepoint(SafepointState newState) {
         GraalError.guarantee(guestLoopEndsSafepointState.canSafepoint() || !newState.canSafepoint(), "New state must not allow safepoints if old did not, old=%s, new=%s", guestLoopEndsSafepointState,
                         newState);
+        GraalError.guarantee(!newState.canSafepoint() || !guestLoopBeginSafepointState.canSafepoint(),
+                        "Cannot enable guest safepoints at loop ends while a guest safepoint at the loop begin is enabled, loopEndsState=%s, loopBeginState=%s", newState,
+                        guestLoopBeginSafepointState);
         /* Store flag locally in case new loop ends are created later on. */
         this.guestLoopEndsSafepointState = newState;
+        if (newState == SafepointState.MUST_NEVER_SAFEPOINT) {
+            setGuestLoopBeginSafepoint(newState);
+        }
         /* Propagate flag to all existing loop ends. */
         for (LoopEndNode loopEnd : loopEnds()) {
             loopEnd.setGuestSafepointState(newState);
@@ -575,12 +727,16 @@ public final class LoopBeginNode extends AbstractMergeNode implements IterableNo
     }
 
     public boolean isCompilerInverted() {
-        return compilerInverted;
+        return inversionId != null;
     }
 
     public void setCompilerInverted() {
-        assert !compilerInverted;
-        compilerInverted = true;
+        assert inversionId == null;
+        inversionId = new InversionId();
+    }
+
+    InversionId getInversionId() {
+        return inversionId;
     }
 
     @Override

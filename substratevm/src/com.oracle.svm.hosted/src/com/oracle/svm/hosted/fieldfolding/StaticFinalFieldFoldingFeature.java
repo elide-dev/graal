@@ -25,6 +25,7 @@
 package com.oracle.svm.hosted.fieldfolding;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -38,43 +39,46 @@ import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph.Stage;
+import com.oracle.graal.pointsto.heap.ImageHeapArray;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.core.ParsingReason;
 import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonLoader;
-import com.oracle.svm.core.layeredimagesingleton.ImageSingletonWriter;
-import com.oracle.svm.core.layeredimagesingleton.LayeredPersistFlags;
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.option.SubstrateOptionsParser;
-import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-import com.oracle.svm.core.traits.BuiltinTraits.NoLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacks;
-import com.oracle.svm.core.traits.SingletonLayeredCallbacksSupplier;
-import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-import com.oracle.svm.core.traits.SingletonTrait;
-import com.oracle.svm.core.traits.SingletonTraitKind;
-import com.oracle.svm.core.traits.SingletonTraits;
 import com.oracle.svm.core.util.UserError;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringSetupAccessImpl;
 import com.oracle.svm.hosted.ameta.FieldValueInterceptionSupport;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
+import com.oracle.svm.hosted.imagelayer.CrossLayerConstantRegistry;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerLoader;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerLoader.JavaConstantSupplier;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerSingletonLoader;
 import com.oracle.svm.hosted.imagelayer.SVMImageLayerWriter;
+import com.oracle.svm.hosted.imagelayer.SVMImageSingletonWriter;
 import com.oracle.svm.hosted.meta.HostedField;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.option.SubstrateOptionsParser;
+import com.oracle.svm.shared.singletons.ImageSingletonLoader;
+import com.oracle.svm.shared.singletons.ImageSingletonWriter;
+import com.oracle.svm.shared.singletons.LayeredPersistFlags;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.LayeredCallbacksSingletonTrait;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacks;
+import com.oracle.svm.shared.singletons.traits.SingletonLayeredCallbacksSupplier;
+import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
 import jdk.graal.compiler.nodes.java.StoreFieldNode;
+import jdk.graal.compiler.nodes.spi.SimplifierTool;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.vm.ci.meta.JavaConstant;
@@ -129,8 +133,10 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * parsing requests may be processed by different threads and could then depend on each other.
  */
 @AutomaticallyRegisteredFeature
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Independent.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class)
 public final class StaticFinalFieldFoldingFeature implements InternalFeature {
+
+    private static final String FIELD_INITIALIZATION_STATUS_KEY = "StaticFinalFieldFolding.Status#";
 
     public static class Options {
         @Option(help = "Optimize static final fields that get a constant assigned in the class initializer.")//
@@ -152,6 +158,11 @@ public final class StaticFinalFieldFoldingFeature implements InternalFeature {
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
         return Options.OptStaticFinalFieldFolding.getValue();
+    }
+
+    @Override
+    public void onRegistration(OnRegistrationAccess access) {
+        ImageSingletons.add(StaticFinalFieldFoldingFeature.class, this);
     }
 
     @Override
@@ -219,7 +230,8 @@ public final class StaticFinalFieldFoldingFeature implements InternalFeature {
          */
         foldedFields.sort(Comparator.comparing(AnalysisField::getId));
 
-        int fieldCheckIndex = singleton.baseLayerFieldFoldingInfos.size();
+        int priorFieldCount = singleton.baseLayerFieldFoldingInfos.size();
+        int fieldCheckIndex = priorFieldCount;
         for (AnalysisField field : foldedFields) {
             if (!singleton.baseLayerFieldFoldingInfos.containsKey(field.getId())) {
                 singleton.fieldCheckIndexMap.put(field, fieldCheckIndex);
@@ -233,6 +245,17 @@ public final class StaticFinalFieldFoldingFeature implements InternalFeature {
         }
 
         singleton.fieldInitializationStatus = new boolean[fieldCheckIndex];
+        if (ImageLayerBuildingSupport.buildingExtensionLayer()) {
+            singleton.initializePriorLayerStatusArrays();
+        }
+        if (ImageLayerBuildingSupport.buildingSharedLayer() && fieldCheckIndex > priorFieldCount) {
+            /* All fields added in this layer use this array and have indices starting here. */
+            CrossLayerConstantRegistry.singletonOrNull().registerHeapConstant(fieldInitializationStatusKey(priorFieldCount), singleton.fieldInitializationStatus);
+        }
+    }
+
+    static String fieldInitializationStatusKey(int firstFieldCheckIndex) {
+        return FIELD_INITIALIZATION_STATUS_KEY + firstFieldCheckIndex;
     }
 
     /**
@@ -252,7 +275,7 @@ public final class StaticFinalFieldFoldingFeature implements InternalFeature {
             if (singleton.baseLayerFieldFoldingInfos.containsKey(key.getId())) {
                 boolean priorLayerStatus = singleton.baseLayerFieldFoldingInfos.get(key.getId()).initializationStatus();
                 boolean currentLayerStatus = singleton.fieldInitializationStatus[entry.getValue()];
-                assert priorLayerStatus == currentLayerStatus : "Field %s initialization status was %s in the base layer, but is %s in the application"
+                assert priorLayerStatus == currentLayerStatus : "Field %s initialization status was %s in the base layer, but is %s in the application" //
                                 .formatted(key, priorLayerStatus, currentLayerStatus);
             }
         }
@@ -347,7 +370,7 @@ public final class StaticFinalFieldFoldingFeature implements InternalFeature {
      * normal way how static final fields are initialized.
      */
     private static void analyzeStoreInClassInitializer(StoreFieldNode node, AnalysisField field, Map<AnalysisField, JavaConstant> optimizableFields, EconomicSet<AnalysisField> ineligibleFields) {
-        if (field.isSynthetic() && field.getName().startsWith("$assertionsDisabled")) {
+        if (field.isSynthetic() && field.getName().startsWith(AssertionsSupport.SYNTHETIC_ASSERTIONS_DISABLED_FIELD_NAME)) {
             /*
              * Loads of assertion status fields are constant folded using a different mechanism, so
              * no need to handle them here.
@@ -426,7 +449,7 @@ public final class StaticFinalFieldFoldingFeature implements InternalFeature {
     }
 }
 
-@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = StaticFinalFieldFoldingSingleton.LayeredCallbacks.class, layeredInstallationKind = Independent.class)
+@SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = StaticFinalFieldFoldingSingleton.LayeredCallbacks.class)
 class StaticFinalFieldFoldingSingleton {
 
     /**
@@ -441,6 +464,28 @@ class StaticFinalFieldFoldingSingleton {
     final Map<Integer, PriorLayerFinalFieldFoldingInfo> baseLayerFieldFoldingInfos;
     final Map<AnalysisField, Integer> fieldCheckIndexMap = new HashMap<>();
     boolean[] fieldInitializationStatus;
+    JavaConstant[] priorLayerStatusArrays;
+
+    void initializePriorLayerStatusArrays() {
+        int priorFieldCount = baseLayerFieldFoldingInfos.size();
+        priorLayerStatusArrays = new JavaConstant[priorFieldCount];
+        CrossLayerConstantRegistry registry = CrossLayerConstantRegistry.singletonOrNull();
+        for (int index = 0; index < priorFieldCount;) {
+            ImageHeapArray array = (ImageHeapArray) registry.getConstant(StaticFinalFieldFoldingFeature.fieldInitializationStatusKey(index));
+            /* Each array's length is the cumulative field count at the end of its owning layer. */
+            int endIndex = array.getLength();
+            VMError.guarantee(index < endIndex && endIndex <= priorFieldCount, "Invalid status array range [%s, %s) for %s prior folded fields", index, endIndex, priorFieldCount);
+            Arrays.fill(priorLayerStatusArrays, index, endIndex, array);
+            index = endIndex;
+        }
+    }
+
+    JavaConstant fieldInitializationStatusConstant(int fieldCheckIndex, SimplifierTool tool) {
+        if (fieldCheckIndex < baseLayerFieldFoldingInfos.size()) {
+            return priorLayerStatusArrays[fieldCheckIndex];
+        }
+        return tool.getSnippetReflection().forObject(fieldInitializationStatus);
+    }
 
     record PriorLayerFinalFieldFoldingInfo(JavaConstantSupplier bytecodeParsedFoldedFieldValue, JavaConstantSupplier afterParsingHooksDoneFoldedFieldValue,
                     int fieldCheckIndex, boolean initializationStatus) {
@@ -492,11 +537,11 @@ class StaticFinalFieldFoldingSingleton {
 
     static class LayeredCallbacks extends SingletonLayeredCallbacksSupplier {
         @Override
-        public SingletonTrait getLayeredCallbacksTrait() {
-            return new SingletonTrait(SingletonTraitKind.LAYERED_CALLBACKS, new SingletonLayeredCallbacks<StaticFinalFieldFoldingSingleton>() {
+        public LayeredCallbacksSingletonTrait getLayeredCallbacksTrait() {
+            return new LayeredCallbacksSingletonTrait(new SingletonLayeredCallbacks<StaticFinalFieldFoldingSingleton>() {
                 @Override
                 public LayeredPersistFlags doPersist(ImageSingletonWriter writer, StaticFinalFieldFoldingSingleton singleton) {
-                    var snapshotWriter = ((SVMImageLayerWriter.ImageSingletonWriterImpl) writer).getSnapshotBuilder();
+                    var snapshotWriter = ((SVMImageSingletonWriter) writer).getSnapshotWriter();
                     SVMImageLayerWriter imageLayerWriter = HostedImageLayerBuildingSupport.singleton().getWriter();
 
                     List<Integer> fields = new ArrayList<>();
@@ -517,7 +562,7 @@ class StaticFinalFieldFoldingSingleton {
                     var fieldCheckIndexesBuilder = staticFinalFieldFoldingSingleton.initFieldCheckIndexes(fieldCheckIndexes.size());
                     var fieldInitializationStatusListBuilder = staticFinalFieldFoldingSingleton.initFieldInitializationStatusList(fieldInitializationStatusList.size());
                     var bytecodeParsedFoldedFieldValuesListBuilder = staticFinalFieldFoldingSingleton.initBytecodeParsedFoldedFieldValues(bytecodeParsedFoldedFieldValuesList.size());
-                    var afterParsingHooksDoneFoldedFieldValuesListBuilder = staticFinalFieldFoldingSingleton
+                    var afterParsingHooksDoneFoldedFieldValuesListBuilder = staticFinalFieldFoldingSingleton //
                                     .initAfterParsingHooksDoneFoldedFieldValues(afterParsingHooksDoneFoldedFieldValuesList.size());
                     for (int i = 0; i < fields.size(); ++i) {
                         fieldsBuilder.set(i, fields.get(i));
@@ -540,9 +585,9 @@ class StaticFinalFieldFoldingSingleton {
         static class SingletonInstantiator implements SingletonLayeredCallbacks.LayeredSingletonInstantiator<StaticFinalFieldFoldingSingleton> {
             @Override
             public StaticFinalFieldFoldingSingleton createFromLoader(ImageSingletonLoader loader) {
-                var snapshotReader = ((SVMImageLayerSingletonLoader.ImageSingletonLoaderImpl) loader).getSnapshotReader();
+                var snapshotLoader = ((SVMImageLayerSingletonLoader.ImageSingletonLoaderImpl) loader).getSnapshotLoader();
 
-                var staticFinalFieldFoldingSingleton = snapshotReader.getStaticFinalFieldFoldingSingleton();
+                var staticFinalFieldFoldingSingleton = snapshotLoader.getStaticFinalFieldFoldingSingleton();
                 var fields = staticFinalFieldFoldingSingleton.getFields();
                 var fieldCheckIndexes = staticFinalFieldFoldingSingleton.getFieldCheckIndexes();
                 var fieldInitializationStatusList = staticFinalFieldFoldingSingleton.getFieldInitializationStatusList();

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -494,7 +494,7 @@ public class PythonTests extends RegexTestBase {
         // backreference, the characters are only tested by comparing their Lowercase mappings.
 
         // We used to mistakenly consider a character equivalent to the first character of its
-        // extended case mapping. The ligature \ufb00 uppercases to FF and and the ligature \ufb01
+        // extended case mapping. The ligature \ufb00 uppercases to FF and the ligature \ufb01
         // uppercases to FI. Both should be distinct from each other and from the letter F.
         test("\ufb00", "i", "\ufb01", 0, false);
         test("\ufb00", "i", "F", 0, false);

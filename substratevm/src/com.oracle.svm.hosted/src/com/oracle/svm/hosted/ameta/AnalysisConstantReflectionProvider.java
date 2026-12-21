@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2014, 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2014, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -24,9 +24,7 @@
  */
 package com.oracle.svm.hosted.ameta;
 
-import java.lang.reflect.Array;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.ObjIntConsumer;
 
 import org.graalvm.nativeimage.Platform;
@@ -46,18 +44,17 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.svm.core.classinitialization.TypeReachedProvider;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.util.VMError;
+import com.oracle.svm.core.graal.meta.SharedConstantReflectionProvider;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.classinitialization.SimulateClassInitializerSupport;
 import com.oracle.svm.hosted.meta.PatchedWordConstant;
-import com.oracle.svm.util.GraalAccess;
+import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 
-import jdk.internal.misc.Unsafe;
 import jdk.vm.ci.code.CodeUtil;
 import jdk.vm.ci.meta.Constant;
-import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.MemoryAccessProvider;
@@ -67,7 +64,7 @@ import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaType;
 
 @Platforms(Platform.HOSTED_ONLY.class)
-public class AnalysisConstantReflectionProvider implements ConstantReflectionProvider, TypeReachedProvider {
+public class AnalysisConstantReflectionProvider extends SharedConstantReflectionProvider implements TypeReachedProvider {
     private final AnalysisUniverse universe;
     protected final UniverseMetaAccess metaAccess;
     private final AnalysisMethodHandleAccessProvider methodHandleAccess;
@@ -80,6 +77,20 @@ public class AnalysisConstantReflectionProvider implements ConstantReflectionPro
         this.metaAccess = metaAccess;
         this.methodHandleAccess = new AnalysisMethodHandleAccessProvider(universe);
         this.classInitializationSupport = classInitializationSupport;
+    }
+
+    @Override
+    public boolean canRepresentAsImageHeapOffset(JavaConstant constant) {
+        /*
+         * Relocatable constants are placeholders patched during execution startup rather than
+         * ordinary image heap constants whose offsets can be patched after image heap layout.
+         */
+        return constant instanceof ImageHeapConstant && !(constant instanceof ImageHeapRelocatableConstant);
+    }
+
+    @Override
+    public int getImageHeapOffset(JavaConstant constant) {
+        throw VMError.shouldNotReachHere("Image heap offsets are only available during JIT compilation at run time: " + getClass().getName());
     }
 
     @Override
@@ -135,10 +146,8 @@ public class AnalysisConstantReflectionProvider implements ConstantReflectionPro
 
     @Override
     public MemoryAccessProvider getMemoryAccessProvider() {
-        return EmptyMemoryAccessProvider.SINGLETON;
+        return NonFoldingMemoryAccessProvider.SINGLETON;
     }
-
-    private static final Set<Class<?>> BOXING_CLASSES = Set.of(Boolean.class, Byte.class, Short.class, Character.class, Integer.class, Long.class, Float.class, Double.class);
 
     @Override
     public JavaConstant unboxPrimitive(JavaConstant source) {
@@ -151,7 +160,7 @@ public class AnalysisConstantReflectionProvider implements ConstantReflectionPro
          * correct unboxed type.
          */
         AnalysisType type = imageHeapConstant.getType();
-        if (BOXING_CLASSES.contains(type.getJavaClass())) {
+        if (GuestAccess.get().isBoxingType(type.getWrapped())) {
             imageHeapConstant.ensureReaderInstalled();
             ResolvedJavaField[] fields = type.getInstanceFields(true);
             assert fields.length == 1 && fields[0].getName().equals("value");
@@ -219,41 +228,35 @@ public class AnalysisConstantReflectionProvider implements ConstantReflectionPro
 
         if (array instanceof ImageHeapPrimitiveArray heapArray) {
             /* Unaligned accesses are only allowed for primitive arrays. */
-            MetaAccessProvider originalMetaAccess = GraalAccess.getOriginalProviders().getMetaAccess();
-            JavaKind arrayKind = JavaKind.fromJavaClass(heapArray.getType().getComponentType().getJavaClass());
-            long hostedBaseOffset = originalMetaAccess.getArrayBaseOffset(arrayKind);
+            MetaAccessProvider originalMetaAccess = GuestAccess.get().getProviders().getMetaAccess();
+            JavaKind arrayKind = heapArray.getType().getComponentType().getJavaKind();
             long hostedIndexScale = originalMetaAccess.getArrayIndexScale(arrayKind);
             assert hostedIndexScale == runtimeIndexScale : "element size must match for primitive arrays";
 
             /* Bounds check. */
-            Object primitiveArray = heapArray.getArray();
-            long arrayDataSize = Array.getLength(primitiveArray) * hostedIndexScale;
+            long arrayDataSize = heapArray.getLength() * hostedIndexScale;
             if (accessedDataOffset < 0 || accessedDataOffset + accessBytes > arrayDataSize) {
                 throw new IllegalArgumentException("Reading outside array bounds.");
             }
+            if (accessedDataOffset > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("Offset is too large: " + accessedDataOffset);
+            }
 
-            /* Compute the accessed offset relative to the start of the array. */
-            long accessedHostedOffset = accessedDataOffset + hostedBaseOffset;
-
-            /* Read from the array and convert the value to a constant. */
-            Object value = readFromPrimitiveArray(accessBytes, primitiveArray, accessedHostedOffset);
-            JavaConstant result = JavaConstant.forBoxedPrimitive(value);
+            heapArray.ensureReaderInstalled();
+            JavaKind readKind = switch (accessBytes) {
+                case 1 -> JavaKind.Byte;
+                case 2 -> JavaKind.Short;
+                case 4 -> JavaKind.Int;
+                case 8 -> JavaKind.Long;
+                default -> throw new IllegalArgumentException("Illegal accessBytes: " + accessBytes);
+            };
+            JavaConstant result = GuestAccess.get().readPrimitiveArrayUnaligned(heapArray.getArray(), readKind, (int) accessedDataOffset);
             return checkExpectedValue(result);
         } else if (array instanceof ImageHeapObjectArray) {
             throw new IllegalArgumentException("Misaligned object read from array.");
         } else {
             throw VMError.shouldNotReachHere("Unexpected base: " + array.getClass());
         }
-    }
-
-    private static Object readFromPrimitiveArray(int accessBytes, Object primitiveArray, long hostedOffset) {
-        return switch (accessBytes) {
-            case 1 -> Unsafe.getUnsafe().getByte(primitiveArray, hostedOffset);
-            case 2 -> Unsafe.getUnsafe().getShort(primitiveArray, hostedOffset);
-            case 4 -> Unsafe.getUnsafe().getInt(primitiveArray, hostedOffset);
-            case 8 -> Unsafe.getUnsafe().getLong(primitiveArray, hostedOffset);
-            default -> throw VMError.shouldNotReachHere("Only 1 to 8 bytes can be accessed: " + accessBytes);
-        };
     }
 
     public void forEachArrayElement(JavaConstant array, ObjIntConsumer<JavaConstant> consumer) {
@@ -279,11 +282,6 @@ public class AnalysisConstantReflectionProvider implements ConstantReflectionPro
     @Override
     public JavaConstant readFieldValue(ResolvedJavaField field, JavaConstant receiver) {
         return readValue((AnalysisField) field, receiver, false, false);
-    }
-
-    @Override
-    public JavaConstant boxPrimitive(JavaConstant source) {
-        throw VMError.intentionallyUnimplemented();
     }
 
     public JavaConstant readValue(AnalysisField field, JavaConstant receiver, boolean returnSimulatedValues, boolean readRelocatableValues) {
@@ -346,6 +344,7 @@ public class AnalysisConstantReflectionProvider implements ConstantReflectionPro
             VMError.guarantee(!SimulateClassInitializerSupport.singleton().isEnabled());
             ImageHeapScanner heapScanner = universe.getHeapScanner();
             HostedValuesProvider hostedValuesProvider = universe.getHostedValuesProvider();
+            /* Constant reflection snapshots speculatively and must not mark the object reachable. */
             value = heapScanner.createImageHeapConstant(hostedValuesProvider.readFieldValueWithReplacement(field, receiver), ObjectScanner.OtherReason.UNKNOWN);
         }
 
@@ -381,26 +380,15 @@ public class AnalysisConstantReflectionProvider implements ConstantReflectionPro
     @Override
     public ResolvedJavaType asJavaType(Constant constant) {
         if (constant instanceof JavaConstant javaConstant && metaAccess.isInstanceOf(javaConstant, Class.class)) {
-            /* All type constants must have a hosted object. */
-            Object hostedObject = Objects.requireNonNull(universe.getSnippetReflection().asObject(Object.class, javaConstant));
-            VMError.guarantee(!(hostedObject instanceof Class<?>), "Must not have java.lang.Class object: %s", hostedObject);
-            return getHostVM().lookupType((DynamicHub) hostedObject);
+            JavaConstant hubConstant = javaConstant instanceof ImageHeapConstant imageHub ? Objects.requireNonNull(imageHub.getHostedObject()) : javaConstant;
+            return getHostVM().lookupType(hubConstant);
         }
         return null;
     }
 
     @Override
     public JavaConstant asJavaClass(ResolvedJavaType type) {
-        return universe.getHeapScanner().createImageHeapConstant(getHostVM().dynamicHub(type), ObjectScanner.OtherReason.UNKNOWN);
-    }
-
-    @Override
-    public Constant asObjectHub(ResolvedJavaType type) {
-        /*
-         * Substrate VM does not distinguish between the hub and the Class, they are both
-         * represented by the DynamicHub.
-         */
-        return asJavaClass(type);
+        return universe.getHeapScanner().createImageHeapConstant(getHostVM().dynamicHubConstant(type), ObjectScanner.OtherReason.UNKNOWN);
     }
 
     @Override
@@ -408,7 +396,7 @@ public class AnalysisConstantReflectionProvider implements ConstantReflectionPro
         if (value == null) {
             return JavaConstant.NULL_POINTER;
         }
-        return universe.getHeapScanner().createImageHeapConstant(value, ObjectScanner.OtherReason.UNKNOWN);
+        return universe.getHeapScanner().createImageHeapConstant(GuestAccess.get().asGuestString(value), ObjectScanner.OtherReason.UNKNOWN);
     }
 
     @Override

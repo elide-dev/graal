@@ -15,6 +15,16 @@
   for suite in bench.groups.all_suites
   ]),
 
+  local hotspot_interpreter_builds = [
+    c.weekly + hw.x52 + jdk + cc.hotspot_interpreter + bench.awfy
+  for jdk in cc.product_jdks
+  ] + [
+    c.weekly + hw.x52 + jdk + cc.hotspot_interpreter + suite + bench.interpreter_workload +
+    (if suite.suite == "dacapo" then {timelimit: "0:30:00"} else {})
+  for jdk in cc.product_jdks
+  for suite in [bench.dacapo, bench.scala_dacapo]
+  ],
+
   local hotspot_profiling_builds = std.flattenArrays([
     [
     c.on_demand + hw.x52  + jdk + cc.c2 + suite + cc.enable_profiling    + { job_prefix:: "bench-compiler-profiling" },
@@ -64,16 +74,8 @@
     ]
   for jdk in cc.product_jdks
   for suite in bench.groups.main_suites
-  ]) + std.flattenArrays([
-    [
-    c.monthly + hw.x52 + jdk + cc.c2                         + cc.serialgc_mode + bench.microservice_benchmarks,
-    c.monthly + hw.x52 + jdk + cc.c2                         + cc.pargc_mode    + bench.microservice_benchmarks,
-    c.monthly + hw.x52 + jdk + cc.c2                         + cc.zgc_mode      + bench.microservice_benchmarks,
-    c.monthly + hw.x52 + jdk + cc.c2                         + cc.shenandoah_mode      + bench.microservice_benchmarks,
-    ]
-  for jdk in cc.product_jdks
   ]),
-  local all_builds = hotspot_builds + hotspot_profiling_builds +
+  local all_builds = hotspot_builds + hotspot_interpreter_builds + hotspot_profiling_builds +
     weekly_forks_amd64_builds + weekly_forks_aarch64_builds + economy_builds + no_tiered_builds + gc_variants_builds,
   local filtered_builds = [b for b in all_builds if b.is_jdk_supported(b.jdk_version) && b.is_arch_supported(b.arch)],
 

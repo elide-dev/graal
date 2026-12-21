@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2011, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2011, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -42,6 +42,7 @@ import jdk.graal.compiler.nodes.spi.Canonicalizable;
 import jdk.graal.compiler.nodes.spi.CanonicalizerTool;
 import jdk.graal.compiler.nodes.util.GraphUtil;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.vm.ci.code.CodeUtil;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaKind;
@@ -186,6 +187,35 @@ public final class IntegerEqualsNode extends CompareNode implements Canonicaliza
                 }
             }
 
+            // optimization for (x & y) == (x | y) -> (x == y).
+            // first, resolve which side has which operator (& or |)
+            if ((forX instanceof AndNode && forY instanceof OrNode) ||
+                            (forX instanceof OrNode && forY instanceof AndNode)) {
+                AndNode andNode = (forX instanceof AndNode) ? (AndNode) forX : (AndNode) forY;
+                OrNode orNode = (forX instanceof OrNode) ? (OrNode) forX : (OrNode) forY;
+                if (((andNode.getX() == orNode.getX()) && (andNode.getY() == orNode.getY())) ||
+                                ((andNode.getX() == orNode.getY()) && (andNode.getY() == orNode.getX()))) {
+                    // both nodes have the same inputs, compare them directly (each node is guaranteed to have both x and y)
+                    return create(andNode.getX(), andNode.getY(), view);
+                }
+            }
+
+            // (x ^ y) == ~x => y == -1, since ~x is x ^ -1
+            if ((forX instanceof XorNode && forY instanceof NotNode) ||
+                            (forX instanceof NotNode && forY instanceof XorNode)) {
+                XorNode xorNode = (forX instanceof XorNode) ? (XorNode) forX : (XorNode) forY;
+                NotNode notNode = (forX instanceof NotNode) ? (NotNode) forX : (NotNode) forY;
+                ValueNode other = null;
+                if (xorNode.getX() == notNode.getValue()) {
+                    other = xorNode.getY();
+                } else if (xorNode.getY() == notNode.getValue()) {
+                    other = xorNode.getX();
+                }
+                if (other != null) {
+                    return create(other, ConstantNode.forIntegerStamp(view.stamp(xorNode), -1), view);
+                }
+            }
+
             if (forX instanceof AddNode || forX instanceof XorNode) {
                 BinaryNode binaryNode = (BinaryNode) forX;
                 if (binaryNode.getX() == forY) {
@@ -278,8 +308,7 @@ public final class IntegerEqualsNode extends CompareNode implements Canonicaliza
                         if (nonConstant instanceof LeftShiftNode) {
                             LeftShiftNode shift = (LeftShiftNode) nonConstant;
                             if (shift.getY().isConstant()) {
-                                int mask = shift.getShiftAmountMask();
-                                int amount = shift.getY().asJavaConstant().asInt() & mask;
+                                int amount = shift.getConstantShiftAmount();
                                 if (shift.getX().getStackKind() == JavaKind.Int) {
                                     return new IntegerTestNode(shift.getX(), ConstantNode.forInt(-1 >>> amount));
                                 } else {
@@ -290,8 +319,7 @@ public final class IntegerEqualsNode extends CompareNode implements Canonicaliza
                         } else if (nonConstant instanceof RightShiftNode) {
                             RightShiftNode shift = (RightShiftNode) nonConstant;
                             if (shift.getY().isConstant() && ((IntegerStamp) shift.getX().stamp(view)).isPositive()) {
-                                int mask = shift.getShiftAmountMask();
-                                int amount = shift.getY().asJavaConstant().asInt() & mask;
+                                int amount = shift.getConstantShiftAmount();
                                 if (shift.getX().getStackKind() == JavaKind.Int) {
                                     return new IntegerTestNode(shift.getX(), ConstantNode.forInt(-1 << amount));
                                 } else {
@@ -302,8 +330,7 @@ public final class IntegerEqualsNode extends CompareNode implements Canonicaliza
                         } else if (nonConstant instanceof UnsignedRightShiftNode) {
                             UnsignedRightShiftNode shift = (UnsignedRightShiftNode) nonConstant;
                             if (shift.getY().isConstant()) {
-                                int mask = shift.getShiftAmountMask();
-                                int amount = shift.getY().asJavaConstant().asInt() & mask;
+                                int amount = shift.getConstantShiftAmount();
                                 if (shift.getX().getStackKind() == JavaKind.Int) {
                                     return new IntegerTestNode(shift.getX(), ConstantNode.forInt(-1 << amount));
                                 } else {
@@ -348,13 +375,38 @@ public final class IntegerEqualsNode extends CompareNode implements Canonicaliza
         if (!negated) {
             return xStamp.join(yStamp);
         }
-        return null;
+        return getSucceedingStampForNegatedEquality(xStamp, yStamp);
     }
 
     @Override
     public Stamp getSucceedingStampForY(boolean negated, Stamp xStamp, Stamp yStamp) {
         if (!negated) {
             return xStamp.join(yStamp);
+        }
+        return getSucceedingStampForNegatedEquality(yStamp, xStamp);
+    }
+
+    /**
+     * Refines {@code [c..hi] != c} to {@code [c + 1..hi]}, {@code [lo..c] != c} to
+     * {@code [lo..c - 1]}, and {@code x != 0} to a non-zero {@link IntegerStamp}.
+     */
+    private static Stamp getSucceedingStampForNegatedEquality(Stamp valueStamp, Stamp excludedStamp) {
+        if (valueStamp instanceof IntegerStamp value && excludedStamp instanceof IntegerStamp excluded && excluded.lowerBound() == excluded.upperBound()) {
+            long excludedValue = excluded.lowerBound();
+            int bits = value.getBits();
+            if (value.lowerBound() == excludedValue) {
+                if (excludedValue == CodeUtil.maxValue(bits)) {
+                    return value.empty();
+                }
+                return value.join(IntegerStamp.create(bits, excludedValue + 1, value.upperBound()));
+            } else if (value.upperBound() == excludedValue) {
+                if (excludedValue == CodeUtil.minValue(bits)) {
+                    return value.empty();
+                }
+                return value.join(IntegerStamp.create(bits, value.lowerBound(), excludedValue - 1));
+            } else if (excludedValue == 0 && value.contains(0)) {
+                return IntegerStamp.create(bits, value.lowerBound(), value.upperBound(), value.mustBeSet(), value.mayBeSet(), false);
+            }
         }
         return null;
     }

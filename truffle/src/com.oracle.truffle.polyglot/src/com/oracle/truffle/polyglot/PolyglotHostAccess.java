@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -54,6 +54,7 @@ import org.graalvm.polyglot.impl.AbstractPolyglotImpl.AbstractHostAccess;
 
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.nodes.Node;
+import com.oracle.truffle.api.profiles.InlinedBranchProfile;
 
 final class PolyglotHostAccess extends AbstractHostAccess {
 
@@ -72,20 +73,24 @@ final class PolyglotHostAccess extends AbstractHostAccess {
 
     static Object toGuestValue(Node node, APIAccess access, Object hostValue) {
         if (access.isValue(hostValue)) {
-            PolyglotContextImpl context = PolyglotFastThreadLocals.getContextWithNode(node);
-            Object receiverValue = hostValue;
-            PolyglotLanguageContext languageContext = (PolyglotLanguageContext) access.getValueContext(receiverValue);
-            PolyglotContextImpl valueContext = languageContext != null ? languageContext.context : null;
-            Object valueReceiver = access.getValueReceiver(receiverValue);
-            if (valueContext != context) {
-                valueReceiver = context.migrateValue(valueReceiver, valueContext);
-            }
-            return valueReceiver;
+            return migrateValue(node, access, hostValue, access.getValueReceiver(hostValue), InlinedBranchProfile.getUncached());
         } else if (PolyglotWrapper.isInstance(hostValue)) {
             PolyglotContextImpl context = PolyglotFastThreadLocals.getContextWithNode(node);
-            return context.migrateHostWrapper(PolyglotWrapper.asInstance(hostValue));
+            return context.migrateHostWrapper(hostValue);
         }
         return hostValue;
+    }
+
+    static Object migrateValue(Node node, APIAccess access, Object hostValue, Object valueReceiver, InlinedBranchProfile migrationProfile) {
+        PolyglotContextImpl context = PolyglotFastThreadLocals.getContextWithNode(node);
+        PolyglotLanguageContext languageContext = (PolyglotLanguageContext) access.getValueContext(hostValue);
+        PolyglotContextImpl valueContext = languageContext != null ? languageContext.context : null;
+        if (valueContext != context) {
+            // Preserve the receiver's exact type until this conversion site needs migration.
+            migrationProfile.enter(node);
+            return context.migrateValue(valueReceiver, valueContext);
+        }
+        return valueReceiver;
     }
 
     @Override
@@ -207,16 +212,27 @@ final class PolyglotHostAccess extends AbstractHostAccess {
         PolyglotContextImpl context = (PolyglotContextImpl) internalContext;
         APIAccess api = polyglot.getAPIAccess();
         PolyglotExceptionImpl exceptionImpl = ((PolyglotExceptionImpl) api.getPolyglotExceptionReceiver(polyglotException));
-        if (exceptionImpl.context == context || exceptionImpl.context == null || exceptionImpl.isHostException()) {
-            // for values of the same context the AbstractTruffleException is allowed to be unboxed
-            // for host exceptions no guest values are bound therefore it can also be
-            // unboxed
-            Throwable original = ((PolyglotExceptionImpl) api.getPolyglotExceptionReceiver(polyglotException)).exception;
+        Throwable original = exceptionImpl.exception;
+        if (exceptionImpl.context == context || exceptionImpl.context == null ||
+                        (exceptionImpl.isHostException() && EngineAccessor.HOST.isDisconnectedHostObject(original))) {
+            /*
+             * Exceptions from the same context, or without an associated context, can be unboxed.
+             * Concrete local host wrappers can also be reused without entering their source context.
+             */
             if (original instanceof RuntimeException) {
                 throw (RuntimeException) original;
             } else if (original instanceof Error) {
                 throw (Error) original;
             }
+        } else if (exceptionImpl.isHostException()) {
+            /*
+             * Exposing a host Throwable does not make the interop exception representation
+             * context-independent. Isolate proxies and language-defined exceptions exposing host
+             * Throwables may still require their source context for interop. Migrate them to preserve
+             * that context association when rethrowing in another context.
+             */
+            Throwable migrated = OtherContextGuestObject.migrateTruffleException(context, original, exceptionImpl.context);
+            throw PolyglotLanguageContext.silenceException(RuntimeException.class, migrated);
         }
         // fall-through and treat it as any other host exception
 

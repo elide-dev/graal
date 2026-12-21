@@ -30,14 +30,13 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.LocationIdentity;
 
-import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.config.ConfigurationValues;
+import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
 import com.oracle.svm.core.graal.snippets.NonSnippetLowerings;
-import com.oracle.svm.core.meta.SharedMethod;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.pltgot.GOTAccess;
 import com.oracle.svm.hosted.nodes.ReadReservedRegister;
 import com.oracle.svm.hosted.pltgot.GOTEntryAllocator;
@@ -87,14 +86,14 @@ public final class PLTGOTNonSnippetLowerings {
         @Override
         protected LoweredCallTargetNode createDirectCall(StructuredGraph graph, MethodCallTargetNode callTarget, NodeInputList<ValueNode> parameters, JavaType[] signature,
                         CallingConvention.Type callType, CallTargetNode.InvokeKind invokeKind, SharedMethod callee, FixedNode node) {
-            SharedMethod caller = (SharedMethod) graph.method();
-            if (methodAddressResolutionSupport.shouldCallViaPLTGOT(caller, callee)) {
+            SharedMethod compilationRoot = (SharedMethod) graph.method();
+            if (methodAddressResolutionSupport.shouldCallViaPLTGOT(compilationRoot, callee)) {
                 ValueNode heapBaseNode = graph.addOrUnique(ReadReservedRegister.createReadHeapBaseNode(graph));
-                int targetGotEntry = gotEntryAllocator.getMethodGotEntry(callee);
-                ValueNode offsetNode = ConstantNode.forIntegerKind(ConfigurationValues.getWordKind(), GOTAccess.getGotEntryOffsetFromHeapRegister(targetGotEntry), graph);
+                int targetGOTEntry = gotEntryAllocator.getOrAddMethodGOTEntry(callee);
+                ValueNode offsetNode = ConstantNode.forIntegerKind(SubstrateTarget.getWordKind(), GOTAccess.getGOTEntryOffsetFromHeapRegister(targetGOTEntry), graph);
                 OffsetAddressNode offsetAddressNode = graph.unique(new OffsetAddressNode(heapBaseNode, offsetNode));
                 ReadNode methodAddress = graph
-                                .add(new ReadNode(offsetAddressNode, LocationIdentity.ANY_LOCATION, FrameAccess.getWordStamp(), BarrierType.NONE, MemoryOrderMode.PLAIN));
+                                .add(new ReadNode(offsetAddressNode, LocationIdentity.ANY_LOCATION, SubstrateTarget.getWordStamp(), BarrierType.NONE, MemoryOrderMode.PLAIN));
                 SubstrateGOTCallTargetNode loweredCallTarget = graph.add(
                                 new SubstrateGOTCallTargetNode(methodAddress, parameters.toArray(ValueNode.EMPTY_ARRAY), callTarget.returnStamp(), signature, callee, callType, invokeKind));
 
@@ -108,19 +107,18 @@ public final class PLTGOTNonSnippetLowerings {
         @Override
         protected IndirectCallTargetNode createIndirectCall(StructuredGraph graph, MethodCallTargetNode callTarget, NodeInputList<ValueNode> parameters, SharedMethod callee, JavaType[] signature,
                         CallingConvention.Type callType, CallTargetNode.InvokeKind invokeKind, ValueNode entry) {
-            SharedMethod caller = (SharedMethod) graph.method();
             /*
-             * We don't change how virtual methods are called; instead we make sure that the
-             * relocation to an appropriate PLT stub will be emitted in a vtable slot for the
-             * callee.
-             *
-             * This will force all the implementations of a callee method to be resolved via PLT/GOT
-             * mechanism. In the future, when we introduce the concept of hot and cold calls we
-             * could use a dispatch stub instead to reduce the number of GOT entries.
+             * We don't change how virtual methods are called and instead make sure that the
+             * vtable slot for the callee redirects to an appropriate PLT stub.
+             * The PLT stub is responsible for loading the appropriate GOT entry value for the specific implementation.
+             * This forces implementations of a callee method through the PLT/GOT mechanism, even when called
+             * in compilations which don't need it.
+             * Rewriting vtables in run-time is not possible since they reside in the read-only part of the image heap.
              */
-            if (methodAddressResolutionSupport.shouldCallViaPLTGOT(caller, callee)) {
-                for (SharedMethod implementation : callee.getImplementations()) {
-                    gotEntryAllocator.reserveMethodGotEntry(implementation);
+            SharedMethod compilationRoot = (SharedMethod) graph.method();
+            for (SharedMethod implementation : callee.getImplementations()) {
+                if (methodAddressResolutionSupport.shouldCallViaPLTGOT(compilationRoot, implementation)) {
+                    gotEntryAllocator.getOrAddMethodGOTEntry(implementation);
                 }
             }
             return super.createIndirectCall(graph, callTarget, parameters, callee, signature, callType, invokeKind, entry);

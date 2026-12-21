@@ -30,12 +30,19 @@ import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
-import com.oracle.svm.core.SubstrateUtil;
-import com.oracle.svm.core.util.ImageHeapMap;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.core.interpreter.InterpreterJNIFieldIds.InterpreterJNIStaticFieldId;
+import com.oracle.svm.core.interpreter.InterpreterJNIMethodIds.InterpreterJNIMethodId;
 import com.oracle.svm.espresso.classfile.descriptors.ByteSequence;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.classfile.descriptors.Type;
 import com.oracle.svm.espresso.classfile.descriptors.TypeSymbols;
+import com.oracle.svm.guest.staging.util.ImageHeapMap;
+import com.oracle.svm.shared.util.SubstrateUtil;
+
+import jdk.internal.vm.annotation.Stable;
+import jdk.vm.ci.meta.ResolvedJavaField;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
  * A class registry is the VM-internal part of a {@link java.lang.ClassLoader}. It maps class names
@@ -52,6 +59,8 @@ public abstract class AbstractClassRegistry {
      * also be used to implement parallel class loading (GR-62338).
      */
     protected final ConcurrentHashMap<Symbol<Type>, Object> runtimeClasses;
+
+    @Stable private InterpreterJNIIdMaps interpreterJNIIdMaps;
 
     AbstractClassRegistry(ConcurrentHashMap<Symbol<Type>, Object> runtimeClasses) {
         if (SubstrateUtil.HOSTED) {
@@ -81,9 +90,52 @@ public abstract class AbstractClassRegistry {
         return null;
     }
 
+    public final Class<?> findLoadedClass(ByteSequence typeBytes) {
+        Symbol<Type> type = SymbolsSupport.getTypes().lookupValidType(typeBytes);
+        if (type != null) {
+            return findLoadedClass(type);
+        }
+        if (runtimeClasses != null) {
+            for (Symbol<Type> runtimeType : runtimeClasses.keySet()) {
+                if (runtimeType.hashCode() == typeBytes.hashCode() && runtimeType.contentEquals(typeBytes)) {
+                    return findLoadedClass(runtimeType);
+                }
+            }
+        }
+        return null;
+    }
+
     public abstract ClassLoader getClassLoader();
 
     public abstract Class<?> loadClass(Symbol<Type> name) throws ClassNotFoundException;
+
+    public final InterpreterJNIMethodId getOrCreateInterpreterJNIMethodId(ResolvedJavaMethod method) {
+        return getOrCreateInterpreterJNIIdMaps().methodIds.computeIfAbsent(method, InterpreterJNIMethodId::allocate);
+    }
+
+    public final InterpreterJNIStaticFieldId getOrCreateInterpreterJNIStaticFieldId(ResolvedJavaField field, DynamicHub holder, int offset, int layerNum) {
+        assert field.isStatic();
+        return getOrCreateInterpreterJNIIdMaps().staticFieldIds.computeIfAbsent(field, _ -> InterpreterJNIStaticFieldId.allocate(holder, offset, layerNum));
+    }
+
+    private InterpreterJNIIdMaps getOrCreateInterpreterJNIIdMaps() {
+        InterpreterJNIIdMaps result = interpreterJNIIdMaps;
+        if (result == null) {
+            synchronized (this) {
+                result = interpreterJNIIdMaps;
+                if (result == null) {
+                    result = new InterpreterJNIIdMaps();
+                    interpreterJNIIdMaps = result;
+                }
+            }
+        }
+        return result;
+    }
+
+    private static final class InterpreterJNIIdMaps {
+        private final ConcurrentHashMap<ResolvedJavaMethod, InterpreterJNIMethodId> methodIds = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<ResolvedJavaField, InterpreterJNIStaticFieldId> staticFieldIds = new ConcurrentHashMap<>();
+    }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     public final void addAOTType(Class<?> cls) {
@@ -93,6 +145,6 @@ public abstract class AbstractClassRegistry {
         Symbol<Type> key = types.getOrCreateValidType(typeBytes, true);
         assert key != null : typeBytes;
         Class<?> prev = aotClasses.put(key, cls);
-        assert prev == null || prev == cls;
+        assert prev == null || prev == cls : cls;
     }
 }

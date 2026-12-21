@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -34,15 +34,16 @@ import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.WordBase;
 
 import com.oracle.svm.core.SubstrateMetadata;
-import com.oracle.svm.core.hub.DynamicHub;
-import com.oracle.svm.core.hub.RuntimeClassLoading;
-import com.oracle.svm.core.hub.crema.CremaResolvedJavaRecordComponent;
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
+import com.oracle.svm.guest.staging.core.hub.DynamicHubProvider;
 import com.oracle.svm.core.hub.registry.SymbolsSupport;
-import com.oracle.svm.core.util.VMError;
 import com.oracle.svm.espresso.classfile.descriptors.Name;
 import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.classfile.descriptors.Type;
 import com.oracle.svm.espresso.classfile.descriptors.TypeSymbols;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.vm.ci.meta.Assumptions;
 import jdk.vm.ci.meta.JavaConstant;
@@ -54,10 +55,17 @@ import jdk.vm.ci.meta.UnresolvedJavaType;
  * Represents a primitive or reference resolved Java type, including additional capabilities of the
  * closed world e.g. instantiable, instantiated, effectively final ...
  */
-public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated implements ResolvedJavaType, CremaTypeAccess, SubstrateMetadata {
+public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated implements ResolvedJavaType, CremaTypeAccess, SubstrateMetadata, DynamicHubProvider {
     public static final InterpreterResolvedJavaType[] EMPTY_ARRAY = new InterpreterResolvedJavaType[0];
 
     private final Symbol<Type> type;
+    /**
+     * The corresponding class for this type.
+     * <p>
+     * Note that this can be {@code null} when this instance represents a type from another JVM as
+     * in the case of the JDWP server process/isolate. See
+     * {@link InterpreterResolvedObjectType#createWithOpaqueClass}.
+     */
     protected final Class<?> clazz;
     private final JavaConstant clazzConstant;
     private final boolean isWordType;
@@ -122,6 +130,21 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
     // This is only here for performance, otherwise the clazzConstant must be unwrapped every time.
     public final Class<?> getJavaClass() {
         return MetadataUtil.requireNonNull(clazz);
+    }
+
+    public static InterpreterResolvedJavaType fromClass(Class<?> javaClass) {
+        return (InterpreterResolvedJavaType) DynamicHubUtils.getInterpreterType(DynamicHub.fromClass(javaClass));
+    }
+
+    @Override
+    public final DynamicHub getHub() {
+        return DynamicHub.fromClass(getJavaClass());
+    }
+
+    @Override
+    public final TypeCheckInfo getTypeCheckInfo() {
+        DynamicHub hub = getHub();
+        return new TypeCheckInfo(hub.getTypeCheckStart(), hub.getTypeCheckRange(), hub.getTypeCheckSlot());
     }
 
     public final boolean isWordType() {
@@ -207,11 +230,69 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
 
     @Override
     public final boolean hasSameDefiningClassLoader(InterpreterResolvedJavaType other) {
-        return this.clazz.getClassLoader() == other.clazz.getClassLoader();
+        return this.getClassLoader() == other.getClassLoader();
+    }
+
+    public final ClassLoader getClassLoader() {
+        return getHub().getClassLoader();
     }
 
     @Override
     public abstract InterpreterResolvedJavaMethod[] getDeclaredMethods(boolean forceLink);
+
+    @Override
+    public abstract InterpreterResolvedJavaMethod[] getDeclaredConstructors(boolean forceLink);
+
+    /**
+     * Resolves the target using the same metadata shape that interpreter dispatch uses.
+     */
+    private InterpreterResolvedJavaMethod resolveMethod(InterpreterResolvedJavaMethod method) {
+        /*
+         * This query asks which implementation a concrete receiver class would dispatch to for the
+         * seed method. Interface types do not own such a class dispatch table, and unrelated
+         * receiver classes may have an arbitrary method at the same vtable index.
+         */
+        if (isInterface() || !method.getDeclaringClass().isAssignableFrom(this)) {
+            return null;
+        }
+        if (method.canBeStaticallyBound()) {
+            return method;
+        }
+        if (method.hasDispatchIndex()) {
+            /*
+             * Virtual and interface methods publish a dispatch index into the runtime-loaded
+             * receiver's interpreter vtable.
+             */
+            return resolveInterpreterDispatch(method);
+        }
+        if (method.isDevirtualized()) {
+            return method.devirtualizationTarget();
+        }
+        return null;
+    }
+
+    private InterpreterResolvedJavaMethod resolveInterpreterDispatch(InterpreterResolvedJavaMethod method) {
+        if (isArray()) {
+            /*
+             * Interpreter virtual dispatch keeps array receivers on the seed method because arrays
+             * do not have an interpreter vtable.
+             */
+            return method;
+        }
+        if (!(this instanceof InterpreterResolvedObjectType receiverType)) {
+            return null;
+        }
+        /*
+         * Interface dispatch indices are relative to the receiver's interface table in open type
+         * world images; closed type world images and virtual dispatch already use direct vtable
+         * indices.
+         */
+        int vtableIndex = method.getVTableIndex();
+        if (!SubstrateOptions.useClosedTypeWorldHubLayout() && method.getDeclaringClass().isInterface()) {
+            vtableIndex += receiverType.determineITableStartingIndex(method.getDeclaringClass());
+        }
+        return receiverType.lookupVTableEntry(vtableIndex);
+    }
 
     @Override
     public final boolean isMagicAccessor() {
@@ -251,11 +332,6 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
     }
 
     @Override
-    public List<? extends CremaResolvedJavaRecordComponent> getRecordComponents() {
-        throw VMError.intentionallyUnimplemented();
-    }
-
-    @Override
     public final boolean isInitialized() {
         return DynamicHub.fromClass(clazz).isInitialized();
     }
@@ -267,12 +343,15 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
 
     @Override
     public final boolean isLinked() {
-        return DynamicHub.fromClass(clazz).isLinked();
+        return DynamicHub.fromClass(clazz).getClassInitializationInfo().isLinked();
     }
 
     @Override
     public void link() {
-        RuntimeClassLoading.ensureLinked(DynamicHub.fromClass(clazz));
+        if (!DynamicHub.fromClass(clazz).isLinked()) {
+            VMError.guarantee(!DynamicHub.fromClass(clazz).isRuntimeLoaded(), "Should have gone to the Crema resolved type implementation.");
+            throw new LinkageError(MetadataUtil.fmt("Cannot link an AOT type at runtime: %s", this));
+        }
     }
 
     @Override
@@ -281,9 +360,7 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
     }
 
     @Override
-    public final ResolvedJavaType getSingleImplementor() {
-        throw VMError.intentionallyUnimplemented();
-    }
+    public abstract ResolvedJavaType getSingleImplementor();
 
     @Override
     public final ResolvedJavaType findLeastCommonAncestor(ResolvedJavaType otherType) {
@@ -291,9 +368,7 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
     }
 
     @Override
-    public final Assumptions.AssumptionResult<ResolvedJavaType> findLeafConcreteSubtype() {
-        throw VMError.intentionallyUnimplemented();
-    }
+    public abstract Assumptions.AssumptionResult<ResolvedJavaType> findLeafConcreteSubtype();
 
     @Override
     public final ResolvedJavaType resolve(ResolvedJavaType accessingClass) {
@@ -302,13 +377,14 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
 
     @Override
     public final ResolvedJavaMethod resolveMethod(ResolvedJavaMethod method, ResolvedJavaType callerType) {
-        throw VMError.intentionallyUnimplemented();
+        if (method instanceof InterpreterResolvedJavaMethod interpreterMethod) {
+            return resolveMethod(interpreterMethod);
+        }
+        return null;
     }
 
     @Override
-    public final Assumptions.AssumptionResult<ResolvedJavaMethod> findUniqueConcreteMethod(ResolvedJavaMethod method) {
-        throw VMError.intentionallyUnimplemented();
-    }
+    public abstract Assumptions.AssumptionResult<ResolvedJavaMethod> findUniqueConcreteMethod(ResolvedJavaMethod method);
 
     @Override
     public ResolvedJavaType lookupType(UnresolvedJavaType unresolvedJavaType, boolean resolve) {
@@ -317,7 +393,8 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
 
     @Override
     public final InterpreterResolvedObjectType getArrayClass() {
-        throw VMError.intentionallyUnimplemented();
+        DynamicHub arrayHub = DynamicHub.fromClass(clazz).getOrCreateArrayHub();
+        return (InterpreterResolvedObjectType) DynamicHubUtils.getInterpreterType(arrayHub);
     }
 
     @Override
@@ -341,8 +418,8 @@ public abstract class InterpreterResolvedJavaType extends InterpreterAnnotated i
     }
 
     @Override
-    public ResolvedJavaMethod[] getDeclaredConstructors() {
-        throw VMError.intentionallyUnimplemented();
+    public InterpreterResolvedJavaMethod[] getDeclaredConstructors() {
+        return getDeclaredConstructors(true);
     }
 
     @Override

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2009, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2009, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -70,6 +70,7 @@ import jdk.graal.compiler.nodes.calc.IntegerNormalizeCompareNode;
 import jdk.graal.compiler.nodes.calc.IsNullNode;
 import jdk.graal.compiler.nodes.calc.ObjectEqualsNode;
 import jdk.graal.compiler.nodes.calc.SubNode;
+import jdk.graal.compiler.nodes.cfg.ControlFlowGraph;
 import jdk.graal.compiler.nodes.cfg.HIRBlock;
 import jdk.graal.compiler.nodes.extended.BranchProbabilityNode;
 import jdk.graal.compiler.nodes.extended.UnboxNode;
@@ -123,6 +124,42 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
     @Successor AbstractBeginNode falseSuccessor;
     @Input(InputType.Condition) LogicNode condition;
     protected BranchProbabilityData profileData;
+
+    /**
+     * Identity of the inversion that moved this test to the tail. Cloning clears this association
+     * because a copied test can have different entry protection. A newly exposed exit must also
+     * establish first-iteration protection independently.
+     */
+    private LoopBeginNode.InversionId invertedLoopId;
+
+    public boolean isInvertedLoopTest(LoopBeginNode loop) {
+        return invertedLoopId != null && invertedLoopId == loop.getInversionId();
+    }
+
+    public void setInvertedLoop(LoopBeginNode loop) {
+        assert loop.isCompilerInverted();
+        invertedLoopId = loop.getInversionId();
+    }
+
+    /**
+     * Identifies the counted test that was selected when splitting the loop. Cloning copies this
+     * ID as explained in {@link LoopBeginNode.PartialUnrollTestId}.
+     */
+    private LoopBeginNode.PartialUnrollTestId partialUnrollTestId;
+
+    boolean isCountedLoopTest(LoopBeginNode loop) {
+        return partialUnrollTestId != null && partialUnrollTestId == loop.getPartialUnrollTestId();
+    }
+
+    void setCountedLoop(LoopBeginNode loop) {
+        partialUnrollTestId = loop.getPartialUnrollTestId();
+    }
+
+    @Override
+    protected void afterClone(Node other) {
+        super.afterClone(other);
+        invertedLoopId = null;
+    }
 
     public LogicNode condition() {
         return condition;
@@ -327,12 +364,15 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
             return;
         }
 
+        if (splitIfWithLoopExit(this, tool)) {
+            return;
+        }
+
         if (this.graph().isAfterStage(StageFlag.HIGH_TIER_LOWERING)) {
             if (splitIfAtPhi(this, tool)) {
                 return;
             }
         }
-
     }
 
     public static boolean isWorthPerformingSplit(LogicNode newCondition, LogicNode originalCondition) {
@@ -358,20 +398,304 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
     }
 
     /**
+     * Splits an {@link IfNode} that is preceded by a {@link MergeNode} and followed by a
+     * {@link LoopExitNode} on one of the successor branch, if the condition can be evaluated to a
+     * constant for each incoming path of the merge.
+     *
+     * <pre>
+     * Before:
+     * Pred0 Pred1 Pred2
+     *      \   |   /
+     *        Merge  0 1 2
+     *          |  \ \ | /
+     *          |    Phi
+     *          |     |
+     *          |   [< 2]
+     *          |  /
+     *          If
+     *         /   \
+     *      Succ0 LoopExit
+     *
+     * After:
+     * Pred0  Pred1  Pred2
+     *   \     /       |
+     *    Merge        |
+     *      |          |
+     *    Succ0     LoopExit
+     * </pre>
+     *
+     * @return true if the IfNode was successfully split
+     */
+    private boolean splitIfWithLoopExit(IfNode ifNode, SimplifierTool tool) {
+        if (!(ifNode.predecessor() instanceof MergeNode merge)) {
+            return false;
+        }
+        if (merge.forwardEndCount() == 1) {
+            // This is a degenerate merge which will go away on its own.
+            return false;
+        }
+        if (merge.getUsageCount() != merge.usages().filter(ValuePhiNode.class).count()) {
+            // This merge might have InputType.Anchor or InputType.Guard usages.
+            return false;
+        }
+        if (ifNode.graph().getGraphState().isAfterStage(StageFlag.VALUE_PROXY_REMOVAL)) {
+            /*
+             * The value proxy accelerates the coloring process. We anticipate limited optimization
+             * opportunities after value proxy removal.
+             */
+            return false;
+        }
+
+        AbstractBeginNode survivingSuccessor;
+        LoopExitNode loopExitNode;
+        boolean loopExitAtTrueBranch = false;
+
+        if (ifNode.trueSuccessor() instanceof LoopExitNode temp) {
+            loopExitNode = temp;
+            survivingSuccessor = ifNode.falseSuccessor();
+            loopExitAtTrueBranch = true;
+        } else if (ifNode.falseSuccessor() instanceof LoopExitNode temp) {
+            loopExitNode = temp;
+            survivingSuccessor = ifNode.trueSuccessor();
+        } else {
+            // Only split if one of the successor is a loop exit
+            return false;
+        }
+
+        if (ifNode.graph().getGuardsStage().areFrameStatesAtSideEffects() && merge.stateAfter() != null && loopExitNode.stateAfter() == null) {
+            /*
+             * We are detaching the loop exit from the merge node, it is crucial to ensure that a
+             * dominating FrameState remains available for assignment to prevent potential issues
+             * with the resulting graph.
+             */
+            return false;
+        }
+
+        ValuePhiNode phi = ifNode.condition().inputs().filter(ValuePhiNode.class).first();
+        if (phi == null || phi.merge() != merge) {
+            return false;
+        }
+
+        EndNode forwardEndRewiredToLoopExit = null;
+
+        // Evaluate ifNode's condition for each forward end.
+        for (int i = 0; i < merge.forwardEndCount(); i++) {
+            ValueNode value = phi.valueAt(i);
+            if (computeCondition(tool, ifNode.condition(), phi, value) instanceof LogicConstantNode result) {
+                if (result.getValue() == loopExitAtTrueBranch) {
+                    if (forwardEndRewiredToLoopExit == null) {
+                        forwardEndRewiredToLoopExit = merge.forwardEndAt(i);
+                    } else {
+                        /*
+                         * We could support multiple forward ends being rewired to the loop exit by
+                         * duplicating all phis and creating a new merge with a duplicated
+                         * stateAfter (and its input VirtualStates). However, this is complex for a
+                         * simplification and is better handled in a dedicated CFG optimization
+                         * pass.
+                         */
+                        return false;
+                    }
+                }
+            } else {
+                // Only proceed if ifNode can be eliminated.
+                return false;
+            }
+        }
+
+        if (forwardEndRewiredToLoopExit == null) {
+            return false;
+        }
+
+        final NodeColor loopExitBranch = loopExitAtTrueBranch ? NodeColor.TRUE_BRANCH : NodeColor.FALSE_BRANCH;
+        final NodeColor loopBodyBranch = loopExitAtTrueBranch ? NodeColor.FALSE_BRANCH : NodeColor.TRUE_BRANCH;
+
+        EconomicMap<Node, NodeColor> coloredNodes = EconomicMap.create(Equivalence.IDENTITY, 8);
+        coloredNodes.put(ifNode.condition(), NodeColor.CONDITION_USAGE);
+
+        FrameState stateAfterMerge = merge.stateAfter();
+        if (stateAfterMerge != null) {
+            coloredNodes.put(stateAfterMerge, loopBodyBranch);
+        }
+
+        FrameState stateAfterLoopExit = loopExitNode.stateAfter();
+        if (stateAfterLoopExit != null) {
+            coloredNodes.put(stateAfterLoopExit, loopExitBranch);
+        }
+
+        /*
+         * This merge is within the loop and its associated phis are likely used by loop phis. Mark
+         * the loop begin as the loopBodyBranch color to avoid mixed NodeColor and reduce coloring
+         * cost.
+         */
+        coloredNodes.put(loopExitNode.loopBegin(), loopBodyBranch);
+
+        /* Additional condition usages must be attributable to a branch so they can be specialized. */
+        for (Node usage : ifNode.condition().usages()) {
+            if (usage != ifNode) {
+                NodeColor color = colorUsage(coloredNodes, usage, merge, ifNode.trueSuccessor(), ifNode.falseSuccessor());
+                if (color != NodeColor.TRUE_BRANCH && color != NodeColor.FALSE_BRANCH) {
+                    return false;
+                }
+            }
+        }
+
+        EconomicMap<ValuePhiNode, ValueNode> phiReplacements = EconomicMap.create(merge.phis().count());
+
+        for (PhiNode existingPhi : merge.phis()) {
+            for (Node usage : existingPhi.usages()) {
+                NodeColor color = colorUsage(coloredNodes, usage, merge, ifNode.trueSuccessor(), ifNode.falseSuccessor());
+                if (color == NodeColor.MIXED) {
+                    // Require complex rewiring
+                    return false;
+                }
+            }
+            phiReplacements.put((ValuePhiNode) existingPhi, existingPhi.valueAt(forwardEndRewiredToLoopExit));
+        }
+
+        // Start modifying the graph
+        specializeConditionUsages(ifNode, coloredNodes);
+        ifNode.graph().removeSplit(ifNode, survivingSuccessor);
+
+        for (ValuePhiNode existingPhi : phiReplacements.getKeys()) {
+            replaceNodesInBranch(coloredNodes, loopExitBranch, existingPhi, phiReplacements.get(existingPhi));
+        }
+
+        merge.removeEnd(forwardEndRewiredToLoopExit);
+        ((FixedWithNextNode) forwardEndRewiredToLoopExit.predecessor()).setNext(loopExitNode);
+        forwardEndRewiredToLoopExit.safeDelete();
+
+        if (Assertions.detailedAssertionsEnabled(ifNode.graph().getOptions())) {
+            checkNoPhiUsagesAtLoopExit(merge, loopExitNode, coloredNodes, loopExitBranch, loopBodyBranch);
+        }
+
+        propagateBranchProfile(loopExitNode, loopExitAtTrueBranch ? ifNode.profileData : ifNode.profileData.negated());
+
+        cleanupMerge(merge);
+        return true;
+    }
+
+    /**
+     * Replaces additional usages of the split condition with its result on their branch.
+     */
+    private static void specializeConditionUsages(IfNode ifNode, EconomicMap<Node, NodeColor> coloredNodes) {
+        LogicNode condition = ifNode.condition();
+        LogicConstantNode trueValue = LogicConstantNode.tautology(ifNode.graph());
+        LogicConstantNode falseValue = LogicConstantNode.contradiction(ifNode.graph());
+        for (Node usage : condition.usages().snapshot()) {
+            if (usage == ifNode) {
+                continue;
+            }
+            NodeColor color = coloredNodes.get(usage);
+            GraalError.guarantee(color == NodeColor.TRUE_BRANCH || color == NodeColor.FALSE_BRANCH, "Unexpected color %s for %s", color, usage);
+            usage.replaceAllInputs(condition, color == NodeColor.TRUE_BRANCH ? trueValue : falseValue);
+        }
+    }
+
+    /**
+     * Propagates the branch profile of an eliminated {@code IfNode} to its preceding {@code IfNode}
+     * when one of the successors is a loop exit. This ensures that the original loop frequency is
+     * retained, which is crucial for subsequent loop optimizations.
+     *
+     * Consider the following example:
+     *
+     * <pre>
+     * int hasNext() {
+     *   if (cond) { // Profile may be polluted by different calling contexts
+     *     return 1;
+     *   }
+     *   return 0;
+     * }
+     *
+     * void iterate() {
+     *   while (true) {
+     *     int i = hasNext();
+     *     if (i == 0) { // Profile is eliminated with if simplification after inlining
+     *       break;
+     *     }
+     *     ...
+     *   }
+     * }
+     * </pre>
+     *
+     * After inlining, the if simplification at {@link #splitIfWithLoopExit} is triggered,
+     * eliminating the {@code IfNode} originating from {@code iterate()} along with its profile. The
+     * loop exit is then wired to the preceding {@code IfNode} inlined from {@code hasNext()}.
+     * However, the profile of this {@code IfNode} may be polluted by different calling contexts,
+     * leading to an imprecise loop frequency that affects subsequent loop optimization decisions.
+     *
+     * To mitigate this issue, this method propagates the branch profile of the eliminated
+     * {@code IfNode} to the preceding {@code IfNode} when the preceding branch has an unknown or
+     * injected profile.
+     *
+     * @see #splitIfWithLoopExit
+     * @see ControlFlowGraph#computeFrequencies
+     */
+    private static void propagateBranchProfile(LoopExitNode loopExitNode, BranchProbabilityData profile) {
+        ProfileSource loopProfileSource = profile.getProfileSource();
+        if (loopProfileSource.isInjected() || loopProfileSource.isProfiled()) {
+            FixedNode current = loopExitNode;
+            for (FixedNode predecessor : GraphUtil.predecessorIterable((FixedNode) current.predecessor())) {
+                if (predecessor instanceof IfNode precedingIf) {
+                    ProfileSource source = precedingIf.getProfileData().getProfileSource();
+                    if (source.isUnknown() || source.isInjected()) {
+                        if (current instanceof AbstractBeginNode successor) {
+                            precedingIf.setProbability(successor, profile);
+                        }
+                    }
+                    break;
+                }
+                current = predecessor;
+            }
+        }
+    }
+
+    private static void checkNoPhiUsagesAtLoopExit(MergeNode merge, LoopExitNode loopExitNode,
+                    EconomicMap<Node, NodeColor> coloredNodes, NodeColor loopExitBranch, NodeColor loopBodyBranch) {
+        List<PhiNode> phis = merge.phis().snapshot();
+        for (ProxyNode proxy : loopExitNode.proxies()) {
+            for (PhiNode input : proxy.inputs().filter(PhiNode.class)) {
+                GraalError.guarantee(!phis.contains(input), "%s using %s", proxy, input);
+            }
+        }
+
+        FrameState stateAfterLoopExit = loopExitNode.stateAfter();
+        if (stateAfterLoopExit != null) {
+            List<VirtualState> worklist = new ArrayList<>();
+            worklist.add(stateAfterLoopExit);
+
+            while (!worklist.isEmpty()) {
+                VirtualState current = worklist.removeFirst();
+                NodeColor color = coloredNodes.get(current);
+                GraalError.guarantee(color == loopExitBranch, "Illegal color %s for %s", color, current);
+
+                for (PhiNode input : current.inputs().filter(PhiNode.class)) {
+                    GraalError.guarantee(!phis.contains(input), "%s using %s", current, input);
+                }
+
+                for (VirtualState input : current.inputs().filter(VirtualState.class)) {
+                    NodeColor inputColor = coloredNodes.get(input);
+                    if (inputColor == loopExitBranch) {
+                        worklist.add(input);
+                    } else {
+                        GraalError.guarantee(inputColor != loopBodyBranch, "Illegal color %s for %s", loopBodyBranch, input);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Take an if that is immediately dominated by a merge with a single phi and split off any paths
      * where the test would be statically decidable creating a new merge below the appropriate side
      * of the IfNode. Any undecidable tests will continue to use the original IfNode.
-     *
-     * @param tool
      */
     @SuppressWarnings("try")
     private boolean splitIfAtPhi(IfNode ifNode, SimplifierTool tool) {
-        if (!(ifNode.predecessor() instanceof MergeNode)) {
+        if (!(ifNode.predecessor() instanceof MergeNode merge)) {
             return false;
         }
-        MergeNode merge = (MergeNode) ifNode.predecessor();
         if (merge.forwardEndCount() == 1) {
-            // Don't bother.
+            // This is a degenerate merge which will go away on its own.
             return false;
         }
         if (merge.getUsageCount() != 1 || merge.phis().count() != 1) {
@@ -555,8 +879,7 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
             } else if (node == falseSucc) {
                 color = NodeColor.FALSE_BRANCH;
             } else {
-                if (node instanceof AbstractMergeNode) {
-                    AbstractMergeNode mergeNode = (AbstractMergeNode) node;
+                if (node instanceof AbstractMergeNode mergeNode) {
                     NodeColor combinedColor = null;
                     for (int i = 0; i < mergeNode.forwardEndCount(); ++i) {
                         NodeColor curColor = colorUsage(coloredNodes, mergeNode.forwardEndAt(i), merge, trueSucc, falseSucc);
@@ -570,13 +893,11 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
                     color = combinedColor;
                 } else if (node instanceof StartNode) {
                     color = NodeColor.MIXED;
-                } else if (node instanceof FixedNode) {
-                    FixedNode fixedNode = (FixedNode) node;
+                } else if (node instanceof FixedNode fixedNode) {
                     Node predecessor = fixedNode.predecessor();
                     assert predecessor != null : fixedNode;
                     color = colorUsage(coloredNodes, predecessor, merge, trueSucc, falseSucc);
-                } else if (node instanceof PhiNode) {
-                    PhiNode phiNode = (PhiNode) node;
+                } else if (node instanceof PhiNode phiNode) {
                     AbstractMergeNode phiMerge = phiNode.merge();
 
                     if (phiMerge instanceof LoopBeginNode) {
@@ -595,9 +916,12 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
                             // Each of the inputs to the phi are either coming unambigously from
                             // true or false branch.
                             color = NodeColor.PHI_MIXED;
-                            assert node instanceof PhiNode : Assertions.errorMessage(node);
                         }
                     }
+                } else if (node instanceof ProxyNode proxyNode) {
+                    Node loopExit = proxyNode.proxyPoint();
+                    assert loopExit != null : proxyNode;
+                    color = colorUsage(coloredNodes, loopExit, merge, trueSucc, falseSucc);
                 } else {
                     NodeColor combinedColor = null;
                     for (Node n : node.usages()) {
@@ -1133,10 +1457,10 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
             ValueNode trueValue = phi.valueAt(trueEnd);
 
             NodeView view = NodeView.from(tool);
-            ValueNode result = ConditionalNode.canonicalizeConditional(condition, trueValue, falseValue, phi.stamp(view), view, tool);
+            ValueNode result = ConditionalNode.tryCanonicalizeConditional(condition, trueValue, falseValue, phi.stamp(view), view, tool);
             if (result != null) {
                 /*
-                 * canonicalizeConditional returns possibly new nodes so add them to the graph.
+                 * tryCanonicalizeConditional returns possibly new nodes so add them to the graph.
                  */
                 if (result.graph() == null) {
                     result = graph().addOrUniqueWithInputs(result);
@@ -2041,19 +2365,19 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
 
         if (this.getTrueSuccessorProbability() == 0.0) {
             for (AbstractEndNode endNode : trueEnds) {
-                propagateZeroProbability(endNode);
+                propagateZeroProbability(endNode, profileData);
             }
         }
 
         if (this.getTrueSuccessorProbability() == 1.0) {
             for (AbstractEndNode endNode : falseEnds) {
-                propagateZeroProbability(endNode);
+                propagateZeroProbability(endNode, profileData);
             }
         }
 
-        if (this.getProfileData().getProfileSource().isInjected()) {
-            // Attempt to propagate the injected profile to predecessor if without a profile.
-            propagateInjectedProfile(this.getProfileData(), trueEnds, falseEnds);
+        ProfileSource source = profileData.getProfileSource();
+        if (source.isInjected() || source.isProfiled()) {
+            propagateBranchProfile(profileData, trueEnds, falseEnds);
         }
 
         connectEnds(falseEnds, phi, phiValues, oldFalseSuccessor, merge, tool);
@@ -2079,7 +2403,7 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
         return true;
     }
 
-    private static void propagateZeroProbability(FixedNode startNode) {
+    private static void propagateZeroProbability(FixedNode startNode, BranchProbabilityData profile) {
         Node prev = null;
         for (FixedNode node : GraphUtil.predecessorIterable(startNode)) {
             if (node instanceof IfNode) {
@@ -2090,7 +2414,7 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
                     } else if (ifNode.getTrueSuccessorProbability() == 1.0) {
                         continue;
                     } else {
-                        ifNode.setTrueSuccessorProbability(BranchProbabilityNode.NEVER_TAKEN_PROFILE);
+                        ifNode.setTrueSuccessorProbability(profile.copy(0.0));
                         return;
                     }
                 } else if (ifNode.falseSuccessor() == prev) {
@@ -2099,7 +2423,7 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
                     } else if (ifNode.getTrueSuccessorProbability() == 0.0) {
                         continue;
                     } else {
-                        ifNode.setTrueSuccessorProbability(BranchProbabilityNode.ALWAYS_TAKEN_PROFILE);
+                        ifNode.setTrueSuccessorProbability(profile.copy(1.0));
                         return;
                     }
                 } else {
@@ -2107,7 +2431,7 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
                 }
             } else if (node instanceof AbstractMergeNode && !(node instanceof LoopBeginNode)) {
                 for (AbstractEndNode endNode : ((AbstractMergeNode) node).cfgPredecessors()) {
-                    propagateZeroProbability(endNode);
+                    propagateZeroProbability(endNode, profile);
                 }
                 return;
             }
@@ -2116,14 +2440,14 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
     }
 
     /**
-     * Try to propagate the injected branch probability of the to-be-removed if to a preceding if
+     * Try to propagate the explicit branch profile of the to-be-removed if to a preceding if
      * node with an unknown branch probability that is connected to the merge preceding the if
      * without any other control flow merges in between. The if node must not be ambiguous.
      *
      * Prerequisite: at least one true end and at least one false end, and either exactly one true
      * end or exactly one false end or both.
      *
-     * Simple case: Exactly one true and and one false end in the merge and both ends need to lead
+     * Simple case: Exactly one true and one false end in the merge and both ends need to lead
      * to a common predecessor if without merges in between.
      *
      * More general case: there can be merges/ifs in one of the two branches, in which case we would
@@ -2146,7 +2470,7 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
      *      \  /            \ /
      *      merge---------->phi
      *        |              \
-     *      if[injected]----> == C1
+     *      if[explicit]----> == C1
      *      /    \
      * trueSucc falseSucc
      * </pre>
@@ -2177,37 +2501,37 @@ public final class IfNode extends ControlSplitNode implements Simplifiable, LIRL
      *     \  |   /          \ | /
      *      merge ----------->phi
      *       |                 \
-     *      if[injected]------> == C1
+     *      if[explicit]------> == C1
      *      /    \
      * trueSucc falseSucc
      * </pre>
      *
      * Here the false successor of the bottom if is rewired through the single false end to the true
      * begin of the top if, while the true successor sticks with the leftover true ends of the
-     * merge. We propagate the injected profile from the bottom if to the top if, but because the
-     * false successor of the former is wired to the true successor of the latter, we need to invert
-     * the branch probability.
+     * merge. We propagate the profile from the bottom if to the top if, but because the false
+     * successor of the former is wired to the true successor of the latter, we need to invert the
+     * branch probability.
      *
-     * @param profile the injected {@link BranchProbabilityData profile} to propagate.
+     * @param profile the {@link BranchProbabilityData profile} to propagate.
      * @param trueEnds merge ends where the if condition is true
      * @param falseEnds merge ends where the if condition is false
      */
-    private static void propagateInjectedProfile(BranchProbabilityData profile, List<EndNode> trueEnds, List<EndNode> falseEnds) {
+    private static void propagateBranchProfile(BranchProbabilityData profile, List<EndNode> trueEnds, List<EndNode> falseEnds) {
         if (trueEnds.size() >= 1 && falseEnds.size() >= 1 && (trueEnds.size() == 1 || falseEnds.size() == 1)) {
             EndNode singleTrueEnd = trueEnds.size() == 1 ? trueEnds.get(0) : null;
             EndNode singleFalseEnd = falseEnds.size() == 1 ? falseEnds.get(0) : null;
-            propagateInjectedProfile(profile, singleTrueEnd, singleFalseEnd);
+            propagateBranchProfile(profile, singleTrueEnd, singleFalseEnd);
         }
     }
 
     /**
-     * Try to propagate injected branch probability to a predecessor if.
+     * Try to propagate an explicit branch profile to a predecessor if.
      *
-     * @param profile the injected {@link BranchProbabilityData profile} to propagate.
+     * @param profile the {@link BranchProbabilityData profile} to propagate.
      * @param singleTrueEnd single true condition merge end or null
      * @param singleFalseEnd single false condition merge end or null
      */
-    private static void propagateInjectedProfile(BranchProbabilityData profile, EndNode singleTrueEnd, EndNode singleFalseEnd) {
+    private static void propagateBranchProfile(BranchProbabilityData profile, EndNode singleTrueEnd, EndNode singleFalseEnd) {
         IfNode foundIf = null;
         FixedNode prev = null;
         boolean viaFalseEnd = false;

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -57,7 +57,6 @@ import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.BiConsumer;
 import java.util.function.IntPredicate;
 import java.util.function.Predicate;
@@ -65,6 +64,7 @@ import java.util.function.Predicate;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.Equivalence;
 import org.graalvm.collections.Pair;
+import org.graalvm.nativeimage.ImageInfo;
 
 import com.oracle.truffle.api.Assumption;
 import com.oracle.truffle.api.CompilerAsserts;
@@ -164,16 +164,16 @@ public final class Shape {
      */
     private volatile Object predecessorShape;
 
-    private static final AtomicReferenceFieldUpdater<Shape, Object> TRANSITION_MAP_UPDATER = AtomicReferenceFieldUpdater.newUpdater(Shape.class, Object.class, "transitionMap");
-    private static final AtomicReferenceFieldUpdater<Shape, AbstractAssumption> LEAF_ASSUMPTION_UPDATER = AtomicReferenceFieldUpdater.newUpdater(Shape.class, AbstractAssumption.class,
-                    "leafAssumption");
-    private static final AtomicReferenceFieldUpdater<Shape, PropertyAssumptions> PROPERTY_ASSUMPTIONS_UPDATER = //
-                    AtomicReferenceFieldUpdater.newUpdater(Shape.class, PropertyAssumptions.class, "sharedPropertyAssumptions");
-
+    private static final VarHandle TRANSITION_MAP_UPDATER;
+    private static final VarHandle LEAF_ASSUMPTION_UPDATER;
+    private static final VarHandle PROPERTY_ASSUMPTIONS_UPDATER;
     private static final VarHandle PREDECESSOR_SHAPE_UPDATER;
     static {
         var lookup = MethodHandles.lookup();
         try {
+            TRANSITION_MAP_UPDATER = lookup.findVarHandle(Shape.class, "transitionMap", Object.class);
+            LEAF_ASSUMPTION_UPDATER = lookup.findVarHandle(Shape.class, "leafAssumption", AbstractAssumption.class);
+            PROPERTY_ASSUMPTIONS_UPDATER = lookup.findVarHandle(Shape.class, "sharedPropertyAssumptions", PropertyAssumptions.class);
             PREDECESSOR_SHAPE_UPDATER = lookup.findVarHandle(Shape.class, "predecessorShape", Object.class);
         } catch (NoSuchFieldException | IllegalAccessException e) {
             throw new ExceptionInInitializerError(e);
@@ -259,12 +259,14 @@ public final class Shape {
      * @see Shape#newBuilder()
      * @since 20.2.0
      */
-    @SuppressWarnings({"hiding", "deprecation"})
+    @SuppressWarnings("hiding")
     public static final class Builder extends AbstractBuilder<Builder> {
+
+        private static final Object DEFAULT_DYNAMIC_TYPE = new Object();
 
         private Class<? extends DynamicObject> layoutClass = DynamicObject.class;
         private MethodHandles.Lookup layoutLookup = DynamicObject.internalLookup();
-        private Object dynamicType = ObjectType.DEFAULT;
+        private Object dynamicType = DEFAULT_DYNAMIC_TYPE;
         private int shapeFlags;
         private boolean allowImplicitCastIntToDouble;
         private boolean allowImplicitCastIntToLong;
@@ -481,7 +483,7 @@ public final class Shape {
         /**
          * Sets an assumption that allows specializations on constant object instances with this
          * shape, as long as the assumption is valid. The assumption should be valid only if code is
-         * not shared across contexts and invalidated when this is not longer true. The assumption
+         * not shared across contexts and invalidated when this is no longer true. The assumption
          * may be {@code null} in which case this feature is disabled (the default).
          *
          * @see #propertyAssumptions(boolean)
@@ -547,10 +549,10 @@ public final class Shape {
             CompilerAsserts.neverPartOfCompilation();
             int flags = shapeFlags;
             if (shared) {
-                flags = shapeFlags | FLAG_SHARED_SHAPE;
+                flags |= FLAG_SHARED_SHAPE;
             }
             if (propertyAssumptions) {
-                flags = shapeFlags | FLAG_ALLOW_PROPERTY_ASSUMPTIONS;
+                flags |= FLAG_ALLOW_PROPERTY_ASSUMPTIONS;
             }
 
             int implicitCastFlags = (allowImplicitCastIntToDouble ? LayoutImpl.INT_TO_DOUBLE_FLAG : 0) | (allowImplicitCastIntToLong ? LayoutImpl.INT_TO_LONG_FLAG : 0);
@@ -720,20 +722,6 @@ public final class Shape {
      * Add or change property in the map, yielding a new or cached Shape object.
      *
      * @return the shape after defining the property
-     * @since 0.8 or earlier
-     * @deprecated Use {@link DynamicObjectLibrary#put(DynamicObject, Object, Object)} or
-     *             {@link DynamicObjectLibrary#putWithFlags(DynamicObject, Object, Object, int)}.
-     */
-    @Deprecated(since = "22.2")
-    @TruffleBoundary
-    public Shape defineProperty(Object key, Object value, int propertyFlags) {
-        return ObsolescenceStrategy.defineProperty(this, key, value, propertyFlags);
-    }
-
-    /**
-     * Add or change property in the map, yielding a new or cached Shape object.
-     *
-     * @return the shape after defining the property
      * @since 24.1
      */
     @TruffleBoundary
@@ -886,7 +874,7 @@ public final class Shape {
             AbstractAssumption prev;
             AbstractAssumption next;
             do {
-                prev = LEAF_ASSUMPTION_UPDATER.get(this);
+                prev = (AbstractAssumption) LEAF_ASSUMPTION_UPDATER.getVolatile(this);
                 if (prev != null) {
                     return prev;
                 } else {
@@ -1074,7 +1062,11 @@ public final class Shape {
      * Checks whether the given object's shape is identical to this shape.
      *
      * @since 0.8 or earlier
+     * @deprecated Use {@code subject.getShape() == expectedShape} to compare shapes by identity,
+     *             which avoids a null check on the expected shape. When migrating, check that
+     *             returning {@code false} for a null expected shape is correct for the caller.
      */
+    @Deprecated(since = "25.7")
     public boolean check(DynamicObject subject) {
         return subject.getShape() == this;
     }
@@ -1282,6 +1274,9 @@ public final class Shape {
         }
 
         this.validAssumption = createValidAssumption();
+        if (ImageInfo.inImageBuildtimeCode()) {
+            this.leafAssumption = createLeafAssumption();
+        }
 
         int allFlags = flags;
         if ((allFlags & FLAG_HAS_INSTANCE_PROPERTIES) == 0) {
@@ -1431,7 +1426,7 @@ public final class Shape {
         Object prev;
         Object next;
         do {
-            prev = TRANSITION_MAP_UPDATER.get(this);
+            prev = TRANSITION_MAP_UPDATER.getVolatile(this);
             if (prev == null) {
                 invalidateLeafAssumption();
                 next = newSingleEntry(transition, successor);
@@ -1577,6 +1572,14 @@ public final class Shape {
         }
     }
 
+    void onPropertyTransitions(Property[] properties) {
+        if (allowPropertyAssumptions()) {
+            for (Property property : properties) {
+                invalidatePropertyAssumption(property.getKey(), false);
+            }
+        }
+    }
+
     private void invalidatePropertyAssumption(Object propertyKey, boolean onlyExisting) {
         PropertyAssumptions propertyAssumptions = onlyExisting
                         ? getPropertyAssumptions()
@@ -1635,7 +1638,7 @@ public final class Shape {
     void invalidateLeafAssumption() {
         AbstractAssumption prev;
         do {
-            prev = LEAF_ASSUMPTION_UPDATER.get(this);
+            prev = (AbstractAssumption) LEAF_ASSUMPTION_UPDATER.getVolatile(this);
             if (prev == Assumption.NEVER_VALID) {
                 break;
             }
@@ -1807,7 +1810,7 @@ public final class Shape {
                 Shape[] prevArray = (Shape[]) prev;
                 for (Shape prevShape : prevArray) {
                     if (prevShape == nextShape) {
-                        break;
+                        return;
                     }
                 }
                 Shape[] nextArray = Arrays.copyOf(prevArray, prevArray.length + 1);
@@ -1830,61 +1833,95 @@ public final class Shape {
 
 }
 
+/**
+ * Root-wide property assumptions, published as immutable snapshots. Map operations do not acquire
+ * a lock; invalidating an assumption may still synchronize in the runtime.
+ */
 final class PropertyAssumptions {
-    private final EconomicMap<Object, Assumption> stablePropertyAssumptions;
+    private volatile UnorderedTrieMap<Object, Assumption> stablePropertyAssumptions;
+
+    private static final VarHandle MAP_UPDATER;
+    static {
+        try {
+            MAP_UPDATER = MethodHandles.lookup().findVarHandle(PropertyAssumptions.class, "stablePropertyAssumptions", UnorderedTrieMap.class);
+        } catch (NoSuchFieldException | IllegalAccessException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
 
     PropertyAssumptions() {
-        this.stablePropertyAssumptions = EconomicMap.create();
+        this.stablePropertyAssumptions = UnorderedTrieMap.empty();
     }
 
-    synchronized Assumption getPropertyAssumption(Object propertyName) {
+    Assumption getPropertyAssumption(Object propertyName) {
         CompilerAsserts.neverPartOfCompilation();
-        EconomicMap<Object, Assumption> map = stablePropertyAssumptions;
-        Assumption assumption = map.get(propertyName);
-        if (assumption != null) {
-            return assumption;
-        }
-        assumption = Truffle.getRuntime().createAssumption(propertyName.toString());
-        map.put(propertyName, assumption);
-        propertyAssumptionsCreated.inc();
-        return assumption;
-    }
-
-    synchronized void invalidatePropertyAssumption(Object propertyName, boolean onlyExisting) {
-        CompilerAsserts.neverPartOfCompilation();
-        EconomicMap<Object, Assumption> map = stablePropertyAssumptions;
-        Assumption assumption = map.get(propertyName);
-        if (assumption == Assumption.NEVER_VALID) {
-            return;
-        }
-        if (assumption != null) {
-            assumption.invalidate("invalidatePropertyAssumption");
-        }
-        /*
-         * Direct property transitions can happen only once per object as they always lead to new
-         * shapes, so we only need to invalidate already registered assumptions.
-         *
-         * Indirect property transitions, OTOH, can form transition cycles in the shape tree that
-         * may cause toggling between existing shapes for the same object, and since already cached
-         * shape transitions fly under the radar of future property assumptions, we have to block
-         * any future assumptions from being registered for this property.
-         */
-        if (assumption != null || !onlyExisting) {
-            map.put(propertyName, Assumption.NEVER_VALID);
+        Assumption newAssumption = null;
+        while (true) {
+            var map = stablePropertyAssumptions;
+            Assumption assumption = map.get(propertyName);
             if (assumption != null) {
-                propertyAssumptionsRemoved.inc();
-            } else {
-                propertyAssumptionsBlocked.inc();
+                return assumption;
+            }
+            if (newAssumption == null) {
+                newAssumption = Truffle.getRuntime().createAssumption(propertyName.toString());
+            }
+            var newMap = map.copyAndPut(propertyName, newAssumption);
+            if (MAP_UPDATER.compareAndSet(this, map, newMap)) {
+                propertyAssumptionsCreated.inc();
+                return newAssumption;
             }
         }
     }
 
-    synchronized void invalidateAllPropertyAssumptions() {
+    void invalidatePropertyAssumption(Object propertyName, boolean onlyExisting) {
         CompilerAsserts.neverPartOfCompilation();
-        for (Assumption assumption : stablePropertyAssumptions.getValues()) {
-            assumption.invalidate("invalidateAllPropertyAssumptions");
+        while (true) {
+            var map = stablePropertyAssumptions;
+            Assumption assumption = map.get(propertyName);
+            if (assumption == Assumption.NEVER_VALID || (assumption == null && onlyExisting)) {
+                return;
+            }
+            if (assumption != null) {
+                /*
+                 * Invalidate before publishing NEVER_VALID. Otherwise another invalidator could
+                 * observe the marker and return while the old assumption is still valid.
+                 */
+                assumption.invalidate("invalidatePropertyAssumption");
+            }
+            /*
+             * Direct property transitions can happen only once per object as they always lead to new
+             * shapes, so we only need to invalidate already registered assumptions.
+             *
+             * Indirect property transitions, OTOH, can form transition cycles in the shape tree that
+             * may cause toggling between existing shapes for the same object, and since already cached
+             * shape transitions fly under the radar of future property assumptions, we have to block
+             * any future assumptions from being registered for this property.
+             */
+            var newMap = map.copyAndPut(propertyName, Assumption.NEVER_VALID);
+            if (MAP_UPDATER.compareAndSet(this, map, newMap)) {
+                if (assumption != null) {
+                    propertyAssumptionsRemoved.inc();
+                } else {
+                    propertyAssumptionsBlocked.inc();
+                }
+                return;
+            }
         }
-        stablePropertyAssumptions.clear();
+    }
+
+    void invalidateAllPropertyAssumptions() {
+        CompilerAsserts.neverPartOfCompilation();
+        while (true) {
+            var map = stablePropertyAssumptions;
+            /*
+             * Do not clear first: old assumptions must be invalid before new ones can be registered
+             * in their place. Retry if the snapshot changed, including any concurrent registrations.
+             */
+            map.forEach((key, assumption) -> assumption.invalidate("invalidateAllPropertyAssumptions"));
+            if (MAP_UPDATER.compareAndSet(this, map, UnorderedTrieMap.empty())) {
+                return;
+            }
+        }
     }
 
 }

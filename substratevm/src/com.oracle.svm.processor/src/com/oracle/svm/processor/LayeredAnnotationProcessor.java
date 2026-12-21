@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -93,18 +93,13 @@ public class LayeredAnnotationProcessor extends AbstractProcessor {
                             // Annotation: %3$s
                             // Annotation processor: com.oracle.svm.processor.LayeredAnnotationProcessor
 
-                            import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
+                            import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
                             import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
-                            import com.oracle.svm.core.traits.BuiltinTraits.BuildtimeAccessOnly;
-                            import com.oracle.svm.core.traits.BuiltinTraits.SingleLayer;
-                            import com.oracle.svm.core.traits.SingletonLayeredInstallationKind.Independent;
-                            import com.oracle.svm.core.traits.SingletonTraits;
                             import com.oracle.svm.sdk.staging.hosted.layeredimage.LayeredCompilationSupport;
                             import com.oracle.svm.sdk.staging.layeredimage.LayeredCompilationBehavior;
-                            import com.oracle.svm.util.ReflectionUtil;
+                            import com.oracle.svm.shared.util.ReflectionUtil;
 
-                            @AutomaticallyRegisteredFeature
-                            @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = SingleLayer.class, layeredInstallationKind = Independent.class)
+                            @AutomaticallyRegisteredFeature(generateRegistration = false)
                             public class %4$s implements com.oracle.svm.core.feature.InternalFeature {
                                 @Override
                                 public boolean isInConfiguration(IsInConfigurationAccess access) {
@@ -128,6 +123,11 @@ public class LayeredAnnotationProcessor extends AbstractProcessor {
                             computeParams(annotatedExecutable));
             out.print(classContents);
         }
+        /*
+         * ECJ does not expose generated sources to other processors until a later round; the opt-out
+         * prevents javac from generating this registration again.
+         */
+        AutomaticallyRegisteredFeatureSupport.generateRegistration(this, packageName, featureClassName, annotatedExecutable);
     }
 
     private String computeFileName(ExecutableElement e) {
@@ -186,7 +186,7 @@ public class LayeredAnnotationProcessor extends AbstractProcessor {
             case VOID -> "V";
             case TYPEVAR -> "Ljava_lang_Object";
             case ARRAY -> ARRAY_IDENTIFIER + getDescriptorForClass(((ArrayType) c).getComponentType());
-            case DECLARED -> "L" + getQualifiedName(c).replace('.', OBJECT_PATH_SEPARATOR).replace('$', OBJECT_PATH_SEPARATOR);
+            case DECLARED -> getQualifiedName(c).replace('.', OBJECT_PATH_SEPARATOR).replace('$', OBJECT_PATH_SEPARATOR);
             default -> throw new RuntimeException("Unexpected null type: " + c);
         };
     }

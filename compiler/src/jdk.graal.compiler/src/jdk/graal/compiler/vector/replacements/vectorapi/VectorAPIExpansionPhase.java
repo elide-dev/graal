@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -35,6 +35,7 @@ import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Equivalence;
 
 import jdk.graal.compiler.core.common.type.IntegerStamp;
+import jdk.graal.compiler.core.common.type.ObjectStamp;
 import jdk.graal.compiler.core.common.type.PrimitiveStamp;
 import jdk.graal.compiler.core.common.type.Stamp;
 import jdk.graal.compiler.debug.DebugCloseable;
@@ -65,6 +66,7 @@ import jdk.graal.compiler.nodes.ValueProxyNode;
 import jdk.graal.compiler.nodes.calc.MinMaxNode;
 import jdk.graal.compiler.nodes.extended.FixedValueAnchorNode;
 import jdk.graal.compiler.nodes.java.InstanceOfNode;
+import jdk.graal.compiler.nodes.java.LoadFieldNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.nodes.spi.SimplifierTool;
@@ -80,8 +82,10 @@ import jdk.graal.compiler.serviceprovider.SpeculationReasonGroup;
 import jdk.graal.compiler.vector.architecture.VectorArchitecture;
 import jdk.graal.compiler.vector.architecture.VectorLoweringProvider;
 import jdk.graal.compiler.vector.nodes.simd.SimdStamp;
+import jdk.graal.compiler.vector.replacements.vectorapi.nodes.VectorAPILoadMaskedNode;
 import jdk.graal.compiler.vector.replacements.vectorapi.nodes.VectorAPIMacroNode;
 import jdk.graal.compiler.vector.replacements.vectorapi.nodes.VectorAPISinkNode;
+import jdk.graal.compiler.vector.replacements.vectorapi.nodes.VectorAPIStoreMaskedNode;
 import jdk.vm.ci.meta.DeoptimizationReason;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
@@ -295,8 +299,8 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
          */
         EconomicMap<ConstantNode, ValueNode> simdConstantCache = EconomicMap.create();
 
-        NodeUnionFind unionFind = collectNodes(graph, context, flood);
-        Iterable<ConnectedComponent> components = buildConnectedComponents(graph, context, unionFind, flood, simdConstantCache);
+        NodeUnionFind unionFind = collectNodes(graph, context, flood, vectorArch);
+        Iterable<ConnectedComponent> components = buildConnectedComponents(graph, context, unionFind, flood, simdConstantCache, vectorArch);
         checkComponentExpandability(graph, components, vectorArch);
         expandComponents(graph, context, simdConstantCache, components, vectorArch);
     }
@@ -306,7 +310,7 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
      * data structure. Also visit phis and proxies connected to macros and group them accordingly.
      * Exactly the nodes added to the union-find are also marked in {@code flood}.
      */
-    private static NodeUnionFind collectNodes(StructuredGraph graph, CoreProviders providers, NodeFlood flood) {
+    private static NodeUnionFind collectNodes(StructuredGraph graph, CoreProviders providers, NodeFlood flood, VectorArchitecture vectorArch) {
         /*
          * A grouping of nodes in the graph into equivalence classes. Each class will become a
          * connected component.
@@ -315,7 +319,17 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
         /* Connect all macro nodes to their inputs. */
         for (VectorAPIMacroNode macro : graph.getNodes(VectorAPIMacroNode.TYPE)) {
             flood.add(macro);
+            boolean disconnectFromInputs = (macro instanceof VectorAPIStoreMaskedNode storeMasked && shouldUseScalarMaskedFallback(storeMasked, vectorArch, providers)) ||
+                            (macro instanceof VectorAPILoadMaskedNode loadMasked && loadMasked.vectorStamp() != null && shouldUseScalarMaskedFallback(loadMasked, vectorArch, providers));
             for (Node input : macro.vectorInputs()) {
+                if (disconnectFromInputs) {
+                    /*
+                     * Keep unsupported masked load/store operations as scalar macro calls. Their
+                     * vector inputs are boxed at the use site so neighboring SIMD components can
+                     * still expand.
+                     */
+                    continue;
+                }
                 if (input instanceof ValuePhiNode phi && isPhiToBox(phi, providers)) {
                     continue;
                 }
@@ -375,7 +389,7 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
      * the {@code BinaryOp}. This method below will build a component containing all four nodes.
      */
     private static Iterable<ConnectedComponent> buildConnectedComponents(StructuredGraph graph, HighTierContext context, NodeUnionFind unionFind, NodeFlood flood,
-                    EconomicMap<ConstantNode, ValueNode> simdConstantCache) {
+                    EconomicMap<ConstantNode, ValueNode> simdConstantCache, VectorArchitecture vectorArch) {
         /*
          * This map contains the components we build. For each node n in the union find, its
          * component can be found using unionFind.find(n) as the key.
@@ -397,17 +411,35 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
              * properties to determine if the component can still be expanded to SIMD code.
              */
             if (node instanceof VectorAPIMacroNode macro) {
-                component.macros.add(macro);
-                if (macro instanceof VectorAPISinkNode sink) {
-                    component.sinks.add(sink);
-                    isSink = true;
-                }
-                if (macro.vectorStamp() == null) {
-                    node.graph().getDebug().log(DebugContext.DETAILED_LEVEL, "macro %s has null vector stamp %s", macro, macro.vectorStamp());
-                    component.canExpand = false;
-                } else if (component.canExpand) {
-                    component.simdStamps.put(macro, macro.vectorStamp());
-                    propagateStampToUsages(macro, macro.vectorStamp(), component, flood, context);
+                if (macro instanceof VectorAPILoadMaskedNode loadMasked && loadMasked.vectorStamp() != null && shouldUseScalarMaskedFallback(loadMasked, vectorArch, context)) {
+                    /*
+                     * Keep unsupported masked loads as scalar macro calls. The resulting boxed
+                     * vector object is unboxed where used so surrounding SIMD operations can still
+                     * expand.
+                     */
+                    VectorAPIType unboxableType = VectorAPIBoxingUtils.asUnboxableVectorType(loadMasked, context);
+                    if (unboxableType == null) {
+                        node.graph().getDebug().log(DebugContext.DETAILED_LEVEL, "unsupported masked load %s is not unboxable", loadMasked);
+                        component.canExpand = false;
+                    } else {
+                        component.unboxes.add(loadMasked);
+                        component.simdStamps.put(loadMasked, unboxableType.stamp);
+                        propagateStampToUsages(loadMasked, unboxableType.stamp, component, flood, context);
+                        isUnboxInput = true;
+                    }
+                } else {
+                    component.macros.add(macro);
+                    if (macro instanceof VectorAPISinkNode sink) {
+                        component.sinks.add(sink);
+                        isSink = true;
+                    }
+                    if (macro.vectorStamp() == null) {
+                        node.graph().getDebug().log(DebugContext.DETAILED_LEVEL, "macro %s has null vector stamp %s", macro, macro.vectorStamp());
+                        component.canExpand = false;
+                    } else if (component.canExpand) {
+                        component.simdStamps.put(macro, macro.vectorStamp());
+                        propagateStampToUsages(macro, macro.vectorStamp(), component, flood, context);
+                    }
                 }
             } else if (node instanceof ValuePhiNode phi) {
                 component.phis.add(phi);
@@ -447,7 +479,15 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
             /* Check for unsupported usages of vector values outside the connected component. */
             if (!isSink && component.canExpand && !isNullConstant && !isUnboxInput) {
                 for (Node usage : node.usages()) {
-                    if (unionFind.find(usage) == representative) {
+                    if (node instanceof ValueNode value && shouldBox(value, usage, context)) {
+                        /*
+                         * Some usages are scalar fallbacks around an expandable component. Box
+                         * them before checking the component representative. A fallback usage may
+                         * also be connected to the component through its result.
+                         */
+                        component.boxes.add(value);
+                        continue;
+                    } else if (unionFind.find(usage) == representative) {
                         /*
                          * The usage is in the same connected component, so it will be expanded to
                          * SIMD code iff this node is expanded.
@@ -459,11 +499,14 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
                          * deoptimization, this will materialize the SIMD value as a vector object
                          * on the heap.
                          */
-                        continue;
-                    } else if (node instanceof ValueNode value && shouldBox(value, usage, context)) {
-                        // Manually box the vector node to disconnect the unexpected usage from the
-                        // ConnectedComponent
-                        component.boxes.add(value);
+                        ResolvedJavaType type = StampTool.typeOrNull((ValueNode) node);
+                        VectorAPIType vectorType = type == null ? null : VectorAPIType.ofType(type, context);
+                        if (vectorType == null) {
+                            graph.getDebug().log(DebugContext.DETAILED_LEVEL, "frame state usage %s for node %s prevents SIMD expansion because its Vector API type cannot be resolved",
+                                            usage, node);
+                            component.canExpand = false;
+                            break;
+                        }
                         continue;
                     } else {
                         /*
@@ -503,11 +546,14 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
                 /* This is a scalar usage, it doesn't need a SIMD stamp. */
                 continue;
             }
+            if (usage instanceof ValuePhiNode phi && isPhiToBox(phi, providers)) {
+                /*
+                 * This usage will be boxed, so stamp propagation stops here. The phi may be
+                 * marked in the flood because a proxy using it belongs to another component.
+                 */
+                continue;
+            }
             if (!flood.isMarked(usage)) {
-                if (usage instanceof ValuePhiNode phi && isPhiToBox(phi, providers)) {
-                    /* This usage will be boxed, it doesn't need a SIMD stamp. */
-                    continue;
-                }
                 /* This usage is outside all components. Outside usages are not allowed. */
                 node.graph().getDebug().log(DebugContext.DETAILED_LEVEL, "usage %s of node %s outside of all components", usage, node);
                 component.canExpand = false;
@@ -575,7 +621,9 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
                 boxComponentOutputs(graph, context, component, expanded, vectorArch);
                 /* Expand, starting from sinks and recursing upwards through inputs. */
                 for (VectorAPISinkNode sink : component.sinks) {
-                    expandRecursivelyUpwards(graph, context, expanded, component.simdStamps, sink, vectorArch);
+                    if (sink.isAlive()) {
+                        expandRecursivelyUpwards(graph, context, expanded, component.simdStamps, sink, vectorArch);
+                    }
                 }
                 /*
                  * Normally, expanding upwards from sinks should take care of all nodes in the
@@ -584,7 +632,7 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
                  * handled as well.
                  */
                 for (ValueNode node : component.simdStamps.getKeys()) {
-                    if (!expanded.containsKey(node)) {
+                    if (node.isAlive() && !expanded.containsKey(node)) {
                         expandRecursivelyUpwards(graph, context, expanded, component.simdStamps, node, vectorArch);
                     }
                 }
@@ -635,6 +683,9 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
     private static void boxComponentOutputs(StructuredGraph graph, CoreProviders providers, ConnectedComponent component, NodeMap<ValueNode> expanded, VectorArchitecture vectorArch) {
         GraalError.guarantee(component.canExpand, "should only place box nodes once we know the component can expand");
         for (ValueNode valueToBox : component.boxes) {
+            if (!valueToBox.isAlive()) {
+                continue;
+            }
             expandRecursivelyUpwards(graph, providers, expanded, component.simdStamps, valueToBox, vectorArch);
             ValueNode expandedDef = expanded.get(valueToBox);
             GraalError.guarantee(expandedDef != null, "must be expanded %s", valueToBox);
@@ -673,6 +724,8 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
                         useCloned = graph.addOrUniqueWithInputs(useCloned);
                         fixedSuccessor.replaceAllInputs(use, useCloned);
                     }
+                    GraalError.guarantee(use.hasNoUsages(), "all users of the original call target must have been replaced: %s", use);
+                    use.safeDelete();
                 } else if (use instanceof ValuePhiNode phi) {
                     for (int i = 0; i < phi.valueCount(); i++) {
                         ValueNode phiValue = phi.valueAt(i);
@@ -714,11 +767,59 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
         } else if (use instanceof ReturnNode returnNode && returnNode.result().equals(value)) {
             /* If a vector value is returned, we can also try to box the vector there. */
             return VectorAPIBoxingUtils.asUnboxableVectorType(value, providers) != null;
+        } else if (use instanceof LoadFieldNode loadField && loadField.object() == value) {
+            /*
+             * Some Vector API operations still use Java fallbacks that read the boxed vector's
+             * payload field. Box the value so these payload reads don't block SIMD expansion.
+             */
+            return loadField.field().getName().equals("payload") && VectorAPIBoxingUtils.asUnboxableVectorType(value, providers) != null;
+        } else if (use instanceof VectorAPILoadMaskedNode loadMasked && loadMasked.getMask() == value) {
+            /*
+             * A scalar masked load consumes a mask object. Box the expanded mask at the load so
+             * the mask computation and neighboring vector operations can expand to SIMD code.
+             */
+            return loadMasked.vectorStamp() != null &&
+                            shouldUseScalarMaskedFallback(loadMasked, VectorAPIUtils.vectorArchitecture(providers), providers) &&
+                            VectorAPIBoxingUtils.asUnboxableVectorType(value, providers) != null;
+        } else if (use instanceof VectorAPIStoreMaskedNode storeMasked) {
+            /*
+             * If a masked store must stay scalar, keep the store as a fallback call and box the
+             * input vector/mask at this use.
+             */
+            return shouldUseScalarMaskedFallback(storeMasked, VectorAPIUtils.vectorArchitecture(providers), providers) && VectorAPIBoxingUtils.asUnboxableVectorType(value, providers) != null;
         } else if (use instanceof ValuePhiNode phi && isPhiToBox(phi, providers)) {
             /* A phi that mixes vector and non-vector inputs, box all its input vectors. */
             return true;
         }
 
+        return false;
+    }
+
+    private static boolean shouldUseScalarMaskedFallback(VectorAPILoadMaskedNode loadMasked, VectorArchitecture vectorArch, CoreProviders providers) {
+        return !loadMasked.supportsVectorMaskedMove(vectorArch) || shouldBoxMaskedInput(loadMasked.getMask(), providers);
+    }
+
+    private static boolean shouldUseScalarMaskedFallback(VectorAPIStoreMaskedNode storeMasked, VectorArchitecture vectorArch, CoreProviders providers) {
+        return !storeMasked.supportsVectorMaskedMove(vectorArch) || shouldBoxMaskedInput(storeMasked.getMask(), providers);
+    }
+
+    private static boolean shouldBoxMaskedInput(ValueNode mask, CoreProviders providers) {
+        if (mask instanceof ValuePhiNode phi && isPhiToBox(phi, providers)) {
+            return true;
+        }
+        if (VectorAPIBoxingUtils.asUnboxableVectorType(mask, providers) != null) {
+            return false;
+        }
+        /*
+         * This covers exact boxed mask objects whose stamp is still nullable, e.g., a PiNode that
+         * refines the type but has not proved the value non-null. The unboxing helpers require a
+         * non-null exact stamp, so keep masked operations as scalar fallbacks in this case.
+         */
+        if (mask.stamp(NodeView.DEFAULT) instanceof ObjectStamp objectStamp && objectStamp.isExactType()) {
+            ResolvedJavaType type = objectStamp.type();
+            VectorAPIType vectorType = type == null ? null : VectorAPIType.ofType(type, providers);
+            return vectorType != null && vectorType.isMask;
+        }
         return false;
     }
 
@@ -937,6 +1038,8 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
      * usages outside the component (scalar usages, states) are replaced here.
      */
     private static void replaceComponentNodes(StructuredGraph graph, HighTierContext context, ConnectedComponent component, NodeMap<ValueNode> expanded, VectorArchitecture vectorArch) {
+        replaceComponentFrameStateUsages(graph, context, component, expanded, vectorArch);
+
         for (ValueNode node : component.simdStamps.getKeys()) {
             if (!node.isAlive()) {
                 // As we kill CFGs while replacing each element of the component, it may be the case
@@ -953,18 +1056,63 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
             }
 
             /*
-             * Fix up frame state usages. These may need to materialize a SIMD value as a Vector API
-             * object, so we need to build a corresponding virtual object.
+             * Clear out all other usages because we will replace nodes with SIMD versions that have
+             * different stamps. The usages themselves will be deleted since they are part of the
+             * same component, and all nodes in the component are replaced.
              */
+            node.replaceAtUsages(null, usage -> component.simdStamps.containsKey((ValueNode) usage));
+            GraalError.guarantee(node.hasNoUsages(), "unexpected remaining usage %s of expanded Vector API node %s", node.usages().first(), node);
+            if (node instanceof FixedWithNextNode fixedNode) {
+                if (replacement instanceof FixedWithNextNode fixedReplacement && fixedReplacement.next() != null) {
+                    /*
+                     * The replacement is already linked into the control flow. This happens for
+                     * unboxing operations, which expand to multiple fixed nodes that we add to the
+                     * control flow during unboxing.
+                     */
+                    graph.removeFixed(fixedNode);
+                } else {
+                    graph.replaceFixed(fixedNode, replacement);
+                }
+            } else if (node instanceof MacroWithExceptionNode macroWithExceptionNode) {
+                AbstractBeginNode exceptionEdge = macroWithExceptionNode.exceptionEdge();
+                if (replacement instanceof FixedWithNextNode fixedReplacement && fixedReplacement.next() != null) {
+                    graph.removeSplit(macroWithExceptionNode, macroWithExceptionNode.getPrimarySuccessor());
+                } else {
+                    graph.replaceSplit(macroWithExceptionNode, replacement, macroWithExceptionNode.getPrimarySuccessor());
+                }
+                GraphUtil.killCFG(exceptionEdge);
+            }
+        }
+        graph.getDebug().dump(DebugContext.DETAILED_LEVEL, graph, "after adding duplicates for %s", component);
+    }
+
+    /**
+     * Fix up frame state usages before the component's fixed nodes are destructively replaced.
+     * Replacing fixed nodes can kill CFGs, including replacement phis needed to materialize values
+     * in still-unprocessed frame states.
+     */
+    private static void replaceComponentFrameStateUsages(StructuredGraph graph, HighTierContext context, ConnectedComponent component, NodeMap<ValueNode> expanded,
+                    VectorArchitecture vectorArch) {
+        EconomicMap<ValueNode, ValueNode> maskPayloads = EconomicMap.create();
+        for (ValueNode node : component.simdStamps.getKeys()) {
+            if (!node.isAlive()) {
+                continue;
+            }
             if (node.usages().filter(u -> u instanceof FrameState || u instanceof VirtualObjectState).isNotEmpty()) {
+                ValueNode replacement = expanded.get(node);
+                GraalError.guarantee(replacement != null, "node was not expanded: %s", node);
+                if (node instanceof VectorAPISinkNode && replacement.stamp(NodeView.DEFAULT) instanceof PrimitiveStamp) {
+                    node.replaceAtUsages(replacement, usage -> usage instanceof FrameState || usage instanceof VirtualObjectState);
+                    continue;
+                }
                 ResolvedJavaType type = StampTool.typeOrNull(node);
                 GraalError.guarantee(type != null, "could not resolve type for %s (%s)", node, node.stamp(NodeView.DEFAULT));
                 VectorAPIType vectorType = VectorAPIType.ofType(type, context);
-                GraalError.guarantee(type != null, "could not find Vector API type for %s (%s)", node, node.stamp(NodeView.DEFAULT));
+                GraalError.guarantee(vectorType != null, "could not find Vector API type for %s (%s)", node, node.stamp(NodeView.DEFAULT));
                 VirtualInstanceNode virtualInstance = graph.add(new VirtualInstanceNode(type, true));
                 ValueNode replacementValue = replacement;
                 if (vectorType.isMask) {
-                    replacementValue = graph.addOrUniqueWithInputs(VectorAPIBoxingUtils.logicAsBooleans(replacementValue, vectorArch));
+                    replacementValue = maskPayloadForState(graph, replacementValue, vectorArch, maskPayloads);
                 }
                 VirtualObjectState virtualState = graph.unique(new VirtualObjectState(virtualInstance, List.of(replacementValue)));
                 EconomicSet<FrameState> statesToAdd = EconomicSet.create();
@@ -983,37 +1131,35 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
                 }
                 node.replaceAtUsages(virtualInstance, usage -> usage != virtualState && (usage instanceof FrameState || usage instanceof VirtualObjectState));
             }
-
-            /*
-             * Clear out all other usages because we will replace nodes with SIMD versions that have
-             * different stamps. The usages themselves will be deleted since they are part of the
-             * same component, and all nodes in the component are replaced.
-             */
-            node.replaceAtUsages(null, usage -> component.simdStamps.containsKey((ValueNode) usage));
-            if (node instanceof FixedWithNextNode fixedNode) {
-                if (replacement instanceof FixedWithNextNode fixedReplacement && fixedReplacement.next() != null) {
-                    /*
-                     * The replacement is already linked into the control flow. This happens for
-                     * unboxing operations, which expand to multiple fixed nodes that we add to the
-                     * control flow during unboxing.
-                     */
-                    fixedNode.replaceAtUsages(replacement);
-                    graph.removeFixed(fixedNode);
-                } else {
-                    graph.replaceFixed(fixedNode, replacement);
-                }
-            } else if (node instanceof MacroWithExceptionNode macroWithExceptionNode) {
-                AbstractBeginNode exceptionEdge = macroWithExceptionNode.exceptionEdge();
-                if (replacement instanceof FixedWithNextNode fixedReplacement && fixedReplacement.next() != null) {
-                    macroWithExceptionNode.replaceAtUsages(replacement);
-                    graph.removeSplit(macroWithExceptionNode, macroWithExceptionNode.getPrimarySuccessor());
-                } else {
-                    graph.replaceSplit(macroWithExceptionNode, replacement, macroWithExceptionNode.getPrimarySuccessor());
-                }
-                GraphUtil.killCFG(exceptionEdge);
-            }
         }
-        graph.getDebug().dump(DebugContext.DETAILED_LEVEL, graph, "after adding duplicates for %s", component);
+    }
+
+    /**
+     * Converts a SIMD mask to its boolean payload for deoptimization. Convert inputs of phis and
+     * proxies rather than their results, so a loop state references the corresponding payload phi
+     * directly and a loop exit state references a payload proxy.
+     */
+    private static ValueNode maskPayloadForState(StructuredGraph graph, ValueNode mask, VectorArchitecture vectorArch, EconomicMap<ValueNode, ValueNode> payloads) {
+        ValueNode cached = payloads.get(mask);
+        if (cached != null) {
+            return cached;
+        }
+        ValueNode payload;
+        if (mask instanceof ValuePhiNode phi) {
+            Stamp payloadStamp = VectorAPIBoxingUtils.logicAsBooleans(mask, vectorArch).stamp(NodeView.DEFAULT);
+            ValuePhiNode payloadPhi = graph.addWithoutUnique(new ValuePhiNode(payloadStamp, phi.merge()));
+            for (ValueNode input : phi.values()) {
+                payloadPhi.addInput(graph.addOrUniqueWithInputs(VectorAPIBoxingUtils.logicAsBooleans(input, vectorArch)));
+            }
+            payload = payloadPhi;
+        } else if (mask instanceof ValueProxyNode proxy) {
+            ValueNode inputPayload = graph.addOrUniqueWithInputs(VectorAPIBoxingUtils.logicAsBooleans(proxy.value(), vectorArch));
+            payload = graph.addOrUnique(new ValueProxyNode(inputPayload, proxy.proxyPoint()));
+        } else {
+            payload = graph.addOrUniqueWithInputs(VectorAPIBoxingUtils.logicAsBooleans(mask, vectorArch));
+        }
+        payloads.put(mask, payload);
+        return payload;
     }
 
     /*
@@ -1085,7 +1231,7 @@ public class VectorAPIExpansionPhase extends PostRunCanonicalizationPhase<HighTi
                                      */
                                     continue;
                                 }
-                                newCondition = graph.addOrUnique(newCondition);
+                                newCondition = graph.addOrUniqueWithInputs(newCondition);
                                 FixedGuardNode newGuard = graph.add(new FixedGuardNode(newCondition, guard.getReason(), guard.getAction(), hoistingSpeculation, guard.isNegated(),
                                                 guard.getNoDeoptSuccessorPosition()));
                                 graph.addBeforeFixed(phi.merge().phiPredecessorAt(i), newGuard);

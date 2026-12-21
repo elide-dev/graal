@@ -36,6 +36,7 @@ import com.oracle.svm.espresso.shared.resolver.ResolvedCall;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaField;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
+import com.oracle.svm.shared.util.VMError;
 
 public final class CremaLinkResolver {
     private CremaLinkResolver() {
@@ -59,6 +60,11 @@ public final class CremaLinkResolver {
         LinkResolver.checkFieldAccessOrThrow(runtime, symbolicResolution, fieldAccessType, currentClass, currentMethod);
     }
 
+    public static void checkFieldAccessOrThrow(CremaRuntimeAccess runtime, InterpreterResolvedJavaField symbolicResolution, int opcode, InterpreterResolvedJavaType currentClass,
+                    InterpreterResolvedJavaMethod currentMethod) {
+        checkFieldAccessOrThrow(runtime, symbolicResolution, FieldAccessType.fromOpCode(opcode), currentClass, currentMethod);
+    }
+
     public static boolean checkFieldAccess(CremaRuntimeAccess runtime, InterpreterResolvedJavaField symbolicResolution, FieldAccessType fieldAccessType, InterpreterResolvedJavaType currentClass,
                     InterpreterResolvedJavaMethod currentMethod) {
         return LinkResolver.checkFieldAccess(runtime, symbolicResolution, fieldAccessType, currentClass, currentMethod);
@@ -71,8 +77,7 @@ public final class CremaLinkResolver {
         try {
             return LinkResolver.resolveMethodSymbol(runtime, accessingClass, name, signature, symbolicHolder, interfaceLookup, accessCheck, loadingConstraints);
         } catch (LookupSuccessInvocationFailure e) {
-            // GR-70938 Somehow communicate to the caller this info.
-            return e.getResult();
+            throw VMError.shouldNotReachHere("Should be a synthetic method");
         }
     }
 
@@ -83,8 +88,7 @@ public final class CremaLinkResolver {
         try {
             return LinkResolver.resolveMethodSymbolOrNull(runtime, accessingClass, name, signature, symbolicHolder, interfaceLookup, accessCheck, loadingConstraints);
         } catch (LookupSuccessInvocationFailure e) {
-            // GR-70938 Somehow communicate to the caller this info.
-            return e.getResult();
+            throw VMError.shouldNotReachHere("Should be a synthetic method");
         }
     }
 

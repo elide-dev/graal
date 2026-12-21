@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2018, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2018, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -42,15 +42,15 @@ import org.graalvm.nativeimage.hosted.RuntimeResourceAccess;
 
 import com.oracle.graal.pointsto.constraints.UnsupportedPlatformException;
 import com.oracle.svm.core.FutureDefaultsOptions;
-import com.oracle.svm.core.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
-import com.oracle.svm.core.jdk.SecurityProvidersSupport;
+import com.oracle.svm.core.jdk.LayeredSecurityProvidersSupport;
 import com.oracle.svm.core.jdk.ServiceCatalogSupport;
-import com.oracle.svm.core.option.AccumulatingLocatableMultiOptionValue;
-import com.oracle.svm.core.option.HostedOptionKey;
-import com.oracle.svm.core.util.BasedOnJDKFile;
 import com.oracle.svm.hosted.analysis.Inflation;
 import com.oracle.svm.hosted.substitute.DeletedElementException;
+import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
+import com.oracle.svm.shared.option.HostedOptionKey;
+import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.dynamicaccess.JVMCIRuntimeReflection;
 
@@ -121,7 +121,6 @@ public class ServiceLoaderFeature implements InternalFeature {
                      * initialized at image build time.
                      */
                     RandomGenerator.class,
-                    LocaleDataMetaInfo.class,            // see LocaleSubstitutions
 
                     /* Graal hotspot-specific services */
                     HotSpotJVMCIBackendFactory.class,
@@ -157,6 +156,9 @@ public class ServiceLoaderFeature implements InternalFeature {
         if (!FutureDefaultsOptions.securityProvidersInitializedAtRunTime()) {
             servicesToSkip.add(java.security.Provider.class.getName());
         }
+        if (!FutureDefaultsOptions.resourceBundlesInitializedAtRunTime()) {
+            servicesToSkip.add(LocaleDataMetaInfo.class.getName());
+        }
         servicesToSkip.addAll(Options.ServiceLoaderFeatureExcludeServices.getValue().values());
         serviceProvidersToSkip.addAll(Options.ServiceLoaderFeatureExcludeServiceProviders.getValue().values());
     }
@@ -167,31 +169,29 @@ public class ServiceLoaderFeature implements InternalFeature {
         accessImpl.imageClassLoader.classLoaderSupport.serviceProvidersForEach((serviceName, providers) -> {
             Collection<String> providersToSkip = providers;
             try {
-                /*
-                 * The following will throw an `UnsupportedPlatformException` if the service is not
-                 * supported.
-                 */
-                ResolvedJavaType serviceClass = accessImpl.findTypeByName(serviceName);
-                boolean skipService = false;
-                /*
-                 * If the service should not end up in the image, we remove all the providers with
-                 * it.
-                 */
-                if (servicesToSkip.contains(serviceName)) {
-                    skipService = true;
-                } else if (serviceClass == null || serviceClass.isArray() || serviceClass.isPrimitive()) {
-                    skipService = true;
-                } else if (!accessImpl.getHostVM().platformSupported(serviceClass)) {
-                    skipService = true;
-                } else {
-                    providersToSkip = providers.stream().filter(serviceProvidersToSkip::contains).collect(Collectors.toList());
-                    if (!providersToSkip.isEmpty()) {
+                if (!servicesToSkip.contains(serviceName)) {
+                    /*
+                     * The following will throw an `UnsupportedPlatformException` if the service is not
+                     * supported.
+                     * If the service should not end up in the image, we remove all the providers with
+                     * it.
+                     */
+                    boolean skipService = false;
+                    ResolvedJavaType serviceClass = accessImpl.findTypeByName(serviceName);
+                    if (serviceClass == null || serviceClass.isArray() || serviceClass.isPrimitive()) {
                         skipService = true;
+                    } else if (!accessImpl.getHostVM().platformSupported(serviceClass)) {
+                        skipService = true;
+                    } else {
+                        providersToSkip = providers.stream().filter(serviceProvidersToSkip::contains).collect(Collectors.toList());
+                        if (!providersToSkip.isEmpty()) {
+                            skipService = true;
+                        }
                     }
-                }
-                if (!skipService) {
-                    access.registerReachabilityHandler(a -> handleServiceClassIsReachable(a, serviceClass, providers), serviceClass);
-                    return;
+                    if (!skipService) {
+                        access.registerReachabilityHandler(a -> handleServiceClassIsReachable(a, serviceClass, providers), serviceClass);
+                        return;
+                    }
                 }
             } catch (UnsupportedPlatformException e) {
                 // Service class is not supported - skipping
@@ -208,8 +208,9 @@ public class ServiceLoaderFeature implements InternalFeature {
             if (serviceProvidersToSkip.contains(provider)) {
                 continue;
             }
-            if (serviceProvider.equals(accessImpl.getMetaAccess().lookupJavaType(java.security.Provider.class)) && !SecurityProvidersSupport.singleton().isUserRequestedSecurityProvider(provider)) {
-                SecurityProvidersSupport.singleton().markSecurityProviderAsNotLoaded(provider);
+            if (serviceProvider.equals(accessImpl.getMetaAccess().lookupJavaType(java.security.Provider.class)) &&
+                            !LayeredSecurityProvidersSupport.currentLayer().isUserRequestedSecurityProvider(provider)) {
+                LayeredSecurityProvidersSupport.currentLayer().markSecurityProviderAsNotLoaded(provider);
             } else {
                 registerProviderForRuntimeReflectionAccess(access, provider, registeredProviders);
             }
@@ -217,7 +218,7 @@ public class ServiceLoaderFeature implements InternalFeature {
         registerProviderForRuntimeResourceAccess(access.getApplicationClassLoader().getUnnamedModule(), serviceProvider.toClassName(), registeredProviders);
     }
 
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+21/src/java.base/share/classes/java/util/ServiceLoader.java#L745-L793")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+21/src/java.base/share/classes/java/util/ServiceLoader.java#L745-L793")
     public static void registerProviderForRuntimeReflectionAccess(DuringAnalysisAccess access, String provider, Set<String> registeredProviders) {
         FeatureImpl.DuringAnalysisAccessImpl accessImpl = (FeatureImpl.DuringAnalysisAccessImpl) access;
         /* Make provider reflectively instantiable */
@@ -289,16 +290,21 @@ public class ServiceLoaderFeature implements InternalFeature {
 
     public static void registerProviderForRuntimeResourceAccess(Module module, String serviceProviderName, Set<String> registeredProviders) {
         if (!registeredProviders.isEmpty()) {
+            if (serviceProviderName.equals(java.security.Provider.class.getName()) && FutureDefaultsOptions.securityProvidersInitializedAtRunTime()) {
+                LayeredSecurityProvidersSupport.currentLayer().registerServiceProviders(registeredProviders);
+            }
             String serviceResourceLocation = "META-INF/services/" + serviceProviderName;
             byte[] serviceFileData = String.join("\n", registeredProviders).getBytes(StandardCharsets.UTF_8);
             RuntimeResourceAccess.addResource(module, serviceResourceLocation, serviceFileData);
         }
     }
 
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+21/src/java.base/share/classes/java/util/ServiceLoader.java#L620-L631")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+21/src/java.base/share/classes/java/util/ServiceLoader.java#L620-L631")
     private static ResolvedJavaMethod findNullaryConstructor(ResolvedJavaType providerClass) {
         ResolvedJavaMethod nullaryConstructor = null;
         try {
+            // Match Java reflection's linking without initializing the provider.
+            providerClass.link();
             ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(false, providerClass);
             if (Modifier.isPublic(constructor.getModifiers())) {
                 nullaryConstructor = constructor;
@@ -309,12 +315,14 @@ public class ServiceLoaderFeature implements InternalFeature {
         return nullaryConstructor;
     }
 
-    @BasedOnJDKFile("https://github.com/openjdk/jdk/blob/jdk-25+21/src/java.base/share/classes/java/util/ServiceLoader.java#L583-L612")
+    @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jdk-25+21/src/java.base/share/classes/java/util/ServiceLoader.java#L583-L612")
     private static ResolvedJavaMethod findProviderMethod(ResolvedJavaType providerClass) {
         ResolvedJavaMethod nullaryProviderMethod = null;
         try {
             /* Only look for a provider() method if provider class is in an explicit module. */
-            if (JVMCIReflectionUtil.getModule(providerClass).isNamed() && !JVMCIReflectionUtil.getModule(providerClass).getDescriptor().isAutomatic()) {
+            if (JVMCIReflectionUtil.getModule(providerClass).isNamed() && !JVMCIReflectionUtil.getModule(providerClass).isAutomatic()) {
+                // Match Java reflection's linking without initializing the provider.
+                providerClass.link();
                 for (ResolvedJavaMethod method : providerClass.getDeclaredMethods(false)) {
                     if (Modifier.isPublic(method.getModifiers()) && Modifier.isStatic(method.getModifiers()) &&
                                     method.getSignature().getParameterCount(false) == 0 && method.getName().equals("provider")) {
