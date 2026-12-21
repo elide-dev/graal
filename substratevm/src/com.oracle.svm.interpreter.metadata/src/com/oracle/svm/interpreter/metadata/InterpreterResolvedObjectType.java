@@ -328,8 +328,8 @@ public class InterpreterResolvedObjectType extends InterpreterResolvedJavaType {
 
     public static CremaResolvedObjectType createForCrema(ParserKlass parserKlass, InterpreterResolvedJavaType componentType, InterpreterResolvedObjectType superclass,
                     InterpreterResolvedObjectType[] interfaces, Class<?> javaClass,
-                    int staticReferenceFields, int staticPrimitiveFieldsSize) {
-        return new CremaResolvedObjectType(parserKlass, componentType, superclass, interfaces, null, javaClass, false, staticReferenceFields, staticPrimitiveFieldsSize);
+                    int staticReferenceFields, int staticPrimitiveFieldsSize, String classFileDigest) {
+        return new CremaResolvedObjectType(parserKlass, componentType, superclass, interfaces, null, javaClass, false, staticReferenceFields, staticPrimitiveFieldsSize, classFileDigest);
     }
 
     @VisibleForSerialization

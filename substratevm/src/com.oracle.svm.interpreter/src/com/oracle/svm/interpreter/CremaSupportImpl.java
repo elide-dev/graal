@@ -314,7 +314,7 @@ public class CremaSupportImpl implements CremaSupport {
     public DynamicHub createHub(ParserKlass parsed, ClassDefinitionInfo info, int typeID, String externalName,
                     Module module, ClassLoader classLoader,
                     Class<?> superClass,
-                    Class<?>[] superInterfaces) {
+                    Class<?>[] superInterfaces, String classFileDigest) {
         String simpleBinaryName = getSimpleBinaryName(parsed);
         String sourceFile = getSourceFile(parsed);
         // The declaring class must be computed lazily
@@ -425,7 +425,7 @@ public class CremaSupportImpl implements CremaSupport {
                         parsed,
                         componentType, isInterface ? null : typeCheckSuperType, interfaces,
                         DynamicHub.toClass(hub),
-                        fieldLayout.getStaticReferenceFieldCount(), fieldLayout.getStaticPrimitiveFieldSize());
+                        fieldLayout.getStaticReferenceFieldCount(), fieldLayout.getStaticPrimitiveFieldSize(), classFileDigest);
 
         thisType.setConstantPool(new RuntimeInterpreterConstantPool(thisType, parsed));
 

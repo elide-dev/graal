@@ -34,6 +34,8 @@ import com.oracle.svm.graal.meta.SubstrateInstalledCodeImpl;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.interpreter.ristretto.RistrettoOptions;
 import com.oracle.svm.interpreter.ristretto.RistrettoUtils;
+import com.oracle.svm.interpreter.ristretto.RistrettoWarmProfile;
+import com.oracle.svm.interpreter.ristretto.RistrettoWarmStart;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
 
 import jdk.graal.compiler.debug.CounterKey;
@@ -91,6 +93,20 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
      * only inspect queue ordering.
      */
     private final int osrCompilationRequestId;
+
+    /** Prepared before queue publication. A replay must never overwrite training data. */
+    private RistrettoWarmProfile warmProfile;
+    private RistrettoWarmStart.Capture capture;
+
+    void setWarmProfile(RistrettoWarmProfile profile) {
+        warmProfile = profile;
+    }
+
+    void prepareCapture() {
+        if (warmProfile == null && !isOSR() && rMethod != null) {
+            capture = RistrettoWarmStart.capture(rMethod);
+        }
+    }
 
     /// Monotonic time at which this request entered the compilation manager.
     private volatile long submittedAtNanos;
@@ -161,7 +177,13 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
                 onCompilationFailure();
                 throw e;
             }
-            onPermanentBailout();
+            if (RistrettoOptions.profileReplayEnabled() && warmProfile != null) {
+                // Link-time compilation can encounter unresolved targets. Allow a later live
+                // compilation to use the linkage established by running the method.
+                onCompilationFailure();
+            } else {
+                onPermanentBailout();
+            }
             RistrettoProfileSupport.trace(RistrettoOptions.JITTraceCompilation, "[Ristretto Compiler]Permanent bailout compiling %s: %s%n", this, e.getMessage());
             return null;
         } catch (Throwable t) {
@@ -170,11 +192,17 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
         }
         if (isOSR() && installCode) {
             PUBLISHED_OSR_COMPILATIONS.increment(debug);
+        } else if (RistrettoOptions.profileReplayEnabled() && installCode && (warmProfile != null || capture != null) && code.isValid()) {
+            // Persistence runs after publication, outside both the installation lock and its failure cleanup.
+            RistrettoWarmStart.onInstalled(capture);
         }
         return code;
     }
 
     protected SubstrateInstalledCodeImpl compileAndInstall(DebugContext debug, Predicate<SubstrateInstalledCodeImpl> publish) {
+        if (RistrettoOptions.profileReplayEnabled() && warmProfile != null) {
+            return RistrettoUtils.compileAndInstallWithWarmProfile(rMethod, entryBCI, debug, warmProfile, publish);
+        }
         return RistrettoUtils.compileAndInstall(rMethod, entryBCI, debug, publish);
     }
 

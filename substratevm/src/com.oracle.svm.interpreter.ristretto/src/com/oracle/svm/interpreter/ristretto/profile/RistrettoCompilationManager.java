@@ -40,6 +40,7 @@ import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.interpreter.ristretto.RistrettoOptions;
 import com.oracle.svm.interpreter.ristretto.RistrettoUtils;
+import com.oracle.svm.interpreter.ristretto.RistrettoWarmStart;
 
 import jdk.graal.compiler.core.CompilationWatchDog;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
@@ -170,7 +171,15 @@ public final class RistrettoCompilationManager {
             if (manager != null) {
                 manager.shutDown();
             }
+            if (RistrettoOptions.profileReplayEnabled() && RistrettoOptions.JITTraceWarmProfiles.getValue()) {
+                Log.log().string(RistrettoWarmStart.describeStatistics()).newline();
+            }
         };
+    }
+
+    /** Class linking must never create compiler threads. */
+    static RistrettoCompilationManager getIfInitialized() {
+        return isolateTearingDown ? null : MANAGER;
     }
 
     /**
@@ -512,6 +521,14 @@ public final class RistrettoCompilationManager {
         boolean compilationWatchdogEnabled = RistrettoOptions.JITCompilationWatchdogTimeoutSeconds.getValue() > 0;
         request.markSubmitted(compilationWatchdogEnabled ? System.nanoTime() : 0);
         submittedRequests.incrementAndGet();
+        if (RistrettoOptions.profileReplayEnabled() && RistrettoWarmStart.enabled()) {
+            try {
+                request.prepareCapture();
+            } catch (RuntimeException | Error failure) {
+                cancelRequestBeforeExecution(request);
+                throw failure;
+            }
+        }
         int queueSize = -1;
         try (var _ = QUEUE_MUTEX.lock()) {
             if (acceptingRequests && !isolateTearingDown) {
