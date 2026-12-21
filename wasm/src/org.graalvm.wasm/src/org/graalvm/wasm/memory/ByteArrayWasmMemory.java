@@ -138,136 +138,85 @@ public final class ByteArrayWasmMemory extends WasmMemory {
         validateAddress(node, address, length, byteSize());
     }
 
-    private WasmException trapOutOfBounds(Node node, long address, long length) {
-        CompilerDirectives.transferToInterpreterAndInvalidate();
-        return trapOutOfBounds(node, address, length, byteSize());
+    /*
+     * Check the exact array used by the access. Relying on a caught bounds exception here
+     * repeatedly deoptimizes compiled calls when a guest trap is handled by the embedder.
+     */
+    private byte[] checkedBuffer(Node node, long address, int length) {
+        byte[] bytes = buffer();
+        validateAddress(node, address, length, bytes.length);
+        return bytes;
     }
 
     // Checkstyle: stop
     @ExportMessage
     public int load_i32(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getInt(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getInt(checkedBuffer(node, address, 4), address);
     }
 
     @ExportMessage
     public long load_i64(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getLong(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getLong(checkedBuffer(node, address, 8), address);
     }
 
     @ExportMessage
     public float load_f32(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getFloat(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getFloat(checkedBuffer(node, address, 4), address);
     }
 
     @ExportMessage
     public double load_f64(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getDouble(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getDouble(checkedBuffer(node, address, 8), address);
     }
 
     @ExportMessage
     public int load_i32_8s(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getByte(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return ByteArraySupport.littleEndian().getByte(checkedBuffer(node, address, 1), address);
     }
 
     @ExportMessage
     public int load_i32_8u(Node node, long address) {
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().getByte(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().getByte(checkedBuffer(node, address, 1), address);
     }
 
     @ExportMessage
     public int load_i32_16s(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getShort(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return ByteArraySupport.littleEndian().getShort(checkedBuffer(node, address, 2), address);
     }
 
     @ExportMessage
     public int load_i32_16u(Node node, long address) {
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().getShort(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().getShort(checkedBuffer(node, address, 2), address);
     }
 
     @ExportMessage
     public long load_i64_8s(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getByte(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return ByteArraySupport.littleEndian().getByte(checkedBuffer(node, address, 1), address);
     }
 
     @ExportMessage
     public long load_i64_8u(Node node, long address) {
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getByte(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getByte(checkedBuffer(node, address, 1), address);
     }
 
     @ExportMessage
     public long load_i64_16s(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getShort(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return ByteArraySupport.littleEndian().getShort(checkedBuffer(node, address, 2), address);
     }
 
     @ExportMessage
     public long load_i64_16u(Node node, long address) {
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getShort(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getShort(checkedBuffer(node, address, 2), address);
     }
 
     @ExportMessage
     public long load_i64_32s(Node node, long address) {
-        try {
-            return ByteArraySupport.littleEndian().getInt(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getInt(checkedBuffer(node, address, 4), address);
     }
 
     @ExportMessage
     public long load_i64_32u(Node node, long address) {
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getInt(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getInt(checkedBuffer(node, address, 4), address);
     }
 
     private int validateVector128Address(Node node, long address, int length) {
@@ -281,7 +230,7 @@ public final class ByteArrayWasmMemory extends WasmMemory {
                 // fall through to the trap
             }
         }
-        throw trapOutOfBounds(node, address, Vector128.BYTES);
+        throw trapOutOfBounds(node, address, Vector128.BYTES, length);
     }
 
     @ExportMessage
@@ -293,84 +242,48 @@ public final class ByteArrayWasmMemory extends WasmMemory {
 
     @ExportMessage
     public void store_i32(Node node, long address, int value) {
-        try {
-            ByteArraySupport.littleEndian().putInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        ByteArraySupport.littleEndian().putInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public void store_i64(Node node, long address, long value) {
-        try {
-            ByteArraySupport.littleEndian().putLong(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        ByteArraySupport.littleEndian().putLong(checkedBuffer(node, address, 8), address, value);
 
     }
 
     @ExportMessage
     public void store_f32(Node node, long address, float value) {
-        try {
-            ByteArraySupport.littleEndian().putFloat(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        ByteArraySupport.littleEndian().putFloat(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public void store_f64(Node node, long address, double value) {
-        try {
-            ByteArraySupport.littleEndian().putDouble(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        ByteArraySupport.littleEndian().putDouble(checkedBuffer(node, address, 8), address, value);
     }
 
     @ExportMessage
     public void store_i32_8(Node node, long address, byte value) {
-        try {
-            ByteArraySupport.littleEndian().putByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        ByteArraySupport.littleEndian().putByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public void store_i32_16(Node node, long address, short value) {
-        try {
-            ByteArraySupport.littleEndian().putShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        ByteArraySupport.littleEndian().putShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public void store_i64_8(Node node, long address, byte value) {
-        try {
-            ByteArraySupport.littleEndian().putByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        ByteArraySupport.littleEndian().putByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public void store_i64_16(Node node, long address, short value) {
-        try {
-            ByteArraySupport.littleEndian().putShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        ByteArraySupport.littleEndian().putShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public void store_i64_32(Node node, long address, int value) {
-        try {
-            ByteArraySupport.littleEndian().putInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        ByteArraySupport.littleEndian().putInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
@@ -383,631 +296,379 @@ public final class ByteArrayWasmMemory extends WasmMemory {
     @ExportMessage
     public int atomic_load_i32(Node node, long address) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return ByteArraySupport.littleEndian().getIntVolatile(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getIntVolatile(checkedBuffer(node, address, 4), address);
     }
 
     @ExportMessage
     public long atomic_load_i64(Node node, long address) {
         validateAtomicAddress(node, address, 8);
-        try {
-            return ByteArraySupport.littleEndian().getLongVolatile(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getLongVolatile(checkedBuffer(node, address, 8), address);
     }
 
     @ExportMessage
     public int atomic_load_i32_8u(Node node, long address) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().getByteVolatile(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().getByteVolatile(checkedBuffer(node, address, 1), address);
     }
 
     @ExportMessage
     public int atomic_load_i32_16u(Node node, long address) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().getShortVolatile(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().getShortVolatile(checkedBuffer(node, address, 2), address);
     }
 
     @ExportMessage
     public long atomic_load_i64_8u(Node node, long address) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getByteVolatile(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getByteVolatile(checkedBuffer(node, address, 1), address);
     }
 
     @ExportMessage
     public long atomic_load_i64_16u(Node node, long address) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getShortVolatile(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getShortVolatile(checkedBuffer(node, address, 2), address);
     }
 
     @ExportMessage
     public long atomic_load_i64_32u(Node node, long address) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getIntVolatile(buffer(), address);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getIntVolatile(checkedBuffer(node, address, 4), address);
     }
 
     @ExportMessage
     public void atomic_store_i32(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            ByteArraySupport.littleEndian().putIntVolatile(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        ByteArraySupport.littleEndian().putIntVolatile(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public void atomic_store_i64(Node node, long address, long value) {
         validateAtomicAddress(node, address, 8);
-        try {
-            ByteArraySupport.littleEndian().putLongVolatile(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        ByteArraySupport.littleEndian().putLongVolatile(checkedBuffer(node, address, 8), address, value);
     }
 
     @ExportMessage
     public void atomic_store_i32_8(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            ByteArraySupport.littleEndian().putByteVolatile(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        ByteArraySupport.littleEndian().putByteVolatile(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public void atomic_store_i32_16(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            ByteArraySupport.littleEndian().putShortVolatile(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        ByteArraySupport.littleEndian().putShortVolatile(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public void atomic_store_i64_8(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            ByteArraySupport.littleEndian().putByteVolatile(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        ByteArraySupport.littleEndian().putByteVolatile(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public void atomic_store_i64_16(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            ByteArraySupport.littleEndian().putShortVolatile(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        ByteArraySupport.littleEndian().putShortVolatile(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public void atomic_store_i64_32(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            ByteArraySupport.littleEndian().putIntVolatile(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        ByteArraySupport.littleEndian().putIntVolatile(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_add_i32_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().getAndAddByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().getAndAddByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_add_i32_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().getAndAddShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().getAndAddShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_add_i32(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return ByteArraySupport.littleEndian().getAndAddInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getAndAddInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_add_i64_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndAddByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndAddByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_add_i64_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndAddShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndAddShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_add_i64_32u(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndAddInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndAddInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_add_i64(Node node, long address, long value) {
         validateAtomicAddress(node, address, 8);
-        try {
-            return ByteArraySupport.littleEndian().getAndAddLong(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getAndAddLong(checkedBuffer(node, address, 8), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_sub_i32_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().getAndAddByte(buffer(), address, (byte) -value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().getAndAddByte(checkedBuffer(node, address, 1), address, (byte) -value);
     }
 
     @ExportMessage
     public int atomic_rmw_sub_i32_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().getAndAddShort(buffer(), address, (short) -value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().getAndAddShort(checkedBuffer(node, address, 2), address, (short) -value);
     }
 
     @ExportMessage
     public int atomic_rmw_sub_i32(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return ByteArraySupport.littleEndian().getAndAddInt(buffer(), address, -value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getAndAddInt(checkedBuffer(node, address, 4), address, -value);
     }
 
     @ExportMessage
     public long atomic_rmw_sub_i64_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndAddByte(buffer(), address, (byte) -value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndAddByte(checkedBuffer(node, address, 1), address, (byte) -value);
     }
 
     @ExportMessage
     public long atomic_rmw_sub_i64_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndAddShort(buffer(), address, (short) -value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndAddShort(checkedBuffer(node, address, 2), address, (short) -value);
     }
 
     @ExportMessage
     public long atomic_rmw_sub_i64_32u(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndAddInt(buffer(), address, -value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndAddInt(checkedBuffer(node, address, 4), address, -value);
     }
 
     @ExportMessage
     public long atomic_rmw_sub_i64(Node node, long address, long value) {
         validateAtomicAddress(node, address, 8);
-        try {
-            return ByteArraySupport.littleEndian().getAndAddLong(buffer(), address, -value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getAndAddLong(checkedBuffer(node, address, 8), address, -value);
     }
 
     @ExportMessage
     public int atomic_rmw_and_i32_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().getAndBitwiseAndByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().getAndBitwiseAndByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_and_i32_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().getAndBitwiseAndShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().getAndBitwiseAndShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_and_i32(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return ByteArraySupport.littleEndian().getAndBitwiseAndInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getAndBitwiseAndInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_and_i64_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndBitwiseAndByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndBitwiseAndByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_and_i64_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndBitwiseAndShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndBitwiseAndShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_and_i64_32u(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndBitwiseAndInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndBitwiseAndInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_and_i64(Node node, long address, long value) {
         validateAtomicAddress(node, address, 8);
-        try {
-            return ByteArraySupport.littleEndian().getAndBitwiseAndLong(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getAndBitwiseAndLong(checkedBuffer(node, address, 8), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_or_i32_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().getAndBitwiseOrByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().getAndBitwiseOrByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_or_i32_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().getAndBitwiseOrShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().getAndBitwiseOrShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_or_i32(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return ByteArraySupport.littleEndian().getAndBitwiseOrInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getAndBitwiseOrInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_or_i64_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndBitwiseOrByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndBitwiseOrByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_or_i64_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndBitwiseOrShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndBitwiseOrShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_or_i64_32u(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndBitwiseOrInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndBitwiseOrInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_or_i64(Node node, long address, long value) {
         validateAtomicAddress(node, address, 8);
-        try {
-            return ByteArraySupport.littleEndian().getAndBitwiseOrLong(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getAndBitwiseOrLong(checkedBuffer(node, address, 8), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_xor_i32_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().getAndBitwiseXorByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().getAndBitwiseXorByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_xor_i32_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().getAndBitwiseXorShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().getAndBitwiseXorShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_xor_i32(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return ByteArraySupport.littleEndian().getAndBitwiseXorInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getAndBitwiseXorInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_xor_i64_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndBitwiseXorByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndBitwiseXorByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_xor_i64_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndBitwiseXorShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndBitwiseXorShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_xor_i64_32u(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndBitwiseXorInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndBitwiseXorInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_xor_i64(Node node, long address, long value) {
         validateAtomicAddress(node, address, 8);
-        try {
-            return ByteArraySupport.littleEndian().getAndBitwiseXorLong(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getAndBitwiseXorLong(checkedBuffer(node, address, 8), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_xchg_i32_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().getAndSetByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().getAndSetByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_xchg_i32_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().getAndSetShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().getAndSetShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_xchg_i32(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return ByteArraySupport.littleEndian().getAndSetInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().getAndSetInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_xchg_i64_8u(Node node, long address, byte value) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndSetByte(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().getAndSetByte(checkedBuffer(node, address, 1), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_xchg_i64_16u(Node node, long address, short value) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndSetShort(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().getAndSetShort(checkedBuffer(node, address, 2), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_xchg_i64_32u(Node node, long address, int value) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndSetInt(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().getAndSetInt(checkedBuffer(node, address, 4), address, value);
     }
 
     @ExportMessage
     public long atomic_rmw_xchg_i64(Node node, long address, long value) {
         validateAtomicAddress(node, address, 8);
-        try {
-            return ByteArraySupport.littleEndian().getAndSetLong(buffer(), address, value);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().getAndSetLong(checkedBuffer(node, address, 8), address, value);
     }
 
     @ExportMessage
     public int atomic_rmw_cmpxchg_i32_8u(Node node, long address, byte expected, byte replacement) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_00ff & ByteArraySupport.littleEndian().compareAndExchangeByte(buffer(), address, expected, replacement);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_00ff & ByteArraySupport.littleEndian().compareAndExchangeByte(checkedBuffer(node, address, 1), address, expected, replacement);
     }
 
     @ExportMessage
     public int atomic_rmw_cmpxchg_i32_16u(Node node, long address, short expected, short replacement) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_ffff & ByteArraySupport.littleEndian().compareAndExchangeShort(buffer(), address, expected, replacement);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_ffff & ByteArraySupport.littleEndian().compareAndExchangeShort(checkedBuffer(node, address, 2), address, expected, replacement);
     }
 
     @ExportMessage
     public int atomic_rmw_cmpxchg_i32(Node node, long address, int expected, int replacement) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return ByteArraySupport.littleEndian().compareAndExchangeInt(buffer(), address, expected, replacement);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return ByteArraySupport.littleEndian().compareAndExchangeInt(checkedBuffer(node, address, 4), address, expected, replacement);
     }
 
     @ExportMessage
     public long atomic_rmw_cmpxchg_i64_8u(Node node, long address, byte expected, byte replacement) {
         validateAtomicAddress(node, address, 1);
-        try {
-            return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().compareAndExchangeByte(buffer(), address, expected, replacement);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 1);
-        }
+        return 0x0000_0000_0000_00ffL & ByteArraySupport.littleEndian().compareAndExchangeByte(checkedBuffer(node, address, 1), address, expected, replacement);
     }
 
     @ExportMessage
     public long atomic_rmw_cmpxchg_i64_16u(Node node, long address, short expected, short replacement) {
         validateAtomicAddress(node, address, 2);
-        try {
-            return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().compareAndExchangeShort(buffer(), address, expected, replacement);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 2);
-        }
+        return 0x0000_0000_0000_ffffL & ByteArraySupport.littleEndian().compareAndExchangeShort(checkedBuffer(node, address, 2), address, expected, replacement);
     }
 
     @ExportMessage
     public long atomic_rmw_cmpxchg_i64_32u(Node node, long address, int expected, int replacement) {
         validateAtomicAddress(node, address, 4);
-        try {
-            return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().compareAndExchangeInt(buffer(), address, expected, replacement);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 4);
-        }
+        return 0x0000_0000_ffff_ffffL & ByteArraySupport.littleEndian().compareAndExchangeInt(checkedBuffer(node, address, 4), address, expected, replacement);
     }
 
     @ExportMessage
     public long atomic_rmw_cmpxchg_i64(Node node, long address, long expected, long replacement) {
         validateAtomicAddress(node, address, 8);
-        try {
-            return ByteArraySupport.littleEndian().compareAndExchangeLong(buffer(), address, expected, replacement);
-        } catch (final IndexOutOfBoundsException e) {
-            throw trapOutOfBounds(node, address, 8);
-        }
+        return ByteArraySupport.littleEndian().compareAndExchangeLong(checkedBuffer(node, address, 8), address, expected, replacement);
     }
 
     @ExportMessage

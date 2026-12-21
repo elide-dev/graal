@@ -48,6 +48,7 @@ import java.util.Map;
 
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.ByteSequence;
@@ -55,13 +56,69 @@ import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
 import org.graalvm.wasm.WasmConstant;
+import org.graalvm.wasm.WasmContext;
 import org.graalvm.wasm.WasmLanguage;
+import org.graalvm.wasm.memory.ByteArrayWasmMemory;
+import org.graalvm.wasm.memory.NativeWasmMemory;
+import org.graalvm.wasm.memory.UnsafeWasmMemory;
+import org.graalvm.wasm.memory.WasmMemory;
 import org.graalvm.wasm.vector.Vector128Ops;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
 public class CompilationSuite {
+
+    /**
+     * Repeatedly catching a memory trap must not invalidate compiled code on every access. These
+     * exports share the same signature and the same host-to-Wasm call adapter.
+     */
+    @Test
+    public void repeatedMemoryTraps() throws IOException {
+        checkMemoryTraps(ByteArrayWasmMemory.class);
+        checkMemoryTraps(UnsafeWasmMemory.class);
+        checkMemoryTraps(NativeWasmMemory.class);
+    }
+
+    private static void checkMemoryTraps(Class<? extends WasmMemory> implementation) throws IOException {
+        // One page with a maximum of 32768 pages selects native memory when unsafe memory is
+        // enabled without direct ByteBuffer access. Both functions load an i32 at their argument.
+        byte[] binary = hexStringToByteArray(
+                        "0061736d01000000 01060160017f017f 0303020000 0506010101808002",
+                        "071b03 066d656d6f72790200 046c6f61640000 077369626c696e670001",
+                        "0a1102 070020002802000b 070020002802000b 0b07010041000b012a");
+        Source source = Source.newBuilder(WasmLanguage.ID, ByteSequence.create(binary), "memory-traps").build();
+        Context.Builder builder = Context.newBuilder(WasmLanguage.ID).allowExperimentalOptions(true);
+        builder.option("wasm.UseUnsafeMemory", Boolean.toString(implementation != ByteArrayWasmMemory.class));
+        builder.option("wasm.DirectByteBufferMemoryAccess", Boolean.toString(implementation == UnsafeWasmMemory.class));
+        if (Engine.supportsCompilation()) {
+            builder.option("engine.BackgroundCompilation", "false");
+            builder.option("engine.CompilationFailureAction", "Throw");
+            builder.option("engine.CompileImmediately", "true");
+        }
+        try (Context context = builder.build()) {
+            Value exports = context.eval(source).newInstance().getMember("exports");
+            context.enter();
+            try {
+                Object memory = WasmContext.get(null).environment().asGuestValue(exports.getMember("memory"));
+                Assert.assertSame(implementation, memory.getClass());
+            } finally {
+                context.leave();
+            }
+            Value load = exports.getMember("load");
+            Value sibling = exports.getMember("sibling");
+            Assert.assertEquals(42, load.execute(0).asInt());
+            Assert.assertEquals(42, sibling.execute(0).asInt());
+            // Exceed the engine's deoptimization cycle threshold.
+            for (int i = 0; i < 32; i++) {
+                PolyglotException trap = Assert.assertThrows(PolyglotException.class, () -> load.execute(65533));
+                Assert.assertTrue(trap.isGuestException());
+                Assert.assertTrue(trap.getMessage(), trap.getMessage().contains("4-byte memory access at address 0x000000000000FFFD (65533) is out-of-bounds"));
+                Assert.assertEquals(42, load.execute(0).asInt());
+                Assert.assertEquals(42, sibling.execute(0).asInt());
+            }
+        }
+    }
 
     /**
      * Tests compilation of host imports returning {@code externref} or {@code (i32, externref)}.

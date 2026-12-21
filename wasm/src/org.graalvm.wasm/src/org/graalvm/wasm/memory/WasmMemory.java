@@ -211,6 +211,8 @@ public abstract sealed class WasmMemory implements TruffleObject, EmbedderDataHo
         return shared;
     }
 
+    // A caller may catch the same trap repeatedly. Keep error construction behind the boundary
+    // without invalidating the compiled memory access each time.
     @TruffleBoundary
     protected static final WasmException trapOutOfBounds(Node node, long address, long length, long byteSize) {
         final String message = String.format(Locale.ROOT, "%d-byte memory access at address 0x%016X (%d) is out-of-bounds (memory size %d bytes).",
@@ -264,8 +266,7 @@ public abstract sealed class WasmMemory implements TruffleObject, EmbedderDataHo
     protected static final void validateAddress(Node node, long address, long length, long byteSize) {
         assert length >= 0;
         assert byteSize >= 0;
-        if (address < 0 || address > byteSize - length) {
-            CompilerDirectives.transferToInterpreterAndInvalidate();
+        if (CompilerDirectives.injectBranchProbability(CompilerDirectives.SLOWPATH_PROBABILITY, address < 0 || address > byteSize - length)) {
             throw trapOutOfBounds(node, address, length, byteSize);
         }
     }
