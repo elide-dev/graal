@@ -21,6 +21,8 @@ It is optimized for low memory footprint and small Java heap sizes.
 * The **G1 GC** is a multithreaded GC that is optimized to reduce stop-the-world pauses and therefore improve latency, while achieving high throughput.
 To enable it, pass the option `--gc=G1` to the `native-image` builder.
 Currently, G1 Garbage Collector can be used with Native Image on the Linux AMD64 and AArch64 architectures. (Not available in GraalVM Community Edition.)
+* The Elide distribution includes the **Shenandoah GC** on Linux and macOS.
+To enable it, pass `--gc=shenandoah` to the `native-image` builder.
 * The **Epsilon GC** (available with GraalVM 21.2 or later) is a no-op garbage collector that does not do any garbage collection and therefore never frees any allocated memory.
 The primary use case for this GC are very short running applications that only allocate a small amount of memory.
 To enable the Epsilon GC, specify the option `--gc=epsilon` at image build time.
@@ -157,6 +159,17 @@ native-image --gc=G1 -H:G1HeapRegionSize=2m -R:MaxGCPauseMillis=100 HelloWorld
 # Execute the native image from above and override the maximum pause time goal
 ./helloworld -XX:MaxGCPauseMillis=50
 ```
+
+## Shenandoah Startup in the Elide Distribution
+
+Shenandoah delays starting the control thread, the periodic task thread, and the generational regulator until the isolate needs them.
+An allocation failure or an explicit collection such as `System.gc()` starts the threads immediately.
+Otherwise, when an application thread takes a new heap region, Shenandoah checks whether the isolate has allocated at least 64 MiB or one thirty-second of the soft maximum heap size, whichever is smaller, or has been running for more than one second.
+The collector starts evaluating its heuristics when either condition holds.
+
+The one-second check runs on region acquisition.
+If your isolate stops allocating before either condition holds, the default five-minute periodic collection cannot run until another region allocation or a direct collection request starts the threads.
+The `jvmstat` heap counters retain their initial values until the threads start.
 
 ## Memory Management Options
 

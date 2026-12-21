@@ -29,6 +29,8 @@ import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.graalvm.nativeimage.Platform;
@@ -39,29 +41,89 @@ import org.junit.Test;
 import com.oracle.svm.core.SubstrateOptions;
 
 /**
- * Shenandoah creates its GC worker threads before its first GC cycle instead of at isolate startup,
- * and it never creates the safepoint workers, which nothing in Native Image uses. Short-running
- * isolates should not pay for (and, at exit, tear down) a worker per core.
+ * Short-running isolates can exit without starting the controller, periodic tasks or GC workers.
+ * Native Image never needs the safepoint cleanup workers.
  */
 public class ShenandoahLazyWorkersTest {
     /** Linux truncates thread names to 15 characters ("Shenandoah GC Threads#0"). */
     private static final String GC_WORKER = "Shenandoah GC T";
+    private static final String CONTROLLER = "Shenandoah Cont";
+    private static final String WATCHER = "VM Periodic Tas";
     /** "Safepoint Cleanup Thread#0". */
     private static final String SAFEPOINT_WORKER = "Safepoint Clean";
 
-    @Test
-    public void workersStartWithTheFirstGC() throws Exception {
+    private boolean freshIsolate(String test) throws Exception {
         Assume.assumeTrue("Shenandoah-specific", SubstrateOptions.useShenandoahGC());
         Assume.assumeTrue("Reads the thread names from /proc", Platform.includedIn(Platform.LINUX.class));
-        // A fresh process, in which the test framework did not trigger a GC yet.
-        if (!GCTestSupport.runInChild(getClass(), "workersStartWithTheFirstGC")) {
-            return;
+        // Leave room for test framework allocations below the controller's startup threshold.
+        if (!GCTestSupport.runInChild(getClass(), test, "-Xmx256m")) {
+            return false;
         }
-        Assume.assumeTrue("A GC already ran", collectionCount() == 0);
+        Assert.assertEquals("A GC already ran", 0, collectionCount());
+        Assert.assertEquals("controller at startup", 0, countThreads(CONTROLLER));
+        Assert.assertEquals("watcher at startup", 0, countThreads(WATCHER));
         Assert.assertEquals("GC workers before the first GC", 0, countThreads(GC_WORKER));
         Assert.assertEquals("safepoint workers", 0, countThreads(SAFEPOINT_WORKER));
+        return true;
+    }
 
-        GCTestSupport.fullGC();
+    @Test
+    public void exitWithoutGC() throws Exception {
+        freshIsolate("exitWithoutGC");
+    }
+
+    @Test
+    public void workersStartWithTheFirstGC() throws Exception {
+        if (freshIsolate("workersStartWithTheFirstGC")) {
+            System.gc();
+            assertStarted();
+        }
+    }
+
+    @Test
+    public void firstAllocationFailureAtSafepoint() throws Exception {
+        if (freshIsolate("firstAllocationFailureAtSafepoint")) {
+            // No competing mutators. Normal region acquisition on the VM thread defers startup.
+            VMThreadAllocationFailureTest.allocateInVMOperation(true, 0);
+            assertStarted();
+        }
+    }
+
+    @Test
+    public void concurrentFirstGC() throws Exception {
+        if (!freshIsolate("concurrentFirstGC")) {
+            return;
+        }
+        Thread[] threads = new Thread[GCTestSupport.threads(8)];
+        CountDownLatch ready = new CountDownLatch(threads.length);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        for (int i = 0; i < threads.length; i++) {
+            threads[i] = new Thread(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    System.gc();
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            });
+            threads[i].start();
+        }
+        ready.await();
+        start.countDown();
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
+        assertStarted();
+    }
+
+    private static void assertStarted() throws IOException {
+        Assert.assertEquals("controller after a GC", 1, countThreads(CONTROLLER));
+        Assert.assertEquals("watcher after a GC", 1, countThreads(WATCHER));
         Assert.assertTrue("no GC workers after a GC", countThreads(GC_WORKER) > 0);
         Assert.assertEquals("safepoint workers after a GC", 0, countThreads(SAFEPOINT_WORKER));
         Assert.assertTrue("no GC was counted", collectionCount() > 0);
