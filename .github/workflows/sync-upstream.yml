@@ -13,25 +13,7 @@ jobs:
     if: github.repository == 'elide-dev/graal'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          sparse-checkout: .github
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Install Copybara
-        run: |
-          curl -fsSL https://github.com/google/copybara/releases/download/v20261221/copybara_deploy.jar -o "$RUNNER_TEMP/copybara.jar"
-          echo "d3ae64cdd38c9e058d8f3795613ac2ba0de2efc59a8f03745a83bd028c71bc8c  $RUNNER_TEMP/copybara.jar" | sha256sum -c -
-      - name: Import Oracle master
+      - name: Sync master from Oracle
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh auth setup-git
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # Copybara exits with 4 when there is nothing new to import.
-          java -jar "$RUNNER_TEMP/copybara.jar" migrate .github/copy.bara.sky \
-            --git-origin-fetch-depth=500 --git-destination-fetch-depth=100 || test "$?" = 4
+        run: gh api --method POST "repos/$GITHUB_REPOSITORY/merge-upstream" -f branch=master
