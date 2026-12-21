@@ -55,6 +55,20 @@ public class Capabilities extends JSONBase {
     }
 
     /**
+     * The debug adapter honors {@code allowSideEffects: false} in 'variables' requests, reading
+     * values without running guest code.
+     */
+    @SuppressFBWarnings("NP_BOOLEAN_RETURN_NULL")
+    public Boolean getSupportsSideEffectFreeVariables() {
+        return jsonData.has("supportsSideEffectFreeVariables") ? jsonData.getBoolean("supportsSideEffectFreeVariables") : null;
+    }
+
+    public Capabilities setSupportsSideEffectFreeVariables(Boolean supportsSideEffectFreeVariables) {
+        jsonData.putOpt("supportsSideEffectFreeVariables", supportsSideEffectFreeVariables);
+        return this;
+    }
+
+    /**
      * The debug adapter supports function breakpoints.
      */
     @SuppressFBWarnings("NP_BOOLEAN_RETURN_NULL")
