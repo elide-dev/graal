@@ -39,7 +39,7 @@ def build(jdk, dest, collector, lock):
     name = 'sessions-' + collector
     work = dest / collector
     work.mkdir(parents=True)
-    subprocess.run([jdk / 'bin/javac', '-proc:none', '-d', work, SOURCE], check=True)
+    subprocess.run([jdk / 'bin/javac', '-proc:none', '-d', work, native_samples.PROBE, SOURCE], check=True)
     args = ['--gc=G1' if collector == 'g1' else '--gc=shenandoah', '-H:+UnlockExperimentalVMOptions', '-H:+VMContinuations',
             '-H:-UnlockExperimentalVMOptions', 'Sessions']
     training = ([*RUNTIME, '-Dsessions.training=true'], b'sessions ok\n')
@@ -48,7 +48,8 @@ def build(jdk, dest, collector, lock):
     verify_training(work, collector, evidence)
     image = work / name
     native_samples.split_symbols(image)
-    manifest = dict(**identity, collector=collector, source_sha256=peak_samples.digest(SOURCE),
+    manifest = dict(**identity, collector=collector, rss_probe_sha256=peak_samples.digest(native_samples.PROBE),
+                    source_sha256=peak_samples.digest(SOURCE),
                     class_sha256=peak_samples.digest(work / 'Sessions.class'),
                     release_sha256=peak_samples.digest(jdk / 'release'),
                     recipe_sha256=peak_samples.recipe_digest(), runtime=RUNTIME,
