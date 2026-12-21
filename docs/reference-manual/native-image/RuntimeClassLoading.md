@@ -39,6 +39,18 @@ This option keeps run-time compilation and Native Image profile-guided optimizat
 The resulting executable rejects requests to save or load Ristretto profiles.
 To restore those capabilities, rebuild with `-H:+JITProfileReplay`.
 
+## Parallel Class Loading
+
+Threads that share a parallel-capable class loader can load different classes concurrently.
+For example, build tools can share one `URLClassLoader` for a set of workers that use the same class path and class identity.
+Use separate class loaders when tools need different dependency versions or independent static state.
+
+If you implement a custom class loader, call `ClassLoader.registerAsParallelCapable()` in its static initializer and check the return value.
+All its superclasses must already be registered.
+If you override `loadClass`, keep the synchronization required by your delegation model.
+The default implementation uses `getClassLoadingLock(name)` to coordinate requests for the same class.
+Class loaders that lack parallel registration still serialize loads on the class loader.
+
 ## Limitations
 
 The JVM identifies each class by its defining class loader and binary name.
@@ -47,7 +59,6 @@ A class loader cannot define the same binary name twice, so define variants with
 Run-time-loaded classes can link to build-time-loaded classes, but analysis may remove methods or static fields from those classes.
 Use `-H:Preserve=package=...` at build time to retain all methods and fields in a package when needed.
 
-Parallel class loading is not supported.
 `URLClassLoader` and loading classes from the JDK or application class loader may require additional setup.
 
 Enabling run-time class loading may increase the image size and memory usage.

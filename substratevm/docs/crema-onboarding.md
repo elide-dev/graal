@@ -55,12 +55,11 @@ There are only two runtime registry implementations:
 - `BootClassRegistry` for the bootstrap loader
 - `UserDefinedClassRegistry` for every other loader
 
-The important point is that Crema does not bypass normal Java delegation. `UserDefinedClassRegistry` calls back into the
-Java `ClassLoader` implementation and caches the result in the registry, while the boot registry has its own
-bootstrap-specific loading path. Parallel class loading is deliberately disabled for now, both in the registry
-implementation and in the substituted `ClassLoader`
-state (`AbstractRuntimeClassRegistry.java`: `loadClass`, `loadClassInner`;
-`Target_java_lang_ClassLoader.java`: type declaration and substitutions).
+Crema follows Java class loader delegation.
+`UserDefinedClassRegistry` calls the Java `ClassLoader` implementation and caches the result, while the bootstrap registry uses its own loading path.
+`AbstractRuntimeClassRegistry` delegates synchronization for parallel-capable loaders to their `loadClass` implementations.
+It tracks bootstrap loads, class definitions, and supertype resolution separately so that concurrent requests can detect circularity.
+Other loaders serialize loads on the class loader.
 
 ## From `defineClass` to a live class
 
@@ -185,8 +184,8 @@ invocation (`CremaSupportImpl.java`: `invokeBasic`, `linkToVirtual`, `linkToStat
 
 ## Current boundaries
 
-The current implementation still has several important boundaries: no parallel class loading, no JNI support for
-runtime-loaded classes, no `condy`, and limited reflection for runtime-loaded classes.
+Runtime-loaded classes have limited reflection support.
+Crema does not support JNI for runtime-loaded classes or `condy`.
 
 The code also shows a few areas that are still under construction:
 

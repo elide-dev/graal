@@ -121,8 +121,14 @@ If user code converts each URL to a `Path` and walks it with `Files.walk`, the N
 It does not list the merged children from all roots for every URL.
 This matches HotSpot-style resource lookup behavior where each directory resource URL represents the contents from one class-path root.
 
+## Parallel Class Loading
+
+Parallel-capable class loaders can load different names concurrently in the same registry.
+When several workers share a loader, they also share class identity and static state.
+See [Parallel Class Loading](../../docs/reference-manual/native-image/RuntimeClassLoading.md#parallel-class-loading) for registration and synchronization requirements.
+
 ## Current Limitations
-* Parallel class loading is explicitly disabled and not supported.
+
 * Assertion status depends on whether you build with `-H:-StrictRuntimeJavaOptions` or
   `-H:+StrictRuntimeJavaOptions`:
   * Build-time-initialized classes use the assertion status configured when the image is built.
