@@ -924,7 +924,7 @@ public abstract class SharedDebugInfoProvider implements DebugInfoProvider {
      */
     private void addLocalEntries(SharedMethod method, MethodEntry methodEntry) {
         LineNumberTable lnt = method.getLineNumberTable();
-        LocalVariableTable lvt = method.getLocalVariableTable();
+        LocalVariableTable lvt = CompilationResultFrameTree.lookupLocalVariableTable(method);
 
         // we do not have any information on local variables
         if (lvt == null) {
@@ -962,7 +962,7 @@ public abstract class SharedDebugInfoProvider implements DebugInfoProvider {
         Signature signature = method.getSignature();
         int parameterCount = signature.getParameterCount(false);
         List<LocalEntry> paramInfos = new ArrayList<>();
-        LocalVariableTable lvt = method.getLocalVariableTable();
+        LocalVariableTable lvt = CompilationResultFrameTree.lookupLocalVariableTable(method);
         int slot = 0;
         SharedType ownerType = (SharedType) method.getDeclaringClass();
         if (!method.isStatic()) {
@@ -1604,7 +1604,7 @@ public abstract class SharedDebugInfoProvider implements DebugInfoProvider {
              * classes/array types) and the line of the current bytecode position
              */
             SharedMethod method = (SharedMethod) pos.getMethod();
-            LocalVariableTable lvt = method.getLocalVariableTable();
+            LocalVariableTable lvt = CompilationResultFrameTree.lookupLocalVariableTable(method);
             LineNumberTable lnt = method.getLineNumberTable();
             int line = lnt == null ? 0 : lnt.getLineNumber(pos.getBCI());
 

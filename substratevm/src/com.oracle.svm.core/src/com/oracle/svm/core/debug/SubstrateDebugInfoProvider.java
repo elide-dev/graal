@@ -147,6 +147,20 @@ public class SubstrateDebugInfoProvider extends SharedDebugInfoProvider {
         return name;
     }
 
+    @Fold
+    static boolean needsObjectFileMetadata() {
+        return SubstrateDebugInfoInstaller.Options.hasRuntimeDebugInfoFormatSupport(SubstrateDebugInfoInstaller.DEBUG_INFO_OBJFILE_NAME);
+    }
+
+    @Override
+    public String getSymbolName(SharedMethod method) {
+        // Only debugger object files need the mangled names provided by -g.
+        if (needsObjectFileMetadata()) {
+            return super.getSymbolName(method);
+        }
+        return method.format("%H.%n(%p)");
+    }
+
     @Override
     public String cachePath() {
         return Options.getRuntimeSourceDestDir().toString();
@@ -277,7 +291,7 @@ public class SubstrateDebugInfoProvider extends SharedDebugInfoProvider {
                 ClassEntry superClass = type.getSuperclass() == null ? null : (ClassEntry) lookupTypeEntry((SharedType) type.getSuperclass());
                 FileEntry fileEntry = lookupFileEntry(type);
                 // try to get an already generated version of this type
-                TypeEntry typeEntry = SubstrateDebugTypeEntrySupport.singleton().getTypeEntry(typeSignature);
+                TypeEntry typeEntry = needsObjectFileMetadata() ? SubstrateDebugTypeEntrySupport.singleton().getTypeEntry(typeSignature) : null;
 
                 if (typeEntry != null) {
                     // this must be a foreign type (struct, pointer, or primitive)
