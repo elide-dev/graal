@@ -993,10 +993,16 @@ public final class TypedEntrySupport {
                 parameterNode = b.append(BoxNode.create(parameterNode, b.getMetaAccess().lookupJavaType(parameterKind.toBoxedJavaClass()), parameterKind));
             }
             var storeIndexed = b.append(new StoreIndexedNode(boxedParametersNode, ConstantNode.forInt(i, b.getGraph()), null, null, JavaKind.Object, parameterNode));
-            // This is artificial code without a correct framestate for deoptimization.
-            var fs = b.append(new FrameState(BytecodeFrame.INVALID_FRAMESTATE_BCI));
-            fs.invalidateForDeoptimization();
-            storeIndexed.setStateAfter(fs);
+            if (b instanceof SubstrateGraphKit kit) {
+                // The C2I adapter materializes the arguments. Boxing a later parameter may allocate
+                // and needs a frame state even after a preceding array store.
+                storeIndexed.setStateAfter(kit.getFrameState().create(kit.bci(), storeIndexed));
+            } else {
+                // The specialized entry virtualizes the array and restores its state via DeoptAnchorNode.
+                var fs = b.append(new FrameState(BytecodeFrame.INVALID_FRAMESTATE_BCI));
+                fs.invalidateForDeoptimization();
+                storeIndexed.setStateAfter(fs);
+            }
         }
         return boxedParametersNode;
     }
