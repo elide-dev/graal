@@ -101,8 +101,9 @@ public final class Sessions {
                         ",\"max_ns\":" + latencies[latencies.length - 1] + ",\"missed\":" + missed + "}");
     }
 
-    public static void main(String[] args) throws InterruptedException {
+    public static void main(String[] args) throws Exception {
         boolean training = Boolean.getBoolean("sessions.training");
         new Sessions(training ? 8 : 48).run(training);
+        RssProbe.afterWork();
     }
 }
