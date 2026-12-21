@@ -61,14 +61,14 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: community/dist/graalvm-samples-*
-          key: community-amd64-${{ hashFiles('stock.json', 'ci/elide/*samples.py', 'ci/elide/bolt-layout.py', 'ci/elide/training_record.py', 'ci/elide/training/layout_timer.c', 'ci/elide/training/Greeting.java') }}
+          key: community-amd64-${{ hashFiles('stock.json', 'ci/elide/*samples.py', 'ci/elide/RssProbe.java', 'ci/elide/Compile.java', 'ci/elide/bolt-layout.py', 'ci/elide/training_record.py', 'ci/elide/training/layout_timer.c', 'ci/elide/training/Greeting.java') }}
       - if: steps.reuse.outputs.cache-hit != 'true'
         run: python ci/elide/native_samples.py --stock stock.json
       - if: steps.reuse.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: community/dist/graalvm-samples-*
-          key: community-amd64-${{ hashFiles('stock.json', 'ci/elide/*samples.py', 'ci/elide/bolt-layout.py', 'ci/elide/training_record.py', 'ci/elide/training/layout_timer.c', 'ci/elide/training/Greeting.java') }}
+          key: community-amd64-${{ hashFiles('stock.json', 'ci/elide/*samples.py', 'ci/elide/RssProbe.java', 'ci/elide/Compile.java', 'ci/elide/bolt-layout.py', 'ci/elide/training_record.py', 'ci/elide/training/layout_timer.c', 'ci/elide/training/Greeting.java') }}
       - id: stock
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

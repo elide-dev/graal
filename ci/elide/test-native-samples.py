@@ -10,6 +10,29 @@ import native_samples as samples
 
 
 class SampleTest(unittest.TestCase):
+    @unittest.skipUnless(Path('/proc/self/smaps_rollup').exists() and shutil.which('javac') and shutil.which('java'),
+                         'requires Linux smaps_rollup and a JDK')
+    def test_rss_only_after_successful_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(['javac', '-proc:none', '-d', root, samples.PROBE,
+                            samples.PROBE.with_name('Compile.java')], check=True)
+            source = root / 'Hello.java'
+            source.write_text('class Hello {}')
+            for flags in ([], ['-Dbench.rss=true']):
+                result = subprocess.run(['java', *flags, 'Compile', '-proc:none', source], cwd=root,
+                                        check=True, capture_output=True)
+                self.assertTrue((root / 'Hello.class').is_file())
+                (root / 'Hello.class').unlink()
+                if flags:
+                    self.assertRegex(result.stderr, rb'(?m)^bench\.rss Rss: +[1-9][0-9]* kB$')
+                else:
+                    self.assertNotIn(b'bench.rss', result.stderr)
+            source.write_text('class')
+            failed = subprocess.run(['java', '-Dbench.rss=true', 'Compile', source], cwd=root, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertNotIn(b'bench.rss', failed.stderr)
+
     def test_peak_profile_all_images(self):
         with tempfile.TemporaryDirectory() as tmp, patch('native_samples.subprocess.run'), \
                 patch('native_samples.split_symbols'), patch('native_samples.peak.compile_image') as compile_image:

@@ -49,7 +49,7 @@ def digest(path):
 
 
 def recipe_digest():
-    files = ['peak_samples.py', 'bolt-layout.py', 'training/Greeting.java', 'training_record.py', 'training/layout_timer.c']
+    files = ['RssProbe.java', 'Compile.java', 'peak_samples.py', 'bolt-layout.py', 'training/Greeting.java', 'training_record.py', 'training/layout_timer.c']
     return hashlib.sha256(''.join(digest(Path(__file__).parent / f) for f in files).encode()).hexdigest()
 
 

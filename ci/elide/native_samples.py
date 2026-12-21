@@ -17,6 +17,7 @@ COMMON = 'regex/regex truffle/truffle-api sdk/collections polyglot/polyglot sdk/
 EXTRA = {'js': 'js/js-language', 'python': 'python/python-language tools/profiler-tool shadowed/json python/python-resources'}
 FLAGS = ['-Ob', '-J-Xmx16g', '--parallelism=12']
 SYMBOL_FLAGS = ['-H:+UnlockExperimentalVMOptions', '-H:-DeleteLocalSymbols', '-H:-UnlockExperimentalVMOptions']
+PROBE = Path(__file__).resolve().with_name('RssProbe.java')
 HELLO = b'Hello, World!\n'
 
 
@@ -38,10 +39,11 @@ public final class Launch extends ClassLoader {
         Class<?> guest = new Launch().defineClass("Greeting", bytes, 0, bytes.length);
         var greeting = (java.util.function.Supplier<?>) guest.getConstructor().newInstance();
         System.out.println(greeting.get());
+        RssProbe.afterWork();
     }
 }
 """)
-    subprocess.run([jdk / 'bin/javac', '-proc:none', 'Launch.java'], cwd=work, check=True)
+    subprocess.run([jdk / 'bin/javac', '-proc:none', '-d', '.', PROBE, 'Launch.java'], cwd=work, check=True)
     jit = '+' if language == 'crema-jit' else '-'
     return ['-H:+UnlockExperimentalVMOptions', '-H:+RuntimeClassLoading',
             f'-H:{jit}GraalJITCompileAtRuntime', '-H:-UnlockExperimentalVMOptions', 'Launch']
@@ -71,9 +73,11 @@ def build(root, jdk, repo, version, language, stock=False, symbols=False, optimi
     if language in CREMA:
         args += crema_args(jdk, work, language)
     elif language == 'javac':
+        subprocess.run([jdk / 'bin/javac', '-proc:none', '-d', '.', PROBE, PROBE.with_name('Compile.java')],
+                       cwd=work, check=True)
         args += ['-H:+UnlockExperimentalVMOptions', '-H:+ReportUnsupportedElementsAtRuntime',
                  '-H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version',
-                 '-H:-UnlockExperimentalVMOptions', 'com.sun.tools.javac.Main']
+                 '-H:-UnlockExperimentalVMOptions', 'Compile']
     else:
         deps = EXTRA[language] + ' ' + COMMON + (' sdk/jniutils' if stock else '')
         for ga in deps.split():
@@ -83,14 +87,15 @@ def build(root, jdk, repo, version, language, stock=False, symbols=False, optimi
         expression = "print('Hello, World!')"
         (work / 'Hello.java').write_text(f"""import org.graalvm.polyglot.Context;
 class Hello {{
-    public static void main(String[] args) {{
+    public static void main(String[] args) throws Exception {{
         try (var context = Context.create("{language}")) {{
             context.eval("{language}", "{expression}");
         }}
+        RssProbe.afterWork();
     }}
 }}
 """)
-        subprocess.run([jdk / 'bin/javac', '-proc:none', '-cp', cp, 'Hello.java'], cwd=work, check=True)
+        subprocess.run([jdk / 'bin/javac', '-proc:none', '-cp', cp, '-d', '.', PROBE, 'Hello.java'], cwd=work, check=True)
         args += ['-cp', '.:' + cp, 'Hello']
     if optimized:
         if language == 'javac':
@@ -206,7 +211,7 @@ def produce(repo, version, revision, stock=False, symbols=False, optimized=True)
                         archive=checksum, flags=peak.FLAGS if optimized else FLAGS, toolchain=subprocess.check_output(
                             [jdk / 'bin/native-image', '--version'], text=True), images={})
         if optimized:
-            manifest.update(profile=peak.PROFILE, edition=edition, recipe_sha256=peak.recipe_digest())
+            manifest.update(rss_probe_sha256=digest(PROBE), profile=peak.PROFILE, edition=edition, recipe_sha256=peak.recipe_digest())
         if symbols and not optimized:
             manifest['symbol_flags'] = SYMBOL_FLAGS
         manifest['split_symbols'] = symbols
