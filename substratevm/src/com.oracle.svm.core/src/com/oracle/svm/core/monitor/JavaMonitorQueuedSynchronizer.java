@@ -541,7 +541,8 @@ public abstract class JavaMonitorQueuedSynchronizer {
 
     private static void restoreInterrupt(boolean interrupted) {
         if (interrupted) {
-            Thread.currentThread().interrupt();
+            // Acquiring a class-loading lock must not reenter application code through an override.
+            JavaThreads.restoreCurrentThreadInterrupt();
         }
     }
 

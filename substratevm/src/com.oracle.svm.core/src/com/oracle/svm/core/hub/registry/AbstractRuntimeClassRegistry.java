@@ -498,7 +498,7 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         try (var _ = ClassLoading.allowArbitraryClassLoading()) {
             Class<?> superType = loadClass(superName);
             if (superType == null) {
-                throw new NoClassDefFoundError(superName.toString());
+                throw new NoClassDefFoundError(TypeSymbols.toClassNameEntry(superName).toString());
             }
             return superType;
         } catch (ClassNotFoundException e) {

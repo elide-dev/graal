@@ -102,8 +102,10 @@ public final class ModuleNative {
             }
             for (Object pn : pns) {
                 String packageName = pn.toString();
-                if (getModuleContainingPackage(loader, packageName) != null) {
-                    throw new IllegalStateException("Package " + packageName + " is already in another module, " + module.getName() + ", defined to the class loader");
+                Module owner = getModuleContainingPackage(loader, packageName);
+                if (owner != null) {
+                    String location = owner.isNamed() ? "another module, " + owner.getName() + "," : "the unnamed module";
+                    throw new IllegalStateException("Package " + packageName + " is already in " + location + " defined to the class loader");
                 }
             }
             addDefinedModule(loader, module);
