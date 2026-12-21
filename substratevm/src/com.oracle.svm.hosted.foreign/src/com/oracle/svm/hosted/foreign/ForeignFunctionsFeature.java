@@ -32,6 +32,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DirectMethodHandleDesc.Kind;
+import java.lang.foreign.AddressLayout;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
@@ -1401,7 +1402,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
             if (!value.isJavaConstant() || value.isNullConstant() || !argument.isJavaConstant() || argument.isNullConstant()) {
                 return false;
             }
-            if (!(b.getSnippetReflection().asObject(Object.class, value.asJavaConstant()) instanceof ValueLayout layout) || !layout.carrier().isPrimitive()) {
+            if (!(b.getSnippetReflection().asObject(Object.class, value.asJavaConstant()) instanceof ValueLayout layout) || layout instanceof AddressLayout) {
                 return false;
             }
             ValueLayout result;
