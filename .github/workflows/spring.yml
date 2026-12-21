@@ -49,6 +49,10 @@ on:
   - cron: '0 4 * * 1'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   call-template:
+    if: github.event_name != 'schedule' || github.repository == 'oracle/graal'
     uses: './.github/workflows/spring-template.yml'
