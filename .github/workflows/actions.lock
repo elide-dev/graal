@@ -49,6 +49,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
     '.github/workflows/spring.yml': []
+    '.github/workflows/sync-upstream.yml': []
 dependencies:
     'actions/attest@daf44fb950173508f38bd2406030372c1d1162b1':
         ref: 'v3.0.0'
