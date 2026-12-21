@@ -110,6 +110,12 @@ public class VMThreadAllocationFailureTest {
         run(false);
     }
 
+    static void allocateInVMOperation(boolean safepoint, int round) {
+        AllocatingOperation op = AllocatingOperation.create(safepoint);
+        op.enqueue();
+        Assert.assertEquals("chunks verified by operation " + round, BYTES_PER_OPERATION / CHUNK - 16, op.verifiedChunks);
+    }
+
     private static void run(boolean safepoint) throws InterruptedException {
         AtomicBoolean stop = new AtomicBoolean();
         List<Thread> allocators = new ArrayList<>();
@@ -126,9 +132,7 @@ public class VMThreadAllocationFailureTest {
         }
         try {
             for (int round = 0; round < ROUNDS; round++) {
-                AllocatingOperation op = AllocatingOperation.create(safepoint);
-                op.enqueue();
-                Assert.assertEquals("chunks verified by operation " + round, BYTES_PER_OPERATION / CHUNK - 16, op.verifiedChunks);
+                allocateInVMOperation(safepoint, round);
             }
         } finally {
             stop.set(true);
