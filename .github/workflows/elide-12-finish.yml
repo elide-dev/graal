@@ -1,0 +1,328 @@
+# Continue the existing tag. Do not rebuild Linux, Windows, sanitizers or languages.
+name: Publish Elide GraalVM 25.7.0-elide.12
+on:
+  push:
+    branches: [release/finish-12]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: elide-release-refs/tags/gvm-elide-25.7.0-elide.12
+  cancel-in-progress: false
+env:
+  R2_BUCKET: elide-maven
+  R2_ROOT: gvm-elide
+  PUBLIC_BASE: https://maven.elide.dev/gvm-elide
+  BUILD_EE: "true"
+  DOCLET_VERSION: 0.6.0
+  DOCLET_SHA256: f66969918ca9257ae64f119475aa74d90eb394479fe7e0b19f65330463dfab2f
+jobs:
+  meta:
+    name: Check the original release, macOS and Linux ARM64 results
+    runs-on: ubuntu-24.04
+    outputs:
+      version: 25.7.0-elide.12
+      publish: "true"
+    steps:
+      - name: Verify the tag and the build jobs that produced each archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          tag=$(gh api "$repo/git/ref/tags/gvm-elide-25.7.0-elide.12" --jq .object.sha)
+          test "$tag" = 7924dac62a5667077d301e673d34391a235af1b4
+          test "$(gh api "$repo/git/tags/$tag" --jq .object.sha)" = 81b1ee0096a52969fa64dd0d07edc4a8696adc1d
+          orig="$repo/actions/runs/50689577825"
+          mac="$repo/actions/runs/50694988471"
+          gh api "$orig" | jq -e '.head_sha=="81b1ee0096a52969fa64dd0d07edc4a8696adc1d" and .status=="completed" and .conclusion!="success"'
+          gh api "$orig/jobs?per_page=100" | jq -e '
+            [.jobs[] | select(.conclusion=="success") | .id] | sort ==
+            [156413467288,156413488111,156413488139,156413488162,156413488175,156413488226]'
+          gh api "$mac" | jq -e '.head_sha=="0aa96802128558c5b0d22eaba5650ee7fa3a063c" and .conclusion=="success"'
+          gh api "$mac/jobs?per_page=100" | jq -e '[.jobs[] | select(.conclusion=="success")] | length==1'
+          arm="$repo/actions/runs/50697392382"
+          gh api "$arm" | jq -e '.head_sha=="60c2786a198a8b30649040b876b667d0015be1ff" and .conclusion=="success"'
+          gh api "$arm/jobs?per_page=100" | jq -e '[.jobs[] | select(.conclusion=="success")] | length==1'
+          echo "Linux ARM64 run 50697392382, original release run 50689577825, macOS run 50694988471, Graal 81b1ee0096a52969fa64dd0d07edc4a8696adc1d" >> "$GITHUB_STEP_SUMMARY"
+
+  javadoc:
+    # mx maven-deploy writes standard Javadoc into each -javadoc.jar. Re-render the ones with real
+    # content with elide-dev/doclet (ci/elide/apidocs.py jars): the same packages, from the
+    # artifact's sources jar, in the GraalVM theme, linked to https://graalvm.elide.help. An
+    # artifact the doclet cannot document keeps mx's jar, with a warning.
+    name: Render the javadoc jars
+    needs: meta
+    runs-on: linux-amd64-cipool
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout graal
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          path: graal
+          ref: 81b1ee0096a52969fa64dd0d07edc4a8696adc1d
+          persist-credentials: false
+      - name: Set up environment
+        run: |
+          echo "WS=$(pwd)" >> "${GITHUB_ENV}"
+          echo "JAVA_HOME=$(pwd)/labsjdk" >> "${GITHUB_ENV}"
+          echo "LANG=C.UTF-8" >> "${GITHUB_ENV}"
+          echo "LC_ALL=C.UTF-8" >> "${GITHUB_ENV}"
+          echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
+          rm -rf maven javadoc-work javadoc-sites
+      - name: Checkout mx
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          repository: graalvm/mx
+          ref: ${{ env.MX_VERSION }}
+          path: mx
+          persist-credentials: false
+      - name: Fetch LabsJDK
+        working-directory: graal
+        run: |
+          # The javadoc JDK must be the build's: Truffle's runtime and compiler use JVMCI.
+          mkdir -p "${RUNNER_TEMP}/jdks"
+          for attempt in 1 2 3 4 5; do
+            if "${WS}/mx/mx" --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to "${RUNNER_TEMP}/jdks" --alias "${JAVA_HOME}"; then
+              break
+            fi
+            [ "${attempt}" -lt 5 ] || { echo "::error::fetch-jdk failed 5 times"; exit 1; }
+            sleep $((attempt * 30))
+          done
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '24'
+      - name: Download the doclet
+        run: |
+          mkdir -p doclet
+          curl -sSfL --retry 5 --retry-all-errors -A elide-apidocs/1.0 -o doclet/elide-doclet.jar \
+            "https://maven.elide.dev/dev/elide/elide-doclet/${DOCLET_VERSION}/elide-doclet-${DOCLET_VERSION}.jar"
+          echo "${DOCLET_SHA256}  doclet/elide-doclet.jar" | sha256sum -c -
+      - name: Download Maven repository
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: maven
+          run-id: 50689577825
+          github-token: ${{ github.token }}
+          path: maven
+      - name: Render the javadoc jars
+        run: |
+          # External {@snippet} files live in the suites' (test) projects, as for mx javadoc.
+          snippets=$(find graal/*/src -mindepth 2 -maxdepth 2 -type d -name src | paste -sd:)
+          python3 graal/ci/elide/apidocs.py jars --repo maven --version "${VERSION}" \
+            --doclet doclet/elide-doclet.jar \
+            --out javadoc-sites --work javadoc-work --snippet-path "${snippets}" --source-ref 81b1ee0096a52969fa64dd0d07edc4a8696adc1d
+          echo "$(python3 -c "import json; print(len(json.load(open('javadoc-sites/modules.json'))))") javadoc jars rendered by the doclet" >> "${GITHUB_STEP_SUMMARY}"
+      - name: Upload Maven repository
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: maven
+          path: maven
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Clean up
+        if: always()
+        run: rm -rf graal doclet mx maven javadoc-work javadoc-sites labsjdk "${RUNNER_TEMP}/jdks"
+
+  publish:
+    name: Assemble and publish
+    needs: [meta, javadoc]
+    defaults:
+      run:
+        working-directory: graal-src
+    runs-on: linux-amd64-cipool
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - name: Checkout the release scripts
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          path: graal-src
+          persist-credentials: false
+          ref: 81b1ee0096a52969fa64dd0d07edc4a8696adc1d
+          sparse-checkout: ci/elide
+      - name: Link the release scripts
+        shell: bash
+        run: |
+          test ! -e stage
+          test ! -e natives
+          ln -s ci/elide graal-ci
+      - name: Refuse to overwrite a published version
+        if: needs.meta.outputs.publish == 'true'
+        shell: bash
+        run: |
+          for coordinate in "${VERSION}/org/graalvm/polyglot/polyglot" \
+                            "graaljs/${VERSION}/org/graalvm/js/js-language" \
+                            "graalpython/${VERSION}/org/graalvm/python/python-language" \
+                            "replay/${VERSION}/org/graalvm/truffle/truffle-replay"; do
+            code=$(curl -sSL -o /dev/null -w '%{http_code}' "${PUBLIC_BASE}/${coordinate}/${VERSION}/${coordinate##*/}-${VERSION}.pom")
+            if [ "${code}" != "404" ]; then
+              echo "::error::Expected an unused version at ${coordinate}, got HTTP ${code}"
+              exit 1
+            fi
+          done
+      - name: Download Maven repository
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: maven
+          path: graal-src/stage/${{ env.VERSION }}
+      - name: Download Linux x86-64, Windows and sanitizer distributions
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: 50689577825
+          github-token: ${{ github.token }}
+          pattern: dist-*
+          path: graal-src/stage/${{ env.VERSION }}/dist
+          merge-multiple: true
+      - name: Download Linux x86-64, Windows and sanitizer natives
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: 50689577825
+          github-token: ${{ github.token }}
+          pattern: natives-*
+          path: graal-src/natives
+      - name: Download Linux ARM64 distributions
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: 50697392382
+          github-token: ${{ github.token }}
+          pattern: dist-*
+          path: graal-src/stage/${{ env.VERSION }}/dist
+          merge-multiple: true
+      - name: Download Linux ARM64 natives
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: 50697392382
+          github-token: ${{ github.token }}
+          name: natives-linux-aarch64
+          path: graal-src/natives/natives-linux-aarch64
+      - name: Download macOS distributions
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: 50694988471
+          github-token: ${{ github.token }}
+          pattern: dist-*
+          path: graal-src/stage/${{ env.VERSION }}/dist
+          merge-multiple: true
+      - name: Download macOS natives
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          run-id: 50694988471
+          github-token: ${{ github.token }}
+          name: natives-macos-aarch64
+          path: graal-src/natives/natives-macos-aarch64
+      - name: Merge natives into the Maven jars
+        shell: bash
+        run: |
+          # Each jar gets every platform's native resources; fails if one is missing.
+          python3 graal-ci/natives.py merge "stage/${VERSION}" "${VERSION}" natives/natives-*
+      - name: List release contents
+        shell: bash
+        run: |
+          ls -la "stage/${VERSION}/dist"
+          echo "$(find "stage/${VERSION}" -name '*.pom' | wc -l) Maven artifacts" | tee -a "${GITHUB_STEP_SUMMARY}"
+          # A CE and an EE distribution per platform.
+          [ "$(ls stage/${VERSION}/dist/graalvm-ce-*.sha256 | wc -l)" = "4" ] || { echo "::error::expected 4 CE distributions"; exit 1; }
+          if [ "${BUILD_EE}" = true ]; then
+            [ "$(ls stage/${VERSION}/dist/graalvm-ee-*.sha256 | wc -l)" = "4" ] || { echo "::error::expected 4 EE distributions"; exit 1; }
+          else
+            [ -z "$(ls stage/${VERSION}/dist/graalvm-ee-* 2>/dev/null)" ] || { echo "::error::EE distributions present with BUILD_EE=false"; exit 1; }
+          fi
+          for platform in linux-amd64 linux-aarch64 macos-aarch64 windows-amd64; do
+            archive="stage/${VERSION}/dist/graalvm-llvm-backend-${VERSION}-${platform}.tar.gz"
+            [ -f "${archive}" ] && [ -f "${archive}.sha256" ] || { echo "::error::missing the ${platform} LLVM backend add-on"; exit 1; }
+          done
+          [ "$(ls stage/${VERSION}/dist/graalvm-llvm-backend-*.sha256 | wc -l)" = "4" ] || { echo "::error::expected 4 LLVM backend add-ons"; exit 1; }
+          for sanitizer in asan tsan msan; do
+            archive="stage/${VERSION}/dist/graalvm-natives-${VERSION}-linux-amd64-sanitizer-${sanitizer}.tar.xz"
+            if [ ! -f "${archive}" ] || [ ! -f "${archive}.sha256" ]; then
+              echo "::error::missing ${sanitizer} native-library add-on"
+              exit 1
+            fi
+            (cd "$(dirname "${archive}")" && sha256sum -c "$(basename "${archive}").sha256")
+          done
+      - name: Verify all distribution checksums
+        shell: bash
+        run: |
+          cd "stage/$VERSION/dist"
+          test "$(find . -maxdepth 1 -name '*.sha256' | wc -l)" -eq 15
+          sha256sum -c ./*.sha256
+      - name: Stage component repositories with merged native resources
+        shell: bash
+        run: |
+          archive="graalvm-ce-${VERSION}-linux-amd64.tar.gz"
+          (cd "stage/${VERSION}/dist" && sha256sum -c "$archive.sha256")
+          python3 graal-ci/stage-language-repos.py stage "${VERSION}"
+          for repo in graaljs graalpython replay; do
+            python3 graal-ci/check-maven-closure.py "stage/${repo}/${VERSION}"
+          done
+      - name: Upload graaljs to R2
+        if: needs.meta.outputs.publish == 'true'
+        uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
+        with:
+          path: graal-src/stage/graaljs/${{ env.VERSION }}
+          target: ${{ env.R2_ROOT }}/graaljs/${{ env.VERSION }}
+          bucket: ${{ env.R2_BUCKET }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - name: Upload graalpython to R2
+        if: needs.meta.outputs.publish == 'true'
+        uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
+        with:
+          path: graal-src/stage/graalpython/${{ env.VERSION }}
+          target: ${{ env.R2_ROOT }}/graalpython/${{ env.VERSION }}
+          bucket: ${{ env.R2_BUCKET }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - name: Upload replay to R2
+        if: needs.meta.outputs.publish == 'true'
+        uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
+        with:
+          path: graal-src/stage/replay/${{ env.VERSION }}
+          target: ${{ env.R2_ROOT }}/replay/${{ env.VERSION }}
+          bucket: ${{ env.R2_BUCKET }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - name: Upload to R2
+        if: needs.meta.outputs.publish == 'true'
+        uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
+        with:
+          path: graal-src/stage/${{ env.VERSION }}
+          target: ${{ env.R2_ROOT }}/${{ env.VERSION }}
+          bucket: ${{ env.R2_BUCKET }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - name: Verify the published release
+        if: needs.meta.outputs.publish == 'true'
+        shell: bash
+        run: |
+          for ga in js/js-language python/python-language python/python-resources truffle/truffle-replay tools/dap-tool; do
+            case "${ga%/*}" in
+              js | python) repo="graal${ga%/*}" ;;
+              truffle | tools) repo=replay ;;
+            esac
+            for suffix in .jar .pom; do
+              file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}${suffix}"
+              for root in "${VERSION}" "${repo}/${VERSION}"; do
+                curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published${suffix}"
+                cmp "stage/${VERSION}/${file}" "${RUNNER_TEMP}/published${suffix}"
+              done
+            done
+          done
+          cd "stage/${VERSION}/dist"
+          for f in *.sha256; do
+            remote=$(curl -sSfL "${PUBLIC_BASE}/${VERSION}/dist/${f}" | cut -d' ' -f1)
+            local=$(cut -d' ' -f1 "${f}")
+            [ "${remote}" = "${local}" ] || { echo "::error::${f}: published ${remote}, built ${local}"; exit 1; }
+            echo "${PUBLIC_BASE}/${VERSION}/dist/${f%.sha256}" | tee -a "${GITHUB_STEP_SUMMARY}"
+          done
