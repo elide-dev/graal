@@ -38,10 +38,14 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.meta.InterpreterExecutionOffsets;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
+import com.oracle.svm.core.hub.DynamicHubUtils;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.methodhandles.RuntimeCallSiteTargetSupport;
 import com.oracle.svm.graal.hosted.DeoptimizationFeature;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
+import com.oracle.svm.guest.staging.core.classinitialization.RuntimeClassProfileSupport;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.hosted.FeatureImpl;
@@ -53,6 +57,7 @@ import com.oracle.svm.interpreter.InterpreterFeature;
 import com.oracle.svm.interpreter.InterpreterOptions;
 import com.oracle.svm.interpreter.MethodHandleLinkage;
 import com.oracle.svm.interpreter.RistrettoInterpreterSupport;
+import com.oracle.svm.interpreter.metadata.CremaResolvedObjectType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
 import com.oracle.svm.interpreter.ristretto.compile.InterpreterDeoptEntryPoints;
@@ -62,6 +67,7 @@ import com.oracle.svm.interpreter.ristretto.compile.RistrettoGraphBuilderPlugins
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoMethodHandleLinkagePhase;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompilationManager;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
+import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -126,6 +132,9 @@ public final class RistrettoFeature implements InternalFeature {
     public void onRegistration(OnRegistrationAccess access) {
         ImageSingletons.add(RistrettoFeature.class, this);
         ImageSingletons.add(RistrettoInterpreterSupport.class, new RistrettoInterpreterSupportImpl());
+        if (RistrettoOptions.profileReplayEnabled()) {
+            ImageSingletons.add(RuntimeClassProfileSupport.class, new RistrettoClassProfileSupport());
+        }
     }
 
     @Override
@@ -304,6 +313,21 @@ public final class RistrettoFeature implements InternalFeature {
         @Override
         public boolean getAsBoolean() {
             return SubstrateOptions.useRistretto();
+        }
+    }
+}
+
+@SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
+final class RistrettoClassProfileSupport implements RuntimeClassProfileSupport {
+    @Override
+    public boolean enabled() {
+        return RistrettoOptions.isCompilationEnabled() && RistrettoWarmStart.enabled() && !(Thread.currentThread() instanceof RuntimeClassLoading.NoClassLoadingThread);
+    }
+
+    @Override
+    public void onLinked(DynamicHub hub) {
+        if (DynamicHubUtils.getInterpreterType(hub) instanceof CremaResolvedObjectType type && type.getClassFileDigest() != null) {
+            RistrettoWarmStart.onLinked(type);
         }
     }
 }

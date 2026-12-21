@@ -7,12 +7,14 @@ import re
 import subprocess
 import sys
 import tempfile
+from threading import Timer
 
 
 def check_runtime_linkage(java, work, *, jit=False, platform=False):
     """Resolve overloaded methods and retry a missing field from a runtime-loaded class."""
     (work / "Probe.java").write_text("""
 import java.nio.file.*;
+import java.util.function.IntUnaryOperator;
 
 public class Probe extends ClassLoader {
     public abstract static class Base {
@@ -35,11 +37,40 @@ public class Probe extends ClassLoader {
         }
     }
 
+    public static volatile boolean initialized;
+
+    private static void checkProfile(byte[] bytes, String mode) throws Exception {
+        boolean capture = mode.equals("capture");
+        int offset = capture ? 0 : 13;
+        byte[] data = new byte[bytes.length + 2 * offset];
+        System.arraycopy(bytes, 0, data, offset, bytes.length);
+        initialized = false;
+        Class<?> type = new Probe().defineClass(null, data, offset, bytes.length);
+        java.util.Arrays.fill(data, (byte) 0);
+        var ctor = type.getDeclaredConstructor(); // link without initializing
+        if (mode.equals("replay") && System.in.read() != 'g') {
+            throw new AssertionError("No installation before first use");
+        }
+        if (initialized) throw new AssertionError("Linking ran the class initializer");
+        IntUnaryOperator op = (IntUnaryOperator) ctor.newInstance();
+        if (!initialized) throw new AssertionError("Missing initialization");
+        int calls = capture ? 1000 : 3;
+        for (int i = 0; i < calls; i++) {
+            int expected = (i & 7) == 0 ? i * 31 - 19 : (i * 31) ^ (i >>> 3);
+            if (op.applyAsInt(i) != expected) throw new AssertionError(i);
+        }
+        System.out.println("OK " + calls);
+    }
+
     public static void main(String[] args) throws Exception {
+        byte[] bytes = Files.readAllBytes(Path.of(args[0]));
+        if (args.length == 2) {
+            checkProfile(bytes, args[1]);
+            return;
+        }
         // Keep the super constructor callable even when the only image call is inlined.
         System.out.println(new ImageChild().getClass().getName());
         System.out.println(A.retained);
-        byte[] bytes = Files.readAllBytes(Path.of(args[0]));
         Runnable task = (Runnable) new Probe().defineClass("Payload", bytes, 0, bytes.length).getConstructor().newInstance();
         // A runtime-loaded class can catch a missing field and retry (elide-dev/graal#362).
         for (int i = 0; i < 2; i++) {
@@ -104,7 +135,75 @@ public class Payload extends Probe.Base implements Runnable {
             raise RuntimeError("Expected SDK machine code reuse with runtime compilation enabled")
     else:
         subprocess.run(command, cwd=work, check=True)
-    subprocess.run([work / ("probe.exe" if sys.platform == "win32" else "probe"), "payload/Payload.class"], cwd=work, check=True, timeout=30)
+    probe = work / ("probe.exe" if sys.platform == "win32" else "probe")
+    subprocess.run([probe, "payload/Payload.class"], cwd=work, check=True, timeout=30)
+    if jit:
+        check_warm_profiles(java, work, probe)
+
+
+def check_warm_profiles(java, work, probe):
+    """Capture a live compilation and replay on linking, before the first call (elide-dev/graal#431)."""
+    # Change only an unrelated constant to exercise the whole class digest.
+    for directory, marker in (("original", 1), ("changed", 2)):
+        (work / "HotCode.java").write_text("""
+public class HotCode implements java.util.function.IntUnaryOperator {
+    private static final int MARKER = %d;
+    static { Probe.initialized = true; }
+    public int applyAsInt(int x) {
+        return (x & 7) == 0 ? x * 31 - 19 : (x * 31) ^ (x >>> 3);
+    }
+}
+""" % marker)
+        subprocess.run([java / "javac", "-cp", "app", "-d", directory, "HotCode.java"], cwd=work, check=True)
+
+    def run(mode, counters=None):
+        options = ["-XX:+JITTraceCodeInstallations"]
+        if counters is not None:
+            options.append("-XX:+JITTraceWarmProfiles")
+        if mode == "capture":
+            # Wait for the write after successful installation before exiting.
+            options.extend(["-XX:JITProfileCaptureDir=profiles", "-XX:+JITXBatch", "-XX:JITCompilerInvocationThreshold=100"])
+        elif mode != "disabled":
+            options.extend(["-XX:JITProfileReplayDir=profiles", "-XX:JITCompilerInvocationThreshold=1000000"])
+        payload = "changed" if mode == "changed" else "original"
+        command = [probe, *options, f"{payload}/HotCode.class", mode]
+        installed = "[Ristretto CodeMap] method=HotCode.applyAsInt(int) entryBCI=-1 "
+        with subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as process:
+            # The replay process blocks before construction. Only a successful install releases it.
+            timeout = Timer(60, process.kill)
+            timeout.start()
+            try:
+                logs = []
+                for line in process.stderr:
+                    logs.append(line.rstrip())
+                    if mode == "replay" and line.startswith(installed):
+                        process.stdin.write("g")
+                        process.stdin.flush()
+                output = process.stdout.read()
+                status = process.wait()
+            finally:
+                timeout.cancel()
+                timeout.join()
+        expected = [] if counters is None else [
+            "[Ristretto Warm Profiles] loaded=%d applied=%d stale=%d compiledEarly=%d captured=%d errors=%d" % counters]
+        if (status or output.strip() != ("OK 1000" if mode == "capture" else "OK 3")
+                or sum(line.startswith(installed) for line in logs) != int(mode in ("capture", "replay"))
+                or [line for line in logs if line.startswith("[Ristretto Warm Profiles]")] != expected):
+            raise RuntimeError(f"Warm profile {mode} failed ({status}): {output} {logs}")
+
+    run("disabled")
+    run("capture", (0, 0, 0, 0, 1, 0))
+    profile, = (work / "profiles").glob("*.rprofile")
+    run("replay", (1, 1, 0, 1, 0, 0))
+    run("changed", (1, 0, 1, 0, 0, 0))
+    # A different SDK identifier invalidates the record at startup.
+    stale = bytearray(profile.read_bytes())
+    stale[6] ^= 1  # format (4 bytes) followed by the length (2 bytes) and modified UTF-8 identifier
+    profile.write_bytes(stale)
+    run("version", (0, 0, 1, 0, 0, 0))
+    profile.write_bytes(b"bad")
+    run("malformed", (0, 0, 0, 0, 0, 1))
 
 
 def check_initialization(java, work, runs):

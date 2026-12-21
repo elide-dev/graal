@@ -53,6 +53,7 @@ import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.espresso.classfile.descriptors.Type;
 import com.oracle.svm.espresso.classfile.descriptors.TypeSymbols;
 import com.oracle.svm.espresso.classfile.descriptors.ValidationException;
+import com.oracle.svm.guest.staging.core.classinitialization.RuntimeClassProfileSupport;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.hub.ClassDefinitionInfo;
 import com.oracle.svm.guest.staging.log.Log;
@@ -60,6 +61,7 @@ import com.oracle.svm.shared.util.BasedOnJDKFile;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
+import jdk.graal.compiler.util.Digest;
 import jdk.internal.loader.ClassLoaders;
 import jdk.vm.ci.meta.MetaUtil;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -270,7 +272,10 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
     }
 
     private Class<?> defineClassInner(Symbol<Type> typeOrNull, byte[] b, int off, int len, ClassDefinitionInfo info, String packageLocation) {
-        ParserKlass parsed = parseClass(typeOrNull, info, b, off, len);
+        boolean fingerprint = !info.isHidden() && RuntimeClassProfileSupport.isEnabled();
+        byte[] data = classFileBytes(b, off, len, fingerprint);
+        ParserKlass parsed = parseClass(typeOrNull, info, data);
+        String classFileDigest = fingerprint ? Digest.digest(data) : null;
         Symbol<Type> type = typeOrNull == null ? parsed.getType() : typeOrNull;
         assert typeOrNull == null || type == parsed.getType() || info.isHidden() : typeOrNull + " vs. " + parsed.getType();
         checkProhibitedPackage(parsed);
@@ -294,7 +299,7 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
             }
             Class<?> clazz;
             try {
-                clazz = createClass(parsed, info, type, typeID, superTypes);
+                clazz = createClass(parsed, info, type, typeID, superTypes, classFileDigest);
             } catch (ParserException.ClassFormatError error) {
                 throw new ClassFormatError(error.getMessage());
             }
@@ -365,18 +370,18 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         }
     }
 
-    private ParserKlass parseClass(Symbol<Type> typeOrNull, ClassDefinitionInfo info, byte[] b, int off, int len) {
-        byte[] data = b;
-        if (off != 0 || b.length != len) {
+    private static byte[] classFileBytes(byte[] b, int off, int len, boolean fingerprint) {
+        // When profiling, parse and hash the same private snapshot even for a whole caller-owned array.
+        if (fingerprint || off != 0 || b.length != len) {
             if (len < 0) {
                 throw new ArrayIndexOutOfBoundsException("Length " + len + " is negative");
             }
             if (off < 0 || off > b.length - len) {
                 throw new ArrayIndexOutOfBoundsException("Array region " + off + ".." + ((long) off + len) + " out of bounds for length " + len);
             }
-            data = Arrays.copyOfRange(data, off, off + len);
+            return Arrays.copyOfRange(b, off, off + len);
         }
-        return parseClass(typeOrNull, info, data);
+        return b;
     }
 
     private ParserKlass parseClass(Symbol<Type> typeOrNull, ClassDefinitionInfo info, byte[] data) {
@@ -421,7 +426,7 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         return new ResolvedSuperTypes(superClass, superInterfaces);
     }
 
-    private Class<?> createClass(ParserKlass parsed, ClassDefinitionInfo info, Symbol<Type> type, int typeID, ResolvedSuperTypes superTypes) {
+    private Class<?> createClass(ParserKlass parsed, ClassDefinitionInfo info, Symbol<Type> type, int typeID, ResolvedSuperTypes superTypes, String classFileDigest) {
         checkNotHybrid(parsed);
         Class<?> superClass = superTypes.superClass();
         Class<?>[] superInterfaces = superTypes.superInterfaces();
@@ -430,7 +435,7 @@ public abstract sealed class AbstractRuntimeClassRegistry extends AbstractClassR
         Module module = findModule(pkgString);
         String externalName = getExternalName(parsed, info);
         CremaSupport.singleton().verifySuperAccesses(externalName, parsed.getName(), parsed.getFlags(), getClassLoader(), pkgString, module, superClass, superInterfaces);
-        DynamicHub hub = CremaSupport.singleton().createHub(parsed, info, typeID, externalName, module, classLoader, superClass, superInterfaces);
+        DynamicHub hub = CremaSupport.singleton().createHub(parsed, info, typeID, externalName, module, classLoader, superClass, superInterfaces, classFileDigest);
         return DynamicHub.toClass(hub);
     }
 
