@@ -25,6 +25,7 @@
 package com.oracle.svm.core.graal.amd64;
 
 import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.COMPOSITE;
+import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.ILLEGAL;
 import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.REG;
 import static jdk.vm.ci.code.ValueUtil.asRegister;
 
@@ -37,7 +38,9 @@ import jdk.graal.compiler.asm.amd64.AMD64Assembler.ConditionFlag;
 import jdk.graal.compiler.asm.amd64.AMD64BaseAssembler.OperandSize;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
 import jdk.graal.compiler.core.common.LIRKind;
+import jdk.graal.compiler.core.common.Stride;
 import jdk.graal.compiler.core.common.spi.ForeignCallLinkage;
+import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.lir.LIRInstructionClass;
 import jdk.graal.compiler.lir.Opcode;
 import jdk.graal.compiler.lir.amd64.AMD64AddressValue;
@@ -48,6 +51,7 @@ import jdk.vm.ci.amd64.AMD64;
 import jdk.vm.ci.amd64.AMD64Kind;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.meta.AllocatableValue;
+import jdk.vm.ci.meta.Value;
 
 /**
  * SubstrateVM AMD64 self-healing load-reference barrier applied to the <em>location</em> of an oop
@@ -85,17 +89,11 @@ public class AMD64SubstrateShenandoahCASHealOp extends AMD64LIRInstruction {
     /** The address of the reference field that is about to be atomically updated. */
     @Alive({COMPOSITE}) private AMD64AddressValue address;
 
-    /** Scratch: gc_state byte / cset map base / mark word / forwardee / new narrow reference. */
+    /** Scratch: cset map base / mark word / forwardee / new narrow reference. */
     @Temp({REG}) private AllocatableValue tmp;
 
-    /** Scratch: the loaded field value (old narrow reference, also the CAS-heal expected value). */
-    @Temp({REG}) private AllocatableValue tmp2;
-
     /** Scratch: the decoded object address (to read its mark word and compute its region index). */
-    @Temp({REG}) private AllocatableValue tmp3;
-
-    /** Scratch: cset region index / slot address, and a save slot for rax across the CAS-heal. */
-    @Temp({REG}) private AllocatableValue tmp4;
+    @Temp({REG, ILLEGAL}) private AllocatableValue obj;
 
     /**
      * The calling-convention register that the slow-path stub call passes its argument (the field
@@ -112,10 +110,7 @@ public class AMD64SubstrateShenandoahCASHealOp extends AMD64LIRInstruction {
      */
     @Temp({REG}) private AllocatableValue raxTemp;
 
-    /** The runtime stub that evacuates (if needed), resolves and heals the field. */
-    private final ForeignCallLinkage callTarget;
-
-    /** How the slow path calls {@link #callTarget}. */
+    /** How the slow path calls the runtime stub. */
     private final AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall;
 
     /** Whether the reference field is a full machine word (8 bytes) vs. 32 bits. */
@@ -124,28 +119,17 @@ public class AMD64SubstrateShenandoahCASHealOp extends AMD64LIRInstruction {
     /** Compression shift for the narrow reference (0 on Graal CE). */
     private final int narrowShift;
 
-    /**
-     * Whether the inline path is possible. It requires a heap-base-relative reference encoding (always
-     * the case for SubstrateVM Shenandoah). If false, the barrier conservatively calls the stub
-     * whenever the heap has forwarded objects.
-     */
-    private final boolean canInlineCsetCheck;
-
-    public AMD64SubstrateShenandoahCASHealOp(AMD64AddressValue address, AllocatableValue tmp, AllocatableValue tmp2, AllocatableValue tmp3, AllocatableValue tmp4,
-                    ForeignCallLinkage callTarget, AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall, boolean loadWordSized, int narrowShift, boolean canInlineCsetCheck) {
+    public AMD64SubstrateShenandoahCASHealOp(AMD64AddressValue address, AllocatableValue tmp, AllocatableValue obj,
+                    ForeignCallLinkage callTarget, AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall, boolean loadWordSized, int narrowShift) {
         super(TYPE);
         this.address = address;
         this.tmp = tmp;
-        this.tmp2 = tmp2;
-        this.tmp3 = tmp3;
-        this.tmp4 = tmp4;
+        this.obj = obj;
         this.callArg = callTarget.getOutgoingCallingConvention().getArgument(0);
         this.raxTemp = AMD64.rax.asValue(LIRKind.value(AMD64Kind.QWORD));
-        this.callTarget = callTarget;
         this.stubCall = stubCall;
         this.loadWordSized = loadWordSized;
         this.narrowShift = narrowShift;
-        this.canInlineCsetCheck = canInlineCsetCheck;
     }
 
     @Override
@@ -153,24 +137,26 @@ public class AMD64SubstrateShenandoahCASHealOp extends AMD64LIRInstruction {
         Register thread = ReservedRegisters.singleton().getThreadRegister();
         Register heapBase = ReservedRegisters.singleton().getHeapBaseRegister();
         Register rtmp = asRegister(tmp);
-        Register rold = asRegister(tmp2);
-        Register robj = asRegister(tmp3);
-        Register ridx = asRegister(tmp4);
         OperandSize opSize = loadWordSized ? OperandSize.QWORD : OperandSize.DWORD;
         AMD64Address fieldAddr = address.toAddress(masm);
 
         Label done = new Label();
         Label slowPath = new Label();
 
-        // Skip the barrier if the thread register is not yet set up (very early isolate-creation code).
-        masm.testq(thread, thread);
-        masm.jcc(ConditionFlag.Zero, done);
+        AMD64SubstrateShenandoahBarrierSetLIRGenerator.skipIfUnattached(crb, masm, thread, done);
 
         // Fast path: only heal when the heap has forwarded objects (evacuation / update-refs).
-        masm.movb(rtmp, new AMD64Address(thread, ShenandoahConstants.gcStateOffset()));
-        masm.testlAndJcc(rtmp, ShenandoahConstants.GC_STATE_HAS_FORWARDED, ConditionFlag.Zero, done, false);
+        AMD64SubstrateShenandoahBarrierSetLIRGenerator.testGCState(masm, thread, ShenandoahConstants.GC_STATE_HAS_FORWARDED);
+        masm.jcc(ConditionFlag.Zero, done);
 
-        if (canInlineCsetCheck) {
+        if (!Value.ILLEGAL.equals(obj)) {
+            // Load the expected value directly into cmpxchg's comparand register. The stub
+            // argument is also reserved, so it can hold the cset index until a call is needed.
+            Register rold = asRegister(raxTemp);
+            Register ridx = asRegister(callArg);
+            Register robj = asRegister(obj);
+            GraalError.guarantee(!rold.equals(ridx), "Collection set index must not alias cmpxchg comparand");
+
             // Load the current field value (the old narrow reference). Null needs no healing.
             if (loadWordSized) {
                 masm.movq(rold, fieldAddr);
@@ -191,8 +177,7 @@ public class AMD64SubstrateShenandoahCASHealOp extends AMD64LIRInstruction {
             masm.movq(ridx, robj);
             masm.shrq(ridx, ShenandoahConstants.logOfHeapRegionGrainBytes());
             masm.movq(rtmp, new AMD64Address(thread, ShenandoahConstants.csetMapAddressOffset()));
-            masm.addq(ridx, rtmp);
-            masm.cmpb(new AMD64Address(ridx), 0);
+            masm.cmpb(new AMD64Address(rtmp, ridx, Stride.S1), 0);
             masm.jcc(ConditionFlag.Zero, done);
 
             // In the collection set. Read the object's mark word; if it is forwarded, the mark word
@@ -213,7 +198,6 @@ public class AMD64SubstrateShenandoahCASHealOp extends AMD64LIRInstruction {
             // cmpxchg uses rax as the comparand (rax is reserved via raxTemp); the caller preserves any
             // value it needs in rax across this op. Best-effort: a losing CAS just means another thread
             // already updated the field.
-            masm.movq(AMD64.rax, rold);
             if (crb.target.isMP) {
                 masm.lock();
             }
