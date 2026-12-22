@@ -54,6 +54,7 @@ import org.junit.Test;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.bytecode.BytecodeConfig;
 import com.oracle.truffle.api.bytecode.BytecodeRootNode;
+import com.oracle.truffle.api.bytecode.BytecodeVersion;
 import com.oracle.truffle.api.bytecode.ContinuationResult;
 import com.oracle.truffle.api.bytecode.GenerateBytecode;
 import com.oracle.truffle.api.bytecode.Operation;
@@ -183,7 +184,7 @@ public class BreakpointYieldResumeTest {
         }
     }
 
-    @GenerateBytecode(languageClass = YieldStatementLanguage.class, enableTagInstrumentation = true, enableYield = true)
+    @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = YieldStatementLanguage.class, enableTagInstrumentation = true, enableYield = true)
     public abstract static class YieldStatementRootNode extends RootNode implements BytecodeRootNode {
 
         protected YieldStatementRootNode(YieldStatementLanguage language, FrameDescriptor frameDescriptor) {
