@@ -175,6 +175,9 @@ The `jvmstat` heap counters retain their initial values until the threads start.
 
 With the default single-generation collector, Shenandoah can start a collection early when the heap grows relative to the estimated live data and recent collections have been inexpensive.
 This lets the application reuse regions before it touches the entire heap.
+Large objects can leave unused space in their last heap region.
+When that space exceeds both the free-space reserve and the estimated space occupied by surviving objects, Shenandoah shortens the wait before the next early collection.
+The usual allocation and minimum heap size checks still apply.
 To use the original adaptive triggers, pass `-XX:ShenandoahGCHeuristics=adaptive` at run time.
 Selecting another heuristic, using generational mode, or setting `-Xms` and `-Xmx` to the same size also disables the extra trigger.
 

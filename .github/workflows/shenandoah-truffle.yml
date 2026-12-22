@@ -75,7 +75,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 77ea96d706129cc2b51ba9189b3132bf2b6decc9 # 25.7-b28, ABI 250700, heap footprint, recovery and ThinLTO
+          ref: 2bf55183bd989943dd80645e78bc565e3e0cee5e # 25.7-b28, ABI 250700, adaptive region reuse, recovery and ThinLTO
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
@@ -159,6 +159,7 @@ jobs:
               com.oracle.svm.test.junit.nativeimage.gc.VirtualThreadStoredContinuationNullTest \
               com.oracle.svm.test.junit.nativeimage.gc.HeapDumpWhileAllocatingTest \
               com.oracle.svm.test.junit.nativeimage.gc.PerfDataTest \
+              com.oracle.svm.test.junit.nativeimage.gc.ShenandoahHumongousAllocationTest \
               com.oracle.svm.test.junit.nativeimage.gc.ShenandoahLazyWorkersTest \
               com.oracle.svm.test.junit.nativeimage.gc.ShenandoahUncommitTest \
               com.oracle.svm.test.junit.nativeimage.jmx.GCMXBeanTest \
