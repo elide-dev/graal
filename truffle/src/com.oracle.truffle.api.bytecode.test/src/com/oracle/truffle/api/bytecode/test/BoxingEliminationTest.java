@@ -138,10 +138,8 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
         }
     }
 
-    @Test
-    public void testArgumentAbs() {
-        // return - (arg0)
-        BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
+    private static BoxingEliminationTestRootNode parseArgumentAbs() {
+        return parse(b -> {
             b.beginRoot();
 
             b.beginReturn();
@@ -150,7 +148,12 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
             b.endAbs();
             b.endReturn();
             b.endRoot();
-        }).getRootNode();
+        });
+    }
+
+    @Test
+    public void testArgumentAbs() {
+        BoxingEliminationTestRootNode node = parseArgumentAbs();
 
         assertInstructions(node,
                         "load.argument",
@@ -2459,13 +2462,19 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
 
     @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                     enableYield = true, enableSerialization = true, //
-                    enableQuickening = true, //
+                    enableQuickening = true, variadicStackLimit = "computeStackLimit()", //
                     boxingEliminationTypes = {long.class, int.class, boolean.class})
     @ShortCircuitOperation(name = "And", operator = Operator.AND_RETURN_CONVERTED, booleanConverter = ToBoolean.class)
     @ShortCircuitOperation(name = "Or", operator = Operator.OR_RETURN_CONVERTED, booleanConverter = ToBoolean.class)
     @ShortCircuitOperation(name = "AndReturn", operator = Operator.AND_RETURN_VALUE, booleanConverter = ToBoolean.class)
     @ShortCircuitOperation(name = "OrReturn", operator = Operator.OR_RETURN_VALUE, booleanConverter = ToBoolean.class)
     public abstract static class BoxingEliminationTestRootNode extends DebugBytecodeRootNode implements BytecodeRootNode {
+
+        // Reenter the interpreter from the generated class initializer. Quickening must already
+        // work when a language computes its stack limit by executing guest code.
+        static int computeStackLimit() {
+            return Math.toIntExact((long) parseArgumentAbs().getCallTarget().call(-32L));
+        }
 
         protected BoxingEliminationTestRootNode(BytecodeDSLTestLanguage language,
                         FrameDescriptor.Builder frameDescriptor) {

@@ -1127,7 +1127,10 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         String tableName = ElementUtils.createConstantName(name);
         String initName = "create" + ElementUtils.firstLetterUpperCase(name) + "Table";
         TypeMirror tableType = arrayOf(type(short.class));
-        CodeVariableElement table = this.add(new CodeVariableElement(Set.of(PRIVATE, STATIC, FINAL), tableType, tableName));
+        CodeVariableElement table = new CodeVariableElement(Set.of(PRIVATE, STATIC, FINAL), tableType, tableName);
+        // Tables only depend on constant opcodes. Initialize them before cached libraries and
+        // language expressions that can reenter the interpreter during class initialization.
+        this.getEnclosedElements().add(0, table);
         GeneratorUtils.addCompilationFinal(table, 1);
         table.createInitBuilder().startCall(initName).end();
 
