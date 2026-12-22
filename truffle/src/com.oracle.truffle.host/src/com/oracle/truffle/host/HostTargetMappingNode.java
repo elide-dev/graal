@@ -75,10 +75,6 @@ abstract class HostTargetMappingNode extends Node {
         assert startPriority <= endPriority;
         Object result = NO_RESULT;
         if (mappingNodes != null) {
-            /*
-             * The operand converted to the source type of a mapping is the same for all mappings
-             * of that source type, so it is converted only once for consecutive ones.
-             */
             Class<?> sourceType = null;
             Object sourceValue = NO_RESULT;
             for (int i = 0; i < mappingNodes.length; i++) {
@@ -88,7 +84,7 @@ abstract class HostTargetMappingNode extends Node {
                 } else if (mapping.hostPriority > endPriority) {
                     break; // break because mappings are ordered by hostPriority
                 }
-                if (mapping.sourceType != sourceType) {
+                if (!canReuseSource(context, sourceType, mapping)) {
                     sourceType = mapping.sourceType;
                     sourceValue = mappingNodes[i].execute(operand, mapping, context, interop, checkOnly);
                 }
@@ -124,7 +120,7 @@ abstract class HostTargetMappingNode extends Node {
                 } else if (mapping.hostPriority > endPriority) {
                     break; // break because mappings are ordered by hostPriority
                 }
-                if (mapping.sourceType != sourceType) {
+                if (!canReuseSource(hostContext, sourceType, mapping)) {
                     sourceType = mapping.sourceType;
                     sourceValue = uncachedNode.execute(operand, mapping, hostContext, interop, checkOnly);
                 }
@@ -160,6 +156,14 @@ abstract class HostTargetMappingNode extends Node {
             nodes[i] = SingleMappingNodeGen.create();
         }
         return nodes;
+    }
+
+    /**
+     * Consecutive Value mappings can share the wrapper for the same guest operand. Other conversions
+     * can make a mutable copy (e.g. an array) that a predicate may modify before rejecting it.
+     */
+    static boolean canReuseSource(HostContext context, Class<?> previousSourceType, HostTargetMapping mapping) {
+        return previousSourceType == mapping.sourceType && previousSourceType == context.language.valueClass;
     }
 
     /**

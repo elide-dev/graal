@@ -1252,6 +1252,24 @@ public class HostAccessTest extends AbstractHostAccessTest {
         assertEquals(1, converter1.count);
     }
 
+    @Test
+    public void testRejectedMappingDoesNotMutateNextArrayCopy() {
+        HostAccess.Builder builder = HostAccess.newBuilder();
+        builder.targetTypeMapping(int[].class, String.class, array -> {
+            array[0] = -999;
+            return false;
+        }, array -> "rejected");
+        builder.targetTypeMapping(int[].class, String.class, null, array -> Integer.toString(array[0]));
+        setupEnv(builder);
+
+        Value array = context.asValue(ProxyArray.fromArray(42));
+        assertEquals("42", array.as(String.class));
+        Value receiver = context.asValue(new PassString());
+        for (int i = 0; i < 3; i++) {
+            assertEquals("42", receiver.invokeMember("f0", array).asString());
+        }
+    }
+
     public static class PassString {
         @Export
         public String f0(String arg0) {

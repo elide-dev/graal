@@ -1027,8 +1027,6 @@ abstract class HostExecuteNode extends Node {
         @Override
         @ExplodeLoop
         boolean execute(Object test, InteropLibrary interop, HostContext context) {
-            // the value converted to the source type of a mapping is the same for all mappings of
-            // that source type, so it is converted only once for consecutive ones
             Class<?> sourceType = null;
             Object sourceValue = HostTargetMappingNode.NO_RESULT;
             for (int i = 0; i < otherMappingNodes.length; i++) {
@@ -1036,7 +1034,7 @@ abstract class HostExecuteNode extends Node {
                 if (mapping.hostPriority > priority) {
                     break;
                 }
-                if (mapping.sourceType != sourceType) {
+                if (!HostTargetMappingNode.canReuseSource(context, sourceType, mapping)) {
                     sourceType = mapping.sourceType;
                     sourceValue = otherMappingNodes[i].execute(test, mapping, context, interop, true);
                 }
@@ -1050,7 +1048,7 @@ abstract class HostExecuteNode extends Node {
                 if (mapping.hostPriority > priority) {
                     break;
                 }
-                if (mapping.sourceType != sourceType) {
+                if (!HostTargetMappingNode.canReuseSource(context, sourceType, mapping)) {
                     sourceType = mapping.sourceType;
                     sourceValue = mappingNodes[i].execute(test, mapping, context, interop, true);
                 }
