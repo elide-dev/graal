@@ -144,11 +144,15 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
 
     /**
      * Ordinary Java methods read the stack boundary through the thread register on entry, either
-     * in the prologue or in the stack overflow check snippet. Retain the guard on entry points and
-     * code that can run before attachment or after detachment, including uninterruptible helpers.
+     * in the prologue or in the stack overflow check snippet. Runtime compilations (including
+     * Truffle and Ristretto) use the snippet inserted by InsertStackOverflowCheckPhase. Only
+     * apply this reasoning to the ordinary runtime frame, excluding specialized frame contexts
+     * such as interpreter and deoptimization stubs. Retain the guard on entry points and code
+     * that can run before attachment or after detachment, including uninterruptible helpers.
      */
     static void skipIfUnattached(CompilationResultBuilder crb, AMD64MacroAssembler masm, Register thread, Label done) {
-        if (SubstrateUtil.HOSTED && crb.frameContext instanceof SubstrateAMD64Backend.SubstrateAMD64FrameContext frame) {
+        if (crb.frameContext instanceof SubstrateAMD64Backend.SubstrateAMD64FrameContext frame &&
+                        (SubstrateUtil.HOSTED || frame.getClass() == SubstrateAMD64Backend.SubstrateAMD64FrameContext.class)) {
             SharedMethod method = frame.method;
             if (method.needStackOverflowCheck() && !method.isEntryPoint() && !method.isForeignCallTarget() && !method.isSnippet()) {
                 return;
