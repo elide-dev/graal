@@ -171,6 +171,17 @@ The one-second check runs on region acquisition.
 If your isolate stops allocating before either condition holds, the default five-minute periodic collection cannot run until another region allocation or a direct collection request starts the threads.
 The `jvmstat` heap counters retain their initial values until the threads start.
 
+### Shenandoah Heap Footprint
+
+With the default single-generation collector, Shenandoah can start a collection early when the heap grows relative to the estimated live data and recent collections have been inexpensive.
+This lets the application reuse regions before it touches the entire heap.
+To use the original adaptive triggers, pass `-XX:ShenandoahGCHeuristics=adaptive` at run time.
+Selecting another heuristic, using generational mode, or setting `-Xms` and `-Xmx` to the same size also disables the extra trigger.
+
+After a successful explicit collection such as `System.gc()`, the control thread can return empty regions to the operating system in either mode.
+It preserves the minimum heap size specified by `-Xms`.
+The request can take longer when many regions are empty, and later allocations can recommit those regions.
+
 ## Memory Management Options
 
 This section describes the most important memory management command-line options that are independent of the used GC.
