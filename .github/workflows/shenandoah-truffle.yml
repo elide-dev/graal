@@ -75,7 +75,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 361b68623170b053f07a40643eaf8b4127c6b753 # 25.7-b28, ABI 250700, lazy startup and Shenandoah heap footprint
+          ref: 0d93419a4fc8919b2ed1e38cae5c3988c5087dde # 25.7-b28, ABI 250700, lazy startup, heap footprint and allocation recovery
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"

@@ -182,6 +182,16 @@ After a successful explicit collection such as `System.gc()`, the control thread
 It preserves the minimum heap size specified by `-Xms`.
 The request can take longer when many regions are empty, and later allocations can recommit those regions.
 
+### Shenandoah Under Allocation Pressure
+
+With the adaptive heuristic in single-generation mode, an allocation failure can force Shenandoah to finish a concurrent phase while application threads pause.
+If the default thread counts provide only one concurrent worker and more than one parallel worker, Shenandoah can temporarily use the existing parallel workers for concurrent marking, evacuation, and reference updates.
+This can reduce long pauses at the cost of more CPU use during a burst.
+Shenandoah returns to one concurrent worker after eight successful concurrent collections.
+Another allocation failure during one of these phases restarts the count if the collector switches to a degenerated collection.
+
+To keep the concurrent worker count fixed, set `-XX:ConcGCThreads` or `-XX:ParallelGCThreads` explicitly at run time.
+
 ## Memory Management Options
 
 This section describes the most important memory management command-line options that are independent of the used GC.
