@@ -14,6 +14,9 @@ RUNTIME = ['-Xmx384m', '-Djdk.virtualThreadScheduler.parallelism=4']
 def verify_training(work, collector, evidence):
     if peak_samples.digest(work / 'default.iprof') != evidence['iprof_sha256']:
         raise ValueError('Training profile changed during build')
+    if ('shenandoah_order' in evidence and
+            peak_samples.digest(work / 'shenandoah.order') != evidence['shenandoah_order']['sha256']):
+        raise ValueError('Shenandoah order changed during build')
     for name in (['train', 'sessions-g1'] if collector == 'g1' else ['train', 'original', 'sessions-shenandoah']):
         if f'Garbage collector: {collector.title()} GC' not in (work / (name + '.log')).read_text():
             raise ValueError(f'Missing {collector} evidence for {name}')
@@ -39,7 +42,7 @@ def build(jdk, dest, collector, lock):
     name = 'sessions-' + collector
     work = dest / collector
     work.mkdir(parents=True)
-    subprocess.run([jdk / 'bin/javac', '-proc:none', '-d', work, SOURCE], check=True)
+    subprocess.run([jdk / 'bin/javac', '-proc:none', '-d', work, native_samples.PROBE, SOURCE], check=True)
     args = ['--gc=G1' if collector == 'g1' else '--gc=shenandoah', '-H:+UnlockExperimentalVMOptions', '-H:+VMContinuations',
             '-H:-UnlockExperimentalVMOptions', 'Sessions']
     training = ([*RUNTIME, '-Dsessions.training=true'], b'sessions ok\n')
@@ -48,7 +51,8 @@ def build(jdk, dest, collector, lock):
     verify_training(work, collector, evidence)
     image = work / name
     native_samples.split_symbols(image)
-    manifest = dict(**identity, collector=collector, source_sha256=peak_samples.digest(SOURCE),
+    manifest = dict(**identity, collector=collector, rss_probe_sha256=peak_samples.digest(native_samples.PROBE),
+                    source_sha256=peak_samples.digest(SOURCE),
                     class_sha256=peak_samples.digest(work / 'Sessions.class'),
                     release_sha256=peak_samples.digest(jdk / 'release'),
                     recipe_sha256=peak_samples.recipe_digest(), runtime=RUNTIME,

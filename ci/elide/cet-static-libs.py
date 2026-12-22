@@ -20,11 +20,16 @@ Usage:
       Adds the SHSTK property to the named member objects of ARCHIVE, in place, with objcopy. Only for assembly whose control flow has been audited as call/ret balanced (see
       build-cet-static-libs.sh): the mark tells the kernel that the code never returns other than
       to its caller.
+  cet-static-libs.py add-thinlto CLANG SOURCE DEVKIT BUILD OUT JOBS
+      Adds the LLVM bitcode for each C/C++ member to the corresponding rebuilt JDK archive.
   cet-static-libs.py self-test
       Checks the note encoder against the reader.
 """
 
+import concurrent.futures
 import os
+from pathlib import Path
+import shlex
 import shutil
 import struct
 import subprocess
@@ -37,6 +42,7 @@ GNU_PROPERTY_X86_FEATURE_1_IBT = 0x1
 GNU_PROPERTY_X86_FEATURE_1_SHSTK = 0x2
 SHT_SYMTAB = 2
 SHT_NOTE = 7
+SHT_LLVM_LTO = 0x6FFF4C0C
 SHN_UNDEF = 0
 STB_NAMES = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK", 10: "UNIQUE"}
 STT_NAMES = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION", 4: "FILE", 5: "COMMON", 6: "TLS", 10: "IFUNC"}
@@ -295,6 +301,97 @@ def mark(archive, selected):
     return 0
 
 
+def thinlto_command(clang, source, devkit, build, obj, bitcode):
+    """Replay the JDK's per-object defines, headers and optimization flags for the static build."""
+    cmd = shlex.split(obj.with_suffix(".o.cmdline").read_text())
+    if (cmd[1:3] != ["-MMD", "-MF"] or cmd.count("-o") != 1
+            or "-fcf-protection=return" not in cmd
+            or f"--sysroot={devkit}/x86_64-linux-gnu/sysroot" not in cmd):
+        fail(f"{obj}: unexpected static JDK compile command")
+    pos = cmd.index("-o")
+    if (len(cmd) != pos + 4 or cmd[pos - 1] != "-c" or cmd[pos + 1] != str(obj)
+            or not cmd[-1].startswith("-frandom-seed=")):
+        fail(f"{obj}: unexpected compile output")
+    unit = Path(cmd[pos + 2]).relative_to(source)
+    if unit.suffix not in (".c", ".cc", ".cpp"):
+        fail(f"{obj}: not a C or C++ translation unit")
+
+    # Drop the dependency output, GCC-only options and GCC's warning policy. In particular,
+    # Elide clang defaults to libc++, but the JDK's C++ ABI and headers are those of the devkit.
+    flags = [flag for flag in cmd[4:pos - 1] if flag not in ("-fno-lifetime-dse", "-fgcse-after-reload", "-Werror")]
+    if unit.suffix != ".c":
+        flags.append("-stdlib=libstdc++")
+    flags.extend(["-march=x86-64", "-mtune=generic"])
+    # libsimdsort checks GCC >= 9.1 to enable the two dispatch targets and selects their
+    # features with #pragma GCC target. Clang supports the intrinsics but ignores the pragmas.
+    if unit.name in ("avx2-linux-qsort.cpp", "avx512-linux-qsort.cpp"):
+        flags.extend(["-D__SIMDSORT_SUPPORTED_LINUX", "-mavx2" if unit.name.startswith("avx2-") else "-mavx512dq"])
+    return [clang, "--target=x86_64-linux-gnu", f"--gcc-toolchain={devkit}", *flags, cmd[-1],
+            "-Wno-unknown-warning-option", "-flto=thin",
+            "-gline-tables-only", "-fdebug-compilation-dir=.", f"-ffile-prefix-map={source}=.",
+            f"-ffile-prefix-map={build}=build", f"-ffile-prefix-map={devkit}=devkit",
+            "-c", unit, "-o", bitcode]
+
+
+def add_thinlto(compiler, src, kit, build_dir, output, jobs):
+    """Preserve the original native code, relocations, symbols and CET notes for non-LTO links."""
+    source, devkit, build, out = (Path(p).absolute() for p in (src, kit, build_dir, output))
+    clang = Path(shutil.which(compiler) or compiler).absolute()
+    objcopy = clang.with_name("llvm-objcopy")
+    nm = clang.with_name("llvm-nm")
+    ar = devkit / "bin" / "ar"
+    for tool in (clang, objcopy, nm, ar):
+        if not os.access(tool, os.X_OK):
+            fail(f"missing JDK ThinLTO tool: {tool}")
+    libraries = sorted(out.glob("*.a"))
+    if not libraries:
+        fail(f"{out}: no static libraries")
+
+    def compile_member(item):
+        obj, dest = item
+        bc = dest.with_suffix(".bc")
+        subprocess.run(thinlto_command(clang, source, devkit, build, obj, bc), cwd=source, check=True)
+        # Match the ELF section emitted by clang -ffat-lto-objects. SHF_EXCLUDE keeps the
+        # bitcode out of normal links. lld --fat-lto-objects consumes it instead of the native code.
+        subprocess.run([objcopy, "--add-section", f".llvm.lto={bc}", "--set-section-type",
+                        f".llvm.lto={SHT_LLVM_LTO:#x}", "--set-section-flags", ".llvm.lto=readonly,exclude",
+                        obj, dest], check=True)
+
+    count = 0
+    for lib in libraries:
+        if lib.name == "libjsvml.a":  # Hand-written assembly, already audited and marked.
+            continue
+        [archive] = (build / "support" / "native").glob(f"*/*/static/{lib.name}")
+        with tempfile.TemporaryDirectory(dir=build) as tmp:
+            members = []
+            required = set()
+            for name, data in archive_members(lib):
+                obj = archive.parent / name
+                if obj.name != name or obj.suffix != ".o" or obj.read_bytes() != data:
+                    fail(f"{lib}({name}): cannot match member to the JDK build")
+                dest = Path(tmp) / name
+                members.append((obj, dest))
+                # Preserve every strong definition, including hidden cross-object references.
+                # The set of weak C++ template instantiations can differ across compilers.
+                required.update(f"{dest.with_suffix('.bc')}: {symbol}" for symbol, kind, binding, _, _ in global_symbols(data, name)
+                                if kind == "D" and binding == "GLOBAL")
+            if not members or len(set(members)) != len(members):
+                fail(f"{lib}: empty archive or duplicate members")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=int(jobs)) as pool:
+                list(pool.map(compile_member, members))
+            symbols = subprocess.check_output([nm, "-A", "--extern-only", "--defined-only", "--format=just-symbols",
+                                               *(dest.with_suffix(".bc") for _, dest in members)], text=True)
+            missing = required.difference(symbols.splitlines())
+            if missing:
+                fail(f"{lib}: missing ThinLTO definitions: {sorted(missing)}")
+            rebuilt = Path(tmp) / lib.name
+            subprocess.run([ar, "rcsD", rebuilt, *(dest for _, dest in members)], check=True)
+            shutil.copyfile(rebuilt, lib)
+            count += len(members)
+    print(f"added ThinLTO bitcode to {count} JDK objects")
+    return 0
+
+
 def self_test():
     note = encode_feature_note(GNU_PROPERTY_X86_FEATURE_1_SHSTK)
     assert len(note) == 32 and len(note) % 8 == 0, note
@@ -307,6 +404,8 @@ def self_test():
 
 
 def main(argv):
+    if len(argv) == 7 and argv[0] == "add-thinlto":
+        return add_thinlto(*argv[1:])
     if len(argv) >= 2 and argv[0] == "check":
         return check(argv[1:])
     if argv and argv[0] == "compare":

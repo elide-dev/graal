@@ -127,6 +127,14 @@ target, clang, O2 training, user PGO and runtime settings. Only Elide supports
 the layout replay phase. Keep each image's own training profile and avoid
 launching the instrumented executables during the build.
 
+The Elide build also passes BOLT's ranking of sampled native collector functions to LLD during the final link.
+It selects unambiguous `svm_gc` symbols from the planning image and leaves the link command unchanged when no symbols match.
+The `peak.shenandoah_samples` count includes all samples attributed to those symbols, even when BOLT omitted a function from its ranking.
+When replay runs, `peak.shenandoah_order` records the order file digest, requested and surviving symbol counts, adjacent pairs in the requested order, and the span in bytes of the same surviving functions before and after replay.
+LLD moves input sections as units, so functions in one section can keep their original relative order.
+Keep _shenandoah.order_, _shenandoah.map_, and the split debug file private on the builder.
+Source locations require line information in the collector archive.
+
 ```sh
 python3 -B ci/elide/build_sessions.py "$ORACLE_JDK" "$DEST" --collector g1 --lock stock.json
 python3 -B ci/elide/build_sessions.py "$ELIDE_JDK" "$DEST" --collector shenandoah --lock inputs-nightly.json
@@ -181,3 +189,16 @@ from cycle sampling. The training hook is absent from the final link. No
 privilege or kernel setting changes are required. The manifest
 records the event and period used for each BOLT layout. Compare runs with
 the same profiling method. Neither event supplies runtime instruction counts.
+
+## Measure resident memory after work
+
+Use a separate Linux launch with `-Dbench.rss=true`. The launcher finishes
+the workload and closes any language context, requests collection with
+`System.gc()`, then reads the first RSS field in _/proc/self/smaps_rollup_
+after the call returns. It writes one `bench.rss Rss:` line to standard error
+in KiB. Standard output and the compiled class remain available for validation.
+The manifest records the probe source digest. Compare only matching probes.
+
+This reading includes shared mappings. The request does not guarantee a
+completed collection or memory return to the OS. Keep lifetime peak RSS
+separate and omit the property from latency, training and instruction runs.

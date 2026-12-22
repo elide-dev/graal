@@ -11,6 +11,8 @@
 # ready to replace them. linux-amd64 (glibc) only. Needs git, curl, make, autoconf, zip, binutils,
 # python3, and for the devkit gcc-multilib and g++-multilib (it builds a multilib GCC), wget,
 # rpm2cpio, cpio, bison, flex, texinfo, m4 and cmake.
+# Set SVM_LTO_CC to the Elide clang executable to include ThinLTO bitcode and source line
+# tables. Its directory must also contain llvm-nm and llvm-objcopy.
 #
 # 1. Source: the LabsJDK's own source, the graalvm/labs-openjdk tag that its release file names
 #    (JAVA_RUNTIME_VERSION ...-jvmci-25.7-b28 -> tag jvmci-25.7-b28); its commit must match the
@@ -19,7 +21,7 @@
 #    builds LabsJDK with, e.g. gcc14.2.0-OL6.4+1.0: GCC 14.2.0, binutils 2.43, an Oracle Linux 6.4
 #    sysroot), built with the tag's make/devkit. The old sysroot keeps the libraries' glibc symbol
 #    references (e.g. __xstat64) those of the shipped ones; a newer glibc's headers would change them.
-# 3. Build: `make static-libs-image` with -fcf-protection=return added to the C, C++ and assembler
+# 3. Build: `make static-libs-graal-image` with -fcf-protection=return added to the C, C++ and assembler
 #    flags. "return" enables shadow stacks only (the SHSTK property). It changes no code: GCC emits
 #    the same instructions and adds the property note. "full" would add IBT (endbr64 at every
 #    function entry), which an -H:CFI=HW image does not use: its own code has no endbr64.
@@ -29,7 +31,9 @@
 #    pointer changed only by push/pop and frame setup and teardown, no shadow stack or far control
 #    transfers) and then marked with cet-static-libs.py mark. A new or changed object that does not
 #    pass fails the build.
-# 5. Checks: cet-static-libs.py compare: the same libraries (but libjvm.a), members and global
+# 5. When SVM_LTO_CC is set, also compile the static JDK translation units as ThinLTO bitcode
+#    using that clang and the same sysroot. Keep the CET-marked GCC code for ordinary links.
+# 6. Checks: cet-static-libs.py compare: the same libraries (but libjvm.a), members and global
 #    symbols as the LabsJDK's (its JNI symbol manifests and every image link depend on these), and
 #    cet-static-libs.py check: every member is marked.
 #
@@ -143,9 +147,10 @@ version_date=$(release_value JAVA_VERSION_DATE)
   --with-extra-cxxflags="${CF_PROTECTION}" \
   --with-extra-asflags="${CF_PROTECTION}" > configure.log 2>&1) ||
   { tail -n 50 "${build}/configure.log"; fail "configure failed"; }
-make -C "${build}" static-libs-image JOBS="${JOBS}" LOG=warn > "${build}/make.log" 2>&1 ||
-  { tail -n 80 "${build}/make.log"; fail "make static-libs-image failed"; }
-built=${build}/images/static-libs/lib
+# This LabsJDK target skips HotSpot's libjvm.a, which Native Image never ships.
+make -C "${build}" static-libs-graal-image JOBS="${JOBS}" LOG=warn > "${build}/make.log" 2>&1 ||
+  { tail -n 80 "${build}/make.log"; fail "make static-libs-graal-image failed"; }
+built=${build}/images/static-libs-graal/lib
 rm -rf "${OUT}"
 mkdir -p "${OUT}"
 # Absolute: the audit below reads the libraries from another directory.
@@ -198,7 +203,12 @@ for entry in "${AUDITED_ASSEMBLY[@]}"; do
 done
 rm -rf "${audit}"
 
-# 5. Checks
+# 5. Optional ThinLTO for the JDK's C and C++ libraries. Assembly stays native.
+if [ -n "${SVM_LTO_CC:-}" ]; then
+  "${TOOL[@]}" add-thinlto "${SVM_LTO_CC}" "${src}" "${devkit}" "${build}" "${OUT}" "${JOBS}"
+fi
+
+# 6. Checks
 ignore=()
 for lib in "${NOT_SHIPPED[@]}"; do ignore+=(--ignore "${lib}"); done
 "${TOOL[@]}" compare "${ignore[@]}" "${STATIC}" "${OUT}"
