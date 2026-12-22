@@ -93,7 +93,7 @@ env:
   # read bitcode from a newer major, so this must not be newer than theirs. The Linux legs use
   # the pinned Elide toolchain for reproducible compiler and linker versions.
   LTO_LLVM_MAJOR: "23"
-  ELIDE_TOOLCHAIN_VERSION: "2026.12.3"
+  ELIDE_TOOLCHAIN_VERSION: "2026.12.4-dev.15dcf49"
   # Hardware CFI (-H:CFI=HW, CET shadow stacks, linux-amd64; elide-dev/graal#337, 25.7 line and
   # later): an image is marked for shadow stacks only if every object it links is, and LabsJDK's
   # static libraries (lib/static/linux-amd64/glibc) are built without -fcf-protection. When "true",
@@ -170,6 +170,9 @@ jobs:
 
   build:
     name: Build ${{ matrix.platform }}
+    permissions:
+      contents: read
+      actions: read
     needs: meta
     runs-on: ${{ matrix.runner }}
     # The Linux legs build in an old-glibc container (see GLIBC_FLOOR); the others on the runner.
@@ -208,12 +211,6 @@ jobs:
           # The workspace belongs to the runner's user, not root.
           git config --global --add safe.directory '*'
           getconf GNU_LIBC_VERSION
-      - name: Install Elide toolchain (Linux)
-        if: runner.os == 'Linux'
-        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
-        with:
-          version: ${{ env.ELIDE_TOOLCHAIN_VERSION }}
-          addon: ${{ matrix.platform == 'linux-amd64' && 'cosmo' || '' }}
       - name: Allow long paths (Windows)
         if: runner.os == 'Windows'
         run: git config --global core.longpaths true
@@ -250,6 +247,42 @@ jobs:
       # natives would otherwise ship with this release.
       - name: Remove previous output
         run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt cet-work cet-static-libs "${RUNNER_TEMP}"/graalvm-ee-*
+      # The Cosmo artifact from the development run targets a different base.
+      # Keep the matched pair in its own home. Install the primary toolchain last.
+      - name: Install Cosmopolitan and its matching toolchain
+        if: matrix.platform == 'linux-amd64'
+        id: cosmo
+        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
+        with:
+          version: "2026.12.3"
+          addon: cosmo
+      - name: Fetch the pinned Elide toolchain
+        id: tools
+        uses: ./graal/.github/actions/elide-dev-toolchain
+        with:
+          version: ${{ env.ELIDE_TOOLCHAIN_VERSION }}
+          platform: ${{ matrix.platform }}
+      - name: Install Elide toolchain (Linux)
+        if: runner.os == 'Linux'
+        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
+        with:
+          archive: ${{ steps.tools.outputs.archive }}
+      - name: Install the Mach-O linker and LLVM C library (macOS)
+        if: runner.os == 'macOS'
+        env:
+          ARCHIVE: ${{ steps.tools.outputs.archive }}
+        run: |
+          # Keep the runner's Apple compiler and SDK on PATH.
+          dest=$(mktemp -d "${RUNNER_TEMP}/elide-lld.XXXXXX")
+          tar -C "$dest" -xf "$ARCHIVE" elide-toolchain/bin 'elide-toolchain/lib/libLLVM-C*.dylib'
+          test -f "$dest/elide-toolchain/lib/libLLVM-C.dylib"
+          echo "ELIDE_TOOLCHAIN_HOME=$dest/elide-toolchain" >> "$GITHUB_ENV"
+          echo "ELIDE_MACOS_LLD=$dest/elide-toolchain/bin/lld" >> "$GITHUB_ENV"
+      - name: Remove the compressed toolchain after installation
+        if: runner.os != 'Windows'
+        env:
+          ARCHIVE: ${{ steps.tools.outputs.archive }}
+        run: rm "$ARCHIVE"
       - name: Check free disk space
         run: |
           # Checked after the checkouts, whose git clean removes a previous run's build output.
@@ -408,6 +441,8 @@ jobs:
 
       - name: Build static JDK libraries for Native Image --libc=cosmo (linux-amd64)
         if: matrix.platform == 'linux-amd64'
+        env:
+          ELIDE_TOOLCHAIN_HOME: ${{ steps.cosmo.outputs.home }}
         run: |
           ./cosmo-jdk-src/make/scripts/build-cosmo-static-libs.sh "${JAVA_HOME}" "${ELIDE_TOOLCHAIN_HOME}" "${WS}/cosmo-work" "${WS}/cosmo-static-libs"
           echo "${ELIDE_TOOLCHAIN_HOME}/libexec/cosmocc/bin" >> "${GITHUB_PATH}"
@@ -422,22 +457,6 @@ jobs:
             sleep $((attempt * 15))
           done
           "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies ZSTD_SOURCES
-      - name: Fetch the macOS 11 Mach-O linker
-        if: runner.os == 'macOS'
-        run: |
-          # Keep the runner's Apple compiler and SDK on PATH. llc is used by the Crema path.
-          bundle="elide-toolchain-${ELIDE_TOOLCHAIN_VERSION}-darwin-arm64.tar.xz"
-          dest=$(mktemp -d "${RUNNER_TEMP}/elide-lld.XXXXXX")
-          cd "${dest}"
-          curl -fLsS --retry 3 -o toolchain.tar.xz "https://github.com/elide-dev/toolchain/releases/download/v${ELIDE_TOOLCHAIN_VERSION}/${bundle}"
-          echo "6645ec886c0c9e044ea53348f36100d9d9813592c3a5f11ef19f0551428a5d07  toolchain.tar.xz" | shasum -a 256 -c -
-          tar -xf toolchain.tar.xz elide-toolchain/bin
-          if tar -tf toolchain.tar.xz | grep 'elide-toolchain/lib/libLLVM-C.*dylib$' > llvm-libraries; then
-            tar -xf toolchain.tar.xz -T llvm-libraries
-          fi
-          echo "ELIDE_TOOLCHAIN_HOME=${dest}/elide-toolchain" >> "${GITHUB_ENV}"
-          rm toolchain.tar.xz
-          echo "ELIDE_MACOS_LLD=${dest}/elide-toolchain/bin/lld" >> "${GITHUB_ENV}"
       - name: Check missing CPU feature diagnostics
         if: matrix.platform == 'linux-amd64'
         run: |
@@ -446,6 +465,7 @@ jobs:
       - name: Build GraalVM (Unix)
         if: runner.os != 'Windows'
         env:
+          ELIDE_COSMO_TOOLCHAIN_HOME: ${{ steps.cosmo.outputs.home }}
           COSMO_STATIC_JDK_LIBS: ${{ matrix.platform == 'linux-amd64' && format('{0}/cosmo-static-libs', env.WS) || '' }}
           DIST_IMPORTS: ${{ env.DIST_IMPORTS }},${{ env.SVMGC_IMPORTS }}
           DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }},${{ env.LLVM_BACKEND_COMPONENTS }}
@@ -497,6 +517,8 @@ jobs:
           ls -la "${WS}/out/dist"
       - name: Check Native Image --libc=cosmo in the CE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64'
+        env:
+          ELIDE_TOOLCHAIN_HOME: ${{ steps.cosmo.outputs.home }}
         run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-dist.out | cut -d= -f2-)"
       - name: Smoke test -H:CFI=HW (linux-amd64)
         if: matrix.platform == 'linux-amd64' && env.CET_STATIC_LIBS == 'true'
@@ -552,12 +574,12 @@ jobs:
           tar -C "${home}" -xzf "${addon}"
           python3 graal/ci/elide/check-bitcode-objects.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
           python3 graal/ci/elide/check-bitcode-runtime.py "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
-          if [ -f "${ELIDE_TOOLCHAIN_HOME}/lib/libLLVM-C.dylib" ]; then
-            python3 graal/ci/elide/check-bitcode-shenandoah.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
-          fi
-      - name: Verify the Windows x64 bitcode add-on and run Crema with an installed llc.exe
+          python3 graal/ci/elide/check-bitcode-shenandoah.py --sdk "${home}" --llvm-bin "${ELIDE_TOOLCHAIN_HOME}/bin"
+      - name: Verify the Windows x64 bitcode add-on and run Crema with the pinned llc.exe
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          ARCHIVE: ${{ steps.tools.outputs.archive }}
         run: |
           $tar = "$env:SystemRoot\System32\tar.exe"
           $suffix = "$env:VERSION-$env:PLATFORM"
@@ -573,8 +595,11 @@ jobs:
           foreach ($path in @("llvm-backend/builder/svm-llvm.jar", "bitcode-backend/builder/svm-bitcode.jar", "bitcode-backend/native-image.properties")) {
             if (-not (Test-Path "$sdk/lib/svm/tools/$path" -PathType Leaf)) { throw "Missing $path in Windows LLVM add-on" }
           }
-          # The SDK's LLVM 22 is too old and this Elide toolchain release has no Windows archive.
-          cmd /c "call `"$env:ELIDE_VCVARS`" x64 && python graal\ci\elide\check-bitcode-runtime.py `"$sdk`" --installed-windows-llvm $env:LTO_LLVM_MAJOR"
+          # Keep MSVC on PATH and point the bitcode test directly at the verified tools.
+          python -m tarfile -e $env:ARCHIVE $work.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Cannot unpack Windows LLVM tools" }
+          $llvmBin = Join-Path $work.FullName "elide-toolchain\bin"
+          cmd /c "call `"$env:ELIDE_VCVARS`" x64 && python graal\ci\elide\check-bitcode-runtime.py `"$sdk`" --llvm-bin `"$llvmBin`""
           if ($LASTEXITCODE -ne 0) { throw "Windows bitcode Crema smoke test failed ($LASTEXITCODE)" }
       - name: Build EE distribution (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
@@ -594,6 +619,8 @@ jobs:
           python3 graal/ci/elide/check-static-library.py "${home}"
       - name: Check Native Image --libc=cosmo in the EE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
+        env:
+          ELIDE_TOOLCHAIN_HOME: ${{ steps.cosmo.outputs.home }}
         run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-ee.out | cut -d= -f2-)"
       - name: Check Native Image JDWP EE (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
@@ -836,6 +863,9 @@ jobs:
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:
+    permissions:
+      contents: read
+      actions: read
     name: Sanitizer native-library add-ons
     needs: meta
     uses: ./.github/workflows/elide-sanitizer-natives.yml
