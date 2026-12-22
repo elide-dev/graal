@@ -120,6 +120,33 @@ To let BOLT analyze more methods on AMD64 and AArch64, try `-H:-UseSwitchJumpTab
 This changes switch and array intrinsic dispatch to use direct branches.
 Measure the effect on your workload before adopting it.
 
+### Profiling Shenandoah with ThinLTO
+
+The Elide Linux builds include both machine code and LLVM 23 ThinLTO bitcode in the Shenandoah static libraries.
+The C++ objects include frame pointers, function sections, and source line tables.
+Assembly remains native.
+Ordinary links use the machine code and require no LLVM installation.
+
+To profile the collector, set `ELIDE_TOOLCHAIN_HOME` to the LLVM 23 toolchain directory.
+Use the same compiler and ThinLTO options in the profiling and final builds.
+The following command also preserves relocations and local symbols for BOLT in the profiling executable.
+
+```shell
+native-image --gc=shenandoah --native-compiler-path="$ELIDE_TOOLCHAIN_HOME/bin/clang" \
+  -H:+UnlockExperimentalVMOptions -H:-DeleteLocalSymbols -H:-StripDebugInfo \
+  -H:NativeLinkerOption=-flto=thin -H:NativeLinkerOption=-ffat-lto-objects \
+  -H:NativeLinkerOption=-fuse-ld=lld -H:NativeLinkerOption=-Wl,--emit-relocs \
+  -H:NativeLinkerOption=-Wl,--build-id=sha1 -H:NativeLinkerOption=-Wl,--save-temps=resolution \
+  -H:BOLTLayoutOutput=original.layout -H:-UnlockExperimentalVMOptions -o original Main
+```
+
+Check _original.resolution.txt_ for members of the Shenandoah archive to verify that LLD used the bitcode.
+Collect a profile that includes garbage collections and the collector worker threads.
+The Java layout plan covers only methods compiled by the Graal compiler.
+The Elide virtual sessions benchmark passes a separate list of sampled collector symbols to LLD with `--symbol-ordering-file` and checks the final symbol addresses.
+Keep debug information and link maps with the profiling artifacts.
+You can strip the final native executable without distributing any extra runtime files.
+
 ### ML-Powered Profile Inference for Enhanced Performance
 
 Native Image supports machine learning-driven static profiling, as a built-in capability.

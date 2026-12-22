@@ -414,15 +414,20 @@ def overlay_jars(ce_home, ee_home):
     return replaced, sorted(enterprise)
 
 
+# Use the matching libffi.a and generated headers from the Truffle build for Linux.
+TRUFFLE_FFI_DIRS = tuple(f"lib/svm/macros/truffle-svm/builder/linux-{arch}/{libc}"
+                         for arch in ("amd64", "aarch64") for libc in ("glibc", "musl"))
+
 # Directories where the fork ships files that Oracle's build does not have, e.g. the static zstd
 # decoder that every image links and the zstd-jni jar the image builder compresses heap blobs with.
 ADDITION_DIRS = (
     "lib/svm/builder/lib",
     "lib/svm/clibraries",
     # Cosmo-enabled CE builds also supply the static JDK libraries and Truffle NFI's libffi.
-    # Only add this target, keeping Oracle's JDK and Truffle libraries for other targets.
+    # Keep Oracle's JDK libraries for all other targets.
     "lib/static/linux-amd64/cosmo",
     "lib/svm/macros/truffle-svm/builder/linux-amd64/cosmo",
+    *TRUFFLE_FFI_DIRS,
 )
 
 # Native Image's own static libraries (libjvm, libchelper, svm_container and their symbol
@@ -469,6 +474,9 @@ def add_fork_files(ce_home, ee_home):
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     shutil.copy2(os.path.join(ce_home, relative), target)
                     added.append(relative)
+                elif directory in TRUFFLE_FFI_DIRS and (name == "libffi.a" or name.endswith(".h")):
+                    shutil.copy2(os.path.join(ce_home, relative), target)
+                    replaced.append(relative)
                 elif directory == STATIC_LIBRARY_DIR and name.endswith(STATIC_LIBRARY_SUFFIXES) and not ORACLE_NATIVE_GC_LIBRARIES.match(name):
                     shutil.copy2(os.path.join(ce_home, relative), target)
                     replaced.append(relative)
