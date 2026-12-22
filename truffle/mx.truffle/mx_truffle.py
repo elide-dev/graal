@@ -2419,7 +2419,7 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                 cflags_list += ["-fcf-protection=return"]
                 if cosmo:
                     # cosmocc omits cet.h. Use the bundled Clang resource headers only as a fallback.
-                    toolchain_home = mx.get_env("ELIDE_TOOLCHAIN_HOME")
+                    toolchain_home = mx.get_env("ELIDE_COSMO_TOOLCHAIN_HOME") or mx.get_env("ELIDE_TOOLCHAIN_HOME")
                     if toolchain_home:
                         clang = os.path.join(toolchain_home, "bin", "clang")
                         resource_dir = subprocess.check_output([clang, "-print-resource-dir"], text=True).strip()

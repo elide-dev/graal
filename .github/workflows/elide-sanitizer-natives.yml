@@ -21,17 +21,18 @@ on:
         type: string
       graalpython-ref:
         description: Immutable GraalPy revision matching the release
-        default: 64a08ecf26e0fda314d36fb43397a1782c61c124
+        default: 0d7330de8767401ebd329fb806a1cce9951c89b8
         required: true
         type: string
       toolchain-version:
         description: Elide toolchain version (including the sanitizer add-ons)
-        default: "2026.12.3"
+        default: "2026.12.4-dev.15dcf49"
         required: true
         type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -58,16 +59,35 @@ jobs:
           apt-get install -y -q --no-install-recommends build-essential zlib1g-dev git curl ca-certificates \
             python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config
           git config --global --add safe.directory '*'
-      - name: Install Elide toolchain and sanitizer add-on
-        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
-        with:
-          version: ${{ inputs.toolchain-version }}
-          target: x86_64-unknown-linux-gnu
-          sanitizer: ${{ matrix.sanitizer }}
       - name: Checkout graal
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           path: graal
+      - name: Fetch the pinned development toolchain
+        if: contains(inputs.toolchain-version, '-dev.')
+        id: tools
+        uses: ./graal/.github/actions/elide-dev-toolchain
+        with:
+          version: ${{ inputs.toolchain-version }}
+          platform: linux-amd64
+      - name: Install Elide toolchain and sanitizer add-on
+        id: toolchain
+        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
+        with:
+          version: ${{ inputs.toolchain-version }}
+          archive: ${{ steps.tools.outputs.archive }}
+          target: x86_64-unknown-linux-gnu
+          sanitizer: ${{ matrix.sanitizer }}
+      # The installer otherwise treats a missing ASan or TSan add-on as optional.
+      - name: Require the matching development sanitizer
+        if: steps.tools.outcome == 'success'
+        env:
+          EXPECTED: elide-toolchain-${{ inputs.toolchain-version }}-linux-amd64-sanitizer-${{ matrix.sanitizer }}.tar.xz
+          INSTALLED: ${{ steps.toolchain.outputs.sanitizer-addon }}
+          ARCHIVE: ${{ steps.tools.outputs.archive }}
+        run: |
+          [[ "$INSTALLED" == "$EXPECTED" ]] || { echo "::error::Expected $EXPECTED, got $INSTALLED"; exit 1; }
+          rm "$ARCHIVE"
       - name: Checkout graalpython
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
