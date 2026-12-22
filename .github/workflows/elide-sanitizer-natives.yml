@@ -66,7 +66,7 @@ jobs:
       - name: Fetch the pinned development toolchain
         if: contains(inputs.toolchain-version, '-dev.')
         id: tools
-        uses: ./graal/.github/actions/elide-dev-toolchain
+        uses: $/.github/actions/elide-dev-toolchain
         with:
           version: ${{ inputs.toolchain-version }}
           platform: linux-amd64
