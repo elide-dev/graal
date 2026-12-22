@@ -87,6 +87,15 @@ public class VariablesArguments extends JSONBase {
     }
 
     /**
+     * Whether formatting values may run guest code (getters, conversions, proxy traps). When false,
+     * values whose read has side effects are skipped and the rest are not expanded. Defaults to
+     * true.
+     */
+    public boolean getAllowSideEffects() {
+        return !jsonData.has("allowSideEffects") || jsonData.getBoolean("allowSideEffects");
+    }
+
+    /**
      * Specifies details on how to format the Variable values. The attribute is only honored by a
      * debug adapter if the capability 'supportsValueFormattingOptions' is true.
      */

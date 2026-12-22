@@ -125,9 +125,9 @@ public final class StackFramesHandler {
                     // provide only scopes that have some variables
                     if (scopes.isEmpty()) {
                         topScopeWrapper = new ScopeWrapper(frameWrapper, dscope);
-                        scopes.add(Scope.create(scopeName, info.getId(topScopeWrapper), false));
+                        scopes.add(withRange(Scope.create(scopeName, info.getId(topScopeWrapper), false), dscope));
                     } else {
-                        scopes.add(Scope.create(scopeName, info.getId(new ScopeWrapper(frameWrapper, dscope)), false));
+                        scopes.add(withRange(Scope.create(scopeName, info.getId(new ScopeWrapper(frameWrapper, dscope)), false), dscope));
                     }
                 }
                 dscope = getParent(dscope);
@@ -154,6 +154,22 @@ public final class StackFramesHandler {
             return scopes;
         }
         return null;
+    }
+
+    /**
+     * Sets the client lines the scope covers, when the language reports its source section.
+     */
+    private Scope withRange(Scope scope, DebugScope dscope) {
+        SourceSection section;
+        try {
+            section = dscope.getSourceSection();
+        } catch (DebugException ex) {
+            return scope;
+        }
+        if (section != null && section.isAvailable()) {
+            scope.setLine(context.debuggerToClientLine(section.getStartLine())).setEndLine(context.debuggerToClientLine(section.getEndLine()));
+        }
+        return scope;
     }
 
     String topScopeDapName(DebugScope dscope) {

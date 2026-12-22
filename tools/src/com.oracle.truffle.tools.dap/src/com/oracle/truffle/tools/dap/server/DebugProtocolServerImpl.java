@@ -217,6 +217,7 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
         final CompletableFuture<Capabilities> future = CompletableFuture.completedFuture(Capabilities.create() //
                         .setExceptionBreakpointFilters(Arrays.asList(exceptionBreakpointFilters)) //
                         .setSupportsConfigurationDoneRequest(true) //
+                        .setSupportsSideEffectFreeVariables(true) //
                         .setSupportTerminateDebuggee(true) //
                         .setSupportsFunctionBreakpoints(!replay) //
                         .setSupportsConditionalBreakpoints(!replay) //

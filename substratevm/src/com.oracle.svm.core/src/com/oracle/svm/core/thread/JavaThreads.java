@@ -435,6 +435,28 @@ public final class JavaThreads {
         return id;
     }
 
+    /**
+     * Run synchronous VM work as the carrier, as in VirtualThread.switchToCarrierThread.
+     * The caller must not call back into Java application code and must restore the returned
+     * virtual thread in a finally block. The continuation remains mounted throughout.
+     */
+    @Uninterruptible(reason = "Switch the current thread and its cached id together.")
+    public static Thread switchToCarrierThread() {
+        Thread carrier = PlatformThreads.currentThread.get();
+        Thread virtualThread = carrier == null ? null : toTarget(carrier).vthread;
+        if (virtualThread != null) {
+            setCurrentThread(carrier, carrier);
+        }
+        return virtualThread;
+    }
+
+    @Uninterruptible(reason = "Restore the current thread and its cached id together.")
+    public static void restoreVirtualThread(Thread virtualThread) {
+        if (virtualThread != null) {
+            setCurrentThread(PlatformThreads.currentThread.get(), virtualThread);
+        }
+    }
+
     @Uninterruptible(reason = "Ensure consistency of vthread and cached vthread id.")
     static void setCurrentThread(Thread carrier, Thread thread) {
         assert carrier == PlatformThreads.currentThread.get();

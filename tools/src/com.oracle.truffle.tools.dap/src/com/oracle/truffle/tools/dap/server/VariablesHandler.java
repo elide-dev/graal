@@ -54,16 +54,17 @@ public final class VariablesHandler {
         String filter = args.getFilter();
         boolean includeNamed = includeNamedVariables(filter);
         boolean includeIndexed = includeIndexedVariables(filter);
+        boolean passive = !info.isReplay() && !args.getAllowSideEffects();
         DebugScope dScope;
         int id = args.getVariablesReference();
         StackFramesHandler.ScopeWrapper scopeWrapper = info.getById(StackFramesHandler.ScopeWrapper.class, id);
         if (scopeWrapper != null) {
             dScope = scopeWrapper.getScope();
             if (includeNamed && scopeWrapper.getReturnValue() != null) {
-                vars.add(createVariable(info, scopeWrapper.getReturnValue(), "Return value"));
+                add(vars, info, scopeWrapper.getReturnValue(), "Return value", passive);
             }
             if (includeNamed && scopeWrapper.getThisValue() != null) {
-                vars.add(createVariable(info, scopeWrapper.getThisValue(), scopeWrapper.getThisValue().getName()));
+                add(vars, info, scopeWrapper.getThisValue(), scopeWrapper.getThisValue().getName(), passive);
             }
         } else {
             dScope = info.getById(DebugScope.class, id);
@@ -72,17 +73,18 @@ public final class VariablesHandler {
             if (includeNamed) {
                 for (DebugValue val : dScope.getDeclaredValues()) {
                     if (context.isInspectInternal() || !val.isInternal()) {
-                        vars.add(createVariable(info, val, "Unnamed value"));
+                        add(vars, info, val, "Unnamed value", passive);
                     }
                 }
             }
-        } else {
+        } else if (!passive) {
+            // A client can reuse a reference from an earlier full read. Enumerating it can invoke proxy traps.
             DebugValue dValue = info.getById(DebugValue.class, id);
             if (dValue != null) {
                 if (includeIndexed && dValue.isArray()) {
                     for (DebugValue val : dValue.getArray()) {
                         if (context.isInspectInternal() || !val.isInternal()) {
-                            vars.add(createVariable(info, val, "Unnamed value"));
+                            add(vars, info, val, "Unnamed value", passive);
                         }
                     }
                 }
@@ -91,7 +93,7 @@ public final class VariablesHandler {
                     if (properties != null) {
                         for (DebugValue val : properties) {
                             if ((context.isInspectInternal() || !val.isInternal()) && (!dValue.isArray() || !isArrayIndexPropertyName(val.getName()))) {
-                                vars.add(createVariable(info, val, "Unnamed value"));
+                                add(vars, info, val, "Unnamed value", passive);
                             }
                         }
                     }
@@ -178,6 +180,26 @@ public final class VariablesHandler {
             }
         }
         return null;
+    }
+
+    /**
+     * Adds {@code val} to {@code vars}. A passive read skips values whose read has side effects and
+     * formats the rest without running guest code and without expanding them.
+     */
+    private static void add(List<Variable> vars, ThreadsHandler.SuspendedThreadInfo info, DebugValue val, String defaultName, boolean passive) throws DebugException {
+        if (!passive) {
+            vars.add(createVariable(info, val, defaultName));
+            return;
+        }
+        if (!val.isReadable() || val.hasReadSideEffects()) {
+            return;
+        }
+        Variable var = Variable.create(val.getName() != null ? val.getName() : defaultName, val.toDisplayString(false), 0);
+        DebugValue metaObject = val.getMetaObject();
+        if (metaObject != null) {
+            var.setType(metaObject.getMetaSimpleName());
+        }
+        vars.add(var);
     }
 
     static Variable createVariable(ThreadsHandler.SuspendedThreadInfo info, DebugValue val, String defaultName) throws DebugException {
