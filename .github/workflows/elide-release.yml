@@ -258,7 +258,7 @@ jobs:
           addon: cosmo
       - name: Fetch the pinned Elide toolchain
         id: tools
-        uses: ./graal/.github/actions/elide-dev-toolchain
+        uses: $/.github/actions/elide-dev-toolchain
         with:
           version: ${{ env.ELIDE_TOOLCHAIN_VERSION }}
           platform: ${{ matrix.platform }}
