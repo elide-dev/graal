@@ -538,11 +538,13 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         this.add(createComputeSize());
 
         if (model.usesBoxingElimination()) {
-            for (TypeMirror boxingEliminatedType : model.boxingEliminatedTypes) {
-                this.add(createApplyQuickening(boxingEliminatedType));
-                this.add(createIsQuickening(boxingEliminatedType));
+            List<InstructionModel> returnQuickenings = model.getInstructions().stream().filter(InstructionModel::isReturnTypeQuickening).toList();
+            for (TypeMirror type : model.boxingEliminatedTypes) {
+                List<InstructionModel> typed = returnQuickenings.stream().filter(i -> ElementUtils.typeEquals(i.signature.returnType(), type)).toList();
+                this.add(createQuickeningLookup(createApplyQuickeningName(type), typed, false));
+                this.add(createIsQuickening(type));
             }
-            this.add(createUndoQuickening());
+            this.add(createQuickeningLookup("undoQuickening", returnQuickenings, true));
             this.add(createCreateCachedTags());
 
         }
@@ -1108,87 +1110,70 @@ public final class BytecodeRootNodeElement extends AbstractElement {
         return executable;
     }
 
-    private CodeExecutableElement createUndoQuickening() {
-        CodeExecutableElement executable = new CodeExecutableElement(Set.of(PRIVATE, STATIC),
-                        type(short.class), "undoQuickening",
-                        new CodeVariableElement(type(short.class), "$operand"));
-
-        CodeTreeBuilder b = executable.createBuilder();
-
-        b.startSwitch().string("$operand").end().startBlock();
-        for (InstructionModel instruction : model.getInstructions()) {
-            if (!instruction.isReturnTypeQuickening()) {
-                continue;
-            }
-            b.startCase().tree(createInstructionConstant(instruction)).end();
-            b.startCaseBlock();
-            b.startReturn().tree(createInstructionConstant(instruction.quickeningBase)).end();
-            b.end();
+    /*
+     * A switch over all return type quickenings can be inlined at every operand of each
+     * specialization. Instead, share one immutable lookup table per return type and one for
+     * undoing quickening. Opcodes are dense and start at one, so zero denotes a missing entry.
+     */
+    private CodeExecutableElement createQuickeningLookup(String name, List<InstructionModel> quickenings, boolean undo) {
+        CodeExecutableElement lookup = new CodeExecutableElement(Set.of(PRIVATE, STATIC), type(short.class), name, new CodeVariableElement(type(short.class), "operand"));
+        CodeTreeBuilder b = lookup.createBuilder();
+        String fallback = undo ? "operand" : "-1";
+        if (quickenings.isEmpty()) {
+            b.startReturn().string(fallback).end();
+            return lookup;
         }
-        b.caseDefault();
-        b.startCaseBlock();
-        b.statement("return $operand");
-        b.end();
-        b.end();
 
-        return executable;
+        String tableName = ElementUtils.createConstantName(name);
+        String initName = "create" + ElementUtils.firstLetterUpperCase(name) + "Table";
+        TypeMirror tableType = arrayOf(type(short.class));
+        CodeVariableElement table = this.add(new CodeVariableElement(Set.of(PRIVATE, STATIC, FINAL), tableType, tableName));
+        GeneratorUtils.addCompilationFinal(table, 1);
+        table.createInitBuilder().startCall(initName).end();
+
+        CodeExecutableElement init = this.add(new CodeExecutableElement(Set.of(PRIVATE, STATIC), tableType, initName));
+        CodeTreeBuilder t = init.createBuilder();
+        int length = model.getInstructions().size() + InstructionsElement.OPCODE_START_INDEX;
+        t.statement("short[] table = new short[" + length + "]");
+        // Two array stores with short constants take up to 14 bytecodes. Leave room for the
+        // return and keep large tables below both the JIT and class file method size limits.
+        int entriesPerMethod = JAVA_JIT_BYTECODE_LIMIT / 16;
+        if (quickenings.size() <= entriesPerMethod) {
+            emitQuickeningEntries(t, quickenings, undo);
+        } else {
+            for (int start = 0; start < quickenings.size(); start += entriesPerMethod) {
+                String fillName = initName + start;
+                CodeExecutableElement fill = this.add(new CodeExecutableElement(Set.of(PRIVATE, STATIC), type(void.class), fillName, new CodeVariableElement(tableType, "table")));
+                emitQuickeningEntries(fill.createBuilder(), quickenings.subList(start, Math.min(start + entriesPerMethod, quickenings.size())), undo);
+                t.startStatement().startCall(fillName).string("table").end(2);
+            }
+        }
+        t.statement("return table");
+
+        b.statement("short mapped = operand > 0 && operand < " + tableName + ".length ? " + tableName + "[operand] : 0");
+        b.statement("return mapped != 0 ? mapped : " + fallback);
+        return lookup;
     }
 
-    private CodeExecutableElement createApplyQuickening(TypeMirror type) {
-        CodeExecutableElement executable = new CodeExecutableElement(Set.of(PRIVATE, STATIC),
-                        type(short.class), createApplyQuickeningName(type),
-                        new CodeVariableElement(type(short.class), "$operand"));
-
-        CodeTreeBuilder b = executable.createBuilder();
-        b.startSwitch().string("$operand").end().startBlock();
-        for (InstructionModel instruction : model.getInstructions()) {
-            if (!instruction.isReturnTypeQuickening()) {
-                continue;
+    private void emitQuickeningEntries(CodeTreeBuilder b, List<InstructionModel> quickenings, boolean undo) {
+        for (InstructionModel instruction : quickenings) {
+            CodeTree base = createInstructionConstant(instruction.quickeningBase);
+            CodeTree quickened = createInstructionConstant(instruction);
+            b.startStatement().string("table[").tree(quickened).string("] = ");
+            if (undo) {
+                b.tree(base);
+            } else {
+                // Reapplying the same quickening must keep the quickened opcode.
+                b.string("table[").tree(base).string("] = ").tree(quickened);
             }
-
-            if (ElementUtils.typeEquals(instruction.signature.returnType(), type)) {
-                b.startCase().tree(createInstructionConstant(instruction.quickeningBase)).end();
-                b.startCase().tree(createInstructionConstant(instruction)).end();
-                b.startCaseBlock();
-                b.startReturn().tree(createInstructionConstant(instruction)).end();
-                b.end();
-            }
+            b.end();
         }
-        b.caseDefault();
-        b.startCaseBlock();
-        b.statement("return -1");
-        b.end();
-        b.end();
-
-        return executable;
     }
 
     private CodeExecutableElement createIsQuickening(TypeMirror type) {
-        CodeExecutableElement executable = new CodeExecutableElement(Set.of(PRIVATE, STATIC),
-                        type(boolean.class), createIsQuickeningName(type),
+        CodeExecutableElement executable = new CodeExecutableElement(Set.of(PRIVATE, STATIC), type(boolean.class), createIsQuickeningName(type),
                         new CodeVariableElement(type(short.class), "operand"));
-
-        CodeTreeBuilder b = executable.createBuilder();
-        List<InstructionModel> returnQuickenings = model.getInstructions().stream().//
-                        filter((i) -> i.isReturnTypeQuickening() && ElementUtils.typeEquals(i.signature.returnType(), type)).toList();
-
-        if (returnQuickenings.isEmpty()) {
-            b.returnFalse();
-        } else {
-            b.startSwitch().string("operand").end().startBlock();
-            for (InstructionModel instruction : returnQuickenings) {
-                b.startCase().tree(createInstructionConstant(instruction)).end();
-            }
-            b.startCaseBlock();
-            b.returnTrue();
-            b.end();
-            b.caseDefault();
-            b.startCaseBlock();
-            b.returnFalse();
-            b.end();
-            b.end();
-        }
-
+        executable.createBuilder().statement("return operand > 0 && " + createApplyQuickeningName(type) + "(operand) == operand");
         return executable;
     }
 

@@ -42,8 +42,12 @@ package com.oracle.truffle.api.bytecode.test;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 
 import org.junit.Test;
@@ -578,6 +582,33 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
 
         // Force a reparse to trigger validation and ensure the quickened bytecodes validate.
         node.getRootNodes().ensureSourceInformation();
+    }
+
+    @Test
+    public void testReturnQuickeningLookup() throws Throwable {
+        var root = BoxingEliminationTestRootNodeGen.class;
+        var lookup = MethodHandles.privateLookupIn(root, MethodHandles.lookup());
+        var mapping = MethodType.methodType(short.class, short.class);
+        var apply = lookup.findStatic(root, "applyQuickeningLong", mapping);
+        var isLong = lookup.findStatic(root, "isQuickeningLong", MethodType.methodType(boolean.class, short.class));
+        var undo = lookup.findStatic(root, "undoQuickening", mapping);
+
+        short base = findInstructionOpcode("LOAD_ARGUMENT");
+        short specialized = findInstructionOpcode("LOAD_ARGUMENT$LONG");
+        assertEquals(specialized, (short) apply.invokeExact(base));
+        assertEquals(specialized, (short) apply.invokeExact(specialized));
+        assertFalse((boolean) isLong.invokeExact(base));
+        assertTrue((boolean) isLong.invokeExact(specialized));
+        assertEquals(base, (short) undo.invokeExact(specialized));
+        assertEquals(base, (short) undo.invokeExact(base));
+
+        // The operand can be missing (-1). Unknown opcodes and unquickenable instructions
+        // must keep the same fallbacks as the default cases in the generated switches.
+        for (short opcode : new short[]{Short.MIN_VALUE, -1, 0, Short.MAX_VALUE, findInstructionOpcode("RETURN")}) {
+            assertEquals(-1, (short) apply.invokeExact(opcode));
+            assertFalse((boolean) isLong.invokeExact(opcode));
+            assertEquals(opcode, (short) undo.invokeExact(opcode));
+        }
     }
 
     private static short findInstructionOpcode(String instruction) {
