@@ -105,19 +105,27 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
           echo "API references ${version} from ${source_ref}, publish=${publish}, latest=${latest}" >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Refuse to overwrite a published version
+      # A platform build can fail after both references have already been published.
+      # Never overwrite a version. A complete pair can be verified against the new build.
+      - name: Check for published references
+        id: published
         if: steps.meta.outputs.publish == 'true'
         shell: bash
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          state=""
           for ref in ${REFERENCES}; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "${PUBLIC_BASE}/${ref}/${VERSION}/index.html")
-            if [ "${code}" != "404" ]; then
-              echo "::error::expected a missing reference before uploading ${ref}/${VERSION}, received HTTP ${code}"
-              exit 1
-            fi
+            for path in "${VERSION}/index.html" "${ref}-${VERSION}.tar.zst"; do
+              code=$(curl -sSIL --retry 3 -o /dev/null -w '%{http_code}' "${PUBLIC_BASE}/${ref}/${path}")
+              if [[ "${code}" != 404 && "${code}" != 200 ]] || [[ -n "${state}" && "${code}" != "${state}" ]]; then
+                echo "::error::Incomplete or inaccessible references at ${ref}/${path} (HTTP ${code})"
+                exit 1
+              fi
+              state=${code}
+            done
           done
+          echo "status=${state}" >> "${GITHUB_OUTPUT}"
 
       - name: Checkout the Graal sources
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
@@ -202,7 +210,7 @@ jobs:
           cd "${GITHUB_WORKSPACE}/stage"
           {
             if [ "${PUBLISH}" = true ]; then
-              echo "### Uploading to r2://${R2_BUCKET}/${R2_ROOT}/"
+              echo "### Verifying or publishing references at ${PUBLIC_BASE}"
             else
               echo "### Dry run: would upload to r2://${R2_BUCKET}/${R2_ROOT}/"
             fi
@@ -230,7 +238,7 @@ jobs:
           retention-days: 14
 
       - name: Upload to R2
-        if: steps.meta.outputs.publish == 'true'
+        if: steps.meta.outputs.publish == 'true' && steps.published.outputs.status == '404'
         uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
         with:
           path: stage
@@ -244,6 +252,7 @@ jobs:
         if: steps.meta.outputs.publish == 'true'
         shell: bash
         env:
+          PREVIOUS_STATUS: ${{ steps.published.outputs.status }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           for ref in ${REFERENCES}; do
@@ -253,6 +262,17 @@ jobs:
               || { echo "::error::${url} does not serve ${VERSION}"; exit 1; }
             archive="${ref}-${VERSION}.tar.zst"
             curl -fsSL --retry 5 --retry-all-errors "${PUBLIC_BASE}/${ref}/${archive}" -o "${RUNNER_TEMP}/${archive}"
-            cmp "${GITHUB_WORKSPACE}/archives/${archive}" "${RUNNER_TEMP}/${archive}"
+            if [ "${PREVIOUS_STATUS}" = 200 ]; then
+              # HTML source links retain the original revision. Compare the published API
+              # and the archive's API to the freshly built reference for this version.
+              site="${GITHUB_WORKSPACE}/stage/${ref}/${VERSION}"
+              cmp "${site}/api.json" "${RUNNER_TEMP}/published-api.json"
+              for file in api.json element-list; do
+                tar --zstd -xOf "${RUNNER_TEMP}/${archive}" "${file}" | cmp - "${site}/${file}"
+              done
+              echo "Verified existing ${ref} reference without overwriting it" >> "${GITHUB_STEP_SUMMARY}"
+            else
+              cmp "${GITHUB_WORKSPACE}/archives/${archive}" "${RUNNER_TEMP}/${archive}"
+            fi
             echo "${PUBLIC_BASE}/${ref}/${VERSION}/index.html" | tee -a "${GITHUB_STEP_SUMMARY}"
           done

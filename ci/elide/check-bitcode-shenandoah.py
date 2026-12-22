@@ -8,11 +8,31 @@ import subprocess
 import tempfile
 
 
+# Darwin arm64 packs narrow stack arguments. A widened argument can displace
+# every subsequent callback in svm_gc_create. Check the native ABI independently.
+NATIVE = """
+long long checkStackArgs(long long a, long long b, long long c, long long d,
+                         long long e, long long f, long long g, double fpr, signed char h,
+                         _Bool flag, signed char x, short y, unsigned short z, long long tail) {
+    return a + b + c + d + e + f + g + h == 20 && fpr == 0.5 && flag && x == -109 && y == -12345 && z == 0xfedc ? tail : 0;
+}
+"""
+
 SOURCE = """import java.util.concurrent.atomic.AtomicReference;
 import java.lang.ref.PhantomReference;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
+import org.graalvm.nativeimage.c.CContext;
+import org.graalvm.nativeimage.c.function.CFunction;
+
+@CContext(Evacuate.Directives.class)
 public class Evacuate {
+    public static final class Directives implements CContext.Directives {}
+
+    @CFunction(transition = CFunction.Transition.NO_TRANSITION)
+    static native long checkStackArgs(long a, long b, long c, long d, long e, long f, long g, double fpr, byte h,
+                                      boolean flag, byte x, short y, char z, long tail);
+
     static Object[] roots = new Object[4096];
     static AtomicReference<Object> atomic = new AtomicReference<>();
     static volatile Object live;
@@ -29,6 +49,10 @@ public class Evacuate {
     }
 
     public static void main(String[] args) throws Exception {
+        long tail = 0x123456789abcdef0L;
+        if (checkStackArgs(1, 2, 3, 4, 5, 6, 7, 0.5, (byte) -8, true, (byte) -109, (short) -12345, (char) 0xfedc, tail) != tail) {
+            throw new AssertionError("native stack argument layout");
+        }
         Object base = new Object();
         live = base;
         WeakReference<Object> weak = new WeakReference<>(base);
@@ -70,7 +94,8 @@ def check(sdk, llvm_bin, root, profile, flags):
     subprocess.run([builder, "--tool:bitcode-backend", f"-J-Dllvm.bin.dir={llvm_bin}",
                     f"-J-Dsvm.rote.cacheDir={root / 'cache'}", "--gc=shenandoah", "-Ob",
                     "--parallelism=2", "-J-XX:ActiveProcessorCount=2",
-                    "-H:+UnlockExperimentalVMOptions", *flags, "-H:-UnlockExperimentalVMOptions",
+                    "-H:+UnlockExperimentalVMOptions", f"-H:NativeLinkerOption={root / 'abi.o'}", *flags,
+                    "-H:-UnlockExperimentalVMOptions",
                     "-cp", ".", "-o", profile, "Evacuate"], check=True, cwd=root)
     isolated = root / ("run-" + profile)
     isolated.mkdir()
@@ -93,7 +118,9 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         (work / "Evacuate.java").write_text(SOURCE)
-        subprocess.run([home / "bin/javac", "Evacuate.java"], cwd=work, check=True)
+        (work / "abi.c").write_text(NATIVE)
+        subprocess.run(["cc", "-c", "abi.c", "-o", "abi.o"], cwd=work, check=True)
+        subprocess.run([home / "bin/javac", "--add-modules", "org.graalvm.nativeimage", "Evacuate.java"], cwd=work, check=True)
         for name, flags in (("normal", []), ("generational", ["-H:ShenandoahGCMode=generational"]),
                             ("wide", ["-H:-UseCompressedReferences"])):
             check(home, args.llvm_bin.resolve(strict=True), work, name, flags)
