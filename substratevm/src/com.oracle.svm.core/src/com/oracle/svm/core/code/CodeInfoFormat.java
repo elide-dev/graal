@@ -165,6 +165,8 @@ final class CodeInfoFormat {
     private static final byte[] RM_OFFSET;
     private static final byte[] FI_OFFSET;
     private static final byte[] AFTER_FI_OFFSET;
+    private static final byte[] ENTRY_SIZE;
+    private static final byte[] ENTRY_SIZE_WITH_DEOPT_RETURN_VALUE;
 
     static {
         assert TOTAL_BITS <= Byte.SIZE;
@@ -186,6 +188,19 @@ final class CodeInfoFormat {
             RM_OFFSET[i] = TypeConversion.asU1(EX_OFFSET[i] + EX_MEM_SIZE[extractEX(i)]);
             FI_OFFSET[i] = TypeConversion.asU1(RM_OFFSET[i] + RM_MEM_SIZE[extractRM(i)]);
             AFTER_FI_OFFSET[i] = TypeConversion.asU1(FI_OFFSET[i] + FI_MEM_SIZE[extractFI(i)]);
+        }
+
+        /*
+         * Stack walks advance through several entries per frame. Index the complete decoded flags
+         * (including extended modes) to avoid recomputing field widths for each skipped entry.
+         * Derive both layouts from the same rules used by the encoder and verifier.
+         */
+        int limit = (LAST_EXTENDED_MODE_NUMBER + 1) << EXTENDED_ENTRY_MODE_SHIFT;
+        ENTRY_SIZE = new byte[limit];
+        ENTRY_SIZE_WITH_DEOPT_RETURN_VALUE = new byte[limit];
+        for (int flags = 0; flags < limit; flags++) {
+            ENTRY_SIZE[flags] = TypeConversion.asU1(entrySize(flags, false));
+            ENTRY_SIZE_WITH_DEOPT_RETURN_VALUE[flags] = TypeConversion.asU1(entrySize(flags, true));
         }
 
         assert isExtendedEntryMarker((EX_OFFSET_S4 << EX_SHIFT) | (FS_SIZE_S4 << FS_SHIFT)) : "ensure very rare flag combination for extended entry markers";
@@ -368,6 +383,12 @@ final class CodeInfoFormat {
     static boolean isRuntimeEntry(int entryFlags) {
         return !isExtendedEntry(entryFlags) || extendedEntryMode(entryFlags) == EXTENDED_ENTRY_MODE_LEGACY ||
                         extendedEntryMode(entryFlags) == EXTENDED_ENTRY_MODE_LEGACY_WITH_FRAME_POINTER_SAVE_AREA_OFFSET;
+    }
+
+    @AlwaysInline("Make IP-lookup loop call free")
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    static long lookupEntrySize(int entryFlags, boolean encodeDeoptReturnValue) {
+        return getU1(encodeDeoptReturnValue ? ENTRY_SIZE_WITH_DEOPT_RETURN_VALUE : ENTRY_SIZE, entryFlags);
     }
 
     @AlwaysInline("Make IP-lookup loop call free")

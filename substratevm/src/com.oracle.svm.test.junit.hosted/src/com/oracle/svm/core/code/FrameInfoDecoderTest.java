@@ -45,6 +45,23 @@ import jdk.vm.ci.meta.JavaKind;
 
 public class FrameInfoDecoderTest {
     @Test
+    public void codeInfoLookupSizesMatchTheFormat() {
+        for (int first = 0; first <= 0xff; first++) {
+            checkEntrySize(first);
+            if (CodeInfoFormat.isExtendedEntryMarker(first)) {
+                for (int basic = 0; basic <= 0xff; basic++) {
+                    checkEntrySize(CodeInfoFormat.decodeExtendedEntryFlags(first, basic));
+                }
+            }
+        }
+    }
+
+    private static void checkEntrySize(int flags) {
+        Assert.assertEquals(CodeInfoFormat.entrySize(flags, false), CodeInfoFormat.lookupEntrySize(flags, false));
+        Assert.assertEquals(CodeInfoFormat.entrySize(flags, true), CodeInfoFormat.lookupEntrySize(flags, true));
+    }
+
+    @Test
     public void sharedFrameSuccessorsSurviveSliceDeduplication() {
         CompressedFrameInfoEncodingMetadata metadata = new CompressedFrameInfoEncodingMetadata();
         int first = addSlice(metadata, 1, 2, 3);
