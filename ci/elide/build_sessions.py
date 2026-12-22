@@ -14,6 +14,9 @@ RUNTIME = ['-Xmx384m', '-Djdk.virtualThreadScheduler.parallelism=4']
 def verify_training(work, collector, evidence):
     if peak_samples.digest(work / 'default.iprof') != evidence['iprof_sha256']:
         raise ValueError('Training profile changed during build')
+    if ('shenandoah_order' in evidence and
+            peak_samples.digest(work / 'shenandoah.order') != evidence['shenandoah_order']['sha256']):
+        raise ValueError('Shenandoah order changed during build')
     for name in (['train', 'sessions-g1'] if collector == 'g1' else ['train', 'original', 'sessions-shenandoah']):
         if f'Garbage collector: {collector.title()} GC' not in (work / (name + '.log')).read_text():
             raise ValueError(f'Missing {collector} evidence for {name}')

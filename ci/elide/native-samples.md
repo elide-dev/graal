@@ -127,6 +127,14 @@ target, clang, O2 training, user PGO and runtime settings. Only Elide supports
 the layout replay phase. Keep each image's own training profile and avoid
 launching the instrumented executables during the build.
 
+The Elide build also passes BOLT's ranking of sampled native collector functions to LLD during the final link.
+It selects unambiguous `svm_gc` symbols from the planning image and leaves the link command unchanged when no symbols match.
+The `peak.shenandoah_samples` count includes all samples attributed to those symbols, even when BOLT omitted a function from its ranking.
+When replay runs, `peak.shenandoah_order` records the order file digest, requested and surviving symbol counts, adjacent pairs in the requested order, and the span in bytes of the same surviving functions before and after replay.
+LLD moves input sections as units, so functions in one section can keep their original relative order.
+Keep _shenandoah.order_, _shenandoah.map_, and the split debug file private on the builder.
+Source locations require line information in the collector archive.
+
 ```sh
 python3 -B ci/elide/build_sessions.py "$ORACLE_JDK" "$DEST" --collector g1 --lock stock.json
 python3 -B ci/elide/build_sessions.py "$ELIDE_JDK" "$DEST" --collector shenandoah --lock inputs-nightly.json

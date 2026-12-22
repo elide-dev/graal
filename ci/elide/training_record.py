@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import Counter
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -30,15 +31,17 @@ def compile_timer(work, llvm):
                     '-c', source, '-o', work / 'layout_timer.o'], check=True)
 
 
-def aggregate(data, symbols):
-    # BOLT identifies local ELF symbols by a one-based suffix. Omit ambiguous names.
-    functions = []
+def text_symbols(symbols):
     for line in symbols.splitlines():
         fields = line.split()
         if len(fields) == 4 and fields[2] in ('t', 'T') and int(fields[1], 16):
             address, size, kind, name = fields
-            functions.append((int(address, 16), int(size, 16), name, kind))
-    functions.sort()
+            yield int(address, 16), int(size, 16), name, kind
+
+
+def aggregate(data, symbols):
+    # BOLT identifies local ELF symbols by a one-based suffix. Omit ambiguous names.
+    functions = sorted(text_symbols(symbols))
     addresses = [item[0] for item in functions]
     names = Counter(item[2] for item in functions)
     positions = Counter(pc for pc, in struct.iter_unpack('<Q', data))
@@ -64,3 +67,41 @@ def convert(work, llvm, samples):
     profile, mapped = aggregate(samples.read_bytes(), symbols)
     (work / 'profile.fdata').write_text(profile)
     return mapped
+
+
+def collector_symbols(llvm, image):
+    """Map unambiguous SVM GC C entry points and Itanium C++ names to their ELF ranges."""
+    symbols = subprocess.check_output([llvm / 'llvm-nm', '-Sn', '--defined-only', image], text=True)
+    ranges = {}
+    for start, size, name, _ in text_symbols(symbols):
+        if re.fullmatch(r'(?:svm_gc_|_ZZ?N[KVR]*6svm_gc)[a-zA-Z0-9_.$]+', name):
+            ranges[name] = None if name in ranges else (start, start + size)
+    return {name: bounds for name, bounds in ranges.items() if bounds}
+
+
+def collector_order(functions, profile, symbols):
+    """Keep BOLT's ranking of sampled collector code. LLD wants raw names, without BOLT's /1."""
+    sampled = Counter()
+    for row in profile.splitlines():
+        fields = row.split()
+        if len(fields) == 4 and fields[0] == '1':
+            name = fields[1].removesuffix('/1')
+            if name in symbols and int(fields[3]) > 0:
+                sampled[name] += int(fields[3])
+    ordered = dict.fromkeys(line.strip().removesuffix('/1') for line in functions.splitlines())
+    return [name for name in ordered if name in sampled], sum(sampled.values())
+
+
+def collector_layout(order, original, replay):
+    """Check surviving symbols in the linked ELF, even when several share one input section."""
+    matched = [name for name in order if name in replay]
+
+    def span(symbols):
+        if not matched:
+            return 0
+        return max(symbols[name][1] for name in matched) - min(symbols[name][0] for name in matched)
+
+    starts = [replay[name][0] for name in matched]
+    return dict(requested=len(order), matched=len(matched),
+                ordered_pairs=sum(a < b for a, b in zip(starts, starts[1:])),
+                original_span=span(original), final_span=span(replay))

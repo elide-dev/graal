@@ -1,11 +1,14 @@
 """Validate session pairing and output without building native images."""
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import build_sessions
+import peak_samples
 import run_sessions as sessions
 
 
@@ -58,6 +61,62 @@ class SessionTest(unittest.TestCase):
         profile.write_bytes(b'overwritten')
         with self.assertRaises(ValueError):
             build_sessions.verify_training(self.root, 'g1', evidence)
+
+    def test_collector_replay(self):
+        name = 'sessions-shenandoah'
+        work = self.file.parent
+        args = ['--gc=shenandoah', '-H:+UnlockExperimentalVMOptions', '-H:+VMContinuations',
+                '-H:-UnlockExperimentalVMOptions', 'Sessions']
+        (work / 'default.iprof').write_bytes(b'iprof')
+        (work / 'layout.plan').touch()
+        (work / 'profile.fdata').write_text('no_lbr cycles:u:\n1 svm_gc_collect/1 0 12\n')
+        (work / (name + '.resolution.txt')).write_text('/libjvm.a(input)')
+        (work / 'functions').write_text('svm_gc_collect/1\n')
+
+        def command(argv, **kwargs):
+            if argv[0] == self.root / 'bin/native-image':
+                training = '--pgo-instrument' in argv
+                level, pgo = ('2', 'instrument') if training else ('3', 'user-provided')
+                kwargs['stdout'].write(f'optimization level: {level}, target machine: x86-64-v4, PGO: {pgo}\n'
+                                       'Garbage collector: Shenandoah GC\n'
+                                       'BOLT layout matched 2 methods, reordered blocks in 1 methods\n')
+                if any('--symbol-ordering-file' in arg for arg in argv[1:]):
+                    self.assertIn(name, argv)
+                    self.assertIn(f'-H:NativeLinkerOption=-Wl,--symbol-ordering-file={work}/shenandoah.order', argv)
+                    self.assertIn(f'-H:NativeLinkerOption=-Wl,--Map={work}/shenandoah.map', argv)
+                    (work / 'shenandoah.map').write_text('svm_gc_collect')
+            return subprocess.CompletedProcess(argv, 0)
+
+        for symbols in ({}, {'svm_gc_collect': (16, 24)}):
+            (work / 'perf.data').touch()
+            with patch.dict(os.environ, ELIDE_TOOLCHAIN_HOME=str(self.root)), \
+                    patch('training_record.event', return_value=('cycles:u', 10007)), \
+                    patch('training_record.collector_symbols', return_value=symbols), \
+                    patch('peak_samples.subprocess.check_output', side_effect=['clang version 23.1.6', b'', b'', b'']), \
+                    patch('peak_samples.subprocess.run', side_effect=command), patch('peak_samples.print'):
+                evidence = peak_samples.compile_image(work, self.root, name, args, False, self.root,
+                                                      training_case=([], b''))
+            sessions.comparable_commands('shenandoah', work / name, evidence)
+            build_sessions.verify_training(work, 'shenandoah', evidence)
+            if not symbols:
+                self.assertEqual(evidence['shenandoah_samples'], 0)
+                self.assertNotIn('shenandoah_order', evidence)
+                self.assertFalse((work / 'shenandoah.order').exists())
+                continue
+            order = work / 'shenandoah.order'
+            self.assertEqual(order.read_text(), 'svm_gc_collect\n')
+            self.assertEqual(evidence['shenandoah_samples'], 12)
+            self.assertEqual(evidence['shenandoah_order']['sha256'], sessions.sha(order))
+            order.write_text('different\n')
+            with self.assertRaisesRegex(ValueError, 'order changed'):
+                build_sessions.verify_training(work, 'shenandoah', evidence)
+            for change in (dict(requested=13), dict(matched=2), dict(final_span=0), dict(sha256='bad')):
+                modified = dict(evidence, shenandoah_order=evidence['shenandoah_order'] | change)
+                with self.assertRaises(ValueError):
+                    sessions.comparable_commands('shenandoah', work / name, modified)
+            evidence['commands'][-1].remove(sessions.COLLECTOR_LINK[-1])
+            with self.assertRaises(ValueError):
+                sessions.comparable_commands('shenandoah', work / name, evidence)
 
     def test_inputs(self):
         original = self.file.read_text()
