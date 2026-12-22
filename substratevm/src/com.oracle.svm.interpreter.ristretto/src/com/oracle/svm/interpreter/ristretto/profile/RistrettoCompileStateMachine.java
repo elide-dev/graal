@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2025, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -68,6 +68,17 @@ public class RistrettoCompileStateMachine {
     static boolean shouldEnterProfiling(int state) {
         return state == RistrettoConstants.COMPILE_STATE_INIT_VAL || state == RistrettoConstants.COMPILE_STATE_INTERPRETED ||
                         state == RistrettoConstants.COMPILE_STATE_INITIALIZING;
+    }
+
+    /**
+     * Backedges accumulate across activations. If the sole compiler is already compiling this
+     * method's invocation entry, an OSR request cannot run until it finishes. Let the next
+     * interpreter poll after that point decide whether an OSR entry is still needed. A long
+     * loop keeps polling even after the invocation entry is installed. A queued invocation
+     * request must not delay OSR, which has higher queue priority.
+     */
+    public static boolean shouldSubmitOSR(boolean invocationRunning, long backedges, int threshold, int compilerThreads, boolean blocking) {
+        return backedges > threshold && (!invocationRunning || compilerThreads > 1 || blocking || threshold == 0);
     }
 
     static String toString(int state) {
