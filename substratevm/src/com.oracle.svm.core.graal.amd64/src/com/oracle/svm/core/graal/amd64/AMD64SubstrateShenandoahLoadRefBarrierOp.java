@@ -36,7 +36,6 @@ import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64Address;
 import jdk.graal.compiler.asm.amd64.AMD64Assembler.ConditionFlag;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
-import jdk.graal.compiler.core.common.Stride;
 import jdk.graal.compiler.core.common.spi.ForeignCallLinkage;
 import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.lir.LIRInstructionClass;
@@ -76,17 +75,16 @@ public class AMD64SubstrateShenandoahLoadRefBarrierOp extends AMD64LIRInstructio
     public static final LIRInstructionClass<AMD64SubstrateShenandoahLoadRefBarrierOp> TYPE = LIRInstructionClass.create(AMD64SubstrateShenandoahLoadRefBarrierOp.class);
 
     /** The canonicalized reference (output). */
-    @Def({REG, HINT}) private AllocatableValue result;
+    @Def({REG}) private AllocatableValue result;
 
     /** The reference that was just loaded (input). */
-    @Use({REG}) private AllocatableValue object;
+    @Use({REG, HINT}) private AllocatableValue object;
 
     /** The address of the memory location the reference was loaded from. */
     @Alive({COMPOSITE}) private AMD64AddressValue loadAddress;
 
     @Temp({REG}) private AllocatableValue callArg0;
     @Temp({REG}) private AllocatableValue callArg1;
-    @Temp({REG}) private AllocatableValue callRet;
 
     /** How the slow path calls the runtime stub. */
     private final AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall;
@@ -104,8 +102,8 @@ public class AMD64SubstrateShenandoahLoadRefBarrierOp extends AMD64LIRInstructio
         this.loadAddress = loadAddress;
         this.callArg0 = callTarget.getOutgoingCallingConvention().getArgument(0);
         this.callArg1 = callTarget.getOutgoingCallingConvention().getArgument(1);
-        this.callRet = callTarget.getOutgoingCallingConvention().getReturn();
-        GraalError.guarantee(!asRegister(callRet).equals(asRegister(callArg0)) && !asRegister(callRet).equals(asRegister(callArg1)), "Indirect target must not alias a barrier argument");
+
+        GraalError.guarantee(!asRegister(result).equals(asRegister(callArg0)) && !asRegister(result).equals(asRegister(callArg1)), "Indirect target must not alias a barrier argument");
         this.stubCall = stubCall;
         this.strength = strength;
         this.notNull = notNull;
@@ -122,13 +120,11 @@ public class AMD64SubstrateShenandoahLoadRefBarrierOp extends AMD64LIRInstructio
         Label done = new Label();
         Label slowPath = new Label();
 
-        // Consume the input here. The result can reuse its register when the input dies.
+        // Consume the input here. It can already be in the stub's return register.
         if (!resReg.equals(objReg)) {
             masm.movq(resReg, objReg);
         }
-        // Early isolate creation may load references before installing the thread register.
-        masm.testq(thread, thread);
-        masm.jccb(ConditionFlag.Zero, done); // Skips only the state test and one branch.
+        AMD64SubstrateShenandoahBarrierSetLIRGenerator.skipIfUnattached(crb, masm, thread, done);
 
         // Read only the state byte. Non-strong barriers must also run during weak processing,
         // even in cycles without evacuation.
@@ -161,12 +157,11 @@ public class AMD64SubstrateShenandoahLoadRefBarrierOp extends AMD64LIRInstructio
             // The argument registers are already reserved. Use them as scratch until the call.
             Register arg0 = asRegister(callArg0);
             Register arg1 = asRegister(callArg1);
-            Register ret = asRegister(callRet);
             if (strength == ReferenceStrength.STRONG) {
                 masm.movq(arg0, resReg);
                 masm.shrq(arg0, ShenandoahConstants.logOfHeapRegionGrainBytes());
-                masm.movq(arg1, new AMD64Address(thread, ShenandoahConstants.csetMapAddressOffset()));
-                masm.cmpb(new AMD64Address(arg1, arg0, Stride.S1), 0);
+                masm.addq(arg0, new AMD64Address(thread, ShenandoahConstants.csetMapAddressOffset()));
+                masm.cmpb(new AMD64Address(arg0), 0);
                 masm.jcc(ConditionFlag.Zero, resume);
             }
 
@@ -174,8 +169,7 @@ public class AMD64SubstrateShenandoahLoadRefBarrierOp extends AMD64LIRInstructio
             // from the argument registers and can hold the indirect call target until the call.
             masm.leaq(arg1, loadAddr);
             masm.movq(arg0, resReg);
-            stubCall.emit(crb, masm, ret);
-            masm.movq(resReg, ret);
+            stubCall.emit(crb, masm, resReg);
             masm.bind(resume);
             masm.jmp(done);
         });

@@ -135,11 +135,7 @@ public class AMD64SubstrateShenandoahSATBBarrierOp extends AMD64LIRInstruction {
         Label done = new Label();
         Label runtime = new Label();
 
-        // Skip the barrier if the thread register is not yet set up. This happens for reference
-        // accesses in the very early isolate-creation code that runs before the current
-        // IsolateThread has been installed. No GC can be in progress at that point.
-        masm.testq(thread, thread);
-        masm.jcc(ConditionFlag.Zero, done);
+        AMD64SubstrateShenandoahBarrierSetLIRGenerator.skipIfUnattached(crb, masm, thread, done);
 
         // Fast path: skip the barrier unless concurrent marking is in progress for this thread.
         AMD64SubstrateShenandoahBarrierSetLIRGenerator.testGCState(masm, thread, ShenandoahConstants.GC_STATE_MARKING);

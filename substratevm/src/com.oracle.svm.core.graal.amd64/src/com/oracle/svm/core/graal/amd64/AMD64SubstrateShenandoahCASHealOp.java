@@ -143,9 +143,7 @@ public class AMD64SubstrateShenandoahCASHealOp extends AMD64LIRInstruction {
         Label done = new Label();
         Label slowPath = new Label();
 
-        // Skip the barrier if the thread register is not yet set up (very early isolate-creation code).
-        masm.testq(thread, thread);
-        masm.jcc(ConditionFlag.Zero, done);
+        AMD64SubstrateShenandoahBarrierSetLIRGenerator.skipIfUnattached(crb, masm, thread, done);
 
         // Fast path: only heal when the heap has forwarded objects (evacuation / update-refs).
         AMD64SubstrateShenandoahBarrierSetLIRGenerator.testGCState(masm, thread, ShenandoahConstants.GC_STATE_HAS_FORWARDED);

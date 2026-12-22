@@ -40,8 +40,10 @@ import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
+import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64Address;
 import jdk.graal.compiler.asm.amd64.AMD64Assembler.AMD64MIOp;
+import jdk.graal.compiler.asm.amd64.AMD64Assembler.ConditionFlag;
 import jdk.graal.compiler.asm.amd64.AMD64BaseAssembler.OperandSize;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
 import jdk.graal.compiler.core.amd64.AMD64LIRGenerator;
@@ -140,6 +142,22 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
         }
     }
 
+    /**
+     * Ordinary Java methods read the stack boundary through the thread register on entry, either
+     * in the prologue or in the stack overflow check snippet. Retain the guard on entry points and
+     * code that can run before attachment or after detachment, including uninterruptible helpers.
+     */
+    static void skipIfUnattached(CompilationResultBuilder crb, AMD64MacroAssembler masm, Register thread, Label done) {
+        if (SubstrateUtil.HOSTED && crb.frameContext instanceof SubstrateAMD64Backend.SubstrateAMD64FrameContext frame) {
+            SharedMethod method = frame.method;
+            if (method.needStackOverflowCheck() && !method.isEntryPoint() && !method.isForeignCallTarget() && !method.isSnippet()) {
+                return;
+            }
+        }
+        masm.testq(thread, thread);
+        masm.jcc(ConditionFlag.Zero, done);
+    }
+
     /** Test the state byte in memory without a partial-register write or a scratch register. */
     static void testGCState(AMD64MacroAssembler masm, Register thread, int mask) {
         AMD64MIOp.TESTB.emit(masm, OperandSize.BYTE, new AMD64Address(thread, ShenandoahConstants.gcStateOffset()), mask);
@@ -160,14 +178,16 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
             case PHANTOM -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_PHANTOM;
         };
         ForeignCallLinkage linkage = tool.getForeignCalls().lookupForeignCall(descriptor);
-        Variable result = tool.newVariable(obj.getValueKind());
+        // Both paths define the stub's return register. Give the move out of it to the
+        // allocator so it can coalesce with subsequent uses and avoid a move after every call.
+        RegisterValue result = ((RegisterValue) linkage.getOutgoingCallingConvention().getReturn()).getRegister().asValue(obj.getValueKind());
         AMD64AddressValue loadAddress = ((AMD64LIRGenerator) tool).asAddressValue(address);
         tool.getResult().getFrameMapBuilder().callsMethod(linkage.getOutgoingCallingConvention());
         // A narrow reference can also be a full-width relative pointer. Only 32-bit offsets
         // decoded against the heap base give the load barrier an unsigned lower bound.
         boolean unsignedOffset = narrow && ObjectLayout.singleton().getReferenceSize() == Integer.BYTES && ImageSingletons.lookup(CompressEncoding.class).hasBase();
         tool.append(new AMD64SubstrateShenandoahLoadRefBarrierOp(result, tool.asAllocatable(obj), loadAddress, linkage, StubCall.create(linkage), strength, notNull, unsignedOffset));
-        return result;
+        return tool.emitMove(result);
     }
 
     @Override
