@@ -65,6 +65,7 @@ import org.graalvm.nativeimage.impl.InternalPlatform;
 import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
+import com.oracle.svm.core.debug.SubstrateDebugInfoInstaller;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.heap.ReferenceHandler;
 import com.oracle.svm.core.hub.DynamicHubUtils;
@@ -614,8 +615,8 @@ public class SubstrateOptions {
 
     private static void validateRuntimeDebugInfo(HostedOptionKey<Boolean> optionKey) {
         if (optionKey.getValue()) {
-            if (!useDebugInfoGeneration()) {
-                throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The option can only be enabled if debug info generation is enabled ('-g')");
+            if (!useDebugInfoGeneration() && SubstrateDebugInfoInstaller.Options.hasRuntimeDebugInfoFormatSupport(SubstrateDebugInfoInstaller.DEBUG_INFO_OBJFILE_NAME)) {
+                throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The 'objfile' runtime debug info format requires debug info generation ('-g')");
             } else if (!OS.LINUX.isCurrent()) {
                 throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The option is only supported on Linux.");
             } else if (!RuntimeCompilation.isEnabled()) {
