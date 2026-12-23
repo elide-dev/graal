@@ -2499,7 +2499,7 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
 
     def target_libs(self, target):
         for toolchain, delegate in self.delegates.items():
-            if toolchain.spec.target == target:
+            if toolchain.spec.target.name == target.name:
                 return delegate.libs
         mx.abort("could not find libs for target " + target.name)
 
