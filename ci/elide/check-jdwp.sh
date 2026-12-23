@@ -33,20 +33,57 @@ EOF2
 # The image looks for libsvmjdwp next to its executable (or in a Java home's lib).
 "${home}/bin/native-image" --macro:svmjdwp-library -o "${work}/libsvmjdwp"
 
-./hello-jdwp -XX:JDWPOptions=transport=dt_socket,server=y,address=127.0.0.1:${port},suspend=y x y > run.log 2>&1 &
-pid=$!
-for _ in $(seq 1 120); do
-  grep -q 'Listening for transport' run.log && break
-  kill -0 "${pid}" 2>/dev/null || break
-  sleep 0.5
-done
-(printf 'stop in Hello.depth\ncont\n'; sleep 5; printf 'where\nclear Hello.depth\ncont\n'; sleep 5) \
-  | perl -e 'alarm 120; exec @ARGV' "${home}/bin/jdb" -attach "127.0.0.1:${port}" > jdb.log 2>&1 || true
-status=0
-wait "${pid}" || status=$?
-cat run.log jdb.log
+# jdb prints each event before it selects the suspended thread. Wait for the
+# following main[1] prompt (which has no newline) before sending commands.
+python3 - "${home}/bin/jdb" "127.0.0.1:${port}" <<'PY'
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
 
-[ "${status}" -eq 0 ] || { echo "hello-jdwp exited with ${status}"; exit 1; }
+jdb_path, address = sys.argv[1:]
+deadline = time.monotonic() + 120
+children = []
+
+def start(log, *args):
+    with log.open("wb") as output:
+        child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
+    children.append(child)
+    return child
+
+def expect(child, log, pattern):
+    while child.poll() is None and time.monotonic() < deadline:
+        if re.search(pattern, log.read_bytes(), re.DOTALL):
+            return
+        time.sleep(0.1)
+    sys.exit(f"{log}: did not see {pattern!r} before exit or timeout")
+
+run_log, jdb_log = Path("run.log"), Path("jdb.log")
+try:
+    app = start(run_log, "./hello-jdwp", f"-XX:JDWPOptions=transport=dt_socket,server=y,address={address},suspend=y", "x", "y")
+    expect(app, run_log, b"Listening for transport")
+    jdb = start(jdb_log, jdb_path, "-attach", address)
+    expect(jdb, jdb_log, rb"VM Started:.*main\[1\]")
+    jdb.stdin.write(b"stop in Hello.depth\ncont\n")
+    jdb.stdin.flush()
+    expect(jdb, jdb_log, rb"Breakpoint hit: .*Hello\.depth.*main\[1\]")
+    jdb.stdin.write(b"where\nclear Hello.depth\ncont\n")
+    jdb.stdin.flush()
+    for child in (app, jdb):
+        status = child.wait(timeout=deadline - time.monotonic())
+        if status:
+            sys.exit(f"{child.args[0]} exited with {status}")
+finally:
+    for child in reversed(children):
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+    for log in (run_log, jdb_log):
+        if log.exists():
+            sys.stdout.buffer.write(log.read_bytes())
+PY
+
 grep -q 'hello 100' run.log || { echo "hello-jdwp printed the wrong output"; exit 1; }
 grep -q 'Breakpoint hit: .*Hello.depth' jdb.log || { echo "jdb did not stop in Hello.depth"; exit 1; }
 grep -q 'Hello.depth (Hello.java:7)' jdb.log || { echo "jdb printed no stack for Hello.depth"; exit 1; }

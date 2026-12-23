@@ -48,9 +48,9 @@ env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   # Keep SDK precomputation out of release builds, including on persistent runners.
   ROTE_PLATFORM_PRODUCER: ""
-  GRAALJS_REF: 0cdeee9a5a15dc73e1e5b8f9902ffdd68f2aeba9
+  GRAALJS_REF: 2a6531b1e816b14dbfb10e256ce146d7b40d47a3
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: f165bdaeee663c0af7e0c288ce5a9078a3cdb8ce
+  GRAALPYTHON_REF: 339cc8b60cc487239f5f469aa8e733bb53abba4b
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -977,9 +977,12 @@ jobs:
         with:
           path: graal-src
           sparse-checkout: ci/elide
-      - name: Link the release scripts
+      - name: Prepare a clean assembly workspace
         shell: bash
-        run: ln -s graal-src/ci/elide graal-ci
+        run: |
+          # The sparse checkout leaves these job outputs from previous runs on persistent runners.
+          rm -rf -- stage natives graal-ci
+          ln -s graal-src/ci/elide graal-ci
       - name: Refuse to overwrite a published version
         if: needs.meta.outputs.publish == 'true'
         shell: bash
@@ -1038,13 +1041,11 @@ jobs:
               echo "::error::missing ${sanitizer} native-library add-on"
               exit 1
             fi
-            (cd "$(dirname "${archive}")" && sha256sum -c "$(basename "${archive}").sha256")
           done
+          (cd "stage/${VERSION}/dist" && sha256sum --strict -c -- *.sha256)
       - name: Stage component repositories with merged native resources
         shell: bash
         run: |
-          archive="graalvm-ce-${VERSION}-linux-amd64.tar.gz"
-          (cd "stage/${VERSION}/dist" && sha256sum -c "$archive.sha256")
           python3 graal-ci/stage-language-repos.py stage "${VERSION}"
           for repo in graaljs graalpython replay; do
             python3 graal-ci/check-maven-closure.py "stage/${repo}/${VERSION}"
