@@ -768,7 +768,7 @@ public final class CodeInfoDecoder {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     private static long advanceOffset(long entryOffset, int entryFlags, boolean encodeDeoptReturnValue) {
         counters().advanceOffset.inc();
-        return entryOffset + CodeInfoFormat.entrySize(entryFlags, encodeDeoptReturnValue);
+        return entryOffset + CodeInfoFormat.lookupEntrySize(entryFlags, encodeDeoptReturnValue);
     }
 
     @Fold
