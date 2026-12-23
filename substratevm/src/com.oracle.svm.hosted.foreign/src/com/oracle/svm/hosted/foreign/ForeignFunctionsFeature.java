@@ -1240,6 +1240,14 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                         "jdk.internal.foreign.HeapMemorySegmentImpl$OfDouble")) {
             Class<?> concreteHeapSegmentImpl = ReflectionUtil.lookupClass(heapSegmentImpl);
             registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(concreteHeapSegmentImpl, "unsafeGetBase"));
+            for (Method method : concreteHeapSegmentImpl.getDeclaredMethods()) {
+                if (method.isBridge() && method.isSynthetic() && method.getParameterCount() == 0 &&
+                                ((method.getName().equals("unsafeGetBase") && method.getReturnType() == Object.class) ||
+                                                (method.getName().equals("unsafeGetOffset") && method.getReturnType() == long.class))) {
+                    // The covariant bridge forwards to an accessor checked below, but may not be inlined.
+                    registerSafeArenaAccessorMethod(metaAccess, method);
+                }
+            }
         }
 
         /*
@@ -1280,7 +1288,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     private void verifySegmentAccessorImplementations(MetaAccessProvider metaAccess, Class<?> klass) {
         VMError.guarantee(klass.isSealed() || Modifier.isFinal(klass.getModifiers()), "Memory segment implementation %s must be sealed or final", klass.getName());
         for (Method method : klass.getDeclaredMethods()) {
-            if ((method.getName().equals("unsafeGetBase") || method.getName().equals("unsafeGetOffset")) && !Modifier.isAbstract(method.getModifiers()) && !method.isBridge()) {
+            if ((method.getName().equals("unsafeGetBase") || method.getName().equals("unsafeGetOffset")) && !Modifier.isAbstract(method.getModifiers())) {
                 VMError.guarantee(neverAccessesSharedArenaMethods.contains(metaAccess.lookupJavaMethod(method)), "%s must be registered as safe arena accessor", method);
             }
         }
