@@ -50,7 +50,7 @@ env:
   ROTE_PLATFORM_PRODUCER: ""
   GRAALJS_REF: 0cdeee9a5a15dc73e1e5b8f9902ffdd68f2aeba9
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: ac8d569484591ed080c64090208f076c2930867a
+  GRAALPYTHON_REF: f165bdaeee663c0af7e0c288ce5a9078a3cdb8ce
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -93,7 +93,7 @@ env:
   # read bitcode from a newer major, so this must not be newer than theirs. The Linux legs use
   # the pinned Elide toolchain for reproducible compiler and linker versions.
   LTO_LLVM_MAJOR: "23"
-  ELIDE_TOOLCHAIN_VERSION: "2026.12.4-dev.15dcf49"
+  ELIDE_TOOLCHAIN_VERSION: "2026.12.5"
   # Hardware CFI (-H:CFI=HW, CET shadow stacks, linux-amd64; elide-dev/graal#337, 25.7 line and
   # later): an image is marked for shadow stacks only if every object it links is, and LabsJDK's
   # static libraries (lib/static/linux-amd64/glibc) are built without -fcf-protection. When "true",
@@ -247,26 +247,40 @@ jobs:
       # natives would otherwise ship with this release.
       - name: Remove previous output
         run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt cet-work cet-static-libs "${RUNNER_TEMP}"/graalvm-ee-*
-      # The Cosmo artifact from the development run targets a different base.
-      # Keep the matched pair in its own home. Install the primary toolchain last.
-      - name: Install Cosmopolitan and its matching toolchain
-        if: matrix.platform == 'linux-amd64'
-        id: cosmo
-        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
-        with:
-          version: "2026.12.3"
-          addon: cosmo
-      - name: Fetch the pinned Elide toolchain
+      # Use the published bundles on all four platforms. Only Linux installs the full toolchain.
+      - name: Fetch and verify the Elide toolchain
         id: tools
-        uses: $/.github/actions/elide-dev-toolchain
-        with:
-          version: ${{ env.ELIDE_TOOLCHAIN_VERSION }}
-          platform: ${{ matrix.platform }}
+        run: |
+          case "$PLATFORM" in
+            linux-amd64)
+              bundle=linux-amd64
+              sha=cac208b1788bb0e77a313214fdb68b9407f6f3a2664527239f44bce313618ed9 ;;
+            linux-aarch64)
+              bundle=linux-arm64
+              sha=d594c0642f24b561cc74c845c697fba3aa70ac5b3b0b05d7d686fa00a33a3867 ;;
+            macos-aarch64)
+              bundle=darwin-arm64
+              sha=04e0155ec52aa3631a1a5d5b080ed163debc6ff0d4310f54d243e292a29d75b9 ;;
+            windows-amd64)
+              bundle=windows-amd64-llvm-c
+              sha=097b1aa0964ad515cc9d53989002dc59050c2c5e8cadf12505c483225457757f ;;
+            *) echo "::error::Unknown toolchain platform $PLATFORM"; exit 1 ;;
+          esac
+          file="elide-toolchain-${ELIDE_TOOLCHAIN_VERSION}-$bundle.tar.xz"
+          cd "$RUNNER_TEMP"
+          curl -fLsS --retry 4 -o "$file" "https://github.com/elide-dev/toolchain/releases/download/v${ELIDE_TOOLCHAIN_VERSION}/$file"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "$sha  $file" | shasum -a 256 -c -
+          else
+            echo "$sha  $file" | sha256sum -c -
+          fi
+          echo "archive=$RUNNER_TEMP/$file" >> "$GITHUB_OUTPUT"
       - name: Install Elide toolchain (Linux)
         if: runner.os == 'Linux'
-        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
+        uses: elide-dev/toolchain/action@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6  # v2026.12.5
         with:
           archive: ${{ steps.tools.outputs.archive }}
+          addon: ${{ matrix.platform == 'linux-amd64' && 'cosmo' || '' }}
       - name: Install the Mach-O linker and LLVM C library (macOS)
         if: runner.os == 'macOS'
         env:
@@ -441,8 +455,6 @@ jobs:
 
       - name: Build static JDK libraries for Native Image --libc=cosmo (linux-amd64)
         if: matrix.platform == 'linux-amd64'
-        env:
-          ELIDE_TOOLCHAIN_HOME: ${{ steps.cosmo.outputs.home }}
         run: |
           ./cosmo-jdk-src/make/scripts/build-cosmo-static-libs.sh "${JAVA_HOME}" "${ELIDE_TOOLCHAIN_HOME}" "${WS}/cosmo-work" "${WS}/cosmo-static-libs"
           echo "${ELIDE_TOOLCHAIN_HOME}/libexec/cosmocc/bin" >> "${GITHUB_PATH}"
@@ -465,7 +477,6 @@ jobs:
       - name: Build GraalVM (Unix)
         if: runner.os != 'Windows'
         env:
-          ELIDE_COSMO_TOOLCHAIN_HOME: ${{ steps.cosmo.outputs.home }}
           COSMO_STATIC_JDK_LIBS: ${{ matrix.platform == 'linux-amd64' && format('{0}/cosmo-static-libs', env.WS) || '' }}
           DIST_IMPORTS: ${{ env.DIST_IMPORTS }},${{ env.SVMGC_IMPORTS }}
           DIST_COMPONENTS: ${{ env.DIST_COMPONENTS }},${{ env.SVMGC_COMPONENTS }},${{ env.LLVM_BACKEND_COMPONENTS }}
@@ -517,8 +528,6 @@ jobs:
           ls -la "${WS}/out/dist"
       - name: Check Native Image --libc=cosmo in the CE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64'
-        env:
-          ELIDE_TOOLCHAIN_HOME: ${{ steps.cosmo.outputs.home }}
         run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-dist.out | cut -d= -f2-)"
       - name: Smoke test -H:CFI=HW (linux-amd64)
         if: matrix.platform == 'linux-amd64' && env.CET_STATIC_LIBS == 'true'
@@ -619,8 +628,6 @@ jobs:
           python3 graal/ci/elide/check-static-library.py "${home}"
       - name: Check Native Image --libc=cosmo in the EE archive (linux-amd64)
         if: matrix.platform == 'linux-amd64' && env.BUILD_EE == 'true'
-        env:
-          ELIDE_TOOLCHAIN_HOME: ${{ steps.cosmo.outputs.home }}
         run: ./graal/ci/elide/check-cosmo-archive.sh "$(grep '^archive=' build-ee.out | cut -d= -f2-)"
       - name: Check Native Image JDWP EE (Unix)
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
