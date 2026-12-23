@@ -40,6 +40,7 @@ import com.oracle.svm.interpreter.metadata.profile.MethodProfile;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompilationManager;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompilationRequest;
+import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompileStateMachine;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.util.VMError;
@@ -128,7 +129,11 @@ public final class RistrettoOSRSupport {
         // Recover the method here so backedge handlers need not keep it live across counting.
         InterpreterResolvedJavaMethod method = frame.getMethod();
         RistrettoMethod rMethod = RistrettoMethod.getOrCreate(method);
-        if (rMethod.getOrCreateProfile().getOSRBackedgeCount(targetBCI) > RistrettoOptions.getJITCompilerOSRBackedgeThreshold() && RistrettoOptions.matchesJITCompileOnly(method)) {
+        long backedges = rMethod.getOrCreateProfile().getOSRBackedgeCount(targetBCI);
+        RistrettoCompilationRequest invocation = rMethod.getInvocationCompilationRequest();
+        boolean invocationRunning = invocation != null && invocation.isRunning();
+        if (RistrettoCompileStateMachine.shouldSubmitOSR(invocationRunning, backedges, RistrettoOptions.getJITCompilerOSRBackedgeThreshold(),
+                        RistrettoOptions.JITCompilerThreadCount.getValue(), RistrettoOptions.useBlockingCompilation()) && RistrettoOptions.matchesJITCompileOnly(method)) {
             int requestId = rMethod.claimOSRCompilationRequest(targetBCI);
             if (requestId != RistrettoMethod.NO_OSR_COMPILATION_REQUEST) {
                 RistrettoCompilationManager manager = RistrettoCompilationManager.get();

@@ -72,6 +72,9 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
      */
     private final int priority;
 
+    /** A scheduling hint only. Compilation claims and publication remain independent. */
+    private volatile boolean running;
+
     /** One-way publication bit for a request that can no longer install code. */
     private volatile boolean completed;
 
@@ -134,9 +137,14 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
         return Integer.compare(priority, o.priority);
     }
 
+    public boolean isRunning() {
+        return running;
+    }
+
     @Override
     public InstalledCode call() throws Exception {
         boolean compilationStarted = false;
+        running = true;
         try (DebugContext debug = openDebugContext();
                         DebugContext.Activation _ = debug.activate()) {
             compilationStarted = true;
@@ -147,6 +155,8 @@ public class RistrettoCompilationRequest implements Comparable<RistrettoCompilat
                 onCompilationFailure();
             }
             throw t;
+        } finally {
+            running = false;
         }
     }
 
