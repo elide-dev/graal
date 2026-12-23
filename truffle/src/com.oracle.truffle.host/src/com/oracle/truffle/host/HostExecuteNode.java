@@ -1027,13 +1027,18 @@ abstract class HostExecuteNode extends Node {
         @Override
         @ExplodeLoop
         boolean execute(Object test, InteropLibrary interop, HostContext context) {
+            Class<?> sourceType = null;
+            Object sourceValue = HostTargetMappingNode.NO_RESULT;
             for (int i = 0; i < otherMappingNodes.length; i++) {
                 HostTargetMapping mapping = otherMappings[i];
                 if (mapping.hostPriority > priority) {
                     break;
                 }
-                Object result = otherMappingNodes[i].execute(test, mapping, context, interop, true);
-                if (result == Boolean.TRUE) {
+                if (!HostTargetMappingNode.canReuseSource(context, sourceType, mapping)) {
+                    sourceType = mapping.sourceType;
+                    sourceValue = otherMappingNodes[i].execute(test, mapping, context, interop, true);
+                }
+                if (sourceValue != HostTargetMappingNode.NO_RESULT && HostTargetMappingNode.applyMapping(context, mapping, sourceValue, true) == Boolean.TRUE) {
                     return false;
                 }
             }
@@ -1043,8 +1048,11 @@ abstract class HostExecuteNode extends Node {
                 if (mapping.hostPriority > priority) {
                     break;
                 }
-                Object result = mappingNodes[i].execute(test, mapping, context, interop, true);
-                if (result == Boolean.TRUE) {
+                if (!HostTargetMappingNode.canReuseSource(context, sourceType, mapping)) {
+                    sourceType = mapping.sourceType;
+                    sourceValue = mappingNodes[i].execute(test, mapping, context, interop, true);
+                }
+                if (sourceValue != HostTargetMappingNode.NO_RESULT && HostTargetMappingNode.applyMapping(context, mapping, sourceValue, true) == Boolean.TRUE) {
                     return true;
                 }
             }

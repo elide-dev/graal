@@ -24,6 +24,9 @@
  */
 package com.oracle.svm.truffle.api;
 
+import java.lang.ref.SoftReference;
+import java.lang.ref.WeakReference;
+
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
@@ -38,6 +41,9 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 
 @SingletonTraits(access = BuildtimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public final class SubstrateKnownTruffleTypes extends KnownTruffleTypes {
+
+    public final ResolvedJavaType weakReference = lookupType(WeakReference.class);
+    public final ResolvedJavaType softReference = lookupType(SoftReference.class);
 
     public SubstrateKnownTruffleTypes(TruffleCompilerRuntime runtime, MetaAccessProvider metaAccess, ConstantReflectionProvider constantReflection) {
         super(runtime, metaAccess, constantReflection);
