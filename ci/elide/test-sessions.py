@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -64,7 +66,8 @@ class SessionTest(unittest.TestCase):
 
     def test_collector_replay(self):
         name = 'sessions-shenandoah'
-        work = self.file.parent
+        work = self.root.resolve() / 'bench, trial' / 'shenandoah'
+        work.mkdir(parents=True)
         args = ['--gc=shenandoah', '-H:+UnlockExperimentalVMOptions', '-H:+VMContinuations',
                 '-H:-UnlockExperimentalVMOptions', 'Sessions']
         (work / 'default.iprof').write_bytes(b'iprof')
@@ -82,8 +85,9 @@ class SessionTest(unittest.TestCase):
                                        'BOLT layout matched 2 methods, reordered blocks in 1 methods\n')
                 if any('--symbol-ordering-file' in arg for arg in argv[1:]):
                     self.assertIn(name, argv)
-                    self.assertIn(f'-H:NativeLinkerOption=-Wl,--symbol-ordering-file={work}/shenandoah.order', argv)
-                    self.assertIn(f'-H:NativeLinkerOption=-Wl,--Map={work}/shenandoah.map', argv)
+                    for flag, file in (('--symbol-ordering-file', 'shenandoah.order'), ('--Map', 'shenandoah.map')):
+                        index = argv.index(f'-H:NativeLinkerOption={flag}={work / file}')
+                        self.assertEqual(argv[index - 1], '-H:NativeLinkerOption=-Xlinker')
                     (work / 'shenandoah.map').write_text('svm_gc_collect')
             return subprocess.CompletedProcess(argv, 0)
 
@@ -117,6 +121,19 @@ class SessionTest(unittest.TestCase):
             evidence['commands'][-1].remove(sessions.COLLECTOR_LINK[-1])
             with self.assertRaises(ValueError):
                 sessions.comparable_commands('shenandoah', work / name, evidence)
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('clang') and shutil.which('ld.lld'),
+                         'requires Clang and LLD on Linux')
+    def test_collector_link_path(self):
+        work = self.root / 'bench, trial'
+        work.mkdir()
+        (work / 'shenandoah.order').write_text('main\n')
+        prefix = '-H:NativeLinkerOption='
+        flags = [peak_samples.link_option(arg, work).removeprefix(prefix)
+                 for arg in peak_samples.COLLECTOR_LINK if arg.startswith(prefix)]
+        subprocess.run(['clang', '-fuse-ld=lld', *flags, '-x', 'c', '-', '-o', 'sample'],
+                       cwd=self.root, input=b'int main(void) { return 0; }', check=True)
+        self.assertIn('main', (work / 'shenandoah.map').read_text())
 
     def test_inputs(self):
         original = self.file.read_text()

@@ -17,8 +17,9 @@ DISTRIBUTIONS = {'g1': 'stock', 'shenandoah': 'elide'}
 PLAN = ['-H:+UnlockExperimentalVMOptions', '-H:-StripDebugInfo', '-H:NativeLinkerOption=-Wl,--emit-relocs',
         '-H:BOLTLayoutOutput=original.layout', '-H:-UnlockExperimentalVMOptions']
 REPLAY = ['-H:+UnlockExperimentalVMOptions', '-H:BOLTLayoutInput=layout.plan', '-H:-UnlockExperimentalVMOptions']
-COLLECTOR_LINK = ['-H:-StripDebugInfo', '-H:NativeLinkerOption=-Wl,--symbol-ordering-file=shenandoah.order',
-                  '-H:NativeLinkerOption=-Wl,--Map=shenandoah.map']
+COLLECTOR_LINK = ['-H:-StripDebugInfo',
+                  '-H:NativeLinkerOption=-Xlinker', '-H:NativeLinkerOption=--symbol-ordering-file=shenandoah.order',
+                  '-H:NativeLinkerOption=-Xlinker', '-H:NativeLinkerOption=--Map=shenandoah.map']
 RUNTIME = ['-Xmx384m', '-Djdk.virtualThreadScheduler.parallelism=4']
 
 
