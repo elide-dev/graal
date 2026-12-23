@@ -26,7 +26,7 @@ on:
         type: string
       toolchain-version:
         description: Elide toolchain version (including the sanitizer add-ons)
-        default: "2026.12.4-dev.15dcf49"
+        default: "2026.12.5"
         required: true
         type: string
 
@@ -63,31 +63,20 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           path: graal
-      - name: Fetch the pinned development toolchain
-        if: contains(inputs.toolchain-version, '-dev.')
-        id: tools
-        uses: $/.github/actions/elide-dev-toolchain
-        with:
-          version: ${{ inputs.toolchain-version }}
-          platform: linux-amd64
       - name: Install Elide toolchain and sanitizer add-on
         id: toolchain
-        uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6  # v2026.12.3
+        uses: elide-dev/toolchain/action@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6  # v2026.12.5
         with:
           version: ${{ inputs.toolchain-version }}
-          archive: ${{ steps.tools.outputs.archive }}
           target: x86_64-unknown-linux-gnu
           sanitizer: ${{ matrix.sanitizer }}
       # The installer otherwise treats a missing ASan or TSan add-on as optional.
-      - name: Require the matching development sanitizer
-        if: steps.tools.outcome == 'success'
+      - name: Require the matching sanitizer add-on
         env:
           EXPECTED: elide-toolchain-${{ inputs.toolchain-version }}-linux-amd64-sanitizer-${{ matrix.sanitizer }}.tar.xz
           INSTALLED: ${{ steps.toolchain.outputs.sanitizer-addon }}
-          ARCHIVE: ${{ steps.tools.outputs.archive }}
         run: |
           [[ "$INSTALLED" == "$EXPECTED" ]] || { echo "::error::Expected $EXPECTED, got $INSTALLED"; exit 1; }
-          rm "$ARCHIVE"
       - name: Checkout graalpython
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
