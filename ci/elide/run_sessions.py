@@ -17,6 +17,9 @@ DISTRIBUTIONS = {'g1': 'stock', 'shenandoah': 'elide'}
 PLAN = ['-H:+UnlockExperimentalVMOptions', '-H:-StripDebugInfo', '-H:NativeLinkerOption=-Wl,--emit-relocs',
         '-H:BOLTLayoutOutput=original.layout', '-H:-UnlockExperimentalVMOptions']
 REPLAY = ['-H:+UnlockExperimentalVMOptions', '-H:BOLTLayoutInput=layout.plan', '-H:-UnlockExperimentalVMOptions']
+COLLECTOR_LINK = ['-H:-StripDebugInfo',
+                  '-H:NativeLinkerOption=-Xlinker', '-H:NativeLinkerOption=--symbol-ordering-file=shenandoah.order',
+                  '-H:NativeLinkerOption=-Xlinker', '-H:NativeLinkerOption=--Map=shenandoah.map']
 RUNTIME = ['-Xmx384m', '-Djdk.virtualThreadScheduler.parallelism=4']
 
 
@@ -25,8 +28,28 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def replay_flags(peak):
+    samples = peak.get('shenandoah_samples', 0)
+    if type(samples) is not int or not 0 <= samples <= peak.get('mapped_samples', samples):
+        raise ValueError('Invalid Shenandoah sample count')
+    if 'shenandoah_order' not in peak:
+        return REPLAY
+    order = peak['shenandoah_order']
+    fields = ('requested', 'matched', 'ordered_pairs', 'original_span', 'final_span')
+    if (not isinstance(order, dict) or not isinstance(order.get('sha256'), str) or
+            not re.fullmatch('[a-f0-9]{64}', order['sha256']) or
+            any(type(order.get(k)) is not int or order[k] < 0 for k in fields) or
+            not 0 < order['requested'] <= samples or order['matched'] > order['requested'] or
+            order['ordered_pairs'] > max(0, order['matched'] - 1) or
+            any(bool(order[k]) != bool(order['matched']) for k in ('original_span', 'final_span'))):
+        raise ValueError('Invalid Shenandoah link order evidence')
+    return [*REPLAY[:-1], *COLLECTOR_LINK, REPLAY[-1]]
+
+
 def comparable_commands(gc, image, peak):
     stock = gc == 'g1'
+    if stock and ('shenandoah_order' in peak or 'shenandoah_samples' in peak):
+        raise ValueError('Shenandoah profile on stock G1')
     phases = [('train', [])]
     if not stock:
         plan = PLAN
@@ -35,7 +58,7 @@ def comparable_commands(gc, image, peak):
                 raise ValueError('Missing timer-based BOLT samples')
             plan = [*PLAN[:-1], '-H:NativeLinkerOption=layout_timer.o', PLAN[-1]]
         phases.append(('original', plan))
-    phases.append((image.name, [] if stock else REPLAY))
+    phases.append((image.name, [] if stock else replay_flags(peak)))
     commands = []
     for (name, layout), args in zip(phases, peak['commands'], strict=True):
         flag = '--gc=G1' if stock else '--gc=shenandoah'
@@ -44,7 +67,8 @@ def comparable_commands(gc, image, peak):
         common = args[:-len(suffix)]
         pgo = '--pgo-instrument' if name == 'train' else '--pgo=default.iprof'
         if (args[-len(suffix):] != suffix or pgo not in common or
-                any(arg.startswith('--gc=') or 'VMContinuations' in arg or 'BOLTLayout' in arg for arg in common)):
+                any(arg.startswith('--gc=') or 'VMContinuations' in arg or 'BOLTLayout' in arg or
+                    '--symbol-ordering-file' in arg or '--Map=' in arg for arg in common)):
             raise ValueError(f'Unexpected Native Image arguments for {gc}')
         commands.append(common)
     if not stock and commands.pop(1) != commands[-1]:

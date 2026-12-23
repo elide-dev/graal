@@ -118,7 +118,7 @@ env:
   # a commit. The Unix legs check it out next to graal, where `--dynamicimports substratevm-gcs`
   # finds it. Windows has no Shenandoah support and builds without it.
   LABS_OPENJDK_REPOSITORY: elide-dev/labs-openjdk
-  LABS_OPENJDK_REF: 3e7449d8ed1f5102cd3d50404ff7d7506b5d6953  # 25.7-b28, ABI 250700, lazy Shenandoah startup
+  LABS_OPENJDK_REF: 2bf55183bd989943dd80645e78bc565e3e0cee5e  # 25.7-b28, ABI 250700, adaptive region reuse, recovery and ThinLTO
   # The full JDK source checkout builds only the headless static libraries for Native Image.
   # It must match the LabsJDK used by mx. Keep it separate from the reduced GC tree.
   COSMO_JDK_REF: 29ce7799a7eca2d44d4e432550ea48d8b5cc4d25  # jvmci-25.7-b28 with Cosmopolitan static libraries
@@ -351,7 +351,7 @@ jobs:
           if [ "${RUNNER_OS}" = "Linux" ]; then
             echo "LANG=C.UTF-8" >> "${GITHUB_ENV}"
             echo "LC_ALL=C.UTF-8" >> "${GITHUB_ENV}"
-            # Build SVM's static C libraries as fat LTO objects (see LTO_LLVM_MAJOR), for glibc and
+            # Build SVM, GC and Truffle static libraries as fat LTO objects (see LTO_LLVM_MAJOR), for glibc and
             # musl. The toolchain's musl clang carries its musl sysroot, whose libc.a has bitcode too.
             echo "SVM_LTO_CC=${ELIDE_TOOLCHAIN_HOME}/bin/clang" >> "${GITHUB_ENV}"
             echo "SVM_LTO_MUSL_CC=${ELIDE_TOOLCHAIN_HOME}/bin/$(uname -m)-unknown-linux-musl-clang" >> "${GITHUB_ENV}"
@@ -402,7 +402,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: cet-static-libs
-          key: cet-static-libs-linux-amd64-${{ steps.cet.outputs.jdk }}-${{ hashFiles('graal/ci/elide/build-cet-static-libs.sh', 'graal/ci/elide/cet-static-libs.py') }}
+          key: cet-static-libs-linux-amd64-${{ env.ELIDE_TOOLCHAIN_VERSION }}-${{ steps.cet.outputs.jdk }}-${{ hashFiles('graal/ci/elide/build-cet-static-libs.sh', 'graal/ci/elide/cet-static-libs.py') }}
       - name: Restore the CET devkit (linux-amd64)
         id: cet-devkit
         if: steps.cet.outcome == 'success' && steps.cet-libs.outputs.cache-hit != 'true'
@@ -551,7 +551,7 @@ jobs:
         run: |
           archive=$(grep '^archive=' build-dist.out | cut -d= -f2-)
           python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" "${archive}" smoke/hello smoke/hello-shenandoah
-      - name: Check ThinLTO bitcode of the static C libraries (Linux)
+      - name: Verify ThinLTO archives and Shenandoah profiling (Linux)
         if: runner.os == 'Linux'
         run: |
           home=$(grep '^home=' build-dist.out | cut -d= -f2-)
@@ -615,6 +615,9 @@ jobs:
         if: runner.os != 'Windows' && env.BUILD_EE == 'true'
         run: |
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
+          if [ "${RUNNER_OS}" = Linux ]; then
+            python3 graal/ci/elide/check-lto-archives.py "${ELIDE_TOOLCHAIN_HOME}/bin" "${LTO_LLVM_MAJOR}" "${home}" --ee
+          fi
           ./graal/ci/elide/smoke-ee.sh "${home}" "${PLATFORM}" smoke-ee
           python3 graal/ci/elide/check-static-library.py "${home}"
       - name: Check Native Image --libc=cosmo in the EE archive (linux-amd64)

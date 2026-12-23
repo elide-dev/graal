@@ -2309,9 +2309,9 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                     if "CC" in env:
                         mx.warn(f"Current $CC ({env['CC']}) will be overridden for '{self}'.")
 
-                    # extract CC from toolchain definition and pass it to configure via the environment
-                    def _find_cc_var():
-                        target = "printCC"
+                    # Pass the Ninja toolchain drivers to configure via the environment.
+                    def _find_tool_var(name):
+                        target = "print" + name
                         filename = "extract_toolchain_info.ninja"
 
                         with mx_native.NinjaManifestGenerator(
@@ -2322,7 +2322,7 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                             gen.include(os.path.join(self.toolchain.get_path(), "toolchain.ninja"))
                             gen.newline()
 
-                            gen.n.rule(target + "var", command="echo $CC")
+                            gen.n.rule(target + "var", command="echo $" + name)
                             gen.n.build(target, target + "var")
                             gen.newline()
 
@@ -2338,10 +2338,17 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                         if os.path.exists(candidate):
                             env[var] = candidate
 
-                    cc = _find_cc_var()
+                    cc = _find_tool_var("CC")
                     env["CC"] = cc
                     _find_tool_relative(env, cc, "OBJDUMP", "objdump")
-                    _find_tool_relative(env, cc, "AR", "ar")
+                    if self.toolchain.spec.compiler == "svm-lto":
+                        # Host binutils can load an incompatible LLVM plugin and index
+                        # only the assembly members. Keep both index writers on LLVM.
+                        ar = _find_tool_var("AR")
+                        env["AR"] = ar
+                        env["RANLIB"] = ar + " s"
+                    else:
+                        _find_tool_relative(env, cc, "AR", "ar")
                     return cmdline, cwd, env
 
                 def verify_include_dirs(self):
@@ -2424,6 +2431,12 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                         clang = os.path.join(toolchain_home, "bin", "clang")
                         resource_dir = subprocess.check_output([clang, "-print-resource-dir"], text=True).strip()
                         cflags_list += ["-idirafter", os.path.join(resource_dir, "include")]
+            if toolchain.spec.compiler == "svm-lto":
+                # libffi runs configure with its own flags, bypassing the Ninja CFLAGS.
+                # Use LLD for configure probes as the host linker may have no LLVM plugin.
+                cflags_list += ["-flto=thin", "-ffat-lto-objects", "-ffunction-sections", "-fdata-sections",
+                                "-fno-omit-frame-pointer", f"-fdebug-prefix-map={self.out_dir}=libffi"]
+                configure_args += ["LDFLAGS=-fuse-ld=lld"]
             cflags = " ".join(cflags_list)
             configure_args += [f' CFLAGS="{cflags}"', 'CPPFLAGS="-DNO_JAVA_RAW_API"']
 

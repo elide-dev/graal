@@ -4654,7 +4654,7 @@ def _lto_ninja_toolchain():
     version = re.sub(r'^clang', '', basename(cc))
     cxx = mx.get_env('SVM_LTO_CXX') or join(bin_dir, 'clang++' + version)
     ar = mx.get_env('SVM_LTO_AR') or join(bin_dir, 'llvm-ar' + version)
-    flags = '-flto=thin -ffat-lto-objects'
+    flags = '-flto=thin -ffat-lto-objects -ffunction-sections -fdata-sections -fno-omit-frame-pointer -gline-tables-only'
     toolchain = f"""
 include <ninja-toolchain:GCC_NINJA_TOOLCHAIN>
 CC={cc}
@@ -4684,7 +4684,7 @@ def _lto_musl_ninja_toolchain():
     bin_dir = dirname(cc)
     cxx = mx.get_env('SVM_LTO_MUSL_CXX') or (cc + '++' if cc.endswith('clang') else join(bin_dir, 'clang++'))
     ar = mx.get_env('SVM_LTO_MUSL_AR') or join(bin_dir, 'llvm-ar')
-    flags = '-flto=thin -ffat-lto-objects'
+    flags = '-flto=thin -ffat-lto-objects -ffunction-sections -fdata-sections -fno-omit-frame-pointer -gline-tables-only'
     toolchain = f"""
 include <ninja-toolchain:GCC_NINJA_TOOLCHAIN>
 CC={cc}

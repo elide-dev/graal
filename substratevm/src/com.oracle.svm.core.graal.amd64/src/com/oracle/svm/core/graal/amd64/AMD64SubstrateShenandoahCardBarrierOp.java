@@ -92,10 +92,7 @@ public class AMD64SubstrateShenandoahCardBarrierOp extends AMD64LIRInstruction {
 
         Label done = new Label();
 
-        // Skip if the thread register is not set up yet (very early isolate-creation code): no
-        // collection can be in progress then, so there is no remembered set to maintain.
-        masm.testq(thread, thread);
-        masm.jcc(ConditionFlag.Zero, done);
+        AMD64SubstrateShenandoahBarrierSetLIRGenerator.skipIfUnattached(crb, masm, thread, done);
 
         // The (biased) card-table base can be zero very early during thread attach, before the
         // C++ side has published it; skip the barrier in that case.

@@ -24,6 +24,11 @@ OPT = ['--pgo=default.iprof', '-H:+UnlockExperimentalVMOptions', '-H:+ContextAwa
 PLAN = ['-H:+UnlockExperimentalVMOptions', '-H:-StripDebugInfo', '-H:NativeLinkerOption=-Wl,--emit-relocs',
         '-H:BOLTLayoutOutput=original.layout', '-H:-UnlockExperimentalVMOptions']
 REPLAY = ['-H:+UnlockExperimentalVMOptions', '-H:BOLTLayoutInput=layout.plan', '-H:-UnlockExperimentalVMOptions']
+# Clang splits -Wl arguments at commas, including any in the work directory.
+COLLECTOR_ORDER = '-H:NativeLinkerOption=--symbol-ordering-file=shenandoah.order'
+COLLECTOR_MAP = '-H:NativeLinkerOption=--Map=shenandoah.map'
+COLLECTOR_LINK = ['-H:-StripDebugInfo', '-H:NativeLinkerOption=-Xlinker', COLLECTOR_ORDER,
+                  '-H:NativeLinkerOption=-Xlinker', COLLECTOR_MAP]
 
 
 def image_flags(lang, stock):
@@ -49,7 +54,7 @@ def digest(path):
 
 
 def recipe_digest():
-    files = ['peak_samples.py', 'bolt-layout.py', 'training/Greeting.java', 'training_record.py', 'training/layout_timer.c']
+    files = ['RssProbe.java', 'Compile.java', 'peak_samples.py', 'bolt-layout.py', 'training/Greeting.java', 'training_record.py', 'training/layout_timer.c']
     return hashlib.sha256(''.join(digest(Path(__file__).parent / f) for f in files).encode()).hexdigest()
 
 
@@ -64,7 +69,18 @@ def training(work, jdk, lang):
     return [], b'Hello, World!\n'
 
 
+def link_option(arg, work):
+    # The image builder runs the linker in its own temporary directory.
+    if arg == training_record.OPTION:
+        return '-H:NativeLinkerOption=' + str(work / 'layout_timer.o')
+    if arg in (COLLECTOR_ORDER, COLLECTOR_MAP):
+        flag, name = arg.rsplit('=', 1)
+        return flag + '=' + str(work / name)
+    return arg
+
+
 def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
+    work = work.resolve()
     llvm = Path(os.environ['ELIDE_TOOLCHAIN_HOME']).resolve() / 'bin'
     version = subprocess.check_output([llvm / 'clang', '--version'], text=True).splitlines()[0]
     if not re.search(r'clang version 23\.1\.6\b', version):
@@ -74,11 +90,9 @@ def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
     durations = {}
 
     def build(name, extra):
-        resolved = [('-H:NativeLinkerOption=' + str(work / 'layout_timer.o'))
-                    if arg == training_record.OPTION else arg for arg in extra]
-        cmd = [*options, *resolved, '-o', name, *args]
-        commands.append([a.replace(str(work / 'layout_timer.o'), 'layout_timer.o')
-                         .replace(str(llvm), '$LLVM').replace(str(repo), '$REPO') for a in cmd])
+        command = [*options, *extra, '-o', name, *args]
+        commands.append([a.replace(str(llvm), '$LLVM').replace(str(repo), '$REPO') for a in command])
+        cmd = [link_option(arg, work) for arg in command]
         start = time.perf_counter_ns()
         with (work / (name + '.log')).open('w') as out:
             result = subprocess.run([jdk / 'bin/native-image', *cmd], cwd=work, stdout=out, stderr=subprocess.STDOUT)
@@ -117,6 +131,7 @@ def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
                     iprof_sha256=digest(work / 'default.iprof'), training_args=runtime)
     if lang.startswith('crema-'):
         evidence['training_sha256'] = digest(guest / 'Greeting.class')
+    order = []
     if not stock:
         evidence.update(perf_event=event, perf_period=period)
         if event == training_record.TIMER:
@@ -143,7 +158,23 @@ def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
                         'planning.elf', 'layout.plan', '--function-order', 'functions',
                         '--llvm-bin', llvm], cwd=work, check=True)
         evidence['layout_sha256'] = digest(work / 'layout.plan')
-    log = build(lang, OPT if stock else [*OPT, *REPLAY])
+        if lang == 'sessions-shenandoah' and '--gc=shenandoah' in args:
+            # Java block replay cannot move C++ functions in the static collector archive.
+            original = training_record.collector_symbols(llvm, work / 'original')
+            order, evidence['shenandoah_samples'] = training_record.collector_order(
+                (work / 'functions').read_text(), (work / 'profile.fdata').read_text(), original)
+            if order:
+                (work / 'shenandoah.order').write_text('\n'.join(order) + '\n')
+                order_digest = digest(work / 'shenandoah.order')
+    replay = [*REPLAY[:-1], *COLLECTOR_LINK, REPLAY[-1]] if order else REPLAY
+    log = build(lang, OPT if stock else [*OPT, *replay])
+    if order:
+        if not (work / 'shenandoah.map').stat().st_size:
+            raise ValueError('No Shenandoah link map')
+        final = training_record.collector_symbols(llvm, work / lang)
+        layout = training_record.collector_layout(order, original, final)
+        evidence['shenandoah_order'] = dict(layout, sha256=order_digest)
+        print(f'Shenandoah BOLT order: {layout}', flush=True)
     quality = re.search(r'Profile applicability is ([\d.]+)%. Profile relevance is ([\d.]+)%', log)
     if quality:
         evidence.update(applicability_percent=float(quality[1]), relevance_percent=float(quality[2]))
