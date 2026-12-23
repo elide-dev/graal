@@ -707,6 +707,7 @@ def svm_gate_body(args, tasks):
                 # required build arguments (--add-modules=jdk.incubator.vector, ...) with
                 # @NativeImageBuildArgs, so it is excluded from the default image group above.
                 native_unittest(['com.oracle.svm.test.junit.nativeimage.foreign.SharedArenaVectorAPITest', '--build-args'] + args.extra_image_builder_arguments)
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.foreign.HeapSegmentVectorAPITest', '--build-args'] + args.extra_image_builder_arguments)
                 # Code cache size counters (non-heap memory usage) while runtime-compiled code is
                 # installed and freed, with and without compilation isolates (elide-dev/graal#227).
                 # The test class declares its build arguments with @NativeImageBuildArgs.
