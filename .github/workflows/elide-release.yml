@@ -48,9 +48,9 @@ env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
   # Keep SDK precomputation out of release builds, including on persistent runners.
   ROTE_PLATFORM_PRODUCER: ""
-  GRAALJS_REF: b275b009bc4178c8d2943617a1866e4b5375c636
+  GRAALJS_REF: 0cdeee9a5a15dc73e1e5b8f9902ffdd68f2aeba9
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: da38d8c4d36441598f38f50eab5ac9e4cd66858d
+  GRAALPYTHON_REF: ac8d569484591ed080c64090208f076c2930867a
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
