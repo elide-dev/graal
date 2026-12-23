@@ -24,8 +24,11 @@ OPT = ['--pgo=default.iprof', '-H:+UnlockExperimentalVMOptions', '-H:+ContextAwa
 PLAN = ['-H:+UnlockExperimentalVMOptions', '-H:-StripDebugInfo', '-H:NativeLinkerOption=-Wl,--emit-relocs',
         '-H:BOLTLayoutOutput=original.layout', '-H:-UnlockExperimentalVMOptions']
 REPLAY = ['-H:+UnlockExperimentalVMOptions', '-H:BOLTLayoutInput=layout.plan', '-H:-UnlockExperimentalVMOptions']
-COLLECTOR_LINK = ['-H:-StripDebugInfo', '-H:NativeLinkerOption=-Wl,--symbol-ordering-file=shenandoah.order',
-                  '-H:NativeLinkerOption=-Wl,--Map=shenandoah.map']
+# Clang splits -Wl arguments at commas, including any in the work directory.
+COLLECTOR_ORDER = '-H:NativeLinkerOption=--symbol-ordering-file=shenandoah.order'
+COLLECTOR_MAP = '-H:NativeLinkerOption=--Map=shenandoah.map'
+COLLECTOR_LINK = ['-H:-StripDebugInfo', '-H:NativeLinkerOption=-Xlinker', COLLECTOR_ORDER,
+                  '-H:NativeLinkerOption=-Xlinker', COLLECTOR_MAP]
 
 
 def image_flags(lang, stock):
@@ -70,7 +73,7 @@ def link_option(arg, work):
     # The image builder runs the linker in its own temporary directory.
     if arg == training_record.OPTION:
         return '-H:NativeLinkerOption=' + str(work / 'layout_timer.o')
-    if arg in COLLECTOR_LINK[1:]:
+    if arg in (COLLECTOR_ORDER, COLLECTOR_MAP):
         flag, name = arg.rsplit('=', 1)
         return flag + '=' + str(work / name)
     return arg
