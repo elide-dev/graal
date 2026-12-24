@@ -209,6 +209,7 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
     public boolean enableInstructionRewriting;
     public ExecutableElement fdConstructor;
     public ExecutableElement fdBuilderConstructor;
+    public ExecutableElement interceptJump;
     public ExecutableElement interceptControlFlowException;
     public ExecutableElement interceptIncomingValue;
     public ExecutableElement interceptInternalException;
@@ -393,6 +394,10 @@ public class BytecodeDSLModel extends Template implements PrettyPrintable {
 
     public TypeMirror getProvidedRootBodyTag() {
         return findProvidedTag(types.StandardTags_RootBodyTag);
+    }
+
+    public boolean hasJumpTargets() {
+        return getOperations().stream().anyMatch(op -> op.isJumpTarget);
     }
 
     public boolean isBytecodeUpdatable() {

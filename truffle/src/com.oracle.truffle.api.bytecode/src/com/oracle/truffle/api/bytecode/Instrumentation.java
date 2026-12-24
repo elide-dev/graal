@@ -88,6 +88,17 @@ public @interface Instrumentation {
     boolean forceCached() default false;
 
     /**
+     * Whether this operation is a destination for {@link BytecodeRootNode#interceptJump}.
+     * The operation must return void and take no dynamic operands. Constant operands are allowed.
+     * The generated instruction has an integer argument named {@code stack_height} that records
+     * its operand stack depth. The root must override the hook and disable
+     * {@link GenerateBytecode#enableBlockScoping() block scoping}.
+     *
+     * @since 25.7
+     */
+    boolean isJumpTarget() default false;
+
+    /**
      * Optional documentation for the instrumentation. This documentation is included in the javadoc
      * for the generated interpreter.
      *

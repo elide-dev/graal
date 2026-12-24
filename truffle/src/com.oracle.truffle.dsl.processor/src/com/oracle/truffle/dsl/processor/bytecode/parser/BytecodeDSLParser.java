@@ -433,6 +433,7 @@ public class BytecodeDSLParser extends AbstractParser<BytecodeDSLModels> {
         }
 
         // Extract hook implementations.
+        model.interceptJump = ElementUtils.findMethod(typeElement, "interceptJump");
         model.interceptControlFlowException = ElementUtils.findMethod(typeElement, "interceptControlFlowException");
         model.interceptIncomingValue = ElementUtils.findMethod(typeElement, "interceptIncomingValue");
         model.interceptInternalException = ElementUtils.findMethod(typeElement, "interceptInternalException");

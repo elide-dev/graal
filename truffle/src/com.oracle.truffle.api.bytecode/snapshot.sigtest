@@ -253,6 +253,7 @@ meth public com.oracle.truffle.api.exception.AbstractTruffleException interceptT
 meth public com.oracle.truffle.api.source.Source getSource()
 meth public com.oracle.truffle.api.source.SourceSection ensureSourceSection()
 meth public com.oracle.truffle.api.source.SourceSection ensureSourceSectionWithContent()
+meth public int interceptJump(com.oracle.truffle.api.nodes.ControlFlowException,com.oracle.truffle.api.frame.VirtualFrame,com.oracle.truffle.api.bytecode.BytecodeNode,int)
 meth public java.lang.Object getInstrumentationNodeObject(com.oracle.truffle.api.bytecode.TagTreeNode)
 meth public java.lang.Object interceptControlFlowException(com.oracle.truffle.api.nodes.ControlFlowException,com.oracle.truffle.api.frame.VirtualFrame,com.oracle.truffle.api.bytecode.BytecodeNode,int) throws java.lang.Throwable
 meth public java.lang.Object interceptIncomingValue(java.lang.Object)
@@ -594,6 +595,7 @@ CLSS public abstract interface !annotation com.oracle.truffle.api.bytecode.Instr
  anno 0 java.lang.annotation.Target(java.lang.annotation.ElementType[] value=[TYPE])
 intf java.lang.annotation.Annotation
 meth public abstract !hasdefault boolean forceCached()
+meth public abstract !hasdefault boolean isJumpTarget()
 meth public abstract !hasdefault boolean storeBytecodeIndex()
 meth public abstract !hasdefault java.lang.String javadoc()
 

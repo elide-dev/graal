@@ -151,6 +151,9 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
         }
 
         add(createFindBytecodeIndex2());
+        if (model().hasJumpTargets()) {
+            add(createJumpStackHeight());
+        }
         add(createReadValidBytecode());
 
         continueAt = add(new CodeExecutableElement(Set.of(ABSTRACT), type(long.class), "continueAt"));
@@ -1186,6 +1189,27 @@ final class AbstractBytecodeNodeElement extends AbstractElement {
                         new String[]{"frame", "operationNode"}, new TypeMirror[]{types.Frame, types.Node});
         ex.getModifiers().add(ABSTRACT);
         return ex;
+    }
+
+    private CodeExecutableElement createJumpStackHeight() {
+        CodeExecutableElement method = new CodeExecutableElement(Set.of(FINAL), type(int.class), "jumpStackHeight", new CodeVariableElement(type(int.class), "jumpBci"));
+        CodeTreeBuilder b = method.createBuilder();
+        b.lineComment("Check the instruction boundary before reading a language-supplied index.");
+        b.startFor().type(types.Instruction).string(" instruction : getInstructions()").end().startBlock();
+        b.startIf().string("instruction.getBytecodeIndex() == jumpBci").end().startBlock();
+        b.startSwitch().string("instruction.getOperationCode()").end().startBlock();
+        for (InstructionModel instruction : model().getInstructions()) {
+            if (instruction.operation != null && instruction.operation.isJumpTarget) {
+                b.startCase().tree(parent.createInstructionConstant(instruction)).end().startCaseBlock();
+                b.startReturn().tree(BytecodeRootNodeElement.readImmediate("bytecodes", "jumpBci", instruction.getImmediate(ImmediateKind.STACK_POINTER))).end();
+                b.end();
+            }
+        }
+        b.end(); // switch
+        b.statement("break");
+        b.end(2);
+        b.startThrow().startNew(type(IllegalArgumentException.class)).doubleQuote("Invalid instrumentation jump target.").end(2);
+        return parent.withTruffleBoundary(method);
     }
 
     private CodeExecutableElement createReadValidBytecode() {

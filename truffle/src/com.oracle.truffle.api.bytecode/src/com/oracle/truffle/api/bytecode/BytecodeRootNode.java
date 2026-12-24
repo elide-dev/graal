@@ -150,6 +150,33 @@ public interface BytecodeRootNode {
     }
 
     /**
+     * Optional hook for debugger jumps requested by an instrumentation instruction. The interpreter
+     * calls this hook before {@link #interceptControlFlowException} when the root declares an
+     * {@link Instrumentation#isJumpTarget() instrumentation jump target}. Configured
+     * {@link GenerateBytecode#unwindExceptions() unwind exceptions} bypass the hook.
+     * <p>
+     * Return the index of an enabled jump target in the supplied bytecode node. The interpreter
+     * discards excess operands and resumes at that instruction. An invalid target or a jump that
+     * would increase the stack height raises {@link IllegalArgumentException}.
+     * <p>
+     * A jump bypasses exception handlers and cleanup code. The language must ensure the remaining
+     * operands, initialized locals, and active scopes (including tags and exception handlers) are
+     * compatible with the destination. Return {@code -1} for unrelated exceptions so that normal
+     * exception handling proceeds.
+     *
+     * @param ex the control flow exception
+     * @param frame the frame at the point the exception was thrown
+     * @param bytecodeNode the bytecode node executing when the exception was thrown
+     * @param bytecodeIndex the bytecode index of the instruction that caused the exception
+     * @return the target bytecode index, or {@code -1} to continue exception handling
+     * @since 25.7
+     */
+    @SuppressWarnings("unused")
+    default int interceptJump(ControlFlowException ex, VirtualFrame frame, BytecodeNode bytecodeNode, int bytecodeIndex) {
+        return -1;
+    }
+
+    /**
      * Optional hook invoked when a {@link ControlFlowException} is thrown during execution. This
      * hook is not invoked for exceptions configured by
      * {@link GenerateBytecode#unwindExceptions()}. It can do one of four things:

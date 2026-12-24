@@ -646,6 +646,17 @@ public class InstrumentationTest extends AbstractInstructionTest {
             }
         }
 
+        @ExpectError({"A jump target must return void and take no dynamic operands.", //
+                        "A jump target requires enableBlockScoping = false.", //
+                        "A jump target requires the root node to override interceptJump."})
+        @Instrumentation(isJumpTarget = true)
+        static final class InvalidJumpTarget {
+            @Specialization
+            public static Object doDefault(Object operand) {
+                return operand;
+            }
+        }
+
         @ExpectError("An @Instrumentation operation cannot have more than one dynamic operand. " +
                         "Instrumentations must have transparent stack effects. " + //
                         "Remove the additional operands to resolve this.")
