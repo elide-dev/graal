@@ -183,7 +183,9 @@ public final class RoteGraphs {
             }
         }
         String result = type(ret.result());
-        return "define " + result + " @" + graph.name + "(" + String.join(", ", args) + ") {\n" + body +
+        // The same class can occur in the SDK and in several Maven artifacts. Coalesce
+        // identical bodies and keep --export-dynamic from retaining every unused method.
+        return "define weak_odr hidden " + result + " @" + graph.name + "(" + String.join(", ", args) + ") {\n" + body +
                         "  ret " + result + " " + values.get(ret.result()) + "\n}\n";
     }
 

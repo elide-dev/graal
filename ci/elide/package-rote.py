@@ -31,11 +31,23 @@ def add(archive, name, data):
     archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
+def specialize(portable, triple, llvm):
+    return subprocess.check_output([llvm / "opt", f"-mtriple={triple}", "-passes=default<O2>",
+                                    "-module-summary", "-module-hash", "-verify-each", "-o", "-"], input=portable)
+
+
 def finish(pack, binding, ir, llvm):
     """Assemble the original expression once, then specialize the same bytes for each target."""
     with zipfile.ZipFile(pack, "a") as archive:
         graphs = archive.read(PREFIX + "graphs.tsv")
         count = graphs.count(b"\n")
+        functions = archive.read(PREFIX + "functions.jsonl")
+        # More than one SDK source may name the same class. Each unique symbol
+        # must resolve to one graph with the same calling convention.
+        signatures = {(symbol, desc) for _, _, _, desc, symbol in map(json.loads, functions.splitlines())}
+        definitions = {tuple(line.split("\t", 2)[:2]) for line in graphs.decode("ascii").splitlines()}
+        if signatures != definitions or len(definitions) != count:
+            raise ValueError(f"Inconsistent scalar index in {pack}")
         if count != ir.count(b"define ") or (pack.suffix == ".zip" and not count):
             raise ValueError(f"Incomplete graph lowering in {pack}")
         files = {}
@@ -43,8 +55,7 @@ def finish(pack, binding, ir, llvm):
             portable = subprocess.check_output([llvm / "llvm-as", "-o", "-"], input=ir)
             files["portable"] = portable
             for triple in TARGETS:
-                files[triple] = subprocess.check_output([llvm / "opt", f"-mtriple={triple}", "-passes=default<O2>",
-                                                         "-verify-each", "-o", "-"], input=portable)
+                files[triple] = specialize(portable, triple, llvm)
             for name, data in files.items():
                 # Darwin writes a bitcode wrapper with a different magic.
                 if not data.startswith((b"BC\xc0\xde", b"\xde\xc0\x17\x0b")):
@@ -52,6 +63,7 @@ def finish(pack, binding, ir, llvm):
                 add(archive, name + ".bc", data)
         manifest = {"format": "rote-jvm-methods-v1", "release": 25, **binding, "graphs": count,
                     "graphFormat": "graal-scalar-v1", "llvm": llvm_version(llvm),
+                    "functions": hashlib.sha256(functions).hexdigest(), "thinLTO": list(TARGETS) if count else [],
                     "bitcode": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
         add(archive, "manifest.json", (json.dumps(manifest, sort_keys=True) + "\n").encode())
         return count
@@ -68,7 +80,8 @@ def generate(sdk, llvm, work, binaries, platforms):
     java = sdk / "bin/java"
     subprocess.run([sdk / "bin/javac", "-proc:none", *EXPORTS, "-d", work, HERE / "RoteMethods.java",
                     HERE / "RoteGraphs.java"], check=True)
-    subprocess.run([java, "-Xmx768m", "-cp", work, "RoteMethods", "--jars", *binaries], check=True)
+    if binaries:
+        subprocess.run([java, "-Xmx768m", "-cp", work, "RoteMethods", "--jars", *binaries], check=True)
     packs = {p.with_name(p.stem + "-rote-methods.jar"): {"artifact": STAGE["sha256"](p)} for p in binaries}
     for path in platforms:
         pin = path.with_suffix(".platform").read_text().strip()

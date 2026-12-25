@@ -71,6 +71,85 @@ Callers remain responsible for Java method resolution, class initialization, and
 Do not substitute these functions for Java entry points.
 See [Reusable Native Image Analysis](../../../substratevm/docs/architecture/REUSABLE-ANALYSIS.md#portable-method-data) for the graph format and limitations.
 
+### Link a Scalar Function
+
+Use a trusted SDK and versions of Clang and LLD that match the LLVM version in the manifest.
+The target modules include summaries and module hashes for [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html).
+You can pass a target module directly to [LLD](https://lld.llvm.org/) with `-Xlinker`.
+This avoids a separate Clang compilation of the module.
+LLD still generates machine code at link time.
+You can also generate an object with `llc` and use a conventional native linker.
+
+On Linux x86-64, extract the target module to a new file and find the symbol for `Integer.bitCount(int)`.
+The reader checks the pack binding, index digest, and module digest.
+The `--prefix` option filters the printed index only.
+Each row contains the source, internal class name, method name, descriptor, and symbol.
+
+```shell
+root="$JAVA_HOME/lib/svm/rote"
+python3 "$root/rote_facts.py" "$root" --bitcode x86_64-unknown-linux-gnu \
+    --output sdk.bc --prefix java.lang.Integer > symbols.jsonl
+symbol=$(python3 - <<'PY'
+import json
+with open("symbols.jsonl") as rows:
+    key = ["java.base", "java/lang/Integer", "bitCount", "(I)I"]
+    symbol, = [row[4] for row in map(json.loads, rows) if row[:4] == key]
+    print(symbol)
+PY
+)
+cat > caller.c <<EOF
+#include <stdint.h>
+extern int32_t $symbol(int32_t);
+int main(int argc, char **argv) { return $symbol(argc) != 1; }
+EOF
+clang -O2 -flto=thin -fuse-ld=lld -Wl,--gc-sections caller.c -Xlinker sdk.bc -o caller
+./caller
+```
+
+Run the program without arguments.
+It exits successfully when the population count of `argc` is one.
+The linker can coalesce identical definitions from SDK and Maven modules and discard unreferenced functions.
+
+### Measure Reuse
+
+From a source checkout, use the [link benchmark](../../../ci/elide/benchmark-rote-link.py) on a Linux x86-64 host with Haswell-compatible CPU features.
+Set `LLVM_BIN` to the directory containing the matching LLVM tools, Clang, and LLD.
+
+```shell
+python3 ci/elide/benchmark-rote-link.py "$JAVA_HOME" "$LLVM_BIN" --rounds 6
+```
+
+The benchmark compares reading and validating the packaged module with regenerating it from serialized graphs in a fresh JVM.
+It checks that both paths produce identical bytes.
+Ordinary Native Image builds skip this regeneration step.
+The benchmark separately times `javac` and `native-image` together for two versions of a program that computes population counts.
+One calls `Integer.bitCount` in Java.
+The other explicitly binds the scalar symbol with `@CFunction` and links the target module.
+Graal compiles the caller to machine code before LLD sees it, so ThinLTO cannot inline the scalar body into that caller.
+Compare build times, executable sizes, and loop times across alternating runs.
+
+To measure just the final link, use the same caller object and target module for each run.
+
+```shell
+python3 ci/elide/benchmark-rote-link.py "$JAVA_HOME" "$LLVM_BIN" --links-only --rounds 12
+```
+
+The benchmark rotates between passing the module as a Clang input, passing it directly to LLD, and repeating the direct link with a warm ThinLTO cache.
+The last case measures LLVM's local cache with unchanged inputs.
+An application edit can invalidate cached work.
+
+To estimate coverage on your own workload, add `-H:+UnlockExperimentalVMOptions -H:+PrintMethodHistogram -H:-UnlockExperimentalVMOptions` to a separate Native Image build.
+Pass the resulting report and any additional binary JARs with sibling method classifiers to the benchmark.
+
+```shell
+python3 ci/elide/benchmark-rote-link.py "$JAVA_HOME" \
+    --histogram reports/methodhistogram_*.txt --jar library.jar
+```
+
+The report counts compiled methods with matching signatures and sums their code sizes, including deoptimization code.
+It omits methods that the compiler only inlined.
+A match cannot establish class identity or prove that the builder could skip a compilation.
+
 ## What the Builder Reuses
 
 The following precomputed profiles apply to separately prepared experimental SDKs.

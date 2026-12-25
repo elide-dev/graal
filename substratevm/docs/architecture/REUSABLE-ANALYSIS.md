@@ -316,6 +316,17 @@ For example, `Parameter:0`, `Int:1`, `Add:0:1`, and `Return:2` describe an incre
 [RoteGraphs](../../../ci/elide/RoteGraphs.java) reconstructs a fresh Graal `StructuredGraph` and checks that serialization reproduces the original row before emitting LLVM IR.
 The portable module uses fixed-width integers, wrapping operations, masked shifts, and no pointers, target triple, or data layout.
 [Release assembly](../../../ci/elide/package-rote.py) applies the LLVM target and optimization pipeline independently to each copy.
+
+The compact _functions.jsonl_ index maps a source, internal owner, name, and descriptor to a scalar symbol.
+Identical classes in multiple SDK JARs share a definition.
+The reader checks the selected module and index against their manifest digests without scanning _methods.jsonl_.
+These checks detect inconsistency within a trusted distribution.
+The manifest lists the optimized target triples in `thinLTO`.
+Their modules include summaries and hashes for LLVM's ThinLTO linker.
+The functions have `weak_odr` linkage and hidden visibility so overlapping modules can link together without exporting the entire pack.
+A native caller must reference the selected symbol and use the C calling convention with 32-bit or 64-bit integer types.
+The [link benchmark](../../../ci/elide/benchmark-rote-link.py) exercises an explicit Native Image binding and reports signature overlap for existing method histograms.
+
 The final builder must still handle Java semantics and verify all application assumptions before any future substitution.
 The release exercises this representation independently of the Native Image parser, analysis, and machine code caches.
 

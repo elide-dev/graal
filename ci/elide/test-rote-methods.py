@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import zipfile
 
-from rote_facts import method_rows
+from rote_facts import link_input, method_rows
 
 
 PACKAGE = runpy.run_path(str(Path(__file__).with_name("package-rote.py")))
@@ -45,7 +45,11 @@ def check(sdk, llvm, work):
     binary = work / "example.jar"
     with zipfile.ZipFile(binary, "w") as jar:
         jar.write(work / "Example.class", "Example.class")
-    PACKAGE["generate"](sdk, llvm, work, [binary], [])
+    empty = work / "empty.jar"
+    with zipfile.ZipFile(empty, "w") as jar:
+        jar.writestr("resource.txt", b"no classes")
+    PACKAGE["generate"](sdk, llvm, work, [binary, empty], [])
+    reject_link(empty, "portable", "No supported scalar functions")
     row, = method_rows(binary, "Example")
     methods = {method["name"]: method for method in row["methods"]}
     symbols = {name: method["graph"] for name, method in methods.items() if "graph" in method}
@@ -64,23 +68,34 @@ def check(sdk, llvm, work):
             raise AssertionError(manifest)
         for target, digest in manifest["bitcode"].items():
             bc = pack.read("META-INF/rote/" + target + ".bc")
-            if hashlib.sha256(bc).hexdigest() != digest:
+            selected, rows = link_input(binary, target)
+            if selected != bc or hashlib.sha256(bc).hexdigest() != digest:
                 raise AssertionError(target)
+            expected = [["jar", "Example", m["name"], m["descriptor"], m["graph"]]
+                        for m in row["methods"] if "graph" in m]
+            if rows != expected:
+                raise AssertionError(rows)
             ir = subprocess.check_output([llvm / "llvm-dis", "-o", "-"], input=bc)
             if target == "portable":
                 if b"target triple" in ir or b"target datalayout" in ir:
                     raise AssertionError("Portable module contains target data")
-            elif target.encode() not in ir or b"target datalayout" not in ir:
-                raise AssertionError(target)
+            else:
+                if (target.encode() not in ir or b"target datalayout" not in ir or b"^0 = module:" not in ir
+                        or b"hash: (" not in ir or b"hash: (0, 0, 0, 0, 0)" in ir or b"summaries: (function:" not in ir):
+                    raise AssertionError(target)
+                check_link(work, llvm, target, bc, symbols)
             for triple in PACKAGE["TARGETS"] if target == "portable" else [target]:
                 obj = work / "sample.o"
                 subprocess.run([llvm / "llc", "-mtriple=" + triple, "-filetype=obj", "-o", obj], input=bc, check=True)
                 if triple == "x86_64-unknown-linux-gnu":
                     test_native(work, obj, symbols)
 
+    check_coverage(work, binary)
     check_bundles(work)
+    check_rejections(work, binary)
     with binary.open("ab") as stream:
         stream.write(b"changed")
+    reject_link(binary, "portable", "stale")
     try:
         list(method_rows(binary, "Example"))
     except ValueError as error:
@@ -88,6 +103,102 @@ def check(sdk, llvm, work):
             raise
     else:
         raise AssertionError("Accepted stale method facts")
+
+
+def check_coverage(work, binary):
+    report = work / "methodhistogram.txt"
+    report.write_text(
+        "Code Size; Nodes Parsing; Nodes Before; Nodes After; Is Trivial; Deopt Target; Code Size; Method\n"
+        "32; 8; 8; 8; T; D; 7; Example.hash(int, int) int\n"
+        "21; 8; 8; 8; T;  ; 0; Example.hash(int, long) int\n"
+        "17; 8; 8; 8; T;  ; 0; Example.narrow(int, long) int\n")
+    coverage = runpy.run_path(str(Path(__file__).with_name("benchmark-rote-link.py")))["coverage"]
+    stats = coverage(report, [binary])
+    if (stats["compiled_methods"], stats["candidate_methods"], stats["candidate_bytes_including_deopts"]) != (3, 2, 56):
+        raise AssertionError(stats)
+
+
+def reject_link(binary, target, reason):
+    try:
+        link_input(binary, target)
+    except ValueError as error:
+        if reason not in str(error):
+            raise
+    else:
+        raise AssertionError(f"Expected rejection for {reason}")
+
+
+def check_rejections(work, binary):
+    reject_link(binary, "not-a-target", "requested target")
+    classifier = work / "example-rote-methods.jar"
+    good = classifier.read_bytes()
+    with zipfile.ZipFile(io.BytesIO(good)) as pack:
+        members = {name: pack.read(name) for name in pack.namelist()}
+    for member in ("portable.bc", "functions.jsonl"):
+        with zipfile.ZipFile(classifier, "w") as pack:
+            for name, data in members.items():
+                pack.writestr(name, data + b"x" if name == "META-INF/rote/" + member else data)
+        reject_link(binary, "portable", "Damaged")
+    # Even with matching digests, the index must describe unambiguous scalar functions.
+    index = "META-INF/rote/functions.jsonl"
+    manifest = "META-INF/rote/manifest.json"
+    for reason in ("Invalid Rote scalar signature", "Ambiguous Rote scalar index"):
+        rows = [json.loads(line) for line in members[index].splitlines()]
+        if reason.startswith("Invalid"):
+            rows[0][3] = "(I)V"
+        else:
+            rows.append(rows[0])
+        functions = b"".join((json.dumps(row) + "\n").encode() for row in rows)
+        info = json.loads(members[manifest])
+        info["functions"] = hashlib.sha256(functions).hexdigest()
+        with zipfile.ZipFile(classifier, "w") as pack:
+            for name, data in {**members, index: functions, manifest: json.dumps(info)}.items():
+                pack.writestr(name, data)
+        reject_link(binary, "portable", reason)
+    classifier.write_bytes(good)
+
+
+def check_link(work, llvm, target, bc, symbols):
+    # A native caller forces one out-of-line definition. Two packs may contain the
+    # same class. Use separate paths to catch duplicate definition errors.
+    source = work / "link.c"
+    source.write_text(f"""
+        extern int {symbols['hash']}(int, int);
+        int probe(int x) {{ return {symbols['hash']}(x, 11); }}
+    """)
+    obj = work / "link.o"
+    subprocess.run([llvm / "clang", "--no-default-config", "--target=" + target, "-ffreestanding",
+                    "-c", source, "-o", obj], check=True)
+    modules = (work / "sdk.bc", work / "language.bc")
+    for module in modules:
+        module.write_bytes(bc)
+    exe = work / "linked"
+    if target.startswith("arm64-apple"):
+        args = [llvm / "ld64.lld", "-arch", "arm64", "-e", "_probe", "-platform_version", "macos",
+                "11.0", "11.0", "-dead_strip", "-o", exe]
+    elif target.endswith("windows-msvc"):
+        args = [llvm / "lld-link", "/nodefaultlib", "/entry:probe", "/subsystem:console", "/opt:ref",
+                "/out:" + str(exe), "/map:" + str(work / "link.map")]
+    else:
+        args = [llvm / "ld.lld", "-e", "probe", "--export-dynamic", "--gc-sections", "-o", exe]
+    subprocess.run([*args, obj, *modules], check=True)
+    if target.endswith("windows-msvc"):
+        names = (work / "link.map").read_text()
+    else:
+        names = subprocess.check_output([llvm / "llvm-nm", "--defined-only", exe], text=True)
+    if {name for name, symbol in symbols.items() if symbol in names} != {"hash"}:
+        raise AssertionError(f"Unexpected retained symbols on {target}\n{names}")
+    if target == "x86_64-unknown-linux-gnu":
+        # With a bitcode caller, exercise the Clang driver and ThinLTO cache too.
+        source.write_text(source.read_text() + "int main(int argc, char **argv) { return probe(argc) != 42; }\n")
+        cache = work / "thinlto"
+        subprocess.run([llvm / "clang", "-O2", "-flto=thin", "-fuse-ld=lld", source, "-Xlinker", modules[0],
+                        "-Xlinker", modules[1], "-Wl,--export-dynamic", "-Wl,--gc-sections",
+                        "-Wl,--thinlto-cache-dir=" + str(cache), "-o", exe], check=True)
+        subprocess.run([exe], check=True)
+        names = subprocess.check_output([llvm / "llvm-nm", "--defined-only", exe], text=True)
+        if "rote_" in names or not any(cache.glob("llvmcache-*")):
+            raise AssertionError("Expected an inlined expression and a populated ThinLTO cache")
 
 
 def check_bundles(work):

@@ -50,6 +50,7 @@ public final class RoteMethods {
     private final MessageDigest sha;
     private final Map<String, String> graphs = new LinkedHashMap<>();
     private final StringBuilder json = new StringBuilder();
+    private final StringBuilder functions = new StringBuilder();
     private final BufferedWriter out;
 
     private RoteMethods(ZipOutputStream zip) throws NoSuchAlgorithmException {
@@ -58,6 +59,10 @@ public final class RoteMethods {
     }
 
     private void quote(String s) {
+        quote(json, s);
+    }
+
+    private static void quote(StringBuilder json, String s) {
         json.append('"');
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -188,7 +193,7 @@ public final class RoteMethods {
     }
 
     // A portable subset of StructuredGraph. Number value nodes in definition order.
-    // No side effects, heap constants, conversions, traps, branches, calls or implicit monitors.
+    // No side effects, heap constants, traps, branches, calls or implicit monitors.
     private static final class Scalar {
         private final boolean wide;
         private final ArrayDeque<Integer> stack = new ArrayDeque<>();
@@ -321,6 +326,18 @@ public final class RoteMethods {
                     graphs.putIfAbsent(symbol, descriptor + scalar.nodes);
                     json.append(",\"graph\":");
                     quote(symbol);
+                    // Keep lookup independent of the (much larger) bytecode facts stream.
+                    functions.append('[');
+                    quote(functions, source);
+                    functions.append(',');
+                    quote(functions, cls.thisClass().asInternalName());
+                    functions.append(',');
+                    quote(functions, method.methodName().stringValue());
+                    functions.append(',');
+                    quote(functions, descriptor);
+                    functions.append(',');
+                    quote(functions, symbol);
+                    functions.append("]\n");
                 }
             }
             json.append('}');
@@ -375,6 +392,9 @@ public final class RoteMethods {
             } else {
                 producer.jar("jar", jar);
             }
+            producer.out.flush();
+            entry(zip, "functions.jsonl");
+            producer.out.write(producer.functions.toString());
             producer.out.flush();
             entry(zip, "graphs.tsv");
             for (var row : producer.graphs.entrySet()) {
