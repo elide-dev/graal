@@ -29,11 +29,15 @@ import org.graalvm.nativeimage.c.type.WordPointer;
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
 
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.util.VMError;
+
 /**
  * Operating-system part of {@link OutlinedData}: finds and maps the file of an outlined-data role.
  * Implementations are called from interruptible code and must not allocate Java objects.
  */
 public interface OutlinedDataProvider {
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     static OutlinedDataProvider singleton() {
         return ImageSingletons.lookup(OutlinedDataProvider.class);
     }
@@ -47,6 +51,11 @@ public interface OutlinedDataProvider {
      * @return the address of the first byte of the role file, or null if it cannot be mapped
      */
     Pointer map(int role, WordPointer lengthOut, WordPointer mappingStartOut, WordPointer mappingLengthOut);
+
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    default boolean verifyFrame(Pointer frame, int length, byte[] digests, int chunk) {
+        throw VMError.shouldNotReachHere("Provider does not support sidecars");
+    }
 
     void unmap(Pointer mappingStart, UnsignedWord mappingLength);
 }

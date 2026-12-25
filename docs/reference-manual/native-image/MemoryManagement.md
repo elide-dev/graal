@@ -204,6 +204,39 @@ One common use-case is a `java.nio.DirectByteBuffer` that directly references na
 
 * `-XX:MaxDirectMemorySize` - the maximum size of direct buffer allocations.
 
+## Outlined Data Sidecars
+
+On Linux and macOS, you can store selected image heap data in separate files next to a native executable.
+This option requires a non-layered executable built with the low-level intermediate representation (LIR) backend and both `-H:+CompressHeapBlobs` and `-H:+OutlineHeapBlobs` enabled.
+
+The following command enables sidecars and heap dumps.
+
+```shell
+native-image -H:+UnlockExperimentalVMOptions -H:+OutlinedDataSidecars -H:-UnlockExperimentalVMOptions --enable-monitoring=heapdump MyApp
+```
+
+Native Image writes a file named `<executable>.svm_outlined.<role>` for each eligible role.
+The `jit` role stores encoded graphs for runtime compilation, `deopt` stores deoptimization-only frames, and `diagnostics` stores heap dump metadata.
+A build without runtime compilation may produce only the diagnostics file.
+The Linux executable links against OpenSSL's `libcrypto` for SHA-256 verification.
+On macOS, verification uses CommonCrypto.
+
+Install the files alongside the executable with the same protection against modification as the executable.
+Keep the filename prefix in sync if you rename the executable.
+Replace files atomically when updating an installation.
+Never overwrite or truncate a mapped file in place.
+
+By default, the runtime maps a role on demand and checks its file length and 32-byte header, including the role and image identifier.
+It verifies each stored chunk against a SHA-256 digest in the executable on first use and caches the result.
+Writing a heap dump consumes the entire diagnostics payload.
+Use `-XX:OutlinedDataVerification=eager,jit=lazy,deopt=lazy` to verify all chunks of other roles when those roles are mapped, while keeping compilation data lazy.
+An unused role stays unmapped in both modes.
+
+The separate option `-XX:OutlinedData=jit=require,deopt=require` makes a detected failure in either role fatal.
+It does not force early verification.
+With the default `optional` policy, a missing file can disable runtime compilation or heap dumps.
+Corruption detected during uninterruptible deoptimization is fatal even with the optional policy.
+
 ## Printing Garbage Collections
 
 When executing a native image, the following options can be used to print some information on garbage collection.

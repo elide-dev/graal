@@ -80,8 +80,26 @@ public final class CompressedBlobOptions {
     public static final RuntimeOptionKey<String> RecordHeapBlobProfile = new RuntimeOptionKey<>(null);
 
     @Option(help = "Store cold image-heap blobs (e.g. heap-dump metadata) outside the mapped image, in non-allocated sections of the image file that are mapped on first use, one per role " +
-                    "(error, jit, deopt, diagnostics, resources, lang). Only supported for Linux images built with the LIR backend; ignored elsewhere.")//
+                    "(error, jit, deopt, diagnostics, resources, lang). Requires the LIR backend on Linux or, with sidecars, macOS.")//
     public static final HostedOptionKey<Boolean> OutlineHeapBlobs = new HostedOptionKey<>(true);
+
+    @Option(help = "Store outlined data in files named <executable>.svm_outlined.<role> next to the executable. Requires Linux or macOS.")//
+    public static final HostedOptionKey<Boolean> OutlinedDataSidecars = new HostedOptionKey<>(false);
+
+    @Option(help = "Verify sidecar chunks on first use (lazy, the default) or all at mapping time (eager). Per-role overrides: eager,jit=lazy,deopt=lazy.")//
+    public static final RuntimeOptionKey<String> OutlinedDataVerification = new RuntimeOptionKey<>("lazy", null, CompressedBlobOptions::validateOutlinedData) {
+        @Override
+        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
+            super.onValueUpdate(values, oldValue, newValue);
+            eagerRoles = parseRoles(newValue, "eager");
+        }
+    };
+
+    private static int eagerRoles;
+
+    static boolean verifyAtMapping(int role) {
+        return (eagerRoles & (1 << role)) != 0;
+    }
 
     @Option(help = "What to do when outlined image data is missing or invalid, e.g. because a tool removed its section from the image file: 'optional' degrades the feature that needs it " +
                     "(heap dumps report that they are unsupported), 'require' is a fatal error. A comma-separated list sets the policy per role, e.g. 'optional,diagnostics=require'.")//
@@ -89,7 +107,7 @@ public final class CompressedBlobOptions {
         @Override
         protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
             super.onValueUpdate(values, oldValue, newValue);
-            requiredOutlinedRoles = parseRequiredOutlinedRoles(newValue);
+            requiredOutlinedRoles = parseRoles(newValue, POLICY_REQUIRE);
         }
     };
 
@@ -133,7 +151,11 @@ public final class CompressedBlobOptions {
                 }
                 policy = token.substring(equals + 1);
             }
-            if (!POLICY_REQUIRE.equals(policy) && !POLICY_OPTIONAL.equals(policy)) {
+            if (optionKey == OutlinedDataVerification) {
+                if (!"lazy".equals(policy) && !"eager".equals(policy)) {
+                    throw RuntimeOptionValidation.abort("Option '" + optionKey.getName() + "': expected 'lazy' or 'eager', got '" + policy + "'.");
+                }
+            } else if (!POLICY_REQUIRE.equals(policy) && !POLICY_OPTIONAL.equals(policy)) {
                 throw RuntimeOptionValidation.abort("Option '" + optionKey.getName() + "': the policy must be 'require' or 'optional', but is '" + policy + "'.");
             }
         }
@@ -145,21 +167,21 @@ public final class CompressedBlobOptions {
      */
     private static int requiredOutlinedRoles;
 
-    private static int parseRequiredOutlinedRoles(String value) {
+    private static int parseRoles(String value, String enabled) {
         int defaultMask = 0;
         int overridden = 0;
         int required = 0;
         for (String token : value.split(",", -1)) {
             int equals = token.indexOf('=');
             if (equals < 0) {
-                defaultMask = POLICY_REQUIRE.equals(token) ? (1 << com.oracle.svm.core.compress.OutlinedData.ROLE_COUNT) - 1 : 0;
+                defaultMask = enabled.equals(token) ? (1 << com.oracle.svm.core.compress.OutlinedData.ROLE_COUNT) - 1 : 0;
                 continue;
             }
             String role = token.substring(0, equals);
             for (int r = 0; r < com.oracle.svm.core.compress.OutlinedData.ROLE_COUNT; r++) {
                 if (com.oracle.svm.core.compress.OutlinedData.getRoleName(r).equals(role)) {
                     overridden |= 1 << r;
-                    required = POLICY_REQUIRE.equals(token.substring(equals + 1)) ? required | (1 << r) : required & ~(1 << r);
+                    required = enabled.equals(token.substring(equals + 1)) ? required | (1 << r) : required & ~(1 << r);
                 }
             }
         }

@@ -60,6 +60,9 @@ public interface BuildArtifacts {
         /* Unpacked internal resources for Truffle languages and instruments needed at run-time. */
         LANGUAGE_INTERNAL_RESOURCES("language_resources"),
 
+        /* Memory-mapped data files next to the executable. */
+        OUTLINED_DATA("outlined_data"),
+
         /* ARTIFACTS NOT NEEDED AT RUN-TIME: */
 
         /*

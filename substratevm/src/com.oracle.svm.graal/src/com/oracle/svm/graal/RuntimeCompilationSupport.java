@@ -306,9 +306,12 @@ public class RuntimeCompilationSupport {
 
     /** Why {@link #isRuntimeCompilationDataAvailable()} returned false. */
     public static String getRuntimeCompilationDataUnavailableReason() {
-        int role = isGraphEncodingAvailable() ? ImageCodeInfo.getDeoptFrameInfoRole() : OutlinedData.ROLE_JIT;
+        return unavailableReason(isGraphEncodingAvailable() ? ImageCodeInfo.getDeoptFrameInfoRole() : OutlinedData.ROLE_JIT);
+    }
+
+    private static String unavailableReason(int role) {
         String what = role == OutlinedData.ROLE_JIT ? "the encoded graphs for runtime compilation" : "the deoptimization entry points of the image code";
-        return what + ", which are stored outside the mapped image in the " + OutlinedData.getSectionName(role) + " section of the image file, are unavailable: " +
+        return what + " (" + OutlinedData.getSectionName(role) + ") are unavailable: " +
                         OutlinedData.getUnavailableReason(role);
     }
 
@@ -401,7 +404,10 @@ public class RuntimeCompilationSupport {
         }
         byte[] result = inflatedGraphChunks[chunk];
         if (result == null) {
-            if (!compressedGraphEncoding.ensureChunkAvailable(chunk) || !ImageCodeInfo.ensureDeoptFrameInfoAvailable()) {
+            if (!compressedGraphEncoding.ensureChunkAvailable(chunk)) {
+                throw new PermanentBailoutException("Runtime compilation is not possible: %s", unavailableReason(OutlinedData.ROLE_JIT));
+            }
+            if (!ImageCodeInfo.ensureDeoptFrameInfoAvailable()) {
                 throw new PermanentBailoutException("Runtime compilation is not possible: %s", getRuntimeCompilationDataUnavailableReason());
             }
             result = compressedGraphEncoding.inflateChunk(chunk);

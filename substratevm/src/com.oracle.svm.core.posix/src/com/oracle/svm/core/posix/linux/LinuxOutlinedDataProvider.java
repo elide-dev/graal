@@ -206,7 +206,7 @@ public final class LinuxOutlinedDataProvider implements OutlinedDataProvider {
 class LinuxOutlinedDataProviderFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
-        if (!ImageSingletons.contains(OutlinedDataProvider.class)) {
+        if (!OutlinedData.usesSidecars() && !ImageSingletons.contains(OutlinedDataProvider.class)) {
             ImageSingletons.add(OutlinedDataProvider.class, new LinuxOutlinedDataProvider());
         }
     }

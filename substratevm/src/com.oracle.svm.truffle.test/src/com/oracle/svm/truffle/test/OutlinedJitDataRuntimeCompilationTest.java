@@ -32,7 +32,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ProcessProperties;
@@ -45,6 +47,7 @@ import org.junit.Test;
 
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.core.compress.OutlinedData;
+import com.oracle.svm.core.thread.ContinuationsFeature;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.test.api.NativeImageBuildArgs;
 import com.oracle.truffle.api.CallTarget;
@@ -58,7 +61,7 @@ import com.oracle.truffle.api.nodes.RootNode;
  * role ({@code .svm_outlined.deopt}): both are mapped at the first compilation only, and without
  * either Truffle runs interpreter-only with one warning (or the image fails with
  * {@code -XX:OutlinedData=jit=require}). The degraded cases run in child processes started from a
- * copy of this image whose section was renamed.
+ * copy of this image with a renamed section or missing sidecar.
  */
 @NativeImageBuildArgs({
                 "--macro:truffle",
@@ -215,7 +218,9 @@ public class OutlinedJitDataRuntimeCompilationTest {
         Path copy = dir.resolve("image");
         try {
             Files.copy(Path.of(ProcessProperties.getExecutableName()), copy);
-            renameSection(copy, OutlinedData.getSectionName(OutlinedData.ROLE_JIT));
+            if (!OutlinedData.usesSidecars()) {
+                renameSection(copy, OutlinedData.getSectionName(OutlinedData.ROLE_JIT));
+            }
             copy.toFile().setExecutable(true);
 
             ChildResult result = runChild(copy, MODE_MISSING);
@@ -228,6 +233,7 @@ public class OutlinedJitDataRuntimeCompilationTest {
             Assert.assertNotEquals("Child did not fail with -XX:OutlinedData=jit=require:\n" + result.output, 0, result.exitCode);
             Assert.assertTrue(result.output, result.output.contains("Fatal error: the outlined image data of role 'jit'"));
         } finally {
+            Files.deleteIfExists(Path.of(copy + OutlinedData.getSectionName(OutlinedData.ROLE_JIT)));
             Files.deleteIfExists(copy);
             Files.deleteIfExists(dir);
         }
@@ -277,7 +283,12 @@ public class OutlinedJitDataRuntimeCompilationTest {
         Path copy = dir.resolve("image");
         try {
             Files.copy(Path.of(ProcessProperties.getExecutableName()), copy);
-            renameSection(copy, OutlinedData.getSectionName(OutlinedData.ROLE_DEOPT));
+            if (OutlinedData.usesSidecars()) {
+                String suffix = OutlinedData.getSectionName(OutlinedData.ROLE_JIT);
+                Files.copy(Path.of(ProcessProperties.getExecutableName() + suffix), Path.of(copy + suffix));
+            } else {
+                renameSection(copy, OutlinedData.getSectionName(OutlinedData.ROLE_DEOPT));
+            }
             copy.toFile().setExecutable(true);
 
             ChildResult result = runChild(copy, MODE_MISSING);
@@ -289,9 +300,92 @@ public class OutlinedJitDataRuntimeCompilationTest {
             Assert.assertEquals("Child failed:\n" + result.output, 0, result.exitCode);
             Assert.assertTrue(result.output, result.output.contains("deoptimized with outlined deopt data"));
         } finally {
+            Files.deleteIfExists(Path.of(copy + OutlinedData.getSectionName(OutlinedData.ROLE_JIT)));
             Files.deleteIfExists(copy);
             Files.deleteIfExists(dir);
         }
+    }
+
+    @Test
+    public void testConcurrentFirstUse() throws Exception {
+        if ("race".equals(childMode())) {
+            if (Boolean.getBoolean("svm.test.requireContinuations")) {
+                Assert.assertTrue("Expected continuation-backed virtual threads", ContinuationsFeature.isSupported());
+            }
+            Assert.assertFalse(OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
+            CountDownLatch start = new CountDownLatch(1);
+            List<FutureTask<Boolean>> tasks = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                FutureTask<Boolean> task = new FutureTask<>(() -> {
+                    start.await();
+                    Thread.yield();
+                    return RuntimeCompilationSupport.isRuntimeCompilationDataAvailable();
+                });
+                tasks.add(task);
+                Thread.startVirtualThread(task);
+            }
+            start.countDown();
+            for (FutureTask<Boolean> task : tasks) {
+                Assert.assertTrue(task.get(30, TimeUnit.SECONDS));
+            }
+            System.gc();
+            Assert.assertTrue(callUntilCompiled());
+            System.out.println("compiled after concurrent mapping");
+        } else if (childMode() == null) {
+            ChildResult result = runChild(Path.of(ProcessProperties.getExecutableName()), "race", "-Dsvm.test.requireContinuations=" + Boolean.getBoolean("svm.test.requireContinuations"));
+            Assert.assertEquals(result.output, 0, result.exitCode);
+            Assert.assertTrue(result.output, result.output.contains("compiled after concurrent mapping"));
+        }
+    }
+
+    @Test
+    public void testSidecarMappingPolicy() throws Exception {
+        if (!OutlinedData.usesSidecars()) {
+            return;
+        }
+        if ("map".equals(childMode())) {
+            System.out.println("graph mapping available: " + RuntimeCompilationSupport.isGraphEncodingAvailable());
+            return;
+        }
+        if (childMode() != null) {
+            return;
+        }
+        Path dir = Files.createTempDirectory("sidecar-verification");
+        Path copy = dir.resolve("image");
+        String suffix = OutlinedData.getSectionName(OutlinedData.ROLE_JIT);
+        Path file = Path.of(copy + suffix);
+        try {
+            Files.copy(Path.of(ProcessProperties.getExecutableName()), copy);
+            copy.toFile().setExecutable(true);
+            byte[] bytes = Files.readAllBytes(Path.of(ProcessProperties.getExecutableName() + suffix));
+            bytes[bytes.length - 1] ^= 1;
+            Files.write(file, bytes);
+            checkMapping(copy, "lazy", true);
+            checkMapping(copy, "eager,jit=lazy", true);
+            checkMapping(copy, "lazy,jit=eager", false);
+            bytes[OutlinedData.HEADER_ROLE] ^= 1;
+            Files.write(file, bytes);
+            checkMapping(copy, "lazy", false);
+            bytes[OutlinedData.HEADER_ROLE] ^= 1;
+            bytes[OutlinedData.HEADER_IMAGE_ID] ^= 1;
+            Files.write(file, bytes);
+            checkMapping(copy, "lazy", false);
+            bytes[OutlinedData.HEADER_IMAGE_ID] ^= 1;
+            Files.write(file, java.util.Arrays.copyOf(bytes, bytes.length - 1));
+            checkMapping(copy, "lazy", false);
+            Files.write(file, new byte[OutlinedData.SIDECAR_HEADER_SIZE - 1]);
+            checkMapping(copy, "lazy", false);
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(copy);
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    private static void checkMapping(Path copy, String policy, boolean expected) throws Exception {
+        ChildResult result = runChild(copy, "map", "-XX:OutlinedDataVerification=" + policy);
+        Assert.assertEquals(result.output, 0, result.exitCode);
+        Assert.assertTrue(result.output, result.output.contains("graph mapping available: " + expected));
     }
 
     private record ChildResult(int exitCode, String output) {

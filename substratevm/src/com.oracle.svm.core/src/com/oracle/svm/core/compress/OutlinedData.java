@@ -65,7 +65,11 @@ import jdk.graal.compiler.api.replacements.Fold;
  * <li>{@link #ROLE_LANG}: language runtime data (e.g. marshalled bytecode, locale data).</li>
  * </ul>
  * <p>
- * Stage A stores each role in its own non-allocated ({@code SHF_ALLOC} clear) ELF section of the
+ * A sidecar contains the first 32 bytes of the header (magic, version, role and image id) and
+ * one flat payload. The executable supplies all chunk boundaries and SHA-256 digests. Lazy mapping
+ * only checks the header and file length. Eager verification checks every frame at mapping time.
+ * <p>
+ * The embedded format stores each role in its own non-allocated ({@code SHF_ALLOC} clear) ELF section of the
  * image file, so the loader never maps it. Each role file starts with a small header that binds it
  * to this image through a 128-bit image id that the builder also writes into the image as
  * {@link CGlobalData}, followed by a directory with one entry per blob (location, stored and raw
@@ -123,6 +127,8 @@ public final class OutlinedData {
     public static final int HEADER_VERSION = 8;
     public static final int HEADER_ROLE = 12;
     public static final int HEADER_IMAGE_ID = 16;
+    public static final int DIGEST_SIZE = 32;
+    public static final int SIDECAR_HEADER_SIZE = HEADER_IMAGE_ID + IMAGE_ID_SIZE;
     public static final int HEADER_BLOB_COUNT = 32;
     public static final int HEADER_ENTRY_SIZE = 36;
     public static final int HEADER_DIRECTORY_OFFSET = 40;
@@ -183,7 +189,7 @@ public final class OutlinedData {
     private static final int REASON_CHECKSUM = 4;
     private static final int REASON_NO_MEMORY = 5;
     private static final String[] REASONS = {"available", "the section is missing from the image file or the image file cannot be opened",
-                    "the section header or directory is invalid", "the section belongs to a different image", "a blob does not match its checksum", "out of native memory"};
+                    "the section header or directory is invalid", "the data belongs to a different image", "a blob does not match its checksum", "out of native memory"};
 
     /**
      * Per role: 0 if not yet mapped, {@link #UNAVAILABLE} if mapping failed, or a pointer to the
@@ -223,6 +229,11 @@ public final class OutlinedData {
     public static boolean isEnabled() {
         return CompressedBlobOptions.OutlineHeapBlobs.getValue() && CompressedBlobOptions.isEnabled() && ImageSingletons.contains(OutlinedDataProvider.class) &&
                         SubstrateOptions.useLIRBackend() && !ImageLayerBuildingSupport.buildingImageLayer();
+    }
+
+    @Fold
+    public static boolean usesSidecars() {
+        return CompressedBlobOptions.OutlinedDataSidecars.getValue();
     }
 
     /** The random id that binds the role files to this image, generated once per build. */
@@ -269,20 +280,19 @@ public final class OutlinedData {
     }
 
     /**
-     * Makes the outlined blob addressable: maps its role file if necessary and checks that its
-     * directory entry matches what the image expects. Does not verify the stored bytes; see
-     * {@link #ensureChunk}. Returns false if the blob is unavailable and the role's policy is
-     * {@code optional}; fails fatally if the policy is {@code require}. Does not allocate Java
-     * objects, so it can be called from code that must not allocate.
+     * Maps the role and checks the expected layout without allocating Java objects. Lazy roles
+     * defer payload verification to {@link #ensureChunk}. Unavailable optional data returns false.
+     * Required data fails fatally.
      *
      * @param storedLength the expected number of stored (possibly compressed) bytes
      * @param rawLength the expected number of bytes after inflation
      * @param chunkCount the expected number of chunks
+     * @param eagerBlob sidecar to verify immediately, or null for lazy verification
      */
-    public static boolean ensureBlob(int reference, long storedLength, long rawLength, int chunkCount) {
+    public static boolean ensureBlob(int reference, long storedLength, long rawLength, int chunkCount, CompressedBlob eagerBlob) {
         int role = getRole(reference);
         int index = getIndex(reference);
-        Pointer record = getOrMapRole(role);
+        Pointer record = getOrMapRole(role, storedLength, chunkCount);
         if (record.isNull()) {
             return unavailable(role);
         }
@@ -292,6 +302,23 @@ public final class OutlinedData {
         }
         Pointer stateAddress = record.add(RECORD_STATES + index);
         byte state = stateAddress.readByte(0);
+        if (usesSidecars()) {
+            // The mapping is process-wide, but two isolates can request different policies.
+            // Do not let a successful lazy map count as an eager verification.
+            if (eagerBlob != null) {
+                Pointer eagerState = record.add(RECORD_STATES + 1 + chunkCount);
+                byte checked = eagerState.readByte(0);
+                if (checked == STATE_UNVERIFIED) {
+                    checked = eagerBlob.verifyAllFrames() ? STATE_VERIFIED : STATE_CORRUPT;
+                    eagerState.writeByte(0, checked);
+                }
+                if (checked != STATE_VERIFIED) {
+                    setReason(role, REASON_CHECKSUM);
+                    return unavailable(role);
+                }
+            }
+            return true;
+        }
         if (state == STATE_UNVERIFIED) {
             Pointer entry = getEntry(record.readWord(RECORD_BASE), index);
             boolean valid = entry.readLong(ENTRY_LENGTH) == storedLength && entry.readLong(ENTRY_RAW_LENGTH) == rawLength && entry.readInt(ENTRY_CHUNK_COUNT) == chunkCount;
@@ -307,19 +334,19 @@ public final class OutlinedData {
     }
 
     /**
-     * Verifies one chunk of an outlined blob against its XXH64 on first touch, so that only the
+     * Verifies one chunk of an outlined blob against its stored digest on first touch, so that only the
      * chunks a run uses are read. {@link #ensureBlob} must have succeeded before. Like
      * {@link #ensureBlob}, returns false or fails fatally if the chunk is corrupt.
      *
      * @param frameStart offset of the chunk's stored frame within the blob's stored bytes
      * @param frameLength length of the chunk's stored frame
      */
-    public static boolean ensureChunk(int reference, int chunk, long frameStart, long frameLength) {
+    public static boolean ensureChunk(int reference, int chunk, long frameStart, long frameLength, byte[] digests) {
         int role = getRole(reference);
         int index = getIndex(reference);
         Pointer record = getRecord(role);
         VMError.guarantee(record.isNonNull() && record.readByte(RECORD_STATES + index) == STATE_VERIFIED, "ensureBlob must succeed before ensureChunk");
-        if (verifyChunk(record, index, chunk, frameStart, frameLength) != STATE_VERIFIED) {
+        if (verifyChunk(record, index, chunk, frameStart, frameLength, digests) != STATE_VERIFIED) {
             setReason(role, REASON_CHECKSUM);
             return unavailable(role);
         }
@@ -333,25 +360,34 @@ public final class OutlinedData {
      * fatal error.
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    public static void ensureMappedChunk(int reference, int chunk, long frameStart, long frameLength) {
+    public static void ensureMappedChunk(int reference, int chunk, long frameStart, long frameLength, byte[] digests) {
         int role = getRole(reference);
         int index = getIndex(reference);
         Pointer record = getRecord(role);
         if (record.isNull() || record.readByte(RECORD_STATES + index) != STATE_VERIFIED) {
             throw VMError.shouldNotReachHere("Outlined image data accessed before it was mapped");
         }
-        if (verifyChunk(record, index, chunk, frameStart, frameLength) != STATE_VERIFIED) {
+        if (verifyChunk(record, index, chunk, frameStart, frameLength, digests) != STATE_VERIFIED) {
             throw VMError.shouldNotReachHere("Outlined image data is corrupt: a chunk does not match its checksum");
         }
     }
 
     /** Verifies a chunk on first use and returns its state. */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    private static byte verifyChunk(Pointer record, int index, int chunk, long frameStart, long frameLength) {
+    private static byte verifyChunk(Pointer record, int index, int chunk, long frameStart, long frameLength, byte[] digests) {
         Pointer base = record.readWord(RECORD_BASE);
-        Pointer stateAddress = record.add(Word.unsigned(RECORD_STATES + record.readWord(RECORD_COUNT).rawValue() + getFirstChunkState(base, index) + chunk));
+        if (usesSidecars() && (chunk < 0 || chunk >= digests.length / DIGEST_SIZE || frameStart < 0 || frameLength < 0 ||
+                        frameLength > record.readWord(RECORD_LENGTH).rawValue() - SIDECAR_HEADER_SIZE - frameStart)) {
+            return STATE_CORRUPT;
+        }
+        long first = usesSidecars() ? 0 : getFirstChunkState(base, index);
+        Pointer stateAddress = record.add(Word.unsigned(RECORD_STATES + record.readWord(RECORD_COUNT).rawValue() + first + chunk));
         byte state = stateAddress.readByte(0);
-        if (state == STATE_UNVERIFIED) {
+        if (state == STATE_UNVERIFIED && usesSidecars()) {
+            boolean valid = OutlinedDataProvider.singleton().verifyFrame(base.add(Word.unsigned(frameStart)), (int) frameLength, digests, chunk);
+            state = valid ? STATE_VERIFIED : STATE_CORRUPT;
+            stateAddress.writeByte(0, state);
+        } else if (state == STATE_UNVERIFIED) {
             Pointer entry = getEntry(base, index);
             boolean valid = chunk >= 0 && chunk < entry.readInt(ENTRY_CHUNK_COUNT) && frameStart >= 0 && frameLength >= 0 && frameStart + frameLength <= entry.readLong(ENTRY_LENGTH);
             if (valid) {
@@ -395,7 +431,7 @@ public final class OutlinedData {
         int index = getIndex(reference);
         assert record.readByte(RECORD_STATES + index) == STATE_VERIFIED : "outlined blob was not verified";
         Pointer base = record.readWord(RECORD_BASE);
-        return base.add(Word.unsigned(getEntry(base, index).readLong(ENTRY_OFFSET)));
+        return usesSidecars() ? base : base.add(Word.unsigned(getEntry(base, index).readLong(ENTRY_OFFSET)));
     }
 
     /** Whether a role file is mapped (for tests and diagnostics); does not map anything. */
@@ -405,7 +441,14 @@ public final class OutlinedData {
 
     /** A human-readable reason why the role's data is unavailable. Does not allocate. */
     public static String getUnavailableReason(int role) {
-        return REASONS[REASON_CODES.get().readInt(role * 4)];
+        int reason = REASON_CODES.get().readInt(role * 4);
+        if (usesSidecars() && reason == REASON_NO_FILE) {
+            return "the sidecar is missing or cannot be mapped";
+        }
+        if (usesSidecars() && reason == REASON_BAD_HEADER) {
+            return "the sidecar header or length is invalid";
+        }
+        return REASONS[reason];
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
@@ -425,7 +468,7 @@ public final class OutlinedData {
 
     private static boolean unavailable(int role) {
         if (CompressedBlobOptions.isOutlinedRoleRequired(role)) {
-            Log.log().string("Fatal error: the outlined image data of role '").string(ROLE_NAMES[role]).string("' (section ").string(SECTION_PREFIX).string(ROLE_NAMES[role])
+            Log.log().string("Fatal error: the outlined image data of role '").string(ROLE_NAMES[role]).string("' (").string(SECTION_PREFIX).string(ROLE_NAMES[role])
                             .string(") is unavailable: ").string(getUnavailableReason(role)).string(". It is required by -XX:OutlinedData=").string(CompressedBlobOptions.OutlinedData.getValue()).string(".").newline();
             throw VMError.shouldNotReachHere("Required outlined image data is unavailable");
         }
@@ -433,11 +476,11 @@ public final class OutlinedData {
     }
 
     /** Returns the mapping record of the role, mapping it first if needed; null if unavailable. */
-    private static Pointer getOrMapRole(int role) {
+    private static Pointer getOrMapRole(int role, long storedLength, int chunkCount) {
         Pointer slot = MAPPINGS.get().add(role * 8);
         Word value = slot.readWord(0);
         if (value.equal(0)) {
-            Word mapped = mapRole(role);
+            Word mapped = mapRole(role, storedLength, chunkCount);
             Word previous = slot.compareAndSwapWord(0, Word.zero(), mapped, LocationIdentity.ANY_LOCATION);
             if (previous.equal(0)) {
                 value = mapped;
@@ -450,7 +493,7 @@ public final class OutlinedData {
         return value.aboveThan(Word.unsigned(UNAVAILABLE)) ? (Pointer) value : Word.nullPointer();
     }
 
-    private static Word mapRole(int role) {
+    private static Word mapRole(int role, long storedLength, int chunkCount) {
         // A virtual thread can change carriers while the provider is mapping the image file.
         WordPointer outputs = UntrackedNullableNativeMemory.malloc(3 * SizeOf.get(WordPointer.class));
         if (outputs.isNull()) {
@@ -458,25 +501,36 @@ public final class OutlinedData {
             return Word.unsigned(UNAVAILABLE);
         }
         try {
-            return mapRole(role, outputs, outputs.addressOf(1), outputs.addressOf(2));
+            return mapRole(role, storedLength, chunkCount, outputs, outputs.addressOf(1), outputs.addressOf(2));
         } finally {
             UntrackedNullableNativeMemory.free(outputs);
         }
     }
 
-    private static Word mapRole(int role, WordPointer lengthOut, WordPointer mappingStartOut, WordPointer mappingLengthOut) {
+    private static Word mapRole(int role, long storedLength, int chunkCount, WordPointer lengthOut, WordPointer mappingStartOut, WordPointer mappingLengthOut) {
         Pointer base = OutlinedDataProvider.singleton().map(role, lengthOut, mappingStartOut, mappingLengthOut);
         if (base.isNull()) {
             setReason(role, REASON_NO_FILE);
             return Word.unsigned(UNAVAILABLE);
         }
         UnsignedWord length = lengthOut.read();
-        int reason = validateHeader(role, base, length);
-        long count = reason == REASON_NONE ? base.readInt(HEADER_BLOB_COUNT) & 0xFFFFFFFFL : 0;
-        long chunks = reason == REASON_NONE ? getFirstChunkState(base, (int) count) : 0;
+        int reason;
+        long count;
+        long chunks;
+        if (usesSidecars()) {
+            // Flat payload: all sizes, offsets and digests come from the image heap.
+            reason = length.rawValue() == storedLength + SIDECAR_HEADER_SIZE ? validateSidecar(role, base) : REASON_BAD_HEADER;
+            base = base.add(SIDECAR_HEADER_SIZE);
+            count = 1;
+            chunks = chunkCount;
+        } else {
+            reason = validateHeader(role, base, length);
+            count = reason == REASON_NONE ? base.readInt(HEADER_BLOB_COUNT) & 0xFFFFFFFFL : 0;
+            chunks = reason == REASON_NONE ? getFirstChunkState(base, (int) count) : 0;
+        }
         Pointer record = Word.nullPointer();
         if (reason == REASON_NONE) {
-            record = UntrackedNullableNativeMemory.calloc(Word.unsigned(RECORD_STATES + count + chunks));
+            record = UntrackedNullableNativeMemory.calloc(Word.unsigned(RECORD_STATES + count + chunks + (usesSidecars() ? 1 : 0)));
             if (record.isNull()) {
                 reason = REASON_NO_MEMORY;
             }
@@ -485,6 +539,10 @@ public final class OutlinedData {
             OutlinedDataProvider.singleton().unmap(mappingStartOut.read(), mappingLengthOut.read());
             setReason(role, reason);
             return Word.unsigned(UNAVAILABLE);
+        }
+        if (usesSidecars()) {
+            // The flat sidecar has just one payload. The header and length are already checked.
+            record.writeByte(RECORD_STATES, STATE_VERIFIED);
         }
         record.writeWord(RECORD_BASE, base);
         record.writeWord(RECORD_LENGTH, length);
@@ -500,6 +558,19 @@ public final class OutlinedData {
             OutlinedDataProvider.singleton().unmap(record.readWord(RECORD_MAPPING_START), record.readWord(RECORD_MAPPING_LENGTH));
             UntrackedNullableNativeMemory.free(record);
         }
+    }
+
+    private static int validateSidecar(int role, Pointer base) {
+        if (base.readLong(HEADER_MAGIC) != MAGIC || base.readInt(HEADER_VERSION) != VERSION || base.readInt(HEADER_ROLE) != role) {
+            return REASON_BAD_HEADER;
+        }
+        Pointer id = IMAGE_ID.get();
+        for (int i = 0; i < IMAGE_ID_SIZE; i++) {
+            if (base.readByte(HEADER_IMAGE_ID + i) != id.readByte(i)) {
+                return REASON_OTHER_IMAGE;
+            }
+        }
+        return REASON_NONE;
     }
 
     /** Checks the header and that every directory entry lies within the mapped file. */
