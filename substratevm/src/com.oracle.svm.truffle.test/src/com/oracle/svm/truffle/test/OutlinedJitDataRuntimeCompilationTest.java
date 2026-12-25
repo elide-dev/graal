@@ -47,7 +47,7 @@ import org.junit.Test;
 
 import com.oracle.svm.core.code.ImageCodeInfo;
 import com.oracle.svm.core.compress.OutlinedData;
-import com.oracle.svm.core.thread.ContinuationsFeature;
+import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
 import com.oracle.svm.test.api.NativeImageBuildArgs;
 import com.oracle.truffle.api.CallTarget;
@@ -310,7 +310,7 @@ public class OutlinedJitDataRuntimeCompilationTest {
     public void testConcurrentFirstUse() throws Exception {
         if ("race".equals(childMode())) {
             if (Boolean.getBoolean("svm.test.requireContinuations")) {
-                Assert.assertTrue("Expected continuation-backed virtual threads", ContinuationsFeature.isSupported());
+                Assert.assertTrue("Expected continuation-backed virtual threads", ContinuationSupport.isSupported());
             }
             Assert.assertFalse(OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
             CountDownLatch start = new CountDownLatch(1);
