@@ -327,8 +327,36 @@ The functions have `weak_odr` linkage and hidden visibility so overlapping modul
 A native caller must reference the selected symbol and use the C calling convention with 32-bit or 64-bit integer types.
 The [link benchmark](../../../ci/elide/benchmark-rote-link.py) exercises an explicit Native Image binding and reports signature overlap for existing method histograms.
 
-The final builder must still handle Java semantics and verify all application assumptions before any future substitution.
-The release exercises this representation independently of the Native Image parser, analysis, and machine code caches.
+### Reuse Paired Scalar Graphs
+
+With `-J-Dsvm.graphCache=true`, [RoteMethodPack](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteMethodPack.java) checks the SDK catalog or binary JAR binding and the graph, symbol index, and portable bitcode digests.
+The `scalar-return-v1` summary describes a straight-line integer expression with one return and no calls, heap accesses, or exceptional edges.
+The same symbol identifies the expression in _graphs.tsv_ and the corresponding bitcode definition.
+Analysis leaves target-specific modules compressed and never links code from a pack.
+
+[RoteScalarGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteScalarGraph.java) validates the definition order, operands, constants, locals, and return against the live bytecode before modifying the graph.
+Only the builder selects node classes.
+The analysis parser supplies the parameters, frame state, and source positions.
+Host configuration checks exclude substitutions, deoptimization targets, and other unsupported parses.
+The host still runs its parsing hooks and validates the resulting graph.
+If the control path still consists of a start and a return, the flow builder can skip escape analysis, conditional elimination, and general control traversal.
+It canonicalizes the graph and links live primitive flows using the ordinary handlers.
+The application determines reachability and the analysis fixed point.
+
+The builder rebinds paired expressions on every build.
+It keeps these expressions separate from locally cached encodings because the two graph construction paths can produce different node orderings.
+For other eligible SDK methods the first application build can populate a local optimized graph cache under the validated SDK catalog.
+Each entry uses the same code, compiler configuration, and binding checks as the optimized archive reader.
+In verification mode the builder checks scalar recipes against live bytecode, uses ordinary parsing, and compares local cache candidates with fresh encodings.
+
+Run the [paired analysis test](../../../ci/elide/check-rote-analysis.py) against a staged Linux x86-64 SDK and matching LLVM tools.
+It calls a Java method and the explicitly linked bitcode definition in the same executable.
+It also exercises mismatched graphs with recomputed digests, damaged portable bitcode, verification, and class path and module path discovery.
+This test runs separately from release assembly.
+
+```shell
+python3 ci/elide/check-rote-analysis.py "$JAVA_HOME" "$LLVM_BIN"
+```
 
 ## Precomputed JDK and SDK Facts
 
@@ -540,9 +568,10 @@ These results cover different profiles and do not compare the performance of the
 
 ## Dependency Graph Cache
 
-After loading an installed optimized profile for a single image, [`PlatformGraphCache`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/PlatformGraphCache.java) scans application class path and module path entries.
+With graph reuse enabled for a single image, [`PlatformGraphCache`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/PlatformGraphCache.java) scans application class path and module path entries.
 For _library.jar_, [`RoteDependency`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteDependency.java) checks _library-rote-index.jar_ first.
-If that sibling is absent, it checks the JAR itself for _META-INF/rote/facts.json_ and _META-INF/rote/artifact.sha256_.
+If that sibling is absent, the builder checks classifiers on the application paths, then those bundled in the SDK.
+When no index is available, it checks the JAR or class directory for _META-INF/rote/facts.json_ and _META-INF/rote/artifact.sha256_.
 The [SDK producer](../../../docs/reference-manual/native-image/RoteJavac.md#produce-jar-declarations) emits `rote-jvm-native-v1`.
 The reader also accepts type declarations from `rote-jvm-whole-v1`.
 The declared release must match the builder JDK, with a compatibility exception for Java 21 declarations on ordinary, single-release JARs.
@@ -551,14 +580,14 @@ The sibling digest covers every byte of the final JAR.
 Embedded metadata binds all physical class entries, including versioned entries, in sorted name order.
 The local key also covers the complete container and the declaration bytes.
 The [language repository staging tool](../../../ci/elide/stage-language-repos.py) generates sibling indexes after merging native resources and copies them with the corresponding artifacts.
-Consumers must make those siblings available beside the actual JARs.
+The SDK stores copies of the same classifiers and the builder checks each binding against the binary JAR on the application path.
 
 Declarations only nominate classes to consider.
 The reader checks for a corresponding class entry, removes ambiguous owners, and compares the loaded class's code source with the actual JAR path.
 Malformed, oversized, or stale inputs are cache misses.
 The builder never imports graph encodings, method implementations, or machine code from these declarations.
 
-On a cold build the ordinary parser produces the graphs.
+On a cold build the ordinary parser produces local cache entries outside the paired scalar subset.
 The builder can save graphs for static and instance methods with primitive parameters and a primitive or `void` return type on classes that directly extend `Object` and implement no interfaces.
 An instance field access must resolve to a primitive field declared on that same class.
 The reader checks the method bytecode, field identity and modifiers, parser configuration, and host bindings again.
@@ -568,7 +597,7 @@ This restriction lets unrelated dependencies change without requiring a digest o
 The builder writes the local archive atomically under _graalvm/native-image/rote-v2_ in the cache root.
 The root is `svm.rote.cacheDir`, then `XDG_CACHE_HOME`, then _.cache_ under the user's home directory.
 The reader checks the dependency key, profile, SDK index, and runtime identity inside the archive.
-Several dependencies share a 128 MiB budget for expanded local archives and new graph records.
+SDK and dependency inputs share a 128 MiB budget for expanded method data, local archives, and new graph records.
 An unavailable or unwritable cache leaves the application build usable.
 
 ## Precompiled Platform Methods

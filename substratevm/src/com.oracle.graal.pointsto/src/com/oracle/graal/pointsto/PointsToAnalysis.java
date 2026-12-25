@@ -261,6 +261,10 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         return trackTypeFlowInputs;
     }
 
+    public PlatformGraphCache scalarSummary(AnalysisMethod method) {
+        return graphCacheInitialized && platformGraphCache != null && platformGraphCache.hasScalarSummary(method) ? platformGraphCache : null;
+    }
+
     public PlatformGraphCache getPlatformGraphCache(boolean retainLocals) {
         if (!graphCacheInitialized) {
             initializeGraphCache(retainLocals);

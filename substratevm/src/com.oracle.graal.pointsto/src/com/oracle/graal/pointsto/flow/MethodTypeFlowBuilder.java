@@ -171,6 +171,7 @@ public class MethodTypeFlowBuilder {
     protected final MethodFlowsGraph flowsGraph;
     protected final PointsToAnalysisMethod method;
     protected StructuredGraph graph;
+    private PlatformGraphCache scalarSummary;
     private NodeBitMap processedNodes;
     private Map<PhiNode, TypeFlowBuilder<?>> loopPhiFlows;
     private final GraphKind graphKind;
@@ -235,7 +236,15 @@ public class MethodTypeFlowBuilder {
             if (profile != null) {
                 profile.enter(MethodFlowProfile.Phase.OPTIMIZE);
             }
-            optimizeGraphBeforeAnalysis(bb, method, graph);
+            scalarSummary = bb.scalarSummary(method);
+            if (scalarSummary != null && graph.start().next() instanceof ReturnNode) {
+                // A verified straight-line integer expression has no conditions or escaping
+                // allocations. Keep canonicalization, host validation and primitive flows live.
+                CanonicalizerPhase.create().apply(graph, bb.getProviders(method));
+            } else {
+                scalarSummary = null;
+                optimizeGraphBeforeAnalysis(bb, method, graph);
+            }
 
             if (!bb.getUniverse().hostVM().validateGraph(bb, graph)) {
                 graph = null;
@@ -463,7 +472,16 @@ public class MethodTypeFlowBuilder {
         }
 
         // Propagate the type flows through the method's graph
-        new NodeIterator(graph.start(), typeFlows).apply();
+        var iterator = new NodeIterator(graph.start(), typeFlows);
+        if (scalarSummary != null && graph.start().next() instanceof ReturnNode result) {
+            // Use the two known control nodes. Their normal handlers still link the live return
+            // value (possibly folded or replaced by the host) and run subclass callbacks.
+            iterator.node(graph.start());
+            iterator.node(result);
+            scalarSummary.usedSummary();
+        } else {
+            iterator.apply();
+        }
 
         /* Prune the method graph. Eliminate nodes with no uses. Collect flows that need init. */
         postInitFlows = typeFlowGraphBuilder.build();

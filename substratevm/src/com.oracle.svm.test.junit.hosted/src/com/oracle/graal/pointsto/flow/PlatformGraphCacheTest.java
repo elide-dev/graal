@@ -153,6 +153,19 @@ public class PlatformGraphCacheTest {
     }
 
     @Test
+    public void sdkBundledClassifierRequiresExactLibraryBinding() throws IOException, NoSuchAlgorithmException {
+        Path home = installPlatform();
+        Path binary = indexedJar(home);
+        Path directory = Files.createDirectories(home.resolve("lib/svm/rote/maven/org/graalvm/example/1"));
+        Files.move(home.resolve("dependency-rote-index.jar"), directory.resolve("dependency-rote-index.jar"));
+        var cache = PlatformGraphCache.openDependencies(home, "-locals.bin", List.of(binary));
+        Assert.assertNotNull(cache);
+        cache.finish();
+        Files.writeString(binary, "replaced");
+        Assert.assertNull(PlatformGraphCache.openDependencies(home, "-locals.bin", List.of(binary)));
+    }
+
+    @Test
     public void dependencyOnlyRejectsDamagedInstallations() throws IOException, NoSuchAlgorithmException {
         Path home = installPlatform();
         List<Path> paths = List.of(indexedJar(home));

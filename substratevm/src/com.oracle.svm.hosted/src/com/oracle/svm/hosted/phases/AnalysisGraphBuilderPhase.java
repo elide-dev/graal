@@ -188,6 +188,17 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
         }
 
         @Override
+        protected boolean restoreAnalysisGraph(FrameStateBuilder startFrameState) {
+            if (getParent() == null && !parsingIntrinsic() && !graph.isOSR() && method instanceof AnalysisMethod original && original.equals(graph.method()) &&
+                            getGraphBuilderInstance() instanceof AnalysisGraphBuilderPhase phase && original.getUniverse().getBigbang() instanceof PointsToAnalysis analysis &&
+                            analysis.getGraphProbe() == null && !hostVM.buildingImageLayer()) {
+                var cache = analysis.getPlatformGraphCache(graphBuilderConfig.retainLocalVariables());
+                return cache != null && cache.restoreScalar(analysis, original, graph, graphBuilderConfig, phase, startFrameState);
+            }
+            return false;
+        }
+
+        @Override
         protected boolean tryInvocationPlugin(InvokeKind invokeKind, ValueNode[] args, ResolvedJavaMethod targetMethod, JavaKind resultType) {
             boolean result = super.tryInvocationPlugin(invokeKind, args, targetMethod, resultType);
             if (result) {

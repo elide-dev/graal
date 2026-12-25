@@ -22,11 +22,48 @@ Obtain the language binaries from Maven as usual.
 | Maven classifier | Contents | Consumer |
 | --- | --- | --- |
 | `rote-index` | Declarations and the digest of the final JAR | Native Image dependency graph cache and standalone readers |
-| `rote-methods` | Bytecode facts and, for eligible methods, graphs and bitcode | Experimental compiler tools |
+| `rote-methods` | Bytecode facts and, for eligible methods, graphs and bitcode | Native Image analysis and experimental compiler tools |
 
-Use the [sibling archive](#use-a-sibling-archive) next to the matching binary with `-J-Dsvm.graphCache=true` to enable the local dependency graph cache.
-Ordinary Native Image builds leave reuse disabled.
-The builder does not load the experimental scalar graphs or bitcode during application compilation.
+### Enable Graph Reuse
+
+Pass `-J-Dsvm.graphCache=true` to enable SDK and application graph reuse together.
+Add `-J-Dsvm.graphCache.trace=true` to see which inputs the builder used.
+
+```shell
+"$JAVA_HOME/bin/native-image" -J-Dsvm.graphCache=true -J-Dsvm.graphCache.trace=true \
+    -cp app.jar:library.jar example.Main
+```
+
+On Windows, use a semicolon to separate class path entries.
+Omit the options for an ordinary build.
+You do not need Clang for analysis or graph reuse.
+
+On the first build, Native Image can reconstruct eligible Graal graphs from the same scalar expressions used to generate the packaged bitcode.
+It verifies each expression against the live method and supplies the current parameters, frame state, and source positions.
+The analysis can use the verified single-return summary while computing primitive values and reachability for the current application.
+The builder leaves machine code generation to Graal.
+[Linking a scalar function](#link-a-scalar-function) explicitly is a separate experiment.
+
+The first build also saves other eligible optimized SDK and dependency graphs in a local cache.
+Later builds can skip bytecode parsing for matching entries.
+Validation and cache population take time, so measure both first and repeat builds.
+
+### Discover Application Data
+
+Native Image checks the application class path and module path, including class directories with embedded declarations and JARs selected from module directories.
+For _library.jar_, the builder looks for _library-rote-index.jar_ and _library-rote-methods.jar_ in this order.
+
+1. A sibling beside the binary JAR.
+2. A classifier with the matching name on the application class path or module path.
+3. A matching classifier bundled under _$JAVA_HOME/lib/svm/rote/maven/_.
+
+The builder checks the SHA-256 digest of the original binary JAR before accepting a classifier.
+It skips ambiguous or stale candidates.
+If no declaration classifier is available, the builder checks the JAR itself for embedded declarations.
+A standalone method classifier can supply verified scalar expressions.
+The broader local dependency cache requires declarations.
+The SDK search keeps bundled classifiers off the application's class path and module path.
+
 The standard SDK omits training profiles and precompiled machine code.
 Rote adds no runtime dependencies to the generated application.
 
@@ -182,7 +219,7 @@ Builds that use Native Image layers bypass this reuse.
 With a valid SDK catalog, the builder can use Rote declarations in or beside dependency JARs to identify candidates for a local graph cache.
 This also works when the SDK has no precomputed graph profile for your configuration.
 If the catalog lists a required archive and the file is missing or damaged, Native Image skips this cache.
-On the first build it parses eligible methods and saves their graphs.
+On the first build it saves eligible graphs that the ordinary bytecode parser produces.
 Later builds can reuse those graphs across application edits.
 Eligible examples include a static method that performs integer arithmetic and a getter for a primitive field declared in the same class.
 Methods that make calls or access inherited fields require ordinary parsing.
@@ -244,7 +281,10 @@ To inspect an executable JAR with a main class, enable reuse and tracing for one
 "$JAVA_HOME/bin/native-image" -Ob -J-Dsvm.graphCache=true -J-Dsvm.graphCache.trace=true -jar application.jar
 ```
 
-In the build output, `Platform graph cache` and `Rote dependency` report the number of parses avoided as `skipped`.
+In the build output, `Rote methods` reports the number of scalar graphs restored from each pack.
+`Rote scalar analysis` counts summaries used during flow construction.
+These counts can differ because the builder may inline a method before constructing a separate flow graph for it.
+`Platform graph cache` and `Rote dependency` report the number of parses avoided as `skipped`.
 The `Rote machine code` line reports the number of restored compilations as `reused`.
 These counts describe work avoided, and the elapsed build time depends on your application.
 
@@ -259,9 +299,10 @@ These counts describe work avoided, and the elapsed build time depends on your a
 Use a trusted JDK installation and a private, writable cache directory.
 The builder checks installed archives and JDK inputs against the shipped index.
 These checks detect changes but cannot establish who supplied your installation.
-The dependency graph cache lives under _graalvm/native-image/rote-v2_ in `XDG_CACHE_HOME`, or in _.cache_ in your home directory if that variable is unset.
+The local SDK and dependency graph cache lives under _graalvm/native-image/rote-v2_ in `XDG_CACHE_HOME`, or in _.cache_ in your home directory if that variable is unset.
 Use `-J-Dsvm.rote.cacheDir=/absolute/path` to select a different cache root, for example on a continuous integration worker.
-You can remove the local cache between builds to force the builder to parse dependency methods again.
+Removing the local cache forces the builder to recreate local entries.
+Shipped scalar expressions remain available on the next build.
 
 ## Produce JAR Declarations
 
@@ -305,11 +346,11 @@ This creates _library-rote-index.jar_ next to _library.jar_ and leaves the origi
 The producer refuses to replace an existing index.
 For multi-release JARs it indexes the class versions selected by the JDK running the producer.
 Run the producer with the same JDK version as Native Image.
-Distribute the two files together and put only _library.jar_ on your class path or module path.
+If you distribute the two files together, you only need _library.jar_ on the class path or module path.
 Native Image checks the SHA-256 digest of the entire original JAR before using the sibling archive.
 If both forms are present, the sibling takes precedence.
 After replacing a JAR, remove the old sibling before generating a new one.
-If your build tool downloads a `rote-index` classifier, make sure it places the index beside the corresponding JAR.
+See [Discover Application Data](#discover-application-data) for other supported locations.
 
 ### Configure Annotation Processing
 

@@ -1,0 +1,196 @@
+/*
+ * Copyright (c) 2026, 2026, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the "Classpath" exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+package com.oracle.graal.pointsto.flow;
+
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.ZipFile;
+
+import org.graalvm.collections.EconomicMap;
+
+import jdk.graal.compiler.serviceprovider.GraalServices;
+import jdk.graal.compiler.util.json.JsonParser;
+
+/**
+ * Compact analysis inputs produced alongside the LLVM modules. The pack contains no trusted
+ * compiler objects. Even a consistent pack must prove its expressions against the live method.
+ */
+final class RoteMethodPack {
+    private static final String PREFIX = "META-INF/rote/";
+    private static final int MEMBER_LIMIT = 4 * 1024 * 1024;
+
+    record Expression(String source, String symbol, String descriptor, String nodes) {
+    }
+
+    private final Map<String, Expression> expressions;
+
+    private RoteMethodPack(Map<String, Expression> expressions) {
+        this.expressions = expressions;
+    }
+
+    Expression lookup(String key) {
+        return expressions.get(key);
+    }
+
+    /** A standalone method classifier can identify candidates only for its own expressions. */
+    RoteDependency dependency(Path binary, String artifact) throws IOException {
+        var owners = new HashSet<String>();
+        try (var jar = new ZipFile(binary.toFile())) {
+            for (String key : expressions.keySet()) {
+                int end = key.indexOf(';');
+                if (end > 1 && jar.getEntry(key.substring(1, end) + ".class") != null) {
+                    owners.add(key.substring(0, end + 1));
+                }
+            }
+        }
+        return new RoteDependency(binary.toRealPath(), artifact, Set.copyOf(owners), artifact);
+    }
+
+    int size() {
+        return expressions.size();
+    }
+
+    static boolean matchesSDKJar(String source, URL location) {
+        if (!source.startsWith("lib/") || !source.endsWith(".jar") || location == null || !"file".equals(location.getProtocol())) {
+            return false;
+        }
+        try {
+            var home = Path.of(GraalServices.getSavedProperty("java.home"));
+            var path = Path.of(location.toURI()).normalize();
+            return path.startsWith(home) && home.relativize(path).toString().replace(path.getFileSystem().getSeparator(), "/").equals(source);
+        } catch (URISyntaxException | IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static byte[] checked(ZipFile zip, String name, Object digest, AtomicLong budget) throws IOException {
+        var bytes = RoteDependency.member(zip, PREFIX + name, MEMBER_LIMIT);
+        if (budget.addAndGet(-bytes.length) < 0 || !HexFormat.of().formatHex(RoteDependency.sha256().digest(bytes)).equals(digest)) {
+            throw new IOException("Oversized or damaged Rote " + name);
+        }
+        return bytes;
+    }
+
+    private static String portableDigest(Object bitcode) throws IOException {
+        if (bitcode instanceof EconomicMap<?, ?> modules) {
+            var entries = modules.getEntries();
+            while (entries.advance()) {
+                if ("portable".equals(entries.getKey()) && entries.getValue() instanceof String digest && digest.matches("[a-f0-9]{64}")) {
+                    return digest;
+                }
+            }
+        }
+        throw new IOException("Missing paired Rote module");
+    }
+
+    static RoteMethodPack read(Path path, String binding, boolean sdk, AtomicLong budget) throws IOException {
+        if (binding == null || budget.get() <= 0 || !Files.isRegularFile(path)) {
+            return null;
+        }
+        if (Files.size(path) > 128 * 1024 * 1024) {
+            throw new IOException("Oversized Rote method pack");
+        }
+        try (var zip = new ZipFile(path.toFile())) {
+            var seen = new HashSet<String>();
+            if (zip.size() > 32 || !zip.stream().allMatch(entry -> seen.add(entry.getName()))) {
+                throw new IOException("Ambiguous Rote method pack");
+            }
+            byte[] manifest = RoteDependency.member(zip, PREFIX + "manifest.json", 16384);
+            RoteDependency.checkJsonLimits(manifest);
+            var info = JsonParser.parseDict(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(manifest)).toString());
+            if (!"rote-jvm-methods-v1".equals(info.get("format")) || !Integer.valueOf(25).equals(info.get("release")) || !binding.equals(info.get(sdk ? "platform" : "artifact")) ||
+                            !"graal-scalar-v1".equals(info.get("graphFormat")) || !"scalar-return-v1".equals(info.get("analysisFormat")) || !(info.get("graphs") instanceof Integer count)) {
+                throw new IOException("Stale or incompatible Rote method pack");
+            }
+            if (count == 0) {
+                return null;
+            }
+            // Bind the portable module to this pack. Never pass external code to a compiler or
+            // linker during analysis. Target-specific modules stay compressed.
+            checked(zip, "portable.bc", portableDigest(info.get("bitcode")), budget);
+            byte[] graphs = checked(zip, "graphs.tsv", info.get("graphDigest"), budget);
+            byte[] functions = checked(zip, "functions.jsonl", info.get("functions"), budget);
+            if (count < 1 || count > 16384) {
+                throw new IOException("Invalid Rote graph count");
+            }
+            var rows = new HashMap<String, String>();
+            for (String line : new String(graphs, StandardCharsets.US_ASCII).split("\n", count + 2)) {
+                if (line.isEmpty() && rows.size() == count) {
+                    continue;
+                }
+                int tab = line.indexOf('\t');
+                if (tab < 1 || line.length() > 8192 || rows.put(line.substring(0, tab), line.substring(tab + 1)) != null) {
+                    throw new IOException("Invalid Rote graph row");
+                }
+            }
+            if (count != rows.size()) {
+                throw new IOException("Incomplete Rote graphs");
+            }
+            RoteDependency.checkJsonLimits(functions);
+            var result = new HashMap<String, Expression>();
+            var ambiguous = new HashSet<String>();
+            var referenced = new HashSet<String>();
+            String index = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(functions)).toString();
+            for (String line : index.split("\n", 32769)) {
+                if (line.isEmpty() && referenced.size() == count) {
+                    continue;
+                }
+                if (line.length() > 8192 || !(new JsonParser(line).parse() instanceof List<?> fields) || fields.size() != 5 ||
+                                !(fields.get(0) instanceof String source) || !(fields.get(1) instanceof String owner) || !(fields.get(2) instanceof String name) ||
+                                !(fields.get(3) instanceof String descriptor) || !(fields.get(4) instanceof String symbol) ||
+                                !descriptor.matches("\\([IJ]{0,3}\\)[IJ]") || !symbol.matches("rote_[a-f0-9]{64}_[0-9]+") || !sdk && !"jar".equals(source)) {
+                    throw new IOException("Invalid Rote scalar index");
+                }
+                String row = rows.get(symbol);
+                if (row == null || !row.startsWith(descriptor + "\t")) {
+                    throw new IOException("Unbound Rote graph");
+                }
+                referenced.add(symbol);
+                String key = "L" + owner + ";." + name + descriptor;
+                var expression = new Expression(source, symbol, descriptor, row);
+                if (result.putIfAbsent(key, expression) != null) {
+                    ambiguous.add(key);
+                }
+            }
+            if (referenced.size() != count) {
+                throw new IOException("Incomplete Rote scalar index");
+            }
+            ambiguous.forEach(result::remove);
+            return new RoteMethodPack(result);
+        }
+    }
+}

@@ -63,6 +63,7 @@ def finish(pack, binding, ir, llvm):
                 add(archive, name + ".bc", data)
         manifest = {"format": "rote-jvm-methods-v1", "release": 25, **binding, "graphs": count,
                     "graphFormat": "graal-scalar-v1", "llvm": llvm_version(llvm),
+                    "analysisFormat": "scalar-return-v1", "graphDigest": hashlib.sha256(graphs).hexdigest(),
                     "functions": hashlib.sha256(functions).hexdigest(), "thinLTO": list(TARGETS) if count else [],
                     "bitcode": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
         add(archive, "manifest.json", (json.dumps(manifest, sort_keys=True) + "\n").encode())
