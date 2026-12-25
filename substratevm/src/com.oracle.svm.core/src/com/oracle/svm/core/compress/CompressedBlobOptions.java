@@ -80,11 +80,20 @@ public final class CompressedBlobOptions {
     public static final RuntimeOptionKey<String> RecordHeapBlobProfile = new RuntimeOptionKey<>(null);
 
     @Option(help = "Store cold image-heap blobs (e.g. heap-dump metadata) outside the mapped image, in non-allocated sections of the image file that are mapped on first use, one per role " +
-                    "(error, jit, deopt, diagnostics, resources, lang). Requires the LIR backend on Linux or, with sidecars, macOS.")//
+                    "(error, jit, deopt, diagnostics, resources, lang, jfr). Requires the LIR backend on Linux or, with sidecars, macOS.")//
     public static final HostedOptionKey<Boolean> OutlineHeapBlobs = new HostedOptionKey<>(true);
 
     @Option(help = "Store outlined data in files named <executable>.svm_outlined.<role> next to the executable. Requires Linux or macOS.")//
     public static final HostedOptionKey<Boolean> OutlinedDataSidecars = new HostedOptionKey<>(false);
+
+    @Option(help = "Outline cold embedded resources of at least 512 bytes per slot in the resources role.")//
+    public static final HostedOptionKey<Boolean> OutlineResourceBlobs = new HostedOptionKey<>(false);
+
+    @Option(help = "Route nonempty embedded resources by path prefix, for example lang:languages/ or error:errors/. The longest matching prefix wins.")//
+    public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> OutlinedResourcePrefix = new HostedOptionKey<>(AccumulatingLocatableMultiOptionValue.Strings.build());
+
+    @Option(help = "Outline the built-in JFR recording configurations in a separate jfr role.")//
+    public static final HostedOptionKey<Boolean> OutlineJfrConfigurations = new HostedOptionKey<>(false);
 
     @Option(help = "Verify sidecar chunks on first use (lazy, the default) or all at mapping time (eager). Per-role overrides: eager,jit=lazy,deopt=lazy.")//
     public static final RuntimeOptionKey<String> OutlinedDataVerification = new RuntimeOptionKey<>("lazy", null, CompressedBlobOptions::validateOutlinedData) {

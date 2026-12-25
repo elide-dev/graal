@@ -60,7 +60,8 @@ import jdk.graal.compiler.api.replacements.Fold;
  * <li>{@link #ROLE_ERROR}: data needed only when an exception or crash is reported.</li>
  * <li>{@link #ROLE_JIT}: data needed only at the first runtime compilation.</li>
  * <li>{@link #ROLE_DEOPT}: data needed only at the first deoptimization.</li>
- * <li>{@link #ROLE_DIAGNOSTICS}: heap-dump metadata, JFR-only and other diagnostic data.</li>
+ * <li>{@link #ROLE_DIAGNOSTICS}: heap-dump metadata.</li>
+ * <li>{@link #ROLE_JFR}: built-in flight recording configurations.</li>
  * <li>{@link #ROLE_RESOURCES}: embedded resource bytes.</li>
  * <li>{@link #ROLE_LANG}: language runtime data (e.g. marshalled bytecode, locale data).</li>
  * </ul>
@@ -108,10 +109,11 @@ public final class OutlinedData {
     public static final int ROLE_DIAGNOSTICS = 3;
     public static final int ROLE_RESOURCES = 4;
     public static final int ROLE_LANG = 5;
-    public static final int ROLE_COUNT = 6;
+    public static final int ROLE_JFR = 6;
+    public static final int ROLE_COUNT = 7;
 
     /** Role names as used in section names and in {@link CompressedBlobOptions#OutlinedData}. */
-    private static final String[] ROLE_NAMES = {"error", "jit", "deopt", "diagnostics", "resources", "lang"};
+    private static final String[] ROLE_NAMES = {"error", "jit", "deopt", "diagnostics", "resources", "lang", "jfr"};
 
     /** Section name prefix; the role name follows, e.g. {@code .svm_outlined.diagnostics}. */
     public static final String SECTION_PREFIX = ".svm_outlined.";
@@ -173,6 +175,8 @@ public final class OutlinedData {
     public static final int KIND_GRAPH_ENCODINGS = 2;
     /** The deoptimization-entry frames at the end of the frame information of image code. */
     public static final int KIND_DEOPT_FRAME_INFO = 3;
+    public static final int KIND_RESOURCE = 4;
+    public static final int KIND_JFR_CONFIGURATION = 5;
 
     /** Body alignment within a role file, so that bodies can be mapped or advised separately. */
     public static final int BODY_ALIGNMENT = 4096;

@@ -31,6 +31,7 @@ import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.VMInspectionOptions;
+import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
@@ -194,6 +195,9 @@ public class JfrFeature implements InternalFeature {
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (CompressedBlobOptions.OutlineJfrConfigurations.getValue()) {
+            SubstrateJVM.get().outlineConfigurations();
+        }
         RuntimeSupport runtime = RuntimeSupport.getRuntimeSupport();
         runtime.addInitializationHook(JfrManager.initializationHook());
         runtime.addStartupHook(JfrManager.startupHook());

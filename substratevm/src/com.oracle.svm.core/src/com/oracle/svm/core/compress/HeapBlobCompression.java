@@ -71,6 +71,9 @@ public interface HeapBlobCompression {
      */
     boolean isHotResource(String module, String name);
 
+    /** Pack one independently readable frame per value into a single role. */
+    CompressedBlob outlineGroup(List<byte[]> values, ZstdDictionary dictionary, int role, int kind);
+
     /** Reports a blob that is stored raw because a profiled run read it, for the build output. */
     void reportStoredRawForProfile(String kind, long length);
 }

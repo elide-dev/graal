@@ -114,6 +114,10 @@ public final class OutlinedDataFeature implements InternalFeature {
 
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (CompressedBlobOptions.OutlineResourceBlobs.getValue() || !CompressedBlobOptions.OutlinedResourcePrefix.getValue().values().isEmpty() ||
+                        CompressedBlobOptions.OutlineJfrConfigurations.getValue()) {
+            UserError.guarantee(OutlinedData.isEnabled() && BlobCompressor.isEnabled(), "Outlining resources or JFR configurations requires enabled outlined data and compression.");
+        }
         if (!OutlinedData.usesSidecars()) {
             return;
         }

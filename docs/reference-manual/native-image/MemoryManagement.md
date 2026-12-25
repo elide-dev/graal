@@ -237,6 +237,44 @@ It does not force early verification.
 With the default `optional` policy, a missing file can disable runtime compilation or heap dumps.
 Corruption detected during uninterruptible deoptimization is fatal even with the optional policy.
 
+### Resource and Flight Recording Roles
+
+You can also outline cold resources and Java Flight Recorder (JFR) configurations.
+On Linux, these options work with either embedded sections or sidecars.
+On macOS, enable sidecars.
+
+| Build option | Role | Data |
+| --- | --- | --- |
+| `-H:+OutlineResourceBlobs` | `resources` | Embedded files with at least 512 bytes in each classpath entry |
+| `-H:OutlinedResourcePrefix=lang:languages/` | `lang` | Embedded language data under _languages/_ |
+| `-H:OutlinedResourcePrefix=error:errors/` | `error` | Embedded diagnostic messages under _errors/_ |
+| `-H:+OutlineJfrConfigurations` | `jfr` | Built-in recording configurations such as _default.jfc_ and _profile.jfc_ when JFR is enabled |
+
+The following example moves selected embedded resources and JFR configurations into sidecars.
+
+```shell
+native-image --enable-monitoring=jfr -H:+UnlockExperimentalVMOptions \
+  -H:+OutlinedDataSidecars -H:+OutlineJfrConfigurations \
+  -H:OutlinedResourcePrefix=lang:languages/ -H:OutlinedResourcePrefix=error:errors/ \
+  -H:-UnlockExperimentalVMOptions MyApp
+```
+
+Register resources as usual.
+A prefix selects the storage of an already registered resource.
+Use a resource path without a leading slash and repeat the option for additional prefixes.
+The longest matching prefix wins and overrides the size threshold for nonempty files.
+You can also specify `resources` as the role for a prefix.
+Directories, entries with empty slots, and resources marked hot by a heap blob profile stay in the image.
+Each classpath entry has its own frame.
+Reading a resource inflates its entries and caches the result.
+Reading an unavailable outlined resource throws `IllegalStateException` under the optional policy.
+
+The runtime loads a named JFR preset on first request.
+An unavailable optional preset is omitted from the configuration list.
+Custom recording files remain usable.
+The runtime still generates event descriptors for each recording.
+Ordinary stack walks, exception handling, and crash reporting retain their usual frame information.
+
 ## Printing Garbage Collections
 
 When executing a native image, the following options can be used to print some information on garbage collection.

@@ -24,7 +24,17 @@
  */
 package com.oracle.svm.core.jfr;
 
+import java.io.IOException;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.text.ParseException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+
+import com.oracle.svm.core.compress.CompressedBlob;
+import com.oracle.svm.core.compress.HeapBlobCompression;
+import com.oracle.svm.core.compress.OutlinedData;
 
 import com.oracle.svm.core.os.RawFileOperationSupport;
 import com.oracle.svm.core.os.RawFileOperationSupport.RawFileDescriptor;
@@ -88,7 +98,10 @@ public class SubstrateJVM {
     @BasedOnJDKFile("https://github.com/graalvm/labs-openjdk/blob/jvmci-25.1-b18/src/hotspot/share/jfr/recorder/repository/jfrEmergencyDump.cpp#L553") //
     private static final String OUT_OF_MEMORY = "Out of Memory";
 
-    private final List<Configuration> knownConfigurations;
+    private List<Configuration> knownConfigurations;
+    private AtomicReferenceArray<Configuration> configurationCache;
+    private CompressedBlob configurationContents;
+    private String[] configurationNames;
     private final JfrOptionSet options;
     private final JfrNativeEventSetting[] eventSettings;
 
@@ -154,9 +167,71 @@ public class SubstrateJVM {
         return ImageSingletons.lookup(SubstrateJVM.class);
     }
 
+    @Platforms(Platform.HOSTED_ONLY.class)
+    void outlineConfigurations() {
+        if (knownConfigurations.isEmpty()) {
+            return;
+        }
+        configurationCache = new AtomicReferenceArray<>(knownConfigurations.size());
+        configurationNames = knownConfigurations.stream().map(Configuration::getName).toArray(String[]::new);
+        List<byte[]> contents = knownConfigurations.stream().map(c -> c.getContents().getBytes(StandardCharsets.UTF_8)).toList();
+        configurationContents = HeapBlobCompression.singleton().outlineGroup(contents, null, OutlinedData.ROLE_JFR, OutlinedData.KIND_JFR_CONFIGURATION);
+        knownConfigurations = null;
+    }
+
     @Fold
-    public static List<Configuration> getKnownConfigurations() {
+    static List<Configuration> embeddedConfigurations() {
         return get().knownConfigurations;
+    }
+
+    public static List<Configuration> getKnownConfigurations() {
+        if (embeddedConfigurations() != null) {
+            return embeddedConfigurations();
+        }
+        List<Configuration> configs = new ArrayList<>();
+        for (int i = 0; i < get().configurationNames.length; i++) {
+            Configuration config = get().loadConfiguration(i);
+            if (config != null) {
+                configs.add(config);
+            }
+        }
+        return configs;
+    }
+
+    static Configuration findConfiguration(String name) {
+        if (embeddedConfigurations() != null) {
+            for (Configuration config : embeddedConfigurations()) {
+                if (config.getName().equals(name)) {
+                    return config;
+                }
+            }
+        } else {
+            for (int i = 0; i < get().configurationNames.length; i++) {
+                if (get().configurationNames[i].equals(name)) {
+                    return get().loadConfiguration(i);
+                }
+            }
+        }
+        return null;
+    }
+
+    private Configuration loadConfiguration(int index) {
+        Configuration existing = configurationCache.get(index);
+        if (existing != null) {
+            return existing;
+        }
+        if (!configurationContents.ensureChunkAvailable(index)) {
+            // Custom recording files and the remaining presets are still usable.
+            return null;
+        }
+        String xml = new String(configurationContents.inflateChunk(index), StandardCharsets.UTF_8);
+        try {
+            Configuration config = Target_jdk_jfr_internal_jfc_JFCParser.createConfiguration(configurationNames[index], new StringReader(xml));
+            configurationCache.compareAndSet(index, null, config);
+            return configurationCache.get(index);
+        } catch (IOException | ParseException e) {
+            throw new IllegalStateException("Cannot read built-in JFR configuration " + configurationNames[index], e);
+        }
     }
 
     @Fold
