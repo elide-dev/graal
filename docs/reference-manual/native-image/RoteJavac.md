@@ -63,6 +63,7 @@ If no declaration classifier is available, the builder checks the JAR itself for
 A standalone method classifier can supply verified scalar expressions.
 The broader local dependency cache requires declarations.
 The SDK search keeps bundled classifiers off the application's class path and module path.
+Both classifiers have distinct automatic module names so you can put versioned JARs together in a module path directory.
 
 The standard SDK omits training profiles and precompiled machine code.
 Rote adds no runtime dependencies to the generated application.

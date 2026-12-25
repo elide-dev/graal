@@ -27,7 +27,7 @@ EXPORTS = ["--add-modules=jdk.graal.compiler,jdk.internal.vm.ci",
 
 
 def add(archive, name, data):
-    entry = zipfile.ZipInfo(PREFIX + name, date_time=(2000, 1, 1, 0, 0, 0))
+    entry = zipfile.ZipInfo(name, date_time=(2000, 1, 1, 0, 0, 0))
     archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
 
 
@@ -39,6 +39,10 @@ def specialize(portable, triple, llvm):
 def finish(pack, binding, ir, llvm):
     """Assemble the original expression once, then specialize the same bytes for each target."""
     with zipfile.ZipFile(pack, "a") as archive:
+        if "artifact" in binding:
+            # JPMS would otherwise give both versioned classifiers the binary's module name.
+            module = "Manifest-Version: 1.0\r\nAutomatic-Module-Name: dev.elide.rote.methods.a\r\n "
+            add(archive, "META-INF/MANIFEST.MF", (module + binding["artifact"] + "\r\n\r\n").encode("ascii"))
         graphs = archive.read(PREFIX + "graphs.tsv")
         count = graphs.count(b"\n")
         functions = archive.read(PREFIX + "functions.jsonl")
@@ -60,13 +64,13 @@ def finish(pack, binding, ir, llvm):
                 # Darwin writes a bitcode wrapper with a different magic.
                 if not data.startswith((b"BC\xc0\xde", b"\xde\xc0\x17\x0b")):
                     raise ValueError(f"Missing LLVM bitcode for {name}")
-                add(archive, name + ".bc", data)
+                add(archive, PREFIX + name + ".bc", data)
         manifest = {"format": "rote-jvm-methods-v1", "release": 25, **binding, "graphs": count,
                     "graphFormat": "graal-scalar-v1", "llvm": llvm_version(llvm),
                     "analysisFormat": "scalar-return-v1", "graphDigest": hashlib.sha256(graphs).hexdigest(),
                     "functions": hashlib.sha256(functions).hexdigest(), "thinLTO": list(TARGETS) if count else [],
                     "bitcode": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
-        add(archive, "manifest.json", (json.dumps(manifest, sort_keys=True) + "\n").encode())
+        add(archive, PREFIX + "manifest.json", (json.dumps(manifest, sort_keys=True) + "\n").encode())
         return count
 
 

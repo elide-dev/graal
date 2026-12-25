@@ -191,7 +191,7 @@ public final class NativeDeclarations {
     }
 
     private static void put(ZipOutputStream output, String name, byte[] bytes) throws IOException {
-        var entry = new ZipEntry(PREFIX + name);
+        var entry = new ZipEntry(name);
         entry.setTimeLocal(LocalDateTime.of(2000, 1, 1, 0, 0));
         output.putNextEntry(entry);
         output.write(bytes);
@@ -249,8 +249,12 @@ public final class NativeDeclarations {
         String artifact = HEX.formatHex(sha.digest());
         try (var data = new java.io.ByteArrayOutputStream()) {
             try (var zip = new ZipOutputStream(data)) {
-                put(zip, "artifact.sha256", (artifact + "\n").getBytes(StandardCharsets.US_ASCII));
-                put(zip, "facts.json", index.json(artifact));
+                // JPMS strips the version and classifier from Maven filenames. Keep these
+                // metadata-only modules distinct from the binary and from each other.
+                String manifest = "Manifest-Version: 1.0\r\nAutomatic-Module-Name: dev.elide.rote.index.a\r\n " + artifact + "\r\n\r\n";
+                put(zip, JarFile.MANIFEST_NAME, manifest.getBytes(StandardCharsets.US_ASCII));
+                put(zip, PREFIX + "artifact.sha256", (artifact + "\n").getBytes(StandardCharsets.US_ASCII));
+                put(zip, PREFIX + "facts.json", index.json(artifact));
             }
             var file = Files.newOutputStream(target, java.nio.file.StandardOpenOption.CREATE_NEW);
             try (file) {

@@ -105,9 +105,13 @@ def check(sdk, llvm, work):
             elif mode == "module-facts":
                 paths = ["--module-path", classifiers, "-cp", "app:library.jar"]
             else:
-                (work / "modules").mkdir()
-                binary.rename(work / "modules" / binary.name)
-                paths = ["--module-path", "modules", "--add-modules", "test.library", "-cp", "app:" + classifiers]
+                # All three filenames would otherwise suggest the same automatic module.
+                modules = work / "modules"
+                modules.mkdir()
+                binary.rename(modules / "library-1.0.jar")
+                for kind in ("index", "methods"):
+                    (work / kind / f"library-rote-{kind}.jar").rename(modules / f"library-1.0-rote-{kind}.jar")
+                paths = ["--module-path", "modules", "--add-modules", "test.library", "-cp", "app"]
         # A changed expression with consistent local checksums must still fail the live proof.
         if mode == "changed":
             edit_pack(pack, "graphs.tsv", lambda data: data.replace(b"\tAdd:", b"\tSub:", 1), True)
@@ -140,7 +144,7 @@ def check(sdk, llvm, work):
             "listed": [r"library.jar indexed=3 restored=3 rejected=0"],
             "methods-only": [r"library.jar indexed=3 restored=3 rejected=0", r"library.jar captured=0 skipped=0"],
             "module-facts": [r"library.jar indexed=3 restored=3 rejected=0", r"library.jar captured=0 skipped=1"],
-            "modules": [r"modules/library.jar indexed=3 restored=3 rejected=0"],
+            "modules": [r"modules/library-1\.0\.jar indexed=3 restored=3 rejected=0", r"library-1\.0\.jar captured=0 skipped=1"],
         }
         if (mode == "off" and (trace or (work / "cache").exists())) or any(not re.search(p, trace) for p in checks[mode]):
             raise AssertionError(f"Unexpected reuse in {mode}\n{trace}")
