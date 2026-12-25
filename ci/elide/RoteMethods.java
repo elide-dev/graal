@@ -1,14 +1,16 @@
 /* Read JDK 25 class files as data. Never load, initialize or bootstrap the indexed classes. */
 import java.io.BufferedWriter;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.Instruction;
-import java.lang.classfile.MethodModel;
-import java.lang.classfile.TypeKind;
 import java.lang.classfile.attribute.CodeAttribute;
 import java.lang.classfile.constantpool.ClassEntry;
 import java.lang.classfile.constantpool.DynamicConstantPoolEntry;
+import java.lang.classfile.constantpool.IntegerEntry;
+import java.lang.classfile.constantpool.LongEntry;
 import java.lang.classfile.constantpool.MemberRefEntry;
 import java.lang.classfile.constantpool.MethodHandleEntry;
 import java.lang.classfile.constantpool.MethodTypeEntry;
@@ -17,14 +19,11 @@ import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.classfile.instruction.FieldInstruction;
 import java.lang.classfile.instruction.InvokeDynamicInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
-import java.lang.classfile.instruction.LoadInstruction;
 import java.lang.classfile.instruction.MonitorInstruction;
 import java.lang.classfile.instruction.NewMultiArrayInstruction;
 import java.lang.classfile.instruction.NewObjectInstruction;
 import java.lang.classfile.instruction.NewPrimitiveArrayInstruction;
 import java.lang.classfile.instruction.NewReferenceArrayInstruction;
-import java.lang.classfile.instruction.ReturnInstruction;
-import java.lang.classfile.instruction.StoreInstruction;
 import java.lang.classfile.instruction.ThrowInstruction;
 import java.lang.classfile.instruction.TypeCheckInstruction;
 import java.net.URI;
@@ -36,8 +35,6 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
-import java.util.ArrayDeque;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -45,16 +42,24 @@ import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import com.oracle.graal.pointsto.flow.RoteAccessRecipe;
+import com.oracle.graal.pointsto.flow.RoteLoopRecipe;
+import com.oracle.graal.pointsto.flow.RoteValueGraph;
+
 public final class RoteMethods {
     private static final HexFormat HEX = HexFormat.of();
     private final MessageDigest sha;
     private final Map<String, String> graphs = new LinkedHashMap<>();
     private final StringBuilder json = new StringBuilder();
     private final StringBuilder functions = new StringBuilder();
+    private final ByteArrayOutputStream methods = new ByteArrayOutputStream();
+    private final DataOutputStream templates = new DataOutputStream(methods);
     private final BufferedWriter out;
 
     private RoteMethods(ZipOutputStream zip) throws NoSuchAlgorithmException {
         sha = MessageDigest.getInstance("SHA-256");
+        // The template index is independent of the LLVM C ABI and of the large facts stream.
+        methods.write(1);
         out = new BufferedWriter(new OutputStreamWriter(zip, StandardCharsets.UTF_8));
     }
 
@@ -122,16 +127,13 @@ public final class RoteMethods {
         }
     }
 
-    private void code(CodeAttribute code, Scalar scalar) {
+    private void code(CodeAttribute code) {
         json.append(",\"sites\":[");
         int bci = 0;
         boolean comma = false;
         for (var element : code) {
             if (!(element instanceof Instruction ins)) {
                 continue;
-            }
-            if (scalar != null) {
-                scalar.accept(ins);
             }
             int offset = bci;
             bci += ins.sizeInBytes();
@@ -192,102 +194,6 @@ public final class RoteMethods {
         json.append(']');
     }
 
-    // A portable subset of StructuredGraph. Number value nodes in definition order.
-    // No side effects, heap constants, traps, branches, calls or implicit monitors.
-    private static final class Scalar {
-        private final boolean wide;
-        private final ArrayDeque<Integer> stack = new ArrayDeque<>();
-        private final Map<Integer, Integer> locals = new HashMap<>();
-        private final StringBuilder nodes = new StringBuilder();
-        private int next;
-        private boolean returned;
-        private boolean invalid;
-
-        static Scalar candidate(MethodModel method, CodeAttribute code, String descriptor) {
-            int flags = method.flags().flagsMask();
-            if ((flags & (ClassFile.ACC_STATIC | ClassFile.ACC_SYNCHRONIZED)) != ClassFile.ACC_STATIC ||
-                            !code.exceptionHandlers().isEmpty() || code.codeLength() > 256 || descriptor.length() > 6 ||
-                            !(descriptor.endsWith(")I") || descriptor.endsWith(")J"))) {
-                return null;
-            }
-            for (int i = 1; i < descriptor.length() - 2; i++) {
-                if ("IJ".indexOf(descriptor.charAt(i)) == -1) {
-                    return null;
-                }
-            }
-            return new Scalar(descriptor);
-        }
-
-        Scalar(String descriptor) {
-            wide = descriptor.endsWith("J");
-            int slot = 0;
-            for (int i = 1; i < descriptor.length() - 2; i++) {
-                nodes.append("\tParameter:").append(next);
-                locals.put(slot, next++);
-                slot += descriptor.charAt(i) == 'J' ? 2 : 1;
-            }
-        }
-
-        void accept(Instruction ins) {
-            if (invalid || returned) {
-                invalid = true;
-                return;
-            }
-            if (ins instanceof LoadInstruction load && locals.containsKey(load.slot())) {
-                stack.push(locals.get(load.slot()));
-            } else if (ins instanceof StoreInstruction store && !stack.isEmpty()) {
-                locals.put(store.slot(), stack.pop());
-            } else if (ins instanceof ConstantInstruction c) {
-                if (c instanceof ConstantInstruction.LoadConstantInstruction ldc && ldc.constantEntry() instanceof DynamicConstantPoolEntry) {
-                    invalid = true;
-                    return;
-                }
-                var value = c.constantValue();
-                if (value instanceof Long || value instanceof Integer) {
-                    nodes.append(value instanceof Long ? "\tLong:" : "\tInt:").append(value);
-                    stack.push(next++);
-                } else {
-                    invalid = true;
-                }
-            } else if (ins instanceof ReturnInstruction ret) {
-                if (stack.size() != 1 || ret.typeKind() != (wide ? TypeKind.LONG : TypeKind.INT)) {
-                    invalid = true;
-                } else {
-                    nodes.append("\tReturn:").append(stack.pop());
-                    returned = true;
-                }
-            } else {
-                String op = switch (ins.opcode()) {
-                    case IADD, LADD -> "Add";
-                    case ISUB, LSUB -> "Sub";
-                    case IMUL, LMUL -> "Mul";
-                    case IAND, LAND -> "And";
-                    case IOR, LOR -> "Or";
-                    case IXOR, LXOR -> "Xor";
-                    case ISHL, LSHL -> "LeftShift";
-                    case ISHR, LSHR -> "RightShift";
-                    case IUSHR, LUSHR -> "UnsignedRightShift";
-                    case INEG, LNEG -> "Negate";
-                    case I2L -> "SignExtend";
-                    case L2I -> "Narrow";
-                    default -> null;
-                };
-                boolean unary = "Negate".equals(op) || "SignExtend".equals(op) || "Narrow".equals(op);
-                if (op == null || stack.size() < (unary ? 1 : 2)) {
-                    invalid = true;
-                    return;
-                }
-                int last = stack.pop();
-                nodes.append('\t').append(op).append(':');
-                if (!unary) {
-                    nodes.append(stack.pop()).append(':');
-                }
-                nodes.append(last);
-                stack.push(next++);
-            }
-        }
-    }
-
     private void emit(String source, byte[] bytes) throws IOException {
         var cls = ClassFile.of().parse(bytes);
         String hash = HEX.formatHex(sha.digest(bytes));
@@ -319,11 +225,20 @@ public final class RoteMethods {
             json.append(",\"flags\":").append(method.flags().flagsMask());
             if (method.code().isPresent()) {
                 var body = (CodeAttribute) method.code().get();
-                var scalar = Scalar.candidate(method, body, descriptor);
-                code(body, scalar);
-                if (scalar != null && scalar.returned && !scalar.invalid) {
-                    String symbol = "rote_" + hash + "_" + index;
-                    graphs.putIfAbsent(symbol, descriptor + scalar.nodes);
+                code(body);
+                String nodes = null;
+                if ((method.flags().flagsMask() & (ClassFile.ACC_STATIC | ClassFile.ACC_SYNCHRONIZED)) == ClassFile.ACC_STATIC &&
+                                body.exceptionHandlers().isEmpty() && body.codeLength() <= 256 && descriptor.length() <= 11) {
+                    // Only literal integers qualify. Never resolve a dynamic constant or bootstrap.
+                    nodes = RoteValueGraph.encode(body.codeArray(), descriptor, cp -> switch (cls.constantPool().entryByIndex(cp)) {
+                        case IntegerEntry number -> number.intValue();
+                        case LongEntry number -> number.longValue();
+                        default -> null;
+                    }, null);
+                }
+                if (nodes != null) {
+                    String symbol = RoteValueGraph.symbolPrefix(sha, cls.thisClass().asInternalName(), method.methodName().stringValue(), descriptor + nodes) + index;
+                    graphs.putIfAbsent(symbol, descriptor + nodes);
                     json.append(",\"graph\":");
                     quote(symbol);
                     // Keep lookup independent of the (much larger) bytecode facts stream.
@@ -338,6 +253,26 @@ public final class RoteMethods {
                     functions.append(',');
                     quote(functions, symbol);
                     functions.append("]\n");
+                } else if (!method.methodName().stringValue().startsWith("<") && body.codeLength() <= 256 &&
+                                !method.flags().has(java.lang.reflect.AccessFlag.SYNCHRONIZED) && body.exceptionHandlers().isEmpty()) {
+                    boolean isStatic = method.flags().has(java.lang.reflect.AccessFlag.STATIC);
+                    byte[] code = body.codeArray();
+                    String template = RoteAccessRecipe.encode(code, descriptor, isStatic);
+                    boolean loop = template == null && isStatic;
+                    if (loop) {
+                        template = RoteLoopRecipe.encode(code, descriptor);
+                    }
+                    if (template != null) {
+                        String key = "L" + cls.thisClass().asInternalName() + ";." + method.methodName().stringValue() + descriptor;
+                        if (key.length() <= 4096 && source.length() <= 4096) {
+                            templates.writeByte(loop ? 2 : 1);
+                            templates.writeUTF(source);
+                            templates.writeUTF(key);
+                            templates.writeUTF(template);
+                            json.append(",\"template\":");
+                            quote(template);
+                        }
+                    }
                 }
             }
             json.append('}');
@@ -401,6 +336,8 @@ public final class RoteMethods {
                 producer.out.write(row.getKey() + "\t" + row.getValue() + "\n");
             }
             producer.out.flush();
+            entry(zip, "templates.bin");
+            producer.methods.writeTo(zip);
         }
     }
 

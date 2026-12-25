@@ -132,6 +132,9 @@ if __name__ == "__main__":
     if args.release_methods:
         shutil.copyfile(Path(__file__).with_name("RoteGraphs.java"), dest / "RoteGraphs.java")
         args.release_methods.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([sdk / "bin/java", "-Xmx768m", Path(__file__).with_name("RoteMethods.java"),
-                        "--sdk", args.release_methods], check=True)
+        tools = runpy.run_path(str(Path(__file__).with_name("package-rote.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([sdk / "bin/javac", "-proc:none", *tools["EXPORTS"], "-d", tmp, *tools["producer_sources"]()], check=True)
+            subprocess.run([sdk / "bin/java", "-Xmx768m", *tools["EXPORTS"], "-cp", tmp, "RoteMethods",
+                            "--sdk", args.release_methods], check=True)
         shutil.copyfile(dest / "platform", args.release_methods.with_suffix(".platform"))

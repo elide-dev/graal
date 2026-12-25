@@ -999,7 +999,9 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           path: graal-src
-          sparse-checkout: ci/elide
+          sparse-checkout: |
+            ci/elide
+            substratevm/src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow
       - name: Prepare a clean assembly workspace
         shell: bash
         run: |

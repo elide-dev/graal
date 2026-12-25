@@ -54,7 +54,7 @@ def coverage(report, packs):
     # Native Image reports signatures without the defining loader or class digest.
     # This gives a candidate count only. A consumer must independently verify identity.
     signatures = set()
-    types = {"I": "int", "J": "long"}
+    types = {"I": "int", "J": "long", "Z": "boolean"}
     for path in packs:
         for _, owner, name, desc, _ in scalar_functions(path):
             params = ", ".join(types[kind] for kind in desc[1:-2])

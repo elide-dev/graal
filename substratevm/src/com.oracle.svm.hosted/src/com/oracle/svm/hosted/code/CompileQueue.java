@@ -213,6 +213,7 @@ public class CompileQueue {
     protected CompletionExecutor executor;
     protected ConcurrentMap<HostedMethod, CompileTask> compilations;
     private RoteCompilationCache roteCode;
+    private RoteBitcode bitcode;
     protected final RuntimeConfiguration runtimeConfig;
     protected final MetaAccessProvider metaAccess;
     private Suites regularSuites = null;
@@ -503,6 +504,7 @@ public class CompileQueue {
             createSuites();
             try (ProgressReporter.ReporterClosable _ = reporter.printCompiling()) {
                 notifyBeforeCompile();
+                bitcode = CFunctionLinkages.singleton().bitcode;
                 roteCode = RoteCompilationCache.open(universe, featureHandler);
                 compileAll();
                 if (roteCode != null) {
@@ -1741,6 +1743,9 @@ public class CompileQueue {
             VMError.guarantee(method.compilationInfo.getCompilationGraph() != null, "The following method is reachable during compilation, but was not seen during Bytecode parsing: %s", method);
             StructuredGraph graph = method.compilationInfo.createGraph(debug, getCustomizedOptions(method, debug), compilationIdentifier, true);
             customizeGraph(graph, reason);
+            if (bitcode != null && roteCode == null && !fallback && !deoptimizeAll && !needsInterpreterOptimizations(method)) {
+                bitcode.lower(method, graph);
+            }
 
             GraalError.guarantee(graph.getGraphState().getGuardsStage().areDeoptsFixed(),
                             "Hosted compilations must have explicit exceptions [guard stage] %s=%s", graph, graph.getGraphState().getGuardsStage());

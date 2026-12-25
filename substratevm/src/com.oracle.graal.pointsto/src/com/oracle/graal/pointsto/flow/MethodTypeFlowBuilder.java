@@ -171,7 +171,7 @@ public class MethodTypeFlowBuilder {
     protected final MethodFlowsGraph flowsGraph;
     protected final PointsToAnalysisMethod method;
     protected StructuredGraph graph;
-    private PlatformGraphCache scalarSummary;
+    private PlatformGraphCache methodSummary;
     private NodeBitMap processedNodes;
     private Map<PhiNode, TypeFlowBuilder<?>> loopPhiFlows;
     private final GraphKind graphKind;
@@ -236,13 +236,13 @@ public class MethodTypeFlowBuilder {
             if (profile != null) {
                 profile.enter(MethodFlowProfile.Phase.OPTIMIZE);
             }
-            scalarSummary = bb.scalarSummary(method);
-            if (scalarSummary != null && graph.start().next() instanceof ReturnNode) {
-                // A verified straight-line integer expression has no conditions or escaping
-                // allocations. Keep canonicalization, host validation and primitive flows live.
+            methodSummary = bb.methodSummary(method);
+            if (methodSummary != null && matchesSummary()) {
+                // These verified graphs have no escaping allocations or control splits.
+                // Keep canonicalization, host validation and live field and return flows.
                 CanonicalizerPhase.create().apply(graph, bb.getProviders(method));
             } else {
-                scalarSummary = null;
+                methodSummary = null;
                 optimizeGraphBeforeAnalysis(bb, method, graph);
             }
 
@@ -261,6 +261,12 @@ public class MethodTypeFlowBuilder {
         } catch (Throwable ex) {
             throw graph.getDebug().handle(ex);
         }
+    }
+
+    private boolean matchesSummary() {
+        FixedNode first = graph.start().next();
+        return first instanceof ReturnNode || first instanceof LoadFieldNode load && load.next() instanceof ReturnNode ||
+                        first instanceof StoreFieldNode store && store.next() instanceof ReturnNode;
     }
 
     public static void optimizeGraphBeforeAnalysis(AbstractAnalysisEngine bb, AnalysisMethod method, StructuredGraph graph) {
@@ -473,12 +479,18 @@ public class MethodTypeFlowBuilder {
 
         // Propagate the type flows through the method's graph
         var iterator = new NodeIterator(graph.start(), typeFlows);
-        if (scalarSummary != null && graph.start().next() instanceof ReturnNode result) {
-            // Use the two known control nodes. Their normal handlers still link the live return
-            // value (possibly folded or replaced by the host) and run subclass callbacks.
+        if (methodSummary != null && matchesSummary()) {
+            // The host may fold an access away. Inspect the final shape before visiting
+            // the exact fixed nodes in order with the ordinary handlers and subclass hooks.
             iterator.node(graph.start());
-            iterator.node(result);
-            scalarSummary.usedSummary();
+            FixedNode first = graph.start().next();
+            iterator.node(first);
+            if (first instanceof LoadFieldNode load) {
+                iterator.node(load.next());
+            } else if (first instanceof StoreFieldNode store) {
+                iterator.node(store.next());
+            }
+            methodSummary.usedSummary(method);
         } else {
             iterator.apply();
         }

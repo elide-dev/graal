@@ -54,6 +54,8 @@ public final class CFunctionLinkages {
 
     private final Map<String, CGlobalDataInfo> nameToFunction = new ConcurrentHashMap<>();
 
+    final RoteBitcode bitcode = RoteBitcode.open();
+
     CFunctionLinkages() {
     }
 
@@ -61,7 +63,11 @@ public final class CFunctionLinkages {
         if (GuestAnnotationAccess.isAnnotationPresent(method, NodeIntrinsic.class) || GuestAnnotationAccess.isAnnotationPresent(method, Word.Operation.class)) {
             return null;
         }
-        return nameToFunction.computeIfAbsent(linkageName(method), symbolName -> {
+        return addOrLookupSymbol(linkageName(method));
+    }
+
+    CGlobalDataInfo addOrLookupSymbol(String symbol) {
+        return nameToFunction.computeIfAbsent(symbol, symbolName -> {
             CGlobalData<CFunctionPointer> linkage = CGlobalDataFactory.forSymbol(symbolName);
             return CGlobalDataFeature.singleton().registerAsAccessedOrGet(linkage);
         });

@@ -24,6 +24,8 @@
  */
 package com.oracle.graal.pointsto.flow;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -56,10 +58,29 @@ final class RoteMethodPack {
     record Expression(String source, String symbol, String descriptor, String nodes) {
     }
 
+    record Template(String source, boolean loop, String recipe) {
+    }
+
+    private final Map<String, Template> templates;
+    private final PlatformGraphCache.Bitcode bitcode;
     private final Map<String, Expression> expressions;
 
-    private RoteMethodPack(Map<String, Expression> expressions) {
+    private RoteMethodPack(Map<String, Expression> expressions, Map<String, Template> templates, PlatformGraphCache.Bitcode bitcode) {
+        this.templates = templates;
+        this.bitcode = bitcode;
         this.expressions = expressions;
+    }
+
+    PlatformGraphCache.Bitcode bitcode() {
+        return bitcode;
+    }
+
+    Template template(String key) {
+        return templates.get(key);
+    }
+
+    int templateCount() {
+        return templates.size();
     }
 
     Expression lookup(String key) {
@@ -70,7 +91,9 @@ final class RoteMethodPack {
     RoteDependency dependency(Path binary, String artifact) throws IOException {
         var owners = new HashSet<String>();
         try (var jar = new ZipFile(binary.toFile())) {
-            for (String key : expressions.keySet()) {
+            var keys = new HashSet<>(expressions.keySet());
+            keys.addAll(templates.keySet());
+            for (String key : keys) {
                 int end = key.indexOf(';');
                 if (end > 1 && jar.getEntry(key.substring(1, end) + ".class") != null) {
                     owners.add(key.substring(0, end + 1));
@@ -98,7 +121,7 @@ final class RoteMethodPack {
     }
 
     private static byte[] checked(ZipFile zip, String name, Object digest, AtomicLong budget) throws IOException {
-        var bytes = RoteDependency.member(zip, PREFIX + name, MEMBER_LIMIT);
+        var bytes = RoteDependency.member(zip, PREFIX + name, name.equals("templates.bin") ? 24 * 1024 * 1024 : MEMBER_LIMIT);
         if (budget.addAndGet(-bytes.length) < 0 || !HexFormat.of().formatHex(RoteDependency.sha256().digest(bytes)).equals(digest)) {
             throw new IOException("Oversized or damaged Rote " + name);
         }
@@ -117,6 +140,31 @@ final class RoteMethodPack {
         throw new IOException("Missing paired Rote module");
     }
 
+    private static Map<String, Template> readTemplates(byte[] bytes, boolean sdk) throws IOException {
+        var result = new HashMap<String, Template>();
+        var ambiguous = new HashSet<String>();
+        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+            if (in.readUnsignedByte() != 1) {
+                throw new IOException("Unknown Rote template version");
+            }
+            for (int count = 0; in.available() != 0; count++) {
+                int kind = in.readUnsignedByte();
+                String source = in.readUTF();
+                String key = in.readUTF();
+                String recipe = in.readUTF();
+                if (count >= 150000 || kind != 1 && kind != 2 || source.isEmpty() || source.length() > 4096 || !sdk && !"jar".equals(source) ||
+                                !key.startsWith("L") || key.length() > 4096 || key.indexOf(";.") < 2 || recipe.isEmpty() || recipe.length() > 1024) {
+                    throw new IOException("Invalid Rote method template");
+                }
+                if (result.putIfAbsent(key, new Template(source, kind == 2, recipe)) != null) {
+                    ambiguous.add(key);
+                }
+            }
+        }
+        ambiguous.forEach(result::remove);
+        return result;
+    }
+
     static RoteMethodPack read(Path path, String binding, boolean sdk, AtomicLong budget) throws IOException {
         if (binding == null || budget.get() <= 0 || !Files.isRegularFile(path)) {
             return null;
@@ -132,12 +180,16 @@ final class RoteMethodPack {
             byte[] manifest = RoteDependency.member(zip, PREFIX + "manifest.json", 16384);
             RoteDependency.checkJsonLimits(manifest);
             var info = JsonParser.parseDict(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(manifest)).toString());
+            boolean legacy = "graal-scalar-v1".equals(info.get("graphFormat")) && "scalar-return-v1".equals(info.get("analysisFormat"));
+            boolean current = "graal-scalar-v2".equals(info.get("graphFormat")) && "scalar-return-v2".equals(info.get("analysisFormat")) &&
+                            "graal-method-v1".equals(info.get("templateFormat"));
             if (!"rote-jvm-methods-v1".equals(info.get("format")) || !Integer.valueOf(25).equals(info.get("release")) || !binding.equals(info.get(sdk ? "platform" : "artifact")) ||
-                            !"graal-scalar-v1".equals(info.get("graphFormat")) || !"scalar-return-v1".equals(info.get("analysisFormat")) || !(info.get("graphs") instanceof Integer count)) {
+                            !legacy && !current || !(info.get("graphs") instanceof Integer count)) {
                 throw new IOException("Stale or incompatible Rote method pack");
             }
+            Map<String, Template> templates = legacy ? Map.of() : readTemplates(checked(zip, "templates.bin", info.get("templates"), budget), sdk);
             if (count == 0) {
-                return null;
+                return templates.isEmpty() ? null : new RoteMethodPack(Map.of(), templates, null);
             }
             // Bind the portable module to this pack. Never pass external code to a compiler or
             // linker during analysis. Target-specific modules stay compressed.
@@ -163,7 +215,8 @@ final class RoteMethodPack {
             RoteDependency.checkJsonLimits(functions);
             var result = new HashMap<String, Expression>();
             var ambiguous = new HashSet<String>();
-            var referenced = new HashSet<String>();
+            var referenced = new HashMap<String, String>();
+            var digest = RoteDependency.sha256();
             String index = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(functions)).toString();
             for (String line : index.split("\n", 32769)) {
                 if (line.isEmpty() && referenced.size() == count) {
@@ -172,16 +225,22 @@ final class RoteMethodPack {
                 if (line.length() > 8192 || !(new JsonParser(line).parse() instanceof List<?> fields) || fields.size() != 5 ||
                                 !(fields.get(0) instanceof String source) || !(fields.get(1) instanceof String owner) || !(fields.get(2) instanceof String name) ||
                                 !(fields.get(3) instanceof String descriptor) || !(fields.get(4) instanceof String symbol) ||
-                                !descriptor.matches("\\([IJ]{0,3}\\)[IJ]") || !symbol.matches("rote_[a-f0-9]{64}_[0-9]+") || !sdk && !"jar".equals(source)) {
+                                !descriptor.matches(legacy ? "\\([IJ]{0,3}\\)[IJ]" : "\\([IJ]{0,8}\\)[IJZ]") || !symbol.matches("rote_[a-f0-9]{64}_[0-9]+") || !sdk && !"jar".equals(source)) {
                     throw new IOException("Invalid Rote scalar index");
                 }
                 String row = rows.get(symbol);
                 if (row == null || !row.startsWith(descriptor + "\t")) {
                     throw new IOException("Unbound Rote graph");
                 }
-                referenced.add(symbol);
                 String key = "L" + owner + ";." + name + descriptor;
-                var expression = new Expression(source, symbol, descriptor, row);
+                var previous = referenced.putIfAbsent(symbol, key);
+                if (previous != null && !previous.equals(key)) {
+                    throw new IOException("Conflicting Rote scalar symbol");
+                }
+                // Legacy packs and mismatched symbols can never supply a native implementation.
+                // The graph must still pass the independent proof against live bytecode.
+                String nativeSymbol = current && symbol.startsWith(RoteValueGraph.symbolPrefix(digest, owner, name, row)) ? symbol : null;
+                var expression = new Expression(source, nativeSymbol, descriptor, row);
                 if (result.putIfAbsent(key, expression) != null) {
                     ambiguous.add(key);
                 }
@@ -190,7 +249,16 @@ final class RoteMethodPack {
                 throw new IOException("Incomplete Rote scalar index");
             }
             ambiguous.forEach(result::remove);
-            return new RoteMethodPack(result);
+            var modules = new HashMap<String, String>();
+            if (current && info.get("bitcode") instanceof EconomicMap<?, ?> bitcode) {
+                var entries = bitcode.getEntries();
+                while (entries.advance()) {
+                    if (entries.getKey() instanceof String name && entries.getValue() instanceof String hash && hash.matches("[0-9a-f]{64}")) {
+                        modules.put(name, hash);
+                    }
+                }
+            }
+            return new RoteMethodPack(result, templates, new PlatformGraphCache.Bitcode(path, Map.copyOf(modules), Set.copyOf(referenced.keySet())));
         }
     }
 }

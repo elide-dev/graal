@@ -27,6 +27,10 @@ Obtain the language binaries from Maven as usual.
 ### Enable Graph Reuse
 
 Pass `-J-Dsvm.graphCache=true` to enable SDK and application graph reuse together.
+This option also authorizes Native Image to compile and link native code from matching SDK and dependency method packs when a compatible toolchain is available.
+**Use only trusted packs, including classifiers on the class path or module path.**
+The builder checks digests for consistency, but those checks cannot authenticate the publisher or prove that external bitcode implements a Java method.
+Add `-J-Dsvm.roteBitcode=false` to keep graph reuse and prevent automatic bitcode linkage.
 Add `-J-Dsvm.graphCache.trace=true` to see which inputs the builder used.
 
 ```shell
@@ -38,15 +42,40 @@ On Windows, use a semicolon to separate class path entries.
 Omit the options for an ordinary build.
 You do not need Clang for analysis or graph reuse.
 
-On the first build, Native Image can reconstruct eligible Graal graphs from the same scalar expressions used to generate the packaged bitcode.
-It verifies each expression against the live method and supplies the current parameters, frame state, and source positions.
-The analysis can use the verified single-return summary while computing primitive values and reachability for the current application.
-The builder leaves machine code generation to Graal.
-[Linking a scalar function](#link-a-scalar-function) explicitly is a separate experiment.
+On the first build, Native Image can reconstruct eligible high-level Graal graphs using the current parameters, field bindings, frame states, and source positions.
+It checks each graph description against the live method.
+It can reuse summaries for scalar expressions, parameter returns, and simple field accesses while computing reachability and type information for your application.
+It can also restore a small family of counted integer loops.
+Unsupported methods follow the usual build path.
 
 The first build also saves other eligible optimized SDK and dependency graphs in a local cache.
 Later builds can skip bytecode parsing for matching entries.
 Validation and cache population take time, so measure both first and repeat builds.
+
+### Link Bitcode Automatically
+
+For eligible methods, the Graal compiler first has the opportunity to inline the Java body.
+If the compiler still needs a separate method, Native Image can use a native call to the packaged scalar function.
+You do not need to add a native method, an annotation, or a linker input to your application.
+
+Select a compatible Clang with `llvm-nm` in the same directory.
+For example, on Linux x86-64 you can use the following command.
+
+```shell
+"$JAVA_HOME/bin/native-image" -J-Dsvm.graphCache=true -J-Dsvm.graphCache.trace=true \
+    -H:+UnlockExperimentalVMOptions -H:CCompilerPath="$LLVM_BIN/clang" -H:-UnlockExperimentalVMOptions \
+    -cp app.jar:library.jar example.Main
+```
+
+The builder can select a Linux x86-64, Linux ARM64, or macOS ARM64 module.
+Clang must be able to read the packaged LLVM version.
+Native Image compiles each selected module to a native object and checks its symbols before changing the Java compilation graph.
+It uses the Graal compiler if the toolchain or module is unavailable or incompatible.
+This includes builds with GCC or Microsoft Visual C++.
+The automatic path accepts only static scalar functions with `int` or `long` parameters and an `int` or `long` result.
+The Graal compiler handles boolean returns, object references, field accesses, and loops.
+The cost of compiling a module and calling an out-of-line function can outweigh the savings for small methods.
+Measure build time and runtime performance separately.
 
 ### Discover Application Data
 
@@ -60,7 +89,7 @@ For _library.jar_, the builder looks for _library-rote-index.jar_ and _library-r
 The builder checks the SHA-256 digest of the original binary JAR before accepting a classifier.
 It skips ambiguous or stale candidates.
 If no declaration classifier is available, the builder checks the JAR itself for embedded declarations.
-A standalone method classifier can supply verified scalar expressions.
+A standalone method classifier can supply graphs and bitcode without a declaration classifier.
 The broader local dependency cache requires declarations.
 The SDK search keeps bundled classifiers off the application's class path and module path.
 Both classifiers have distinct automatic module names so you can put versioned JARs together in a module path directory.
@@ -89,8 +118,9 @@ Open _sdk-methods.zip_ or a `rote-methods` classifier as a ZIP archive.
 Under _META-INF/rote/_, _manifest.json_ identifies the input catalog or binary, schema, graph count, LLVM version, and bitcode digests.
 Each line of _methods.jsonl_ describes one class.
 For an eligible method, its `graph` value identifies both a row in _graphs.tsv_ and a function in each LLVM module.
+The _templates.bin_ entry describes additional graphs for methods such as getters, setters, parameter returns, and counted loops.
 A class or method with no scalar graph still has facts.
-An archive with no eligible methods omits the bitcode modules.
+An archive with no scalar graphs omits the bitcode modules.
 
 Each SDK carries _portable.bc_ and four optimized modules named for their target triples.
 The targets are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macos11`, and `x86_64-pc-windows-msvc`.
@@ -103,7 +133,9 @@ llvm-dis portable.bc -o portable.ll
 llc -mtriple=aarch64-unknown-linux-gnu -filetype=obj portable.bc -o arm64.o
 ```
 
-The experimental graphs cover straight-line static methods with up to three `int` or `long` parameters, an integer result, and a supported set of arithmetic and bitwise operations.
+The scalar graphs cover static methods with up to eight `int` or `long` parameters and an `int`, `long`, or `boolean` result.
+They support selected arithmetic, bitwise operations, comparisons, and forward branches.
+The bitcode represents a boolean result as a 32-bit integer with value zero or one.
 The functions use a C calling convention and implement only the expression.
 Callers remain responsible for Java method resolution, class initialization, and any runtime requirements.
 Do not substitute these functions for Java entry points.
@@ -283,7 +315,9 @@ To inspect an executable JAR with a main class, enable reuse and tracing for one
 ```
 
 In the build output, `Rote methods` reports the number of scalar graphs restored from each pack.
-`Rote scalar analysis` counts summaries used during flow construction.
+`Rote graph templates` reports restored access and loop graphs.
+`Rote scalar analysis` and `Rote access analysis` count summaries used during flow construction.
+`Rote bitcode` reports candidate methods, methods that use native calls as `lowered`, and the number of linked modules.
 These counts can differ because the builder may inline a method before constructing a separate flow graph for it.
 `Platform graph cache` and `Rote dependency` report the number of parses avoided as `skipped`.
 The `Rote machine code` line reports the number of restored compilations as `reused`.
@@ -294,7 +328,8 @@ These counts describe work avoided, and the elapsed build time depends on your a
 | Trace only machine code reuse | `-J-Dsvm.roteCode.trace=true` |
 | Count reasons for rejecting compilation graphs | `-J-Dsvm.roteCode.explain=true` |
 | Compare graph candidates with fresh parses and code candidates with fresh compilations | `-J-Dsvm.graphCache.verify=true -J-Dsvm.roteCode.verify=true` |
-| Keep graph reuse and compile every method locally | `-J-Dsvm.roteCode=false` |
+| Use graphs without automatic bitcode linkage | `-J-Dsvm.graphCache=true -J-Dsvm.roteBitcode=false` |
+| Use graphs without bitcode or experimental machine code profiles | `-J-Dsvm.graphCache=true -J-Dsvm.roteBitcode=false -J-Dsvm.roteCode=false` |
 | Disable graph and machine code reuse | `-J-Dsvm.graphCache=false -J-Dsvm.roteCode=false` |
 
 Use a trusted JDK installation and a private, writable cache directory.
@@ -303,7 +338,7 @@ These checks detect changes but cannot establish who supplied your installation.
 The local SDK and dependency graph cache lives under _graalvm/native-image/rote-v2_ in `XDG_CACHE_HOME`, or in _.cache_ in your home directory if that variable is unset.
 Use `-J-Dsvm.rote.cacheDir=/absolute/path` to select a different cache root, for example on a continuous integration worker.
 Removing the local cache forces the builder to recreate local entries.
-Shipped scalar expressions remain available on the next build.
+Shipped graphs and bitcode remain available on the next build.
 
 ## Produce JAR Declarations
 

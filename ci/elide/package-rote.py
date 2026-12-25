@@ -23,7 +23,14 @@ PLATFORMS = ("linux-amd64", "linux-aarch64", "macos-aarch64", "windows-amd64")
 EXPORTS = ["--add-modules=jdk.graal.compiler,jdk.internal.vm.ci",
            "--add-exports=jdk.internal.vm.ci/jdk.vm.ci.meta=ALL-UNNAMED",
            *(f"--add-exports=jdk.graal.compiler/jdk.graal.compiler.{pkg}=ALL-UNNAMED"
-             for pkg in ("core.common.type", "debug", "nodes", "nodes.calc", "graph", "graph.iterators"))]
+             for pkg in ("bytecode", "core.common.type", "debug", "nodes", "nodes.calc", "graph", "graph.iterators"))]
+
+
+def producer_sources():
+    # Compile the same bounded graph builders used to check live bytecode.
+    flow = HERE.parents[1] / "substratevm/src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow"
+    return [HERE / "RoteMethods.java", *(flow / (name + ".java") for name in
+                                        ("RoteValueGraph", "RoteAccessRecipe", "RoteLoopRecipe"))]
 
 
 def add(archive, name, data):
@@ -45,6 +52,7 @@ def finish(pack, binding, ir, llvm):
             add(archive, "META-INF/MANIFEST.MF", (module + binding["artifact"] + "\r\n\r\n").encode("ascii"))
         graphs = archive.read(PREFIX + "graphs.tsv")
         count = graphs.count(b"\n")
+        templates = archive.read(PREFIX + "templates.bin")
         functions = archive.read(PREFIX + "functions.jsonl")
         # More than one SDK source may name the same class. Each unique symbol
         # must resolve to one graph with the same calling convention.
@@ -66,8 +74,9 @@ def finish(pack, binding, ir, llvm):
                     raise ValueError(f"Missing LLVM bitcode for {name}")
                 add(archive, PREFIX + name + ".bc", data)
         manifest = {"format": "rote-jvm-methods-v1", "release": 25, **binding, "graphs": count,
-                    "graphFormat": "graal-scalar-v1", "llvm": llvm_version(llvm),
-                    "analysisFormat": "scalar-return-v1", "graphDigest": hashlib.sha256(graphs).hexdigest(),
+                    "graphFormat": "graal-scalar-v2", "llvm": llvm_version(llvm),
+                    "analysisFormat": "scalar-return-v2", "graphDigest": hashlib.sha256(graphs).hexdigest(),
+                    "templates": hashlib.sha256(templates).hexdigest(), "templateFormat": "graal-method-v1",
                     "functions": hashlib.sha256(functions).hexdigest(), "thinLTO": list(TARGETS) if count else [],
                     "bitcode": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
         add(archive, PREFIX + "manifest.json", (json.dumps(manifest, sort_keys=True) + "\n").encode())
@@ -83,10 +92,10 @@ def llvm_version(llvm):
 def generate(sdk, llvm, work, binaries, platforms):
     """Use one JVM per pass regardless of the number of JARs and SDK targets."""
     java = sdk / "bin/java"
-    subprocess.run([sdk / "bin/javac", "-proc:none", *EXPORTS, "-d", work, HERE / "RoteMethods.java",
+    subprocess.run([sdk / "bin/javac", "-proc:none", *EXPORTS, "-d", work, *producer_sources(),
                     HERE / "RoteGraphs.java"], check=True)
     if binaries:
-        subprocess.run([java, "-Xmx768m", "-cp", work, "RoteMethods", "--jars", *binaries], check=True)
+        subprocess.run([java, "-Xmx768m", *EXPORTS, "-cp", work, "RoteMethods", "--jars", *binaries], check=True)
     packs = {p.with_name(p.stem + "-rote-methods.jar"): {"artifact": STAGE["sha256"](p)} for p in binaries}
     for path in platforms:
         pin = path.with_suffix(".platform").read_text().strip()

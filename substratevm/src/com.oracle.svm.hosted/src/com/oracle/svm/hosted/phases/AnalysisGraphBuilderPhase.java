@@ -33,17 +33,26 @@ import java.util.List;
 
 import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.flow.PlatformGraphCache;
+import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.annotate.Delete;
+import com.oracle.svm.core.annotate.InjectAccessors;
+import com.oracle.svm.core.graal.word.SubstrateWordOperationPlugins;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.hosted.BytecodeHandlerInvokePlugin;
 import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.bootstrap.BootstrapMethodConfiguration;
+import com.oracle.svm.hosted.code.RoteBitcode;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.dynamicaccessinference.ConstantExpressionRegistry;
 import com.oracle.svm.hosted.lambda.LambdaParser;
+import com.oracle.svm.hosted.substitute.DeletedFieldsPlugin;
+import com.oracle.svm.hosted.substitute.DynamicHubPlugin;
 import com.oracle.svm.shared.util.ModuleSupport;
+import com.oracle.svm.util.GuestAnnotationAccess;
 
+import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.TypeReference;
@@ -115,6 +124,11 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
             }
         }
         super.run(graph);
+    }
+
+    @Override
+    public void registerBitcode(AnalysisMethod method, PlatformGraphCache.Bitcode module, String symbol) {
+        RoteBitcode.register(method, module, symbol);
     }
 
     private void inferExpressions(AnalysisMethod method) {
@@ -193,9 +207,74 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
                             getGraphBuilderInstance() instanceof AnalysisGraphBuilderPhase phase && original.getUniverse().getBigbang() instanceof PointsToAnalysis analysis &&
                             analysis.getGraphProbe() == null && !hostVM.buildingImageLayer()) {
                 var cache = analysis.getPlatformGraphCache(graphBuilderConfig.retainLocalVariables());
-                return cache != null && cache.restoreScalar(analysis, original, graph, graphBuilderConfig, phase, startFrameState);
+                return cache != null && cache.restoreMethodGraph(analysis, original, graph, graphBuilderConfig, phase, startFrameState, this::restoreAccess);
             }
             return false;
+        }
+
+        /*
+         * A replacement invocation or a throwing plugin needs the full parser's block map.
+         * Only use field handlers known to preserve this single block for an unmodified field
+         * on the non-null receiver. Still invoke those handlers through genGetField/genPutField.
+         */
+        private static final ClassValue<Boolean> ACCESS_PLUGINS = new ClassValue<>() {
+            @Override
+            protected Boolean computeValue(Class<?> type) {
+                if (type == ConstantFoldLoadFieldPlugin.class || type == SubstrateWordOperationPlugins.class || type == DeletedFieldsPlugin.class ||
+                                type == InjectedAccessorsPlugin.class || type == DynamicHubPlugin.class) {
+                    return true;
+                }
+                try {
+                    for (var member : type.getMethods()) {
+                        if (member.getDeclaringClass() != NodePlugin.class && (member.getName().equals("handleLoadField") || member.getName().equals("handleStoreField"))) {
+                            return false;
+                        }
+                    }
+                    return true;
+                } catch (LinkageError | SecurityException unavailable) {
+                    return false;
+                }
+            }
+        };
+
+        @SuppressWarnings("try")
+        private boolean restoreAccess(FrameStateBuilder startFrame, AnalysisField field, int fieldBCI, int index, ValueNode value, ValueNode result, boolean verify) {
+            if (field != null) {
+                if (GuestAnnotationAccess.isAnnotationPresent(field, Delete.class) || GuestAnnotationAccess.isAnnotationPresent(field, InjectAccessors.class)) {
+                    return false;
+                }
+                for (var plugin : graphBuilderConfig.getPlugins().getNodePlugins()) {
+                    if (!ACCESS_PLUGINS.get(plugin.getClass())) {
+                        return false;
+                    }
+                }
+            }
+            if (verify) {
+                return true;
+            }
+
+            frameState = startFrame;
+            lastInstr = graph.start();
+            stream.setBCI(0);
+            graph.start().setStateAfter(frameState.create(0, graph.start()));
+            if (field != null) {
+                stream.setBCI(fieldBCI);
+                try (var scope = graph.withNodeSourcePosition(createBytecodePosition())) {
+                    frameState.push(JavaKind.Object, frameState.loadLocal(0, JavaKind.Object));
+                    if (value == null) {
+                        genGetField(index, Bytecodes.GETFIELD);
+                        result = frameState.pop(field.getJavaKind());
+                    } else {
+                        frameState.push(field.getJavaKind(), value);
+                        genPutField(index, Bytecodes.PUTFIELD);
+                    }
+                }
+            }
+            stream.setBCI(method.getCodeSize() - 1);
+            try (var scope = graph.withNodeSourcePosition(createBytecodePosition())) {
+                genReturn(result, method.getSignature().getReturnKind().getStackKind());
+            }
+            return true;
         }
 
         @Override

@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipFile;
 
 import org.graalvm.collections.Equivalence;
 
@@ -115,6 +116,12 @@ public final class PlatformGraphCache {
     private final LongAdder scalarHits = new LongAdder();
     private final LongAdder scalarMisses = new LongAdder();
     private final LongAdder scalarVerified = new LongAdder();
+    private final LongAdder accessHits = new LongAdder();
+    private final LongAdder loopHits = new LongAdder();
+    private final LongAdder templateMisses = new LongAdder();
+    private final LongAdder templateVerified = new LongAdder();
+    private final LongAdder accessSummaries = new LongAdder();
+    private final Set<AnalysisMethod> accessMethods = ConcurrentHashMap.newKeySet();
     private Path localArchive;
     private InstalledIndex installedIndex;
     private AtomicLong localBudget;
@@ -519,7 +526,7 @@ public final class PlatformGraphCache {
         return eligible(bb, method, false);
     }
 
-    private boolean eligible(PointsToAnalysis bb, AnalysisMethod method, boolean scalar) {
+    private boolean eligible(PointsToAnalysis bb, AnalysisMethod method, boolean template) {
         // A substitution wrapper must never pass as the original, even if it compares equal.
         if (!method.isOriginalMethod() || method.isConstructor() || method.isClassInitializer() || method.isSynchronized() ||
                         !Equivalence.IDENTITY.equals(method.getWrapped(), OriginalMethodProvider.getOriginalMethod(method)) || method.getExceptionHandlers().length != 0) {
@@ -527,8 +534,8 @@ public final class PlatformGraphCache {
         }
         if (dependency != null) {
             var owner = method.getWrapped().getDeclaringClass();
-            // A checked scalar expression cannot reference a field or a supertype.
-            return !owner.isHidden() && (scalar || selfContained(bb, method)) && dependency.matches(GuestAccess.get().getCodeSourceLocation(owner));
+            // Templates validate their own operands, including any field references, before binding.
+            return !owner.isHidden() && (template || selfContained(bb, method)) && dependency.matches(GuestAccess.get().getCodeSourceLocation(owner));
         }
         return platformMethod(bb, method);
     }
@@ -660,6 +667,23 @@ public final class PlatformGraphCache {
         return finalGraphs;
     }
 
+    /** A target module is read only if the host elects to compile one of its live functions. */
+    public record Bitcode(Path pack, Map<String, String> digests, Set<String> symbols) {
+        public byte[] read(String target) throws IOException {
+            String expected = digests.get(target);
+            if (expected == null || Files.size(pack) > 128 * 1024 * 1024) {
+                throw new IOException("Missing Rote target " + target);
+            }
+            try (var zip = new ZipFile(pack.toFile())) {
+                byte[] data = RoteDependency.member(zip, "META-INF/rote/" + target + ".bc", 4 * 1024 * 1024);
+                if (!HexFormat.of().formatHex(RoteDependency.sha256().digest(data)).equals(expected)) {
+                    throw new IOException("Damaged Rote target " + target);
+                }
+                return data;
+            }
+        }
+    }
+
     /** Only hosts which can restore all effects of a supported parse may opt in. */
     public interface FinalGraphSupport {
         String configuration(PointsToAnalysis analysis, AnalysisMethod method);
@@ -674,6 +698,9 @@ public final class PlatformGraphCache {
         boolean isTrivial(AnalysisMethod method);
 
         void replay(AnalysisMethod method, boolean trivial);
+
+        default void registerBitcode(AnalysisMethod method, Bitcode module, String symbol) {
+        }
     }
 
     final class Request {
@@ -747,9 +774,9 @@ public final class PlatformGraphCache {
     }
 
     /** Called with live parameters, after the host has had a chance to supply a graph or intrinsic. */
-    public boolean restoreScalar(PointsToAnalysis analysis, AnalysisMethod method, StructuredGraph graph, GraphBuilderConfiguration config, FinalGraphSupport support,
-                    FrameStateBuilder frame) {
-        if (!finalGraphs || !method.isStatic() || method.getCodeSize() > 256 || GraalOptions.DeoptALot.getValue(graph.getOptions()) ||
+    public boolean restoreMethodGraph(PointsToAnalysis analysis, AnalysisMethod method, StructuredGraph graph, GraphBuilderConfiguration config, FinalGraphSupport support,
+                    FrameStateBuilder frame, RoteAccessGraph.Access access) {
+        if (!finalGraphs || method.getCodeSize() > 256 || GraalOptions.DeoptALot.getValue(graph.getOptions()) ||
                         config.insertFullInfopoints() || !config.getSkippedExceptionTypes().isEmpty()) {
             return false;
         }
@@ -757,16 +784,36 @@ public final class PlatformGraphCache {
         if (cache.methods == null) {
             return false;
         }
-        var expression = cache.methods.lookup(GraphSymbols.key(method));
-        if (expression == null || !cache.eligible(analysis, method, true) || support.configuration(analysis, method) == null) {
+        String key = GraphSymbols.key(method);
+        var expression = cache.methods.lookup(key);
+        var template = cache.methods.template(key);
+        if ((expression == null) == (template == null) || !cache.eligible(analysis, method, true) || support.configuration(analysis, method) == null) {
             return false;
         }
         if (cache.dependency == null) {
             var owner = method.getWrapped().getDeclaringClass();
-            if (!expression.source().equals(GuestAccess.get().getModule(owner).getName()) &&
-                            !RoteMethodPack.matchesSDKJar(expression.source(), GuestAccess.get().getCodeSourceLocation(owner))) {
+            String source = expression != null ? expression.source() : template.source();
+            if (!source.equals(GuestAccess.get().getModule(owner).getName()) && !RoteMethodPack.matchesSDKJar(source, GuestAccess.get().getCodeSourceLocation(owner))) {
                 return false;
             }
+        }
+        if (template != null) {
+            boolean matched = template.loop() ? method.isStatic() && RoteLoopGraph.restore(method, graph, frame, template.recipe(), verify) :
+                            RoteAccessGraph.restore(analysis, method, graph, frame, template.recipe(), verify, access);
+            if (!matched) {
+                cache.templateMisses.increment();
+            } else if (verify) {
+                cache.templateVerified.increment();
+            } else if (template.loop()) {
+                cache.loopHits.increment();
+            } else {
+                accessMethods.add(method);
+                cache.accessHits.increment();
+            }
+            return matched && !verify;
+        }
+        if (!method.isStatic()) {
+            return false;
         }
         var scalar = new RoteScalarGraph(expression);
         if (!scalar.matches(method)) {
@@ -779,16 +826,19 @@ public final class PlatformGraphCache {
         }
         scalar.restore(graph, frame);
         scalarMethods.add(method);
+        if (expression.symbol() != null) {
+            support.registerBitcode(method, cache.methods.bitcode(), expression.symbol());
+        }
         cache.scalarHits.increment();
         return true;
     }
 
-    public boolean hasScalarSummary(AnalysisMethod method) {
-        return scalarMethods.contains(method);
+    public boolean hasSummary(AnalysisMethod method) {
+        return scalarMethods.contains(method) || accessMethods.contains(method);
     }
 
-    void usedSummary() {
-        summaries.increment();
+    void usedSummary(AnalysisMethod method) {
+        (accessMethods.contains(method) ? accessSummaries : summaries).increment();
     }
 
     Request prepare(PointsToAnalysis analysis, AnalysisMethod method, StructuredGraph graph, GraphBuilderConfiguration config, FinalGraphSupport support) {
@@ -802,9 +852,9 @@ public final class PlatformGraphCache {
             return null;
         }
         String key = output == null ? GraphSymbols.key(method) : null;
-        // Shipped expressions are rebound directly on every build. Keep their graph encodings
+        // Shipped graphs are rebound directly on every build. Keep their graph encodings
         // out of the local cache, which is verified against the ordinary bytecode parser.
-        if (methods != null && methods.lookup(key) != null) {
+        if (methods != null && (methods.lookup(key) != null || methods.template(key) != null)) {
             return null;
         }
         Entry prior = output == null ? entries.get(key) : null;
@@ -1163,6 +1213,8 @@ public final class PlatformGraphCache {
         if (trace && methods != null) {
             System.out.printf("Rote methods %s indexed=%d restored=%d rejected=%d verified=%d%n", dependency == null ? "SDK" : dependency.binary(),
                             methods.size(), scalarHits.sum(), scalarMisses.sum(), scalarVerified.sum());
+            System.out.printf("Rote graph templates %s indexed=%d access=%d loops=%d rejected=%d verified=%d%n", dependency == null ? "SDK" : dependency.binary(),
+                            methods.templateCount(), accessHits.sum(), loopHits.sum(), templateMisses.sum(), templateVerified.sum());
         }
         if (dependency != null) {
             if (trace) {
@@ -1184,6 +1236,10 @@ public final class PlatformGraphCache {
         if (trace && !scalarMethods.isEmpty()) {
             System.out.printf("Rote scalar analysis summaries=%d%n", summaries.sum());
         }
+        if (trace && !accessMethods.isEmpty()) {
+            System.out.printf("Rote access analysis summaries=%d%n", accessSummaries.sum());
+        }
+        accessMethods.clear();
         scalarMethods.clear();
         owners.clear();
         entries.clear();

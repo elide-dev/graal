@@ -24,11 +24,8 @@
  */
 package com.oracle.graal.pointsto.flow;
 
-import java.util.Arrays;
-
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 
-import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.graph.NodeSourcePosition;
 import jdk.graal.compiler.java.FrameStateBuilder;
 import jdk.graal.compiler.nodes.ConstantNode;
@@ -37,6 +34,9 @@ import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.calc.AddNode;
 import jdk.graal.compiler.nodes.calc.AndNode;
+import jdk.graal.compiler.nodes.calc.ConditionalNode;
+import jdk.graal.compiler.nodes.calc.IntegerEqualsNode;
+import jdk.graal.compiler.nodes.calc.IntegerLessThanNode;
 import jdk.graal.compiler.nodes.calc.LeftShiftNode;
 import jdk.graal.compiler.nodes.calc.MulNode;
 import jdk.graal.compiler.nodes.calc.NarrowNode;
@@ -56,13 +56,13 @@ import jdk.vm.ci.meta.PrimitiveConstant;
  * return before changing the graph. Only the builder selects node classes and source positions.
  */
 final class RoteScalarGraph {
-    private final String[] nodes;
+    private final String recipe;
     private final int[] positions;
     private final String descriptor;
 
     RoteScalarGraph(RoteMethodPack.Expression expression) {
-        nodes = expression.nodes().substring(expression.descriptor().length() + 1).split("\t", -1);
-        positions = new int[nodes.length];
+        recipe = expression.nodes();
+        positions = new int[RoteValueGraph.MAX_NODES];
         descriptor = expression.descriptor();
     }
 
@@ -74,106 +74,30 @@ final class RoteScalarGraph {
         return descriptor.charAt(i + 1) == 'I' ? JavaKind.Int : JavaKind.Long;
     }
 
-    private static String operation(int op) {
-        return switch (op) {
-            case Bytecodes.IADD, Bytecodes.LADD -> "Add";
-            case Bytecodes.ISUB, Bytecodes.LSUB -> "Sub";
-            case Bytecodes.IMUL, Bytecodes.LMUL -> "Mul";
-            case Bytecodes.IAND, Bytecodes.LAND -> "And";
-            case Bytecodes.IOR, Bytecodes.LOR -> "Or";
-            case Bytecodes.IXOR, Bytecodes.LXOR -> "Xor";
-            case Bytecodes.ISHL, Bytecodes.LSHL -> "LeftShift";
-            case Bytecodes.ISHR, Bytecodes.LSHR -> "RightShift";
-            case Bytecodes.IUSHR, Bytecodes.LUSHR -> "UnsignedRightShift";
-            case Bytecodes.INEG, Bytecodes.LNEG -> "Negate";
-            case Bytecodes.I2L -> "SignExtend";
-            case Bytecodes.L2I -> "Narrow";
-            default -> null;
-        };
-    }
-
     boolean matches(AnalysisMethod method) {
-        byte[] code = method.getCode();
-        if (code == null || code.length == 0 || code.length > 256 || nodes.length <= parameters() || nodes.length > parameters() + code.length ||
-                        !descriptor.equals(method.getSignature().toMethodDescriptor())) {
+        if (!descriptor.equals(method.getSignature().toMethodDescriptor())) {
             return false;
         }
-        // No WIDE, control transfers, reference operands, heap accesses or implicit exceptions.
-        int[] locals = new int[256];
-        Arrays.fill(locals, -1);
-        int[] stack = new int[code.length];
-        int depth = 0;
-        int slot = 0;
-        for (int i = 0; i < parameters(); i++) {
-            if (!nodes[i].equals("Parameter:" + i)) {
-                return false;
+        String expected = RoteValueGraph.encode(method.getCode(), descriptor, index -> {
+            var pool = method.getWrapped().getConstantPool();
+            if (index <= 0 || index >= pool.length()) {
+                return null;
             }
-            locals[slot] = i;
-            slot += kind(i).getSlotCount();
-        }
-        int next = parameters();
-        for (int bci = 0; bci < code.length;) {
-            int op = Byte.toUnsignedInt(code[bci]);
-            int length = Bytecodes.lengthOf(op);
-            if (length <= 0 || bci + length > code.length || next >= nodes.length) {
-                return false;
+            var tag = pool.getTag(index);
+            if (tag != ConstantPool.Tag.INTEGER && tag != ConstantPool.Tag.LONG || !(pool.lookupConstant(index, false) instanceof PrimitiveConstant constant)) {
+                return null;
             }
-            int operand = length == 2 ? Byte.toUnsignedInt(code[bci + 1]) : 0;
-            if (op == Bytecodes.ILOAD || op == Bytecodes.LLOAD || op >= Bytecodes.ILOAD_0 && op <= Bytecodes.LLOAD_3) {
-                int value = locals[length == 2 ? operand : (op - Bytecodes.ILOAD_0) % 4];
-                if (value < 0) {
-                    return false;
-                }
-                stack[depth++] = value;
-            } else if (op == Bytecodes.ISTORE || op == Bytecodes.LSTORE || op >= Bytecodes.ISTORE_0 && op <= Bytecodes.LSTORE_3) {
-                if (depth == 0) {
-                    return false;
-                }
-                locals[length == 2 ? operand : (op - Bytecodes.ISTORE_0) % 4] = stack[--depth];
-            } else {
-                positions[next] = bci;
-                if (op == Bytecodes.IRETURN || op == Bytecodes.LRETURN) {
-                    return depth == 1 && bci + 1 == code.length && next + 1 == nodes.length && nodes[next].equals("Return:" + stack[0]) &&
-                                    (op == Bytecodes.IRETURN) == descriptor.endsWith("I");
-                }
-                String expected;
-                if (op >= Bytecodes.ICONST_M1 && op <= Bytecodes.ICONST_5) {
-                    expected = "Int:" + (op - Bytecodes.ICONST_0);
-                } else if (op == Bytecodes.LCONST_0 || op == Bytecodes.LCONST_1) {
-                    expected = "Long:" + (op - Bytecodes.LCONST_0);
-                } else if (op == Bytecodes.BIPUSH) {
-                    expected = "Int:" + code[bci + 1];
-                } else if (op == Bytecodes.SIPUSH) {
-                    expected = "Int:" + (code[bci + 1] << 8 | Byte.toUnsignedInt(code[bci + 2]));
-                } else if (op == Bytecodes.LDC || op == Bytecodes.LDC_W || op == Bytecodes.LDC2_W) {
-                    int index = length == 2 ? operand : Byte.toUnsignedInt(code[bci + 1]) << 8 | Byte.toUnsignedInt(code[bci + 2]);
-                    var pool = method.getWrapped().getConstantPool();
-                    ConstantPool.Tag expectedTag = op == Bytecodes.LDC2_W ? ConstantPool.Tag.LONG : ConstantPool.Tag.INTEGER;
-                    if (index == 0 || index >= pool.length() || pool.getTag(index) != expectedTag || !(pool.lookupConstant(index, false) instanceof PrimitiveConstant constant)) {
-                        return false;
-                    }
-                    expected = constant.getJavaKind().name() + ":" + constant.asLong();
-                } else {
-                    String name = operation(op);
-                    boolean unary = op == Bytecodes.INEG || op == Bytecodes.LNEG || op == Bytecodes.I2L || op == Bytecodes.L2I;
-                    if (name == null || depth < (unary ? 1 : 2)) {
-                        return false;
-                    }
-                    int last = stack[--depth];
-                    expected = unary ? name + ":" + last : name + ":" + stack[--depth] + ":" + last;
-                }
-                if (!nodes[next].equals(expected)) {
-                    return false;
-                }
-                stack[depth++] = next++;
+            if (tag == ConstantPool.Tag.INTEGER) {
+                return constant.asInt();
             }
-            bci += length;
-        }
-        return false;
+            return constant.asLong();
+        }, positions);
+        return expected != null && recipe.equals(descriptor + expected);
     }
 
     @SuppressWarnings("try")
     void restore(StructuredGraph graph, FrameStateBuilder frame) {
+        String[] nodes = recipe.substring(descriptor.length() + 1).split("\\t");
         var values = new ValueNode[nodes.length];
         int slot = 0;
         for (int i = 0; i < parameters(); i++) {
@@ -192,6 +116,12 @@ final class RoteScalarGraph {
                     if (node[0].equals("Return")) {
                         graph.start().setNext(graph.add(new ReturnNode(x)));
                         return;
+                    }
+                    if (node.length == 5) {
+                        ValueNode y = values[Integer.parseInt(node[2])];
+                        var condition = graph.addOrUnique(node[0].equals("SelectLT") ? new IntegerLessThanNode(x, y) : new IntegerEqualsNode(x, y));
+                        values[i] = graph.addOrUnique(new ConditionalNode(condition, values[Integer.parseInt(node[3])], values[Integer.parseInt(node[4])]));
+                        continue;
                     }
                     ValueNode y = node.length == 3 ? values[Integer.parseInt(node[2])] : null;
                     ValueNode value = switch (node[0]) {

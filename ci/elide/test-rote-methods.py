@@ -22,8 +22,29 @@ public class Example {
     static int hash(int x, int y) { return 31 * x + y; }
     static long shift(long x, int n) { return (x >>> n) ^ (x << n); }
     static int narrow(int x, long y) { long v = x - y; return (int) (-v >> x); }
+    static long choose(int x, int y, long less, long equal, long greater) {
+        if (x == y) return equal;
+        return x < y ? less : greater;
+    }
+    static boolean inside(long x, long lo, long hi) { return x >= lo && x < hi; }
+    static int merge(int a, int b, int c, int d, int e, int f, int g, int h) {
+        int n;
+        if (a > b) n = c + d;
+        else n = e - f;
+        return (n ^ g) + h;
+    }
+    static int tooMany(int a, int b, int c, int d, int e, int f, int g, int h, int i) { return i; }
+    static int guarded(int x) { return x == 0 ? 0 : 5 / x; }
     static int divide(int x) { return 5 / x; }
     static synchronized long monitor(long x) { return x; }
+    int stored;
+    int read() { return stored; }
+    void write(int value) { stored = value; }
+    static int sum(int n) {
+        int s = 0;
+        for (int i = 0; i < n; i++) s += i;
+        return s;
+    }
     static Object effects(String s) {
         try {
             field = s.length();
@@ -53,7 +74,7 @@ def check(sdk, llvm, work):
     row, = method_rows(binary, "Example")
     methods = {method["name"]: method for method in row["methods"]}
     symbols = {name: method["graph"] for name, method in methods.items() if "graph" in method}
-    if set(symbols) != {"hash", "shift", "narrow"}:
+    if set(symbols) != {"hash", "shift", "narrow", "choose", "inside", "merge"}:
         raise AssertionError(symbols)
     effects = methods["effects"]
     sites = {site[1]: site for site in effects["sites"]}
@@ -64,6 +85,19 @@ def check(sdk, llvm, work):
         raise AssertionError(methods)
     with zipfile.ZipFile(work / "example-rote-methods.jar") as pack:
         manifest = json.loads(pack.read("META-INF/rote/manifest.json"))
+        if (manifest["graphFormat"], manifest["analysisFormat"]) != ("graal-scalar-v2", "scalar-return-v2"):
+            raise AssertionError(manifest)
+        check_templates(pack, manifest, methods)
+        recipes = pack.read("META-INF/rote/graphs.tsv")
+        if b"\tSelectLT:" not in recipes or b"\tSelectEQ:" not in recipes:
+            raise AssertionError("Missing signed comparison or equality")
+        graphs = dict(line.split(b"\t", 1) for line in recipes.splitlines())
+        for index, method in enumerate(row["methods"]):
+            if "graph" in method:
+                # Check the symbol independently of the shared producer and hosted reader.
+                key = ("LExample;." + method["name"]).encode() + graphs[method["graph"].encode()]
+                if method["graph"] != f"rote_{hashlib.sha256(key).hexdigest()}_{index}":
+                    raise AssertionError("Symbol does not match its method, ABI and graph")
         if set(manifest["bitcode"]) != {"portable", *PACKAGE["TARGETS"]}:
             raise AssertionError(manifest)
         for target, digest in manifest["bitcode"].items():
@@ -79,11 +113,16 @@ def check(sdk, llvm, work):
             if target == "portable":
                 if b"target triple" in ir or b"target datalayout" in ir:
                     raise AssertionError("Portable module contains target data")
+                for instruction in (b"icmp slt i32", b"icmp slt i64", b"icmp eq i32", b"select i1"):
+                    if instruction not in ir:
+                        raise AssertionError(instruction)
             else:
                 if (target.encode() not in ir or b"target datalayout" not in ir or b"^0 = module:" not in ir
                         or b"hash: (" not in ir or b"hash: (0, 0, 0, 0, 0)" in ir or b"summaries: (function:" not in ir):
                     raise AssertionError(target)
                 check_link(work, llvm, target, bc, symbols)
+                if "windows" not in target:
+                    check_native_object(work, llvm, target, bc, symbols)
             for triple in PACKAGE["TARGETS"] if target == "portable" else [target]:
                 obj = work / "sample.o"
                 subprocess.run([llvm / "llc", "-mtriple=" + triple, "-filetype=obj", "-o", obj], input=bc, check=True)
@@ -105,16 +144,45 @@ def check(sdk, llvm, work):
         raise AssertionError("Accepted stale method facts")
 
 
+def check_templates(pack, manifest, methods):
+    read_bci = methods["read"]["sites"][0][0]
+    write_bci = methods["write"]["sites"][0][0]
+    if (methods["read"]["template"] != f"LoadField:0@{read_bci};Return:field"
+            or methods["write"]["template"] != f"StoreField:0@{write_bci}:1;Return:void"
+            or methods["tooMany"]["template"] != "Return:8"
+            or any("template" in methods[name] for name in ("guarded", "monitor", "divide"))):
+        raise AssertionError(methods)
+    loop = methods["sum"]["template"]
+    if (loop.count("Phi:") != 2 or not loop.startswith("LoopBegin:") or ";IfLT:" not in loop
+            or ";LoopEnd:" not in loop or ";LoopExit:" not in loop or not loop.endswith(";Return:s")):
+        raise AssertionError(loop)
+
+    # The hosted reader consumes the compact stream independently of the class facts. For this
+    # ASCII fixture each writeUTF string has a two-byte length followed by the original bytes.
+    expected = bytearray([1])
+    for method in methods.values():
+        if "template" in method:
+            expected.append(2 if method["name"] == "sum" else 1)
+            for value in ("jar", "LExample;." + method["name"] + method["descriptor"], method["template"]):
+                expected.extend(len(value).to_bytes(2, "big"))
+                expected.extend(value.encode("ascii"))
+    actual = pack.read("META-INF/rote/templates.bin")
+    if (manifest["templateFormat"] != "graal-method-v1" or manifest["templates"] != hashlib.sha256(actual).hexdigest()
+            or expected != actual):
+        raise AssertionError("Inconsistent Rote method templates")
+
+
 def check_coverage(work, binary):
     report = work / "methodhistogram.txt"
     report.write_text(
         "Code Size; Nodes Parsing; Nodes Before; Nodes After; Is Trivial; Deopt Target; Code Size; Method\n"
         "32; 8; 8; 8; T; D; 7; Example.hash(int, int) int\n"
         "21; 8; 8; 8; T;  ; 0; Example.hash(int, long) int\n"
+        "11; 4; 4; 4; T;  ; 0; Example.inside(long, long, long) boolean\n"
         "17; 8; 8; 8; T;  ; 0; Example.narrow(int, long) int\n")
     coverage = runpy.run_path(str(Path(__file__).with_name("benchmark-rote-link.py")))["coverage"]
     stats = coverage(report, [binary])
-    if (stats["compiled_methods"], stats["candidate_methods"], stats["candidate_bytes_including_deopts"]) != (3, 2, 56):
+    if (stats["compiled_methods"], stats["candidate_methods"], stats["candidate_bytes_including_deopts"]) != (4, 3, 67):
         raise AssertionError(stats)
 
 
@@ -156,6 +224,18 @@ def check_rejections(work, binary):
                 pack.writestr(name, data)
         reject_link(binary, "portable", reason)
     classifier.write_bytes(good)
+
+
+def check_native_object(work, llvm, target, bc, symbols):
+    # Keep the automatic linker's preflight in sync with both ELF and Mach-O.
+    obj = work / "methods.o"
+    subprocess.run([llvm / "clang", "--no-default-config", "--target=" + target, "-c", "-x", "ir", "-O2",
+                    "-fPIC", "-ffunction-sections", "-fno-lto", "-o", obj, "-"], input=bc, check=True)
+    entries = subprocess.check_output([llvm / "llvm-nm", "--extern-only", "--format=posix", obj], text=True)
+    actual = [tuple(line.split()[:2]) for line in entries.splitlines()]
+    expected = [("_" + name, "T") if "apple" in target else (name, "W") for name in symbols.values()]
+    if sorted(actual) != sorted(expected):
+        raise AssertionError(f"Unexpected symbols for {target}: {entries}")
 
 
 def check_link(work, llvm, target, bc, symbols):
@@ -243,11 +323,29 @@ def test_native(work, obj, symbols):
         extern int32_t {symbols['hash']}(int32_t, int32_t);
         extern int64_t {symbols['shift']}(int64_t, int32_t);
         extern int32_t {symbols['narrow']}(int32_t, int64_t);
+        extern int64_t {symbols['choose']}(int32_t, int32_t, int64_t, int64_t, int64_t);
+        extern int32_t {symbols['inside']}(int64_t, int64_t, int64_t);
+        extern int32_t {symbols['merge']}(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
         int main(void) {{
             if ({symbols['hash']}(INT32_MAX, 31) != INT32_MIN) return 1;
             if ({symbols['shift']}(-1, -1) != INT64_MIN + 1) return 2;
             if ({symbols['shift']}(123, 64) != 0) return 3;
             if ({symbols['narrow']}(-63, -66) != -2) return 4;
+            int32_t xs[] = {{INT32_MIN, -1, 0, 1, INT32_MAX}};
+            int64_t ys[] = {{INT64_MIN, -1, 0, 1, INT64_MAX}};
+            for (int i = 0; i < 5; i++) {{
+                for (int j = 0; j < 5; j++) {{
+                    int32_t x = xs[i], y = xs[j];
+                    int64_t chosen = x == y ? 17 : (x < y ? INT64_MIN : INT64_MAX);
+                    if ({symbols['choose']}(x, y, INT64_MIN, 17, INT64_MAX) != chosen) return 5;
+                    int32_t merged = x > y ? 13 + 19 : 5 - 8;
+                    if ({symbols['merge']}(x, y, 13, 19, 5, 8, 7, 9) != (merged ^ 7) + 9) return 6;
+                    for (int k = 0; k < 5; k++) {{
+                        int inside = ys[i] >= ys[j] && ys[i] < ys[k];
+                        if ({symbols['inside']}(ys[i], ys[j], ys[k]) != inside) return 7;
+                    }}
+                }}
+            }}
             return 0;
         }}
     """)

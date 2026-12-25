@@ -294,7 +294,8 @@ The [release workflow](../../../.github/workflows/elide-release.yml) runs the pl
 [RoteMethods](../../../ci/elide/RoteMethods.java) reads each SDK on its native platform and the merged Maven JARs once at assembly time.
 It uses the JDK 25 class file API and never invokes application code.
 The SDK manifest binds the platform catalog and each Maven manifest binds the final binary JAR.
-A class digest and its zero-based method table index identify each scalar expression within a pack.
+Each version 2 scalar symbol contains a digest of the internal owner, method name, descriptor, and canonical value graph, followed by the zero-based method table index.
+The class record separately retains the digest of the complete class file.
 Class names and owners use JVM internal names.
 The SDK records the module or SDK-relative JAR as the source.
 
@@ -308,10 +309,16 @@ Methods with bytecode include the following data.
 * `graph` names an optional scalar expression.
   These observations do not establish reachability or resolve indirect calls.
 
-In `graal-scalar-v1`, each tab-separated row starts with a symbol and method descriptor.
+In `graal-scalar-v2`, each tab-separated row starts with a symbol and method descriptor.
 Value nodes have implicit zero-based IDs in definition order.
 `Parameter` records a parameter index, `Int` and `Long` carry signed constants, and arithmetic nodes reference earlier IDs.
+`SelectLT` and `SelectEQ` record the comparison operands and the values for both outcomes.
 `Return` selects one value.
+[RoteValueGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteValueGraph.java) walks forward branches with separate locals and operand stacks.
+It merges pure results with conditional values, including early returns.
+It limits a method to 256 bytes of bytecode, eight branch visits, and 256 nodes.
+The signature can have up to eight `int` or `long` parameters and an `int`, `long`, or `boolean` result.
+A boolean return keeps the low bit of the 32-bit result.
 For example, `Parameter:0`, `Int:1`, `Add:0:1`, and `Return:2` describe an increment.
 [RoteGraphs](../../../ci/elide/RoteGraphs.java) reconstructs a fresh Graal `StructuredGraph` and checks that serialization reproduces the original row before emitting LLVM IR.
 The portable module uses fixed-width integers, wrapping operations, masked shifts, and no pointers, target triple, or data layout.
@@ -327,31 +334,67 @@ The functions have `weak_odr` linkage and hidden visibility so overlapping modul
 A native caller must reference the selected symbol and use the C calling convention with 32-bit or 64-bit integer types.
 The [link benchmark](../../../ci/elide/benchmark-rote-link.py) exercises an explicit Native Image binding and reports signature overlap for existing method histograms.
 
-### Reuse Paired Scalar Graphs
+### Reuse High-Level Graphs
 
 With `-J-Dsvm.graphCache=true`, [RoteMethodPack](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteMethodPack.java) checks the SDK catalog or binary JAR binding and the graph, symbol index, and portable bitcode digests.
-The `scalar-return-v1` summary describes a straight-line integer expression with one return and no calls, heap accesses, or exceptional edges.
+The `scalar-return-v2` summary describes an integer expression with a single merged return and no calls, heap accesses, or exceptional edges.
 The same symbol identifies the expression in _graphs.tsv_ and the corresponding bitcode definition.
-Analysis leaves target-specific modules compressed and never links code from a pack.
+Analysis leaves target-specific modules compressed.
+The reader also accepts version 1 scalar graphs for analysis alone.
+
+The `graal-method-v1` index in _templates.bin_ stores a version byte followed by records with a kind byte, source, method key, and graph description.
+The three strings use the `DataOutput.writeUTF` encoding.
+These graphs are independent of the scalar calling convention.
+They can appear in a pack without any LLVM modules.
+
+* [RoteAccessGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteAccessGraph.java) restores parameter returns, empty bodies, getters, and setters, including reference values.
+  It resolves the current field at the recorded bytecode position and uses the host's field and return handlers.
+  Volatile fields, final stores, replaced fields, and unsupported plugins require ordinary parsing.
+* [RoteLoopGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteLoopGraph.java) restores a counted integer loop with an accumulator and an index that starts at zero and increments by one.
+  It reconstructs the two phi nodes, signed bound test, backedge, frame states, and loop exit.
+  It leaves optimization and flow traversal to the ordinary analysis.
+* Calls, allocations, and exception handlers remain symbolic observations in _methods.jsonl_.
+  The application still determines their behavior and reachability.
 
 [RoteScalarGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteScalarGraph.java) validates the definition order, operands, constants, locals, and return against the live bytecode before modifying the graph.
 Only the builder selects node classes.
 The analysis parser supplies the parameters, frame state, and source positions.
 Host configuration checks exclude substitutions, deoptimization targets, and other unsupported parses.
 The host still runs its parsing hooks and validates the resulting graph.
-If the control path still consists of a start and a return, the flow builder can skip escape analysis, conditional elimination, and general control traversal.
-It canonicalizes the graph and links live primitive flows using the ordinary handlers.
+If the control path consists of a start, at most one field access, and a return, the flow builder can skip escape analysis, conditional elimination, and general control traversal.
+It canonicalizes the graph, checks the resulting shape again, and links live field and return flows using the ordinary handlers.
 The application determines reachability and the analysis fixed point.
 
-The builder rebinds paired expressions on every build.
-It keeps these expressions separate from locally cached encodings because the two graph construction paths can produce different node orderings.
+The builder rebinds shipped graphs on every build.
+It keeps these graphs separate from locally cached encodings because the two graph construction paths can produce different node orderings.
 For other eligible SDK methods the first application build can populate a local optimized graph cache under the validated SDK catalog.
 Each entry uses the same code, compiler configuration, and binding checks as the optimized archive reader.
-In verification mode the builder checks scalar recipes against live bytecode, uses ordinary parsing, and compares local cache candidates with fresh encodings.
+In verification mode the builder checks graph descriptions against live bytecode, uses ordinary parsing, and compares local cache candidates with fresh encodings.
+
+### Compile Surviving Scalar Methods
+
+The `-J-Dsvm.graphCache=true` option also enables [RoteBitcode](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteBitcode.java) for trusted SDK and application method packs.
+External bitcode is executable input.
+A matching digest and symbol table cannot authenticate the publisher or prove the behavior of the bitcode.
+Use `-J-Dsvm.roteBitcode=false` to disable automatic linkage independently.
+Graph verification mode also disables it.
+
+The Graal compiler retains the Java body through inlining.
+For an eligible standalone method with an `int` or `long` result, the builder can use a native call without a thread transition.
+Entry points, deoptimization targets, specialized arguments, uninterruptible methods, and builds with control-flow integrity use ordinary compilation.
+An active machine code archive takes precedence.
+
+The builder selects the Linux AMD64, Linux AArch64, or macOS AArch64 module and checks its digest before invoking the configured Clang.
+It compiles the selected module once to a position-independent object with separate function sections.
+It uses the adjacent `llvm-nm` to check that the external symbols match the function index and that the object has no undefined dependencies.
+It changes a compilation graph only after these checks pass.
+The builder adds the objects to the final linker invocation in digest order.
+A missing tool, unsupported platform, or failed preflight leaves the Java body in place.
+The packaged Windows AMD64 module remains available for explicit linkage.
 
 Run the [paired analysis test](../../../ci/elide/check-rote-analysis.py) against a staged Linux x86-64 SDK and matching LLVM tools.
-It calls a Java method and the explicitly linked bitcode definition in the same executable.
-It also exercises mismatched graphs with recomputed digests, damaged portable bitcode, verification, and class path and module path discovery.
+It compares ordinary Java calls with a JVM reference across automatic linkage, explicit linkage, graph-only reuse, verification, and GCC fallback.
+It also exercises swapped symbols, altered graphs with recomputed digests, damaged bitcode, and class path and module path discovery.
 This test runs separately from release assembly.
 
 ```shell
@@ -587,7 +630,7 @@ The reader checks for a corresponding class entry, removes ambiguous owners, and
 Malformed, oversized, or stale inputs are cache misses.
 The builder never imports graph encodings, method implementations, or machine code from these declarations.
 
-On a cold build the ordinary parser produces local cache entries outside the paired scalar subset.
+On a cold build the ordinary parser produces local cache entries outside the shipped graph subset.
 The builder can save graphs for static and instance methods with primitive parameters and a primitive or `void` return type on classes that directly extend `Object` and implement no interfaces.
 An instance field access must resolve to a primitive field declared on that same class.
 The reader checks the method bytecode, field identity and modifiers, parser configuration, and host bindings again.
@@ -660,7 +703,7 @@ Run target-specific checks before drawing conclusions about other platforms.
 Use `-J-Dsvm.graphCache.trace=true` to see graph and code counts, or `-J-Dsvm.roteCode.trace=true` for code alone.
 The diagnostic property `-J-Dsvm.roteCode.explain=true` counts compilation graph rejection reasons.
 To compare bound candidates against fresh results, use `-J-Dsvm.graphCache.verify=true -J-Dsvm.roteCode.verify=true`.
-To isolate graph savings, use `-J-Dsvm.roteCode=false`.
+To isolate graph savings, use `-J-Dsvm.roteCode=false -J-Dsvm.roteBitcode=false`.
 For a control build, omit explicit archives and use `-J-Dsvm.graphCache=false -J-Dsvm.roteCode=false`.
 Compare actual elapsed time, memory use, artifact size, and application behavior separately from counts.
 

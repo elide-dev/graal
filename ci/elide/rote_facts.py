@@ -127,7 +127,11 @@ def method_rows(path, owner, page=None):
 
 
 def _functions(archive, info):
-    if info.get("graphFormat") != "graal-scalar-v1":
+    if info.get("graphFormat") == "graal-scalar-v2":
+        signature = r"\([IJ]{0,8}\)[IJZ]"
+    elif info.get("graphFormat") == "graal-scalar-v1":
+        signature = r"\([IJ]{0,3}\)[IJ]"
+    else:
         raise ValueError("Unknown Rote graph format")
     if info.get("graphs") == 0:
         return []
@@ -141,7 +145,7 @@ def _functions(archive, info):
         if not isinstance(row, list) or len(row) != 5 or not all(isinstance(s, str) and s for s in row):
             raise ValueError("Invalid Rote scalar index")
         page, owner, name, desc, symbol = row
-        if not re.fullmatch(r"\([IJ]{0,3}\)[IJ]", desc) or not re.fullmatch("rote_[0-9a-f]{64}_[0-9]+", symbol):
+        if not re.fullmatch(signature, desc) or not re.fullmatch("rote_[0-9a-f]{64}_[0-9]+", symbol):
             raise ValueError("Invalid Rote scalar signature")
         # Identical classes may occur in multiple SDK JARs, sharing one definition.
         key = (page, owner, name, desc)
