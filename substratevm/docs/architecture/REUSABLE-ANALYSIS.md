@@ -1,6 +1,6 @@
 # Reusable Native Image Analysis
 
-Elide releases disable Rote by default.
+Elide releases ship [portable method data](#portable-method-data) and leave Native Image reuse disabled by default.
 In an experimental SDK, pass `-J-Dsvm.graphCache=true` to check for [installed JDK and software development kit (SDK) archives](#precomputed-jdk-and-sdk-facts).
 It can reuse [optimized analysis graphs](#experimental-optimized-graph-cache), [local graphs for indexed dependencies](#dependency-graph-cache), and [compiled platform methods](#precompiled-platform-methods).
 All three paths preserve ordinary image packaging and require no runtime companion library.
@@ -288,9 +288,40 @@ Those graphs contained 9.03 MiB of encoded bytes and accounted for 3.62 seconds 
 Equal string contents alone cannot establish heap object identity.
 Measure how often a previously observed constant can supply the required identity before expanding the format.
 
+## Portable Method Data
+
+The [release workflow](../../../.github/workflows/elide-release.yml) runs the platform producer in declarations-only mode with `--release-methods`.
+[RoteMethods](../../../ci/elide/RoteMethods.java) reads each SDK on its native platform and the merged Maven JARs once at assembly time.
+It uses the JDK 25 class file API and never invokes application code.
+The SDK manifest binds the platform catalog and each Maven manifest binds the final binary JAR.
+A class digest and its zero-based method table index identify each scalar expression within a pack.
+Class names and owners use JVM internal names.
+The SDK records the module or SDK-relative JAR as the source.
+
+In `rote-jvm-methods-v1`, each class has a superclass, interfaces, and a list of methods with names, descriptors, and flags.
+Methods with bytecode include the following data.
+
+* `sites` records the bytecode index and opcode of calls, field operations, allocations, type checks, symbolic constants, explicit throws, and monitor operations.
+  A constant pool reference adds the pool index, tag, and symbolic target.
+  Dynamic invocations retain the bootstrap handle and argument indices and tags, with direct class, handle, and method type references expanded.
+* `handlers` records the protected interval with an exclusive end, handler offset, and catch type or `*` for a catch-all.
+* `graph` names an optional scalar expression.
+  These observations do not establish reachability or resolve indirect calls.
+
+In `graal-scalar-v1`, each tab-separated row starts with a symbol and method descriptor.
+Value nodes have implicit zero-based IDs in definition order.
+`Parameter` records a parameter index, `Int` and `Long` carry signed constants, and arithmetic nodes reference earlier IDs.
+`Return` selects one value.
+For example, `Parameter:0`, `Int:1`, `Add:0:1`, and `Return:2` describe an increment.
+[RoteGraphs](../../../ci/elide/RoteGraphs.java) reconstructs a fresh Graal `StructuredGraph` and checks that serialization reproduces the original row before emitting LLVM IR.
+The portable module uses fixed-width integers, wrapping operations, masked shifts, and no pointers, target triple, or data layout.
+[Release assembly](../../../ci/elide/package-rote.py) applies the LLVM target and optimization pipeline independently to each copy.
+The final builder must still handle Java semantics and verify all application assumptions before any future substitution.
+The release exercises this representation independently of the Native Image parser, analysis, and machine code caches.
+
 ## Precomputed JDK and SDK Facts
 
-The [Elide release workflow](../../../.github/workflows/elide-release.yml) skips graph and machine code generation for Rote.
+The release workflow skips application-specific graph recording and machine code generation for Rote.
 You can run [the platform producer](../../../ci/elide/platform-facts.py) separately on a staged GraalVM Community Edition or Oracle GraalVM home.
 The platform producer uses Rote's pinned `ImageDeclarations` producer to enumerate the system image and the Java 25 view of each SDK JAR.
 The _lib/svm/rote/platform_ file names a content-addressed catalog in _objects/_.

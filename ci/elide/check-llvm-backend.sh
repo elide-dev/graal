@@ -42,7 +42,7 @@ grep -q "tool option 'llvm-backend@" hello-llvm.log || { echo "the image did not
 grep -q "tool option 'bitcode-backend@" hello-bitcode.log || { echo "the image did not use the bitcode backend"; status=1; }
 [ "$(./hello-bitcode a b)" = "hello 2" ] || { echo "hello-bitcode printed the wrong output"; status=1; }
 
-if [ -f "${home}/lib/svm/rote/platform.properties" ]; then
+if [ -f "${home}/lib/svm/rote/encoded.bin" ]; then
   [ -n "$(find "${home}/lib/svm/rote/llvm-v1" -type f -print -quit)" ] || { echo "missing LLVM SDK objects"; exit 1; }
 fi
 python3 "${scripts}/check-bitcode-shenandoah.py" --sdk "${home}" --llvm-bin "${llvm_bin}"

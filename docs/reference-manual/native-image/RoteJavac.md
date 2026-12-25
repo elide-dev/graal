@@ -8,15 +8,72 @@ permalink: /reference-manual/native-image/rote-javac/
 # Rote Build-Time Reuse in Native Image
 
 Rote is an experimental build-time feature of Native Image.
-Elide GraalVM releases disable Rote by default and omit the platform archives, the `javac` extension, and the Maven indexes.
-The examples on this page require an experimental JDK with those tools and compatible archives installed.
-To enable reuse for one build with that JDK, pass `-J-Dsvm.graphCache=true` to `native-image`.
-The builder can reuse analysis graphs and precompiled methods from the JDK and GraalVM libraries on your first build.
-Deploy the resulting executable or library as usual.
-Rote adds no companion library, runtime cache, or dependency on the build machine.
+Starting with `25.7.0-elide.16`, each standard Elide GraalVM Community Edition (CE) and Enterprise Edition (EE) distribution includes declaration indexes, method facts, symbolic graphs, and LLVM bitcode.
+The release extracts these artifacts from the JDK image and final JARs without building training applications.
+The standard `javac` launcher stays unchanged.
+
+## Use the Standard SDK
+
+Look under _$JAVA_HOME/lib/svm/rote/_ for the SDK declaration catalog, _sdk-methods.zip_, the Python reader, and _RoteGraphs.java_.
+The _maven/org/graalvm/_ subtree contains the same two classifiers published alongside the indexed Maven binaries, including GraalJS, GraalPy, and Truffle.
+The SDK contains their Rote data.
+Obtain the language binaries from Maven as usual.
+
+| Maven classifier | Contents | Consumer |
+| --- | --- | --- |
+| `rote-index` | Declarations and the digest of the final JAR | Native Image dependency graph cache and standalone readers |
+| `rote-methods` | Bytecode facts and, for eligible methods, graphs and bitcode | Experimental compiler tools |
+
+Use the [sibling archive](#use-a-sibling-archive) next to the matching binary with `-J-Dsvm.graphCache=true` to enable the local dependency graph cache.
+Ordinary Native Image builds leave reuse disabled.
+The builder does not load the experimental scalar graphs or bitcode during application compilation.
+The standard SDK omits training profiles and precompiled machine code.
+Rote adds no runtime dependencies to the generated application.
+
+### Inspect a Method
+
+Pass a binary class name to the reader.
+For an SDK module you can also specify a page to distinguish identical class names.
+
+```shell
+root="$JAVA_HOME/lib/svm/rote"
+python3 "$root/rote_facts.py" "$root" --page java.base --methods java.lang.Integer
+python3 "$root/rote_facts.py" library.jar --methods example.Library
+```
+
+You can also pass a bundled _*-rote-methods.jar_ instead of the binary.
+In this case the reader checks agreement with the adjacent declaration classifier.
+To check the actual binary, pass the original JAR with the method classifier next to it.
+
+### Inspect the Bitcode
+
+Open _sdk-methods.zip_ or a `rote-methods` classifier as a ZIP archive.
+Under _META-INF/rote/_, _manifest.json_ identifies the input catalog or binary, schema, graph count, LLVM version, and bitcode digests.
+Each line of _methods.jsonl_ describes one class.
+For an eligible method, its `graph` value identifies both a row in _graphs.tsv_ and a function in each LLVM module.
+A class or method with no scalar graph still has facts.
+An archive with no eligible methods omits the bitcode modules.
+
+Each SDK carries _portable.bc_ and four optimized modules named for their target triples.
+The targets are `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `arm64-apple-macos11`, and `x86_64-pc-windows-msvc`.
+Use the LLVM version in the manifest to inspect the code.
+For example, you can regenerate an ARM64 object from the portable module.
+
+```shell
+unzip -p "$root/sdk-methods.zip" META-INF/rote/portable.bc > portable.bc
+llvm-dis portable.bc -o portable.ll
+llc -mtriple=aarch64-unknown-linux-gnu -filetype=obj portable.bc -o arm64.o
+```
+
+The experimental graphs cover straight-line static methods with up to three `int` or `long` parameters, an integer result, and a supported set of arithmetic and bitwise operations.
+The functions use a C calling convention and implement only the expression.
+Callers remain responsible for Java method resolution, class initialization, and any runtime requirements.
+Do not substitute these functions for Java entry points.
+See [Reusable Native Image Analysis](../../../substratevm/docs/architecture/REUSABLE-ANALYSIS.md#portable-method-data) for the graph format and limitations.
 
 ## What the Builder Reuses
 
+The following precomputed profiles apply to separately prepared experimental SDKs.
 Native Image still determines which methods your application can reach.
 For eligible methods, the builder can skip parsing and optimizing bytecode for analysis.
 It checks each compilation separately before reusing machine code.
@@ -129,13 +186,13 @@ You can remove the local cache between builds to force the builder to parse depe
 
 ## Produce JAR Declarations
 
-The experimental `javac` launcher loads a compiler plugin that reads the final class files after successful compilation.
+If you install the experimental `javac` launcher separately, it loads a compiler plugin that reads the final class files after successful compilation.
 This includes classes generated by annotation processors.
 The plugin preserves the compiler's normal processor selection and class path.
 
 ### Embed Declarations
 
-Use `-d` to specify a dedicated class output directory.
+With the experimental launcher installed, use `-d` to specify a dedicated class output directory.
 Package the directory with the standard `jar` tool.
 
 ```shell

@@ -114,9 +114,24 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--parallelism", type=int, default=4)
     parser.add_argument("--declarations-only", action="store_true")
+    parser.add_argument("--release-methods", type=Path, help="Write portable method data for final release assembly without training builds")
     parser.add_argument("--profile", choices=("default", "matrix", "all"), default="all",
                         help="Use default for standalone checks or matrix to also exercise monitored Truffle builds")
     args = parser.parse_args()
     sdk = args.home.resolve(strict=True)
-    package(sdk, args.producer.resolve(strict=True), args.output or sdk / "lib/svm/rote",
-            args.parallelism, not args.declarations_only, args.profile)
+    dest = args.output or sdk / "lib/svm/rote"
+    if args.release_methods:
+        if not args.declarations_only or args.output:
+            parser.error("--release-methods requires --declarations-only and the default output")
+        # Ship the standalone JAR producer. Leave javac and annotation processing unchanged.
+        with tempfile.TemporaryDirectory() as tmp:
+            compile_producer = runpy.run_path(str(Path(__file__).with_name("rote-javac.py")))["compile_producer"]
+            plugin = compile_producer(sdk, Path(tmp), sdk / "bin/javac")
+            shutil.copyfile(plugin, sdk / "lib/svm/rote-javac.jar")
+    package(sdk, args.producer.resolve(strict=True), dest, args.parallelism, not args.declarations_only, args.profile)
+    if args.release_methods:
+        shutil.copyfile(Path(__file__).with_name("RoteGraphs.java"), dest / "RoteGraphs.java")
+        args.release_methods.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([sdk / "bin/java", "-Xmx768m", Path(__file__).with_name("RoteMethods.java"),
+                        "--sdk", args.release_methods], check=True)
+        shutil.copyfile(dest / "platform", args.release_methods.with_suffix(".platform"))

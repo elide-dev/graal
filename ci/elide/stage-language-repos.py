@@ -20,6 +20,13 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def checksums(index):
+    payload = index.read_bytes()
+    for algorithm in ("md5", "sha1", "sha256", "sha512"):
+        with index.with_suffix(".jar." + algorithm).open("x", encoding="ascii") as checksum:
+            checksum.write(hashlib.new(algorithm, payload).hexdigest())
+
+
 def stage_indexes(repo, version, sdk):
     """Attach a classifier to each final binary after native resources have been merged."""
     graalvm = repo / "org/graalvm"
@@ -61,11 +68,9 @@ def stage_indexes(repo, version, sdk):
                     or data.get("artifact") != digest or data.get("format") != "rote-jvm-native-v1"
                     or not data.get("declarations")):
                 raise ValueError(f"Invalid Rote classifier {index}")
-        payload = index.read_bytes()
-        for algorithm in ("md5", "sha1", "sha256", "sha512"):
-            with index.with_suffix(".jar." + algorithm).open("x", encoding="ascii") as checksum:
-                checksum.write(hashlib.new(algorithm, payload).hexdigest())
+        checksums(index)
     print(f"{repo}: attached {len(binaries)} Rote declaration indexes")
+    return binaries
 
 
 def stage_repository(stage, version, name, roots):
