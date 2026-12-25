@@ -235,3 +235,55 @@ jobs:
           call ..\mx\mx.cmd -p substratevm --native-images=native-image --components="Native Image" graalvm-home > home.txt || exit /b 1
           set /p HOME_DIR=<home.txt
           python ci\elide\check-linked-upcalls.py "%HOME_DIR%"
+
+  outlined-data:
+    if: "!inputs.linked_upcalls"
+    name: Outlined data (macOS)
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MX_PYTHON: python3
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: graal
+          fetch-depth: 2
+      - name: Select changes affecting outlined data
+        id: select
+        working-directory: graal
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]] || ! git diff --quiet HEAD^ HEAD -- \
+              .github/workflows/elide-gate.yml 'substratevm/src/**/compress/**' 'substratevm/src/**/*Outlined*' \
+              'substratevm/src/**/*Sidecar*' 'substratevm/src/**/sidecar.c' 'substratevm/src/**/jfr/**' \
+              'substratevm/src/**/Resource*.java' 'substratevm/src/**/RuntimeCompilationSupport.java'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "mx=$(python3 -c "import json; print(json.load(open('common.json'))['mx_version'])")" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        if: steps.select.outputs.run == 'true'
+        with:
+          repository: graalvm/mx
+          ref: ${{ steps.select.outputs.mx }}
+          path: mx
+      - name: Verify Mach-O sidecars and continuation-backed runtime compilation
+        if: steps.select.outputs.run == 'true'
+        working-directory: graal/substratevm
+        run: |
+          mx="$GITHUB_WORKSPACE/mx/mx"
+          mkdir -p "$RUNNER_TEMP/jdks"
+          "$mx" --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to "$RUNNER_TEMP/jdks" --alias "$GITHUB_WORKSPACE/labsjdk"
+          export JAVA_HOME="$GITHUB_WORKSPACE/labsjdk"
+          if [[ -d "$JAVA_HOME/Contents/Home" ]]; then export JAVA_HOME="$JAVA_HOME/Contents/Home"; fi
+          export PATH="$JAVA_HOME/bin:$PATH"
+          "$mx" build --build-logs=silent
+          opts=(-H:+UnlockExperimentalVMOptions -H:+OutlinedDataSidecars)
+          "$mx" native-unittest com.oracle.svm.test.junit.nativeimage.OutlinedDataTest \
+            --build-args --enable-monitoring=heapdump "${opts[@]}" -H:-UnlockExperimentalVMOptions --run-args --verbose
+          "$mx" native-unittest com.oracle.svm.truffle.test.OutlinedJitDataRuntimeCompilationTest \
+            --build-args "${opts[@]}" -H:+VMContinuationsWithRuntimeCompilation -H:-UnlockExperimentalVMOptions \
+            --run-args -Dsvm.test.requireContinuations=true --verbose
+          "$mx" native-unittest com.oracle.svm.test.junit.nativeimage.OutlinedResourceTest \
+            --build-args --enable-monitoring=jfr,heapdump "${opts[@]}" -H:+OutlineJfrConfigurations -H:+OutlineResourceBlobs \
+            -H:OutlinedResourcePrefix=resources:sample/ -H:OutlinedResourcePrefix=lang:sample/language/ \
+            -H:OutlinedResourcePrefix=error:sample/errors/ -H:-UnlockExperimentalVMOptions \
+            --run-args -Dsvm.test.outlinedResources=true --verbose

@@ -42,7 +42,7 @@ jobs:
         run: |
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q
-          apt-get install -y -q --no-install-recommends build-essential zlib1g-dev git curl ca-certificates python3 unzip zip xz-utils cmake ninja-build pkg-config
+          apt-get install -y -q --no-install-recommends build-essential zlib1g-dev libssl-dev git curl ca-certificates python3 unzip zip xz-utils cmake ninja-build pkg-config
       - name: Checkout graal
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -114,6 +114,14 @@ jobs:
         run: |
           libs="${GITHUB_WORKSPACE}/labs-openjdk/mxbuild/linux-amd64/hotspot/linux-amd64/glibc"
           for gc_mode in satb generational; do
+            # Exercise first-use races, on-demand frame verification and deoptimization with
+            # continuation-backed virtual threads. Leave the existing embedded tests enabled.
+            ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
+              com.oracle.svm.truffle.test.OutlinedJitDataRuntimeCompilationTest \
+              --build-args --gc=shenandoah -H:CLibraryPath="${libs}" -H:+UnlockExperimentalVMOptions \
+              -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode="${gc_mode}" -H:-SupportCompileInIsolates \
+              -H:+OutlinedDataSidecars -H:+VMContinuationsWithRuntimeCompilation -H:-UnlockExperimentalVMOptions \
+              --run-args -Dsvm.test.requireContinuations=true -XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:+ShenandoahVerify --verbose
             ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
               com.oracle.svm.test.junit.nativeimage.continuations.ContinuationsWithRuntimeCompilationTest \
               com.oracle.svm.test.junit.nativeimage.gc.VirtualThreadStoredContinuationNullTest \
