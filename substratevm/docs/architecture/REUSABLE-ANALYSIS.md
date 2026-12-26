@@ -710,19 +710,19 @@ This format adds no files to the deployed application.
 
 ### Bind Object Layout and Dispatch
 
-The version 7 code archive records four kinds of dependencies that can survive hosted inlining.
+The version 8 code archive records dependencies that can survive hosted inlining.
 Recreate older archives to use this format.
 
 * For `instanceof` and checked casts, check exact types, profile hints, and the type-check slots or interface lookup that lowering uses.
   A change in slot assignment can cause a miss even when the JAR stays the same.
 * For virtual instances and arrays, bind the hosted field order, layout, and array element representation.
   [RoteVirtualObjects](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteVirtualObjects.java) reconstructs the debug objects before filling their values so aliases and cycles preserve identity.
-  Locked objects and unsupported materializations fall back to the compiler.
+  Virtual objects with locks and unsupported materializations fall back to the compiler.
 * For virtual and interface calls with multiple implementations, [RoteDispatch](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteDispatch.java) checks the target, implementations, dispatch slot, and lookup layout.
   The instruction still loads the address from the current receiver.
   The builder follows the original call target when scheduling callees.
 * For `getClass()` and class literals, check the object header layout and bind class references to types in the live graph.
-  [RoteHubPatches](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteHubPatches.java) checks the instruction and recreates the relocation for the current image.
+  [RoteHeapPatches](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteHeapPatches.java) checks the instruction and recreates the relocation for the current image.
   The image writer assigns the address and constructs allocation headers for the selected collector.
 
 Null receivers and failed casts can introduce exception calls during lowering.
@@ -736,6 +736,35 @@ It checks hits and misses per method.
 ```shell
 python3 ci/elide/check-rote-object-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
 python3 ci/elide/check-rote-object-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --open-hubs
+```
+
+### Bind Raw Reads, Monitors, and Image Heap Constants
+
+[`RoteRawAccess`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteRawAccess.java) checks the non-null object base, access kind, memory order, location identity, and array or field layout.
+For a constant instance offset, the builder requires a matching field registered for unsafe access.
+For Truffle nodes, it can also recognize the offset fields on `InlineSupport.UnsafeField` and `NodeClassImpl.NodeFieldData`.
+Those reads still load the offset from the current descriptor.
+The builder preserves the unsafe access flag in the compilation result.
+Absolute addresses, unsupported offset sources, and raw stores remain outside this path.
+
+[`RoteMonitors`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteMonitors.java) checks the selected monitor path.
+The fast path depends on monitor and queue fields, the current virtual thread ID, and the VM operation in progress.
+The builder rebinds the VM operation reference and checks the instruction that reads its executing thread.
+The archive preserves materialized lock owners in call frames and bounds their count across inlined callers.
+Eliminated locks and constant class locks fall back to the compiler.
+
+[`RoteHeapConstants`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteHeapConstants.java) builds a dictionary for each graph.
+It binds supported object layouts, scalar fields, array contents, and aliases, including the storage shared by strings and Truffle `FinalBitSet` objects.
+The archive contains a fingerprint and relocation slots.
+The image writer resolves each slot against the current heap, so equal strings can retain distinct identities.
+The builder rejects nonempty reference arrays, unknown object shapes, and oversized dictionaries.
+
+Run the [memory access test](../../../ci/elide/check-rote-memory-code.py) to check synchronization across calls, exceptions, and competing virtual threads.
+It changes build-time properties without touching the JARs and checks which callers need recompilation.
+
+```shell
+python3 ci/elide/check-rote-memory-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
+python3 ci/elide/check-rote-memory-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --gc shenandoah
 ```
 
 ### Check the Graph After Priority Inlining

@@ -27,6 +27,7 @@ package com.oracle.svm.hosted.code;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 
 import org.graalvm.collections.Equivalence;
 
@@ -39,6 +40,7 @@ import jdk.vm.ci.code.Architecture;
 import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.code.RegisterValue;
+import jdk.vm.ci.code.StackLockValue;
 import jdk.vm.ci.code.StackSlot;
 import jdk.vm.ci.code.VirtualObject;
 import jdk.vm.ci.meta.JavaConstant;
@@ -69,14 +71,74 @@ final class RoteFrameValues {
     private RoteFrameValues() {
     }
 
-    static boolean write(DataOutputStream out, BytecodeFrame frame, VirtualObject[] objects) throws IOException {
-        if (frame.numLocks != 0 || frame.numLocals < 0 || frame.numStack < 0 || frame.numLocals > 65535 || frame.numStack > 65535 ||
-                        frame.values == null || frame.values.length != frame.numLocals + frame.numStack || frame.rethrowException && frame.numStack != 1 ||
-                        frame.getSlotKinds() == null || frame.getSlotKinds().length != frame.values.length || frame.getBCI() < BytecodeFrame.INVALID_FRAMESTATE_BCI ||
+    static boolean write(DataOutputStream out, BytecodeFrame frame, VirtualObject[] objects, int maxLocks) throws IOException {
+        if (frame.numLocks < 0 || frame.numLocks > maxLocks || frame.numLocals < 0 || frame.numStack < 0 || frame.numLocals > 65535 || frame.numStack > 65535 ||
+                        frame.values == null || frame.values.length != frame.numLocals + frame.numStack + frame.numLocks || frame.rethrowException && frame.numStack != 1 ||
+                        frame.getSlotKinds() == null || frame.getSlotKinds().length != frame.numLocals + frame.numStack || frame.getBCI() < BytecodeFrame.INVALID_FRAMESTATE_BCI ||
                         frame.numLocals > 0 && (frame.getSlotKinds()[frame.numLocals - 1] == null || frame.getSlotKinds()[frame.numLocals - 1].needsTwoSlots())) {
             return false;
         }
-        return writeValues(out, SubstrateTarget.getArchitecture(), frame.values, frame.getSlotKinds(), objects, true);
+        var arch = SubstrateTarget.getArchitecture();
+        var kinds = frame.getSlotKinds();
+        var values = frame.numLocks == 0 ? frame.values : Arrays.copyOf(frame.values, kinds.length);
+        return writeValues(out, arch, values, kinds, objects, true) && writeLocks(out, arch, frame.values, frame.numLocks, remainingLocks(frame.caller(), maxLocks));
+    }
+
+    // A frame contains only the monitors acquired at that inlining depth. Locks held
+    // by outer frames have already consumed part of the graph's monitor id count.
+    static int remainingLocks(BytecodeFrame caller, int maxLocks) {
+        int remaining = maxLocks;
+        for (var current = caller; current != null && remaining > 0; current = current.caller()) {
+            remaining -= current.numLocks;
+        }
+        return remaining;
+    }
+
+    /*
+     * SubstrateDebugInfoBuilder appends monitor records after the locals and operand stack.
+     * These records have no corresponding slot kind. Only materialized reference owners
+     * without a separate lock slot are supported.
+     */
+    static boolean writeLocks(DataOutputStream out, Architecture arch, JavaValue[] values, int locks, int maxLocks) throws IOException {
+        if (locks < 0 || locks > maxLocks || locks > values.length || locks > 255) {
+            return false;
+        }
+        out.writeByte(locks);
+        if (locks == 0) {
+            return true;
+        }
+        JavaValue[] owners = new JavaValue[locks];
+        JavaKind[] kinds = new JavaKind[locks];
+        for (int i = 0; i < locks; i++) {
+            if (!(values[values.length - locks + i] instanceof StackLockValue lock) || lock.isEliminated() || !Value.ILLEGAL.equals(lock.getSlot()) ||
+                            !(lock.getOwner() instanceof RegisterValue || lock.getOwner() instanceof StackSlot)) {
+                return false;
+            }
+            owners[i] = lock.getOwner();
+            kinds[i] = JavaKind.Object;
+        }
+        return writeValues(out, arch, owners, kinds, null, false);
+    }
+
+    static JavaValue[] readLocks(DataInputStream in, Architecture arch, JavaValue[] values, int maxLocks) throws IOException {
+        int locks = in.readUnsignedByte();
+        if (locks > maxLocks) {
+            throw new IOException("Too many precompiled monitor records");
+        }
+        if (locks == 0) {
+            return values;
+        }
+        JavaValue[] owners = new JavaValue[locks];
+        JavaKind[] kinds = new JavaKind[locks];
+        readValues(in, arch, owners, kinds, null, false);
+        JavaValue[] result = Arrays.copyOf(values, values.length + locks);
+        for (int i = 0; i < locks; i++) {
+            if (kinds[i] != JavaKind.Object || !(owners[i] instanceof RegisterValue || owners[i] instanceof StackSlot)) {
+                throw new IOException("Invalid precompiled monitor owner");
+            }
+            result[values.length + i] = new StackLockValue(owners[i], Value.ILLEGAL, false);
+        }
+        return result;
     }
 
     static boolean writeValues(DataOutputStream out, Architecture arch, JavaValue[] values, JavaKind[] kinds) throws IOException {
@@ -161,7 +223,8 @@ final class RoteFrameValues {
         // StackSlot.getOffset requires a positive frame size for relative slots and a nonnegative
         // resolved offset. Positive relative offsets designate slots in the caller's frame.
         for (var value : values) {
-            if (value instanceof StackSlot slot && slot.getRawAddFrameSize() && (totalFrameSize <= 0 || slot.getRawOffset() < -totalFrameSize)) {
+            JavaValue location = value instanceof StackLockValue lock ? lock.getOwner() : value;
+            if (location instanceof StackSlot slot && slot.getRawAddFrameSize() && (totalFrameSize <= 0 || slot.getRawOffset() < -totalFrameSize)) {
                 throw new IOException("Invalid frame-relative precompiled stack offset");
             }
         }
@@ -198,7 +261,8 @@ final class RoteFrameValues {
         };
     }
 
-    static BytecodeFrame read(DataInputStream in, BytecodeFrame caller, HostedMethod method, int bci, int locals, int stack, boolean rethrow, boolean during, VirtualObject[] objects) throws IOException {
+    static BytecodeFrame read(DataInputStream in, BytecodeFrame caller, HostedMethod method, int bci, int locals, int stack, boolean rethrow, boolean during, VirtualObject[] objects,
+                    int maxLocks) throws IOException {
         if (locals < 0 || locals > 65535 || stack < 0 || stack > 65535 || rethrow && stack != 1 ||
                         bci < BytecodeFrame.INVALID_FRAMESTATE_BCI || method.getCodeSize() != 0 && bci >= method.getCodeSize()) {
             throw new IOException("Invalid precompiled bytecode frame");
@@ -209,7 +273,8 @@ final class RoteFrameValues {
         if (locals > 0 && kinds[locals - 1].needsTwoSlots()) {
             throw new IOException("Two-slot local extends into precompiled operand stack");
         }
-        return new BytecodeFrame(caller, method, bci, rethrow, during, values, kinds, locals, stack, 0);
+        var allValues = readLocks(in, SubstrateTarget.getArchitecture(), values, remainingLocks(caller, maxLocks));
+        return new BytecodeFrame(caller, method, bci, rethrow, during, allValues, kinds, locals, stack, allValues.length - values.length);
     }
 
     private static JavaKind readKind(DataInputStream in) throws IOException {

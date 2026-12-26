@@ -139,7 +139,7 @@ final class RoteCompilationResult {
         if (!supported(architecture) || !(result instanceof SharedCompilationResult shared) || result.getTargetCodeSize() <= 0 || result.getTargetCodeSize() > LIMIT ||
                         result.getEntryBCI() != -1 || result.getBytecodeSize() < 0 ||
                         result.getAssumptions() != null || result.getSpeculationLog() != null || result.getCustomStackArea() != null ||
-                        result.hasUnsafeAccess() || !result.getSourceMappings().isEmpty() ||
+                        result.hasUnsafeAccess() != bindings.unsafeAccess || !result.getSourceMappings().isEmpty() ||
                         result.getDataSection().iterator().hasNext() || result.getMethodDependencies() == null || result.getMethodDependencies().length != 1 ||
                         !method.equals(result.getRootMethod()) || shared.hasDeoptSlot() || result instanceof SubstrateCompilationResult) {
             return null;
@@ -197,7 +197,7 @@ final class RoteCompilationResult {
                     return null;
                 }
             }
-            if (!RoteHubPatches.write(out, result, patches, bindings, architecture) || !patches.isEmpty()) {
+            if (!RoteHeapPatches.write(out, result, patches, bindings, architecture) || !patches.isEmpty()) {
                 return null;
             }
         }
@@ -210,7 +210,7 @@ final class RoteCompilationResult {
             return false;
         }
         var objects = info.getVirtualObjectMapping();
-        if (!RoteVirtualObjects.write(out, objects, bindings == null ? List.of() : bindings.virtualLayouts) || !writeFrame(out, info.frame(), 0, objects) ||
+        if (!RoteVirtualObjects.write(out, objects, bindings == null ? List.of() : bindings.virtualLayouts) || !writeFrame(out, info.frame(), 0, objects, bindings == null ? 0 : bindings.monitors.maxLocks()) ||
                         !RoteVirtualObjects.reachable(info.frame(), objects)) {
             return false;
         }
@@ -224,12 +224,12 @@ final class RoteCompilationResult {
         return true;
     }
 
-    private static boolean writeFrame(DataOutputStream out, BytecodeFrame frame, int depth, VirtualObject[] objects) throws IOException {
+    private static boolean writeFrame(DataOutputStream out, BytecodeFrame frame, int depth, VirtualObject[] objects, int maxLocks) throws IOException {
         out.writeBoolean(frame != null);
         if (frame == null) {
             return true;
         }
-        if (depth >= MAX_FRAMES || !writeFrame(out, frame.caller(), depth + 1, objects) ||
+        if (depth >= MAX_FRAMES || !writeFrame(out, frame.caller(), depth + 1, objects, maxLocks) ||
                         !(frame.getMethod() instanceof HostedMethod owner) || !writeMethod(out, owner)) {
             return false;
         }
@@ -238,23 +238,23 @@ final class RoteCompilationResult {
         out.writeInt(frame.numStack);
         out.writeBoolean(frame.rethrowException);
         out.writeBoolean(frame.duringCall);
-        return RoteFrameValues.write(out, frame, objects);
+        return RoteFrameValues.write(out, frame, objects, maxLocks);
     }
 
-    private static BytecodeFrame readFrame(DataInputStream in, Map<String, HostedMethod> symbols, int depth, VirtualObject[] objects) throws IOException {
+    private static BytecodeFrame readFrame(DataInputStream in, Map<String, HostedMethod> symbols, int depth, VirtualObject[] objects, int maxLocks) throws IOException {
         if (!in.readBoolean()) {
             return null;
         }
         if (depth >= MAX_FRAMES) {
             throw new IOException("Too many inlined frames");
         }
-        var caller = readFrame(in, symbols, depth + 1, objects);
-        return RoteFrameValues.read(in, caller, readMethod(in, symbols), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean(), objects);
+        var caller = readFrame(in, symbols, depth + 1, objects, maxLocks);
+        return RoteFrameValues.read(in, caller, readMethod(in, symbols), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean(), objects, maxLocks);
     }
 
     private static DebugInfo readDebug(DataInputStream in, Map<String, HostedMethod> symbols, CompilationGraphFingerprint.Bindings bindings, int totalFrameSize) throws IOException {
         var objects = RoteVirtualObjects.read(in, bindings == null ? List.of() : bindings.virtualLayouts);
-        var frame = readFrame(in, symbols, 0, objects);
+        var frame = readFrame(in, symbols, 0, objects, bindings == null ? 0 : bindings.monitors.maxLocks());
         if (frame == null || !RoteVirtualObjects.reachable(frame, objects)) {
             throw new IOException("Missing bytecode frame or unreachable virtual object");
         }
@@ -307,6 +307,7 @@ final class RoteCompilationResult {
                 throw new IOException("Unexpected OSR entry in precompiled code");
             }
             result.setEntryBCI(-1);
+            result.setHasUnsafeAccess(bindings != null && bindings.unsafeAccess);
             result.setBytecodeSize(bounded(in, Integer.MAX_VALUE));
             int totalFrameSize = bounded(in, LIMIT);
             result.setTotalFrameSize(totalFrameSize);
@@ -390,7 +391,7 @@ final class RoteCompilationResult {
                     result.addAnnotation(new CallPatch(pc, length));
                 }
             }
-            RoteHubPatches.read(in, result, patched, bindings, amd64);
+            RoteHeapPatches.read(in, result, patched, bindings, amd64);
             if (in.available() != 0) {
                 throw new IOException("Trailing target metadata");
             }

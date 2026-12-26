@@ -72,23 +72,31 @@ SEEDS = ("-17", "0", "1", "2", "-19", "2147483647", "-2147483648")
 
 
 class Fixture:
+    model = MODEL
+    probes = PROBES
+    java_options = ()
+
     def __init__(self, options, root):
         home = options.home.resolve(strict=True)
         self.root = root
         self.uncached = set()
         self.tools = home / "bin"
         self.producer = home / "lib/svm/rote-javac.jar"
-        self.jars = [root / f"{name}.jar" for name in ("model", *PROBES)]
+        self.jars = [root / f"{name}.jar" for name in ("model", *self.probes)]
         self.paths = os.pathsep.join(map(str, [root / "app", *self.jars]))
         # Inline the factories during high-tier optimization, leaving each
         # caller and the targets of the indirect calls separately observable.
         helpers = ["model.*.calc", "model.*.apply", "model.Model.opaque", "model.Model.retain"]
-        never_inline = ",".join([f"{name}.Probe.run" for name in PROBES] + helpers)
+        never_inline = ",".join([f"{name}.Probe.run" for name in self.probes] + helpers)
         self.flags = ["-O3", f"--parallelism={options.parallelism}", f"-J-XX:ActiveProcessorCount={options.parallelism}",
                       "-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true", "-J-Dsvm.roteBitcode=false",
                       "-J-Dsvm.roteCode.explain=true", f"-J-Dsvm.rote.cacheDir={root / 'cache'}",
                       "-H:+UnlockExperimentalVMOptions", "-H:+PrintMethodFlowProfile", f"-H:NeverInline={never_inline}",
                       "-H:-AOTTrivialInline", "-H:PriorityForceInline=model.Model.make*,model.Model$Pair.<init>"]
+        if options.gc:
+            self.flags.append(f"--gc={options.gc}")
+        if options.slow_monitors:
+            self.flags.append("-H:-UseMonitorFastPath")
         if options.open_hubs:
             self.flags.append("-H:-ClosedTypeWorldHubLayout")
         self.flags.append("-H:-UnlockExperimentalVMOptions")
@@ -100,13 +108,13 @@ class Fixture:
 
     def setup(self):
         sources = [self.root / "Model.java"]
-        sources[0].write_text(MODEL, encoding="utf-8")
-        for name, method in PROBES.items():
+        sources[0].write_text(self.model, encoding="utf-8")
+        for name, method in self.probes.items():
             source = self.root / name / "Probe.java"
             source.parent.mkdir()
             source.write_text(f"package {name}; import model.Model; public final class Probe {{ public static {method} }}", encoding="utf-8")
             sources.append(source)
-        self.jdk("javac", "-proc:none", "-d", "classes", *sources)
+        self.jdk("javac", *self.java_options, "-proc:none", "-d", "classes", *sources)
         for jar in self.jars:
             self.jdk("jar", "cf", jar, "-C", "classes", jar.stem)
         self.jdk("java", "-jar", self.producer, *self.jars)
@@ -178,18 +186,18 @@ class Fixture:
         if run.returncode:
             print(run.stdout, flush=True)
             run.check_returncode()
-        outcomes = {name: Counter() for name in PROBES}
+        outcomes = {name: Counter() for name in self.probes}
         report, = (work / "reports").glob("method_compilation_profile_*.csv")
         with report.open(encoding="utf-8", newline="") as stream:
             for row in csv.DictReader(stream):
                 if row["phase"] == "compile":
-                    for name in PROBES:
+                    for name in self.probes:
                         if row["source"].endswith(f"/{name}.jar"):
                             outcomes[name][row["outcome"]] += int(row["tasks"])
         for name, counts in outcomes.items():
             print(f"{mode} {name} {dict(counts)}", flush=True)
         for seed in SEEDS:
-            expected = subprocess.check_output([self.tools / "java", "-cp", self.paths, "Runner", seed], cwd=work, timeout=60)
+            expected = subprocess.check_output([self.tools / "java", *self.java_options, "-cp", self.paths, "Runner", seed], cwd=work, timeout=60)
             actual = subprocess.check_output([image, seed], cwd=work, timeout=60)
             if actual != expected:
                 raise RuntimeError(f"{mode} mismatch for {seed}, expected {expected!r}, got {actual!r}")
@@ -231,6 +239,9 @@ class Fixture:
                                f"-J-Dsvm.roteCode.write={verified}"), "verify")
         self.application(17)
         self.expect(self.build("reuse", read), "reused")
+        self.changed(read)
+
+    def changed(self, read):
         # Both indirect calls gain a target without changing the indexed JARs.
         self.application(17, third=True)
         self.expect(self.build("third", read), "reused", misses=("dispatch", "iface"))
@@ -241,14 +252,16 @@ class Fixture:
         (self.root / "model-rote-index.jar").unlink()
         self.jdk("java", "-jar", self.producer, "model.jar")
         # The getClass callers depend only on JDK classes.
-        self.expect(self.build("repacked", read), "reused", misses=PROBES.keys() - {"lookup", "nullable"})
+        self.expect(self.build("repacked", read), "reused", misses=self.probes.keys() - {"lookup", "nullable"})
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(fixture=Fixture, description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("home", type=Path)
     parser.add_argument("--parallelism", type=int, default=4)
     parser.add_argument("--heap")
+    parser.add_argument("--gc", help="Select a garbage collector supported by the tested SDK")
+    parser.add_argument("--slow-monitors", action="store_true", help="Disable monitor fast paths for this probe")
     parser.add_argument("--open-hubs", action="store_true", help="Use open-world hub layout for interface checks and dispatch")
     parser.add_argument("--work-dir", type=Path, help="Keep intermediate files in a new subdirectory here")
     parser.add_argument("--capture-only", action="store_true", help="Check recording and JVM output only")
@@ -257,10 +270,10 @@ def main():
         options.work_dir.mkdir(parents=True, exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="rote-object-", dir=options.work_dir.resolve()))
         print(f"Keeping object probe in {root}", flush=True)
-        Fixture(options, root).check(options.capture_only)
+        fixture(options, root).check(options.capture_only)
     else:
         with tempfile.TemporaryDirectory(prefix="rote-object-") as temp:
-            Fixture(options, Path(temp).resolve()).check(options.capture_only)
+            fixture(options, Path(temp).resolve()).check(options.capture_only)
 
 
 if __name__ == "__main__":

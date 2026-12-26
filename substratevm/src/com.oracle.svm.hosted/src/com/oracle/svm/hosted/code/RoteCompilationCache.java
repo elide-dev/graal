@@ -60,6 +60,7 @@ import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.core.graal.snippets.StackOverflowCheckImpl;
 import com.oracle.svm.core.hub.RuntimeClassLoading;
@@ -85,9 +86,9 @@ import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.serviceprovider.GraalServices;
 import jdk.graal.compiler.util.Digest;
-import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -98,7 +99,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * image writer. No pointer to the SDK or a JAR survives the build.
  */
 final class RoteCompilationCache {
-    private static final String FORMAT = "svm.rote.code.7";
+    private static final String FORMAT = "svm.rote.code.8";
     private static final String PROPERTY = "svm.roteCode";
     static final boolean DEPENDENCIES = Boolean.parseBoolean(GraalServices.getSavedProperty("svm.graphCache")) &&
                     (GraalServices.getSavedProperty(PROPERTY + ".write") != null || GraalServices.getSavedProperty(PROPERTY + ".read") != null);
@@ -282,7 +283,7 @@ final class RoteCompilationCache {
         }
         return Runtime.version() + "/" + System.getProperty("os.name") + "/" + target.arch.getName() + "/" + target.arch.getFeatures() +
                         "/" + target.getRuntimeCheckedCPUFeatures() + "/" + target.stackAlignment + "/" + target.implicitNullCheckLimit +
-                        "/" + SubstrateOptions.optimizationLevel() + "/" + SubstrateOptions.SupportedGCs.getValue().values() +
+                        "/" + SubstrateOptions.optimizationLevel() + "/" + SubstrateOptions.SupportedGCs.getValue().values() + "/" + ShenandoahOptions.getGCMode() +
                         "/" + SubstrateOptions.SpawnIsolates.getValue() + "/" + SubstrateOptions.PreserveFramePointer.getValue() +
                         "/" + SubstrateOptions.StackOverflowCheckInPrologue.getValue() + "/" + SubstrateOptions.SafepointCheckInEpilogue.getValue() +
                         "/" + layout.getReferenceSize() + "/" + layout.getAlignment() + "/" + layout.getArrayLengthOffset() + "/" + layout.getFirstFieldOffset() +
@@ -529,7 +530,7 @@ final class RoteCompilationCache {
         return values == null || values.length() > 16000 ? null : (reduceExceptions.test(method) ? "+" : "-") + values;
     }
 
-    Request prepare(HostedMethod method, StructuredGraph graph, CompilationProfile.Sample sample, RoteInliningContext inlining, ConstantReflectionProvider reflection) {
+    Request prepare(HostedMethod method, StructuredGraph graph, CompilationProfile.Sample sample, RoteInliningContext inlining, Providers providers) {
         String key = null;
         Entry prior = null;
         if (!recording) {
@@ -586,7 +587,7 @@ final class RoteCompilationCache {
                 }
             }
         }
-        var bindings = new CompilationGraphFingerprint.Bindings(reflection);
+        var bindings = new CompilationGraphFingerprint.Bindings(providers);
         var fingerprint = CompilationGraphFingerprint.compute(method, graph, callees, bindings);
         if (fingerprint.bytes() == null) {
             if (sample != null) {

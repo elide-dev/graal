@@ -391,6 +391,13 @@ For example, adding an implementation of an interface can invalidate a cached ca
 An independent method in the same JAR can still match.
 The builder resolves class references in the new image and compiles methods with unsupported references normally.
 
+The same archive can reuse methods that read arrays through `Unsafe`, use `synchronized` blocks on live objects, or refer to selected objects in the image heap.
+The builder checks memory ordering, object layouts, and the monitor implementation for the current image.
+It also checks the contents of supported constants, including strings and primitive arrays.
+For example, a system property can change the contents of an array during build-time initialization even when the JAR stays the same.
+The builder recompiles a method that depends on the changed array.
+It can still reuse unrelated methods.
+
 Regenerate experimental code archives after updating the SDK.
 An archive from an incompatible format cannot supply code to the new builder.
 

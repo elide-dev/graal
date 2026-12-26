@@ -104,6 +104,7 @@ import jdk.graal.compiler.nodes.ProfileData.SwitchProbabilityData;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.calc.IntegerBelowNode.BelowOp;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
+import jdk.graal.compiler.nodes.extended.RawLoadNode;
 import jdk.graal.compiler.nodes.java.InstanceOfNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
@@ -112,6 +113,7 @@ import jdk.graal.compiler.nodes.virtual.VirtualArrayNode;
 import jdk.graal.compiler.nodes.virtual.VirtualInstanceNode;
 import jdk.graal.compiler.nodes.virtual.VirtualObjectNode;
 import jdk.graal.compiler.nodes.virtual.VirtualObjectState;
+import jdk.graal.compiler.phases.util.Providers;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
@@ -136,14 +138,20 @@ final class CompilationGraphFingerprint {
 
     /** Image-specific inputs consulted by lowering after the compilation checkpoint. */
     static final class Bindings {
+        final Providers providers;
         final ConstantReflectionProvider reflection;
+        final RoteMonitors monitors = new RoteMonitors();
+        final List<RawLoadNode> rawLoads = new ArrayList<>();
+        final RoteHeapConstants heapObjects = new RoteHeapConstants();
+        boolean unsafeAccess;
         final List<HostedType> hubs = new ArrayList<>();
         final Set<HostedMethod> dispatches = new LinkedHashSet<>();
         final List<InstanceOfNode> typeChecks = new ArrayList<>();
         final List<RoteVirtualObjects.Layout> virtualLayouts = new ArrayList<>();
 
-        Bindings(ConstantReflectionProvider reflection) {
-            this.reflection = reflection;
+        Bindings(Providers providers) {
+            this.providers = providers;
+            this.reflection = providers.getConstantReflection();
         }
     }
 
@@ -176,6 +184,12 @@ final class CompilationGraphFingerprint {
         for (Node node : graph.getNodes()) {
             if (!SUPPORTED_NODES.get(node.getClass()) || node instanceof StoreIndexedNode store && store.elementKind() == JavaKind.Object) {
                 return reject("node", node);
+            }
+            if (!bindings.monitors.accept(node)) {
+                return reject("monitor", node);
+            }
+            if (node instanceof RawLoadNode load) {
+                bindings.rawLoads.add(load);
             }
             if (node instanceof VirtualObjectNode object) {
                 if (!(object.type() instanceof HostedType type) || !supportsVirtualObject(object, type)) {
@@ -266,11 +280,12 @@ final class CompilationGraphFingerprint {
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.java" -> switch (ClassUtil.getUnqualifiedName(node)) {
-                case "ArrayLengthNode", "LoadIndexedNode", "StoreIndexedNode", "LoadFieldNode", "StoreFieldNode", "MethodCallTargetNode", "ExceptionObjectNode", "InstanceOfNode" -> true;
+                case "ArrayLengthNode", "LoadIndexedNode", "StoreIndexedNode", "LoadFieldNode", "StoreFieldNode", "MethodCallTargetNode", "ExceptionObjectNode", "InstanceOfNode",
+                                "MonitorEnterNode", "MonitorExitNode", "MonitorIdNode" -> true;
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.extended" -> switch (ClassUtil.getUnqualifiedName(node)) {
-                case "GetClassNode", "BytecodeExceptionNode", "IntegerSwitchNode", "ValueAnchorNode", "FixedValueAnchorNode", "StateSplitProxyNode", "MembarNode" -> true;
+                case "RawLoadNode", "GetClassNode", "BytecodeExceptionNode", "IntegerSwitchNode", "ValueAnchorNode", "FixedValueAnchorNode", "StateSplitProxyNode", "MembarNode" -> true;
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.virtual" -> switch (ClassUtil.getUnqualifiedName(node)) {
@@ -292,7 +307,7 @@ final class CompilationGraphFingerprint {
     }
 
     private static Result digest(HostedMethod method, GraphState state, EncodedGraph graph, Bindings bindings, List<HostedMethod> callees) {
-        if (graph.getAssumptions() != null || graph.hasUnsafeAccess()) {
+        if (graph.getAssumptions() != null || graph.hasUnsafeAccess() && (bindings == null || bindings.rawLoads.isEmpty())) {
             return reject("assumptions-or-unsafe", null);
         }
         var bytes = new ByteArrayOutputStream();
@@ -341,24 +356,36 @@ final class CompilationGraphFingerprint {
             out.writeInt(graph.getNumObjects());
             for (Object value : graph.getObjects()) {
                 if ((value instanceof ImageHeapConstant || value instanceof SubstrateObjectConstant) && bindings != null) {
-                    // Only a class literal has a symbolic identity we can reconstruct from
-                    // this graph. Never import arbitrary objects from the producing heap.
                     JavaConstant constant = (JavaConstant) value;
-                    if (constant instanceof ImageHeapConstant image && image.getHostedObject() == null ||
-                                    !(bindings.reflection.asJavaType(CompressibleConstant.uncompress(constant)) instanceof HostedType type)) {
-                        return reject("binding", value);
-                    }
+                    var plain = CompressibleConstant.uncompress(constant);
                     out.writeUTF(value.getClass().getName());
                     out.writeBoolean(CompressibleConstant.isCompressed(constant));
-                    if (!writeType(out, type)) {
-                        return reject("class-literal", null);
+                    if (!(plain instanceof ImageHeapConstant image && !image.isBackedByHostedObject()) &&
+                                    bindings.reflection.asJavaType(plain) instanceof HostedType type) {
+                        out.writeBoolean(true);
+                        if (!writeType(out, type)) {
+                            return reject("class-literal", null);
+                        }
+                        bindings.hubs.add(type);
+                    } else {
+                        out.writeBoolean(false);
+                        if (!(plain instanceof ImageHeapConstant object) || !bindings.heapObjects.write(out, object, bindings)) {
+                            return reject("binding", value);
+                        }
                     }
-                    bindings.hubs.add(type);
                 } else if (!writeObject(out, value)) {
                     return reject("binding", value);
                 }
             }
             if (bindings != null) {
+                bindings.unsafeAccess = graph.hasUnsafeAccess();
+                out.writeBoolean(bindings.unsafeAccess);
+                if (!RoteRawAccess.write(out, bindings.rawLoads)) {
+                    return reject("raw-access", null);
+                }
+                if (!bindings.monitors.write(out, bindings.reflection, bindings.providers.getMetaAccess(), bindings.providers.getSnippetReflection())) {
+                    return reject("monitor-layout", null);
+                }
                 if (!writeVirtualLayouts(out, bindings.virtualLayouts)) {
                     return reject("virtual-type", null);
                 }
@@ -608,7 +635,7 @@ final class CompilationGraphFingerprint {
         return true;
     }
 
-    private static boolean writeField(DataOutputStream out, HostedField field) throws IOException {
+    static boolean writeField(DataOutputStream out, HostedField field) throws IOException {
         if (field.isStatic() || !field.hasLocation() || !writeType(out, field.getDeclaringClass()) || !writeName(out, field.getType())) {
             return false;
         }
