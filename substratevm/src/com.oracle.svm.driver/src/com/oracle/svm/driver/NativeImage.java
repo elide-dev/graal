@@ -1156,6 +1156,10 @@ public class NativeImage {
         completeOptionArgs();
         configureLayerClassIdentityHashCodes();
         addTargetArguments();
+        if ((targetPlatform != null ? targetPlatform : platform).startsWith("linux-")) {
+            // Keep explicit sidecar requests from the command line or native-image.properties effective.
+            imageBuilderArgs.add(0, oH + "-OutlinedDataSidecars@" + OptionOrigin.originDriver);
+        }
 
         String defaultLibC = OS.getCurrent() == OS.LINUX ? "glibc" : null;
         targetLibC = getHostedOptionArgument(imageBuilderArgs, oHUseLibC).map(ArgumentEntry::value).orElse(System.getProperty("substratevm.HostLibC", defaultLibC));
