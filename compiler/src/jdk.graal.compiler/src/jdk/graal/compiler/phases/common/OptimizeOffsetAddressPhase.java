@@ -36,9 +36,11 @@ import jdk.graal.compiler.nodes.GraphState;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.PhiNode;
+import jdk.graal.compiler.nodes.PiNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.calc.AddNode;
+import jdk.graal.compiler.nodes.calc.LeftShiftNode;
 import jdk.graal.compiler.nodes.calc.NarrowNode;
 import jdk.graal.compiler.nodes.calc.ZeroExtendNode;
 import jdk.graal.compiler.nodes.loop.BasicInductionVariable;
@@ -125,7 +127,64 @@ public class OptimizeOffsetAddressPhase extends PostRunCanonicalizationPhase<Cor
         }
     }
 
+    /**
+     * Unrolling a byte-indexed access can produce multiple guarded offsets of the form
+     * {@code zeroExtend(b + ((i + c) << s))}, with an optional byte offset {@code b}. Reuse
+     * the guarded first offset and put the byte delta in the address displacement. The shift
+     * itself need not be free of overflow.
+     */
+    private static boolean shareScaledOffset(OffsetAddressNode address) {
+        ValueNode offset = address.getOffset();
+        long displacement = 0;
+        if (offset instanceof AddNode add && add.getY().isJavaConstant()) {
+            offset = add.getX();
+            displacement = add.getY().asJavaConstant().asLong();
+        }
+        if (!(offset instanceof ZeroExtendNode extend && extend.getInputBits() == INT_BITS && extend.getResultBits() == ADDRESS_BITS &&
+                        extend.getValue() instanceof PiNode pi && pi.getGuard() != null)) {
+            return false;
+        }
+        ValueNode scaled = pi.object();
+        if (scaled instanceof AddNode sum) {
+            scaled = sum.getY() instanceof LeftShiftNode ? sum.getY() : sum.getX();
+        }
+        if (!(scaled instanceof LeftShiftNode shift && shift.getY().isJavaConstant() &&
+                        shift.getX() instanceof AddNode add && add.getX() instanceof PhiNode phi && add.getY().isJavaConstant())) {
+            return false;
+        }
+        int delta = add.getY().asJavaConstant().asInt() << shift.getConstantShiftAmount();
+        if (delta <= 0) {
+            return false;
+        }
+
+        StructuredGraph graph = address.graph();
+        ValueNode firstOffset = graph.findDuplicate(new LeftShiftNode(phi, shift.getY()));
+        if (firstOffset != null && pi.object() instanceof AddNode sum) {
+            firstOffset = graph.findDuplicate(sum.getY() == shift ? new AddNode(sum.getX(), firstOffset) : new AddNode(firstOffset, sum.getY()));
+        }
+        if (firstOffset == null) {
+            return false;
+        }
+        PiNode first = graph.findDuplicate(new PiNode(firstOffset, pi.piStamp(), pi.getGuard().asNode()));
+        if (first == null || !((IntegerStamp) first.stamp(NodeView.DEFAULT)).isPositive()) {
+            return false;
+        }
+        ZeroExtendNode base = graph.findDuplicate(new ZeroExtendNode(first, INT_BITS, ADDRESS_BITS));
+        if (base == null) {
+            return false;
+        }
+
+        // The i32 sum (b + (i << s)) + delta equals b + ((i + c) << s) modulo 2^32.
+        // The first offset and delta are both nonnegative signed ints under the same guard,
+        // so their unsigned sum cannot wrap.
+        address.setOffset(graph.unique(new AddNode(base, ConstantNode.forLong(displacement + delta, graph))));
+        return true;
+    }
+
     private static void tryOptimize(OffsetAddressNode offsetAddressNode, Loop loop) {
+        if (shareScaledOffset(offsetAddressNode)) {
+            return;
+        }
         EconomicMap<Node, InductionVariable> ivs = loop.getInductionVariables();
         InductionVariable currentIV = ivs.get(offsetAddressNode.getOffset());
 
