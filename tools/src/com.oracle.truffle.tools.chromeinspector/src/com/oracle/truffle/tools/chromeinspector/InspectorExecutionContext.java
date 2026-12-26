@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2022, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -44,6 +44,7 @@ import com.oracle.truffle.api.instrumentation.EventBinding;
 import com.oracle.truffle.api.instrumentation.SourceFilter;
 import com.oracle.truffle.api.instrumentation.TruffleInstrument;
 
+import com.oracle.truffle.tools.chromeinspector.replay.ReplayController;
 import com.oracle.truffle.tools.chromeinspector.server.CommandProcessException;
 import com.oracle.truffle.tools.chromeinspector.types.CallArgument;
 import com.oracle.truffle.tools.chromeinspector.types.RemoteObject;
@@ -61,6 +62,7 @@ public final class InspectorExecutionContext {
     private final PrintWriter infoOut;
     private final PrintWriter err;
     private final List<Listener> listeners = Collections.synchronizedList(new ArrayList<>(3));
+    private volatile ReplayController replayController;
     private final long id = LAST_ID.incrementAndGet();
     private final CountDownLatch runPermission = new CountDownLatch(1);
     private final boolean inspectInternal;
@@ -109,6 +111,17 @@ public final class InspectorExecutionContext {
 
     public TruffleInstrument.Env getEnv() {
         return env;
+    }
+
+    public synchronized void attachReplay(ReplayController controller) {
+        if (replayController != null) {
+            throw new IllegalStateException("Replay is already attached");
+        }
+        replayController = java.util.Objects.requireNonNull(controller);
+    }
+
+    ReplayController getReplayController() {
+        return replayController;
     }
 
     public long getId() {

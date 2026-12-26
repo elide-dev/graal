@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -85,6 +85,7 @@ import com.oracle.truffle.tools.chromeinspector.commands.Result;
 import com.oracle.truffle.tools.chromeinspector.domains.DebuggerDomain;
 import com.oracle.truffle.tools.chromeinspector.events.Event;
 import com.oracle.truffle.tools.chromeinspector.instrument.InspectorInstrument;
+import com.oracle.truffle.tools.chromeinspector.replay.ReplayController;
 import com.oracle.truffle.tools.chromeinspector.server.CommandProcessException;
 import com.oracle.truffle.tools.chromeinspector.server.InspectServerSession.CommandPostProcessor;
 import com.oracle.truffle.tools.chromeinspector.types.CallArgument;
@@ -377,6 +378,45 @@ public final class InspectorDebugger extends DebuggerDomain {
         if (susp != null) {
             postProcessor.setPostProcessJob(() -> doResume());
         }
+    }
+
+    @Override
+    public void seek(ReplayController.Command command, CommandPostProcessor postProcessor) throws CommandProcessException {
+        ReplayController controller = context.getReplayController();
+        if (controller == null) {
+            throw new CommandProcessException("Replay unavailable");
+        }
+        DebuggerSuspendedInfo stopped = suspendedInfo;
+        if (stopped == null) {
+            throw new CommandProcessException("Not suspended");
+        }
+        try {
+            boolean prepared = context.executeInSuspendThread(new SuspendThreadExecutable<Boolean>() {
+                @Override
+                public Boolean executeCommand() throws CommandProcessException {
+                    if (suspendedInfo != stopped) {
+                        throw new CommandProcessException("Suspension changed");
+                    }
+                    try {
+                        return controller.prepareSeek(command, stopped.getSuspendedEvent());
+                    } catch (RuntimeException ex) {
+                        throw new CommandProcessException("Replay failed: " + ex.getMessage());
+                    }
+                }
+
+                @Override
+                public Boolean processException(DebugException dex) {
+                    return false;
+                }
+            });
+            if (!prepared) {
+                throw new CommandProcessException("No earlier stop");
+            }
+        } catch (NoSuspendedThreadException ex) {
+            throw new CommandProcessException("Not suspended");
+        }
+        delayUnlock.set(true);
+        postProcessor.setPostProcessJob(this::doResume);
     }
 
     @Override
@@ -1095,6 +1135,11 @@ public final class InspectorDebugger extends DebuggerDomain {
             try {
                 context.waitForRunPermission();
             } catch (InterruptedException ex) {
+            }
+            ReplayController controller = context.getReplayController();
+            if (controller != null && !controller.shouldStop(se)) {
+                se.prepareContinue();
+                return;
             }
             SourceSection ss = se.getSourceSection();
             lock();

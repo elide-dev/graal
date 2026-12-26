@@ -82,6 +82,7 @@ suite = {
             "dependencies" : [
                 "com.oracle.truffle.tools.chromeinspector",
                 "truffle:TRUFFLE_TEST",
+                "truffle:TRUFFLE_REPLAY",
                 "truffle:TRUFFLE_SL",
                 "mx:JUNIT",
             ],
@@ -434,6 +435,7 @@ suite = {
             # This distribution defines a module.
             "moduleInfo" : {
                 "name" : "com.oracle.truffle.tools.chromeinspector",
+                "exports" : ["com.oracle.truffle.tools.chromeinspector.replay"],
                 "requires": [
                   "org.graalvm.collections",
                   "org.graalvm.polyglot",
@@ -472,6 +474,7 @@ suite = {
                 "truffle:TRUFFLE_API",
                 "CHROMEINSPECTOR",
                 "truffle:TRUFFLE_TEST",
+                "truffle:TRUFFLE_REPLAY",
                 "truffle:TRUFFLE_SL",
             ],
             "exclude": [

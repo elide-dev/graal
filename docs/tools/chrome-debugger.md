@@ -135,3 +135,18 @@ When running on OpenJDK, the following Maven dependencies must be declared to us
 ```
 
 The Chrome Inspector tool is always available as a tool on GraalVM. No dependency needs to be explicitly declared there.
+
+### Reverse Commands for Custom Clients
+
+An embedder can attach a recorder to an enabled inspector before entering guest code.
+Look up `com.oracle.truffle.tools.chromeinspector.replay.ReplayController.Launcher` on the engine's `inspect` instrument and call `attach(controller)` once.
+This reuses the configured inspector connection.
+The controller receives `prepareSeek(command, event)` on the suspended guest thread and can delegate to `ReplayExecution.stepBack(event)` or `ReplayExecution.reverseContinue(event)`.
+Delegate `shouldStop(event)` to the same execution to skip intermediate stops.
+
+Custom clients can then send `Debugger.stepBack` and `Debugger.reverseContinue` without parameters.
+These are extensions to the Chrome DevTools Protocol.
+Chrome DevTools does not provide buttons for them.
+A failed seek returns a command error and leaves the current stop available.
+Use a deterministic guest and avoid evaluations, conditions, and edits that could change the recording.
+See [replay setup and input recording](dap.md) for the requirements.

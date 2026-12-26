@@ -63,6 +63,7 @@ import com.oracle.truffle.api.interop.TruffleObject;
 import com.oracle.truffle.api.nodes.LanguageInfo;
 import com.oracle.truffle.tools.chromeinspector.InspectorExecutionContext;
 import com.oracle.truffle.tools.chromeinspector.objects.Inspector;
+import com.oracle.truffle.tools.chromeinspector.replay.ReplayController;
 import com.oracle.truffle.tools.chromeinspector.server.ConnectionWatcher;
 import com.oracle.truffle.tools.chromeinspector.server.InspectServerSession;
 import com.oracle.truffle.tools.chromeinspector.server.InspectorServer;
@@ -72,7 +73,8 @@ import com.oracle.truffle.tools.chromeinspector.server.WSInterceptorServer;
 /**
  * Chrome inspector as an instrument.
  */
-@TruffleInstrument.Registration(id = InspectorInstrument.INSTRUMENT_ID, name = "Chrome Inspector", version = InspectorInstrument.VERSION, services = TruffleObject.class, website = "https://www.graalvm.org/tools/chrome-debugger/")
+@TruffleInstrument.Registration(id = InspectorInstrument.INSTRUMENT_ID, name = "Chrome Inspector", version = InspectorInstrument.VERSION, services = {TruffleObject.class, ReplayController.Launcher.class},
+                website = "https://www.graalvm.org/tools/chrome-debugger/")
 public final class InspectorInstrument extends TruffleInstrument {
 
     private static final int DEFAULT_PORT = 9229;
@@ -261,6 +263,12 @@ public final class InspectorInstrument extends TruffleInstrument {
             }
         }
 
+        env.registerService((ReplayController.Launcher) controller -> {
+            if (server == null) {
+                throw new IllegalStateException("Enable the inspector before attaching replay");
+            }
+            server.executionContext.attachReplay(controller);
+        });
         env.registerService(new Inspector(env, server != null ? server.getConnection() : null, new InspectorServerConnection.Open() {
             @Override
             public synchronized InspectorServerConnection open(int port, String host, boolean wait) {
