@@ -570,7 +570,11 @@ def main():
         # Oracle's release file does not end with a newline.
         f.write(("" if newline else "\n") + f'ELIDE_GRAALVM="{version} graal:{revision} base:{tag}"\n')
 
-    if producer := os.environ.get("ROTE_PLATFORM_PRODUCER"):
+    if producer := os.environ.get("ROTE_RELEASE_PRODUCER"):
+        methods = os.path.join(out_dir, "..", "rote", f"graalvm-ee-{version}-{platform}.zip")
+        subprocess.run([sys.executable, Path(__file__).with_name("platform-facts.py"), ee_home, producer,
+                        "--declarations-only", "--release-methods", methods], check=True)
+    elif producer := os.environ.get("ROTE_PLATFORM_PRODUCER"):
         subprocess.run([sys.executable, Path(__file__).with_name("platform-facts.py"), ee_home, producer], check=True)
 
     home_in_root = os.path.relpath(ee_home, root)

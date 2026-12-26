@@ -261,6 +261,19 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         return trackTypeFlowInputs;
     }
 
+    /** Exact SDK and binary JAR binding for explicit compilation archives. */
+    public String roteArtifact(AnalysisType owner) {
+        return graphCacheInitialized && platformGraphCache != null ? platformGraphCache.artifact(owner) : null;
+    }
+
+    public PlatformGraphCache flowCache() {
+        return graphCacheInitialized ? platformGraphCache : null;
+    }
+
+    public PlatformGraphCache methodSummary(AnalysisMethod method) {
+        return graphCacheInitialized && platformGraphCache != null && platformGraphCache.hasSummary(method) ? platformGraphCache : null;
+    }
+
     public PlatformGraphCache getPlatformGraphCache(boolean retainLocals) {
         if (!graphCacheInitialized) {
             initializeGraphCache(retainLocals);

@@ -1,12 +1,13 @@
 # Reusable Native Image Analysis
 
-Elide releases disable Rote by default.
+Elide releases ship [portable method data](#portable-method-data) and leave Native Image reuse disabled by default.
 In an experimental SDK, pass `-J-Dsvm.graphCache=true` to check for [installed JDK and software development kit (SDK) archives](#precomputed-jdk-and-sdk-facts).
 It can reuse [optimized analysis graphs](#experimental-optimized-graph-cache), [local graphs for indexed dependencies](#dependency-graph-cache), and [compiled platform methods](#precompiled-platform-methods).
 All three paths preserve ordinary image packaging and require no runtime companion library.
 See [Rote Build-Time Reuse](../../../docs/reference-manual/native-image/RoteJavac.md) for usage and [verification and diagnostics](#verification-and-diagnostics) for release checks.
 
-General method summaries and incremental propagation remain research proposals.
+The first portable method summaries cover straight-line methods with field accesses, allocations, calls, and explicit throws.
+General control-flow summaries and incremental propagation remain research proposals.
 The [method flow profile](../../../docs/reference-manual/native-image/StaticAnalysisReports.md#method-flow-profile) measures that opportunity.
 The [separate layer experiment](#separate-native-image-layer-experiment) changes deployment and runs only from a source checkout.
 
@@ -288,9 +289,159 @@ Those graphs contained 9.03 MiB of encoded bytes and accounted for 3.62 seconds 
 Equal string contents alone cannot establish heap object identity.
 Measure how often a previously observed constant can supply the required identity before expanding the format.
 
+## Portable Method Data
+
+The [release workflow](../../../.github/workflows/elide-release.yml) runs the platform producer in declarations-only mode with `--release-methods`.
+[RoteMethods](../../../ci/elide/RoteMethods.java) reads each SDK on its native platform and the merged Maven JARs once at assembly time.
+It uses the JDK 25 class file API and never invokes application code.
+The SDK manifest binds the platform catalog and each Maven manifest binds the final binary JAR.
+Each version 2 scalar symbol contains a digest of the internal owner, method name, descriptor, and canonical value graph, followed by the zero-based method table index.
+The class record separately retains the digest of the complete class file.
+Class names and owners use JVM internal names.
+The SDK records the module or SDK-relative JAR as the source.
+
+In `rote-jvm-methods-v1`, each class has a superclass, interfaces, and a list of methods with names, descriptors, and flags.
+Methods with bytecode include the following data.
+
+* `sites` records the bytecode index and opcode of calls, field operations, allocations, type checks, symbolic constants, explicit throws, and monitor operations.
+  A constant pool reference adds the pool index, tag, and symbolic target.
+  Dynamic invocations retain the bootstrap handle and argument indices and tags, with direct class, handle, and method type references expanded.
+* `handlers` records the protected interval with an exclusive end, handler offset, and catch type or `*` for a catch-all.
+* `graph` names an optional scalar expression.
+  These observations do not establish reachability or resolve indirect calls.
+
+In `graal-scalar-v2`, each tab-separated row starts with a symbol and method descriptor.
+Value nodes have implicit zero-based IDs in definition order.
+`Parameter` records a parameter index, `Int` and `Long` carry signed constants, and arithmetic nodes reference earlier IDs.
+`SelectLT` and `SelectEQ` record the comparison operands and the values for both outcomes.
+`Return` selects one value.
+[RoteValueGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteValueGraph.java) walks forward branches with separate locals and operand stacks.
+It merges pure results with conditional values, including early returns.
+It limits a method to 256 bytes of bytecode, eight branch visits, and 256 nodes.
+The signature can have up to eight `int` or `long` parameters and an `int`, `long`, or `boolean` result.
+A boolean return keeps the low bit of the 32-bit result.
+For example, `Parameter:0`, `Int:1`, `Add:0:1`, and `Return:2` describe an increment.
+[RoteGraphs](../../../ci/elide/RoteGraphs.java) reconstructs a fresh Graal `StructuredGraph` and checks that serialization reproduces the original row before emitting LLVM IR.
+The portable module uses fixed-width integers, wrapping operations, masked shifts, and no pointers, target triple, or data layout.
+[Release assembly](../../../ci/elide/package-rote.py) applies the LLVM target and optimization pipeline independently to each copy.
+
+The compact _functions.jsonl_ index maps a source, internal owner, name, and descriptor to a scalar symbol.
+Identical classes in multiple SDK JARs share a definition.
+The reader checks the selected module and index against their manifest digests without scanning _methods.jsonl_.
+These checks detect inconsistency within a trusted distribution.
+The manifest lists the optimized target triples in `thinLTO`.
+Their modules include summaries and hashes for LLVM's ThinLTO linker.
+The functions have `weak_odr` linkage and hidden visibility so overlapping modules can link together without exporting the entire pack.
+A native caller must reference the selected symbol and use the C calling convention with 32-bit or 64-bit integer types.
+The [link benchmark](../../../ci/elide/benchmark-rote-link.py) exercises an explicit Native Image binding and reports signature overlap for existing method histograms.
+
+### Reuse High-Level Graphs
+
+With `-J-Dsvm.graphCache=true`, [RoteMethodPack](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteMethodPack.java) checks the SDK catalog or binary JAR binding and the graph, symbol index, and portable bitcode digests.
+The `scalar-return-v2` summary describes an integer expression with a single merged return and no calls, heap accesses, or exceptional edges.
+The same symbol identifies the expression in _graphs.tsv_ and the corresponding bitcode definition.
+Analysis leaves target-specific modules compressed.
+The reader also accepts version 1 scalar graphs for analysis alone.
+
+The `graal-method-v1` index in _templates.bin_ stores a version byte followed by records with a kind byte, source, method key, and graph description.
+The three strings use the `DataOutput.writeUTF` encoding.
+These graphs are independent of the scalar calling convention.
+They can appear in a pack without any LLVM modules.
+
+* [RoteAccessGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteAccessGraph.java) restores parameter returns, empty bodies, getters, and setters, including reference values.
+  It resolves the current field at the recorded bytecode position and uses the host's field and return handlers.
+  Volatile fields, final stores, replaced fields, and unsupported plugins require ordinary parsing.
+* [RoteLoopGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteLoopGraph.java) restores a counted integer loop with an accumulator and an index that starts at zero and increments by one.
+  It reconstructs the two phi nodes, signed bound test, backedge, frame states, and loop exit.
+  It leaves optimization and flow traversal to the ordinary analysis.
+* The [flow recipe](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteFlowRecipe.java) records parameters, definitions, and use edges for straight-line Java methods with effects.
+  The builder retains the application's exception handling and dispatch decisions.
+  Methods with local exception handlers remain outside this format.
+
+[RoteScalarGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteScalarGraph.java) validates the definition order, operands, constants, locals, and return against the live bytecode before modifying the graph.
+Only the builder selects node classes.
+The analysis parser supplies the parameters, frame state, and source positions.
+Host configuration checks exclude substitutions, deoptimization targets, and other unsupported parses.
+The host still runs its parsing hooks and validates the resulting graph.
+If the control path consists of a start, at most one field access, and a return, the flow builder can skip escape analysis, conditional elimination, and general control traversal.
+It canonicalizes the graph, checks the resulting shape again, and links live field and return flows using the ordinary handlers.
+The application determines reachability and the analysis fixed point.
+
+The builder rebinds shipped graphs on every build.
+It keeps these graphs separate from locally cached encodings because the two graph construction paths can produce different node orderings.
+For other eligible SDK methods the first application build can populate a local optimized graph cache under the validated SDK catalog.
+Each entry uses the same code, compiler configuration, and binding checks as the optimized archive reader.
+In verification mode the builder checks graph descriptions against live bytecode, uses ordinary parsing, and compares local cache candidates with fresh encodings.
+
+### Bind Published Type Flows
+
+The `graal-flow-v1` entry _flows.bin_ has a version byte and a sequence of records.
+Each record has a source and method key encoded with `DataOutput.writeUTF`, an unsigned 16-bit length, and a graph of at most 8,192 bytes.
+The producer bounds each index at 32 MiB and 150,000 records.
+It skips builder implementation JARs for this entry.
+The reader checks the archive binding, format, size, and digest, then indexes byte ranges.
+It decodes individual graphs only for reached methods.
+
+The first nodes describe parameters by local slot.
+Subsequent nodes carry the bytecode position, operation, stack kind, any literal or symbolic reference, and an ordered list of producer IDs.
+Transport operations such as a load or a duplicate preserve the original producer.
+For instance, a method that calls `callback.apply(value)` records the receiver, the incoming value, and the symbolic interface member.
+It cannot assume which class implements that interface.
+
+The consumer compares the operation stream, types, operands, and use edges with live bytecode.
+It looks up symbols at the recorded bytecode positions because the VM can rewrite constant pool indexes.
+After validation, the analysis parser uses the published order with the live block map and host handlers.
+It still performs linking, initialization checks, instrumentation, and plugin expansion.
+This path incurs validation and parsing costs.
+It does not skip a complete parse.
+
+After optimization, [RoteFlowPlan](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteFlowPlan.java) checks all remaining fixed operations and value identities before installing any solver state.
+For a match the builder uses the recorded dependencies with live field, allocation, invocation, and return handlers.
+It can fork the predicate state for a direct exceptional exit.
+For an inlined call, a folded field, a virtualized allocation, or more complex control flow, the ordinary iterator processes the graph.
+Reachability, heap scanning, and propagation to convergence remain local to the application.
+
+Trace output distinguishes bytecode matches (`bound`), verification-only checks (`verified`), bytecode mismatches (`rejected`), direct flow installations (`replayed`), and changed optimized graphs (`changed`).
+An inlined method may never need separate flows.
+Consequently, `bound` can exceed the sum of `replayed` and `changed`.
+`bind_cpu_ns` measures only the work of decoding and checking the flow descriptions on supporting hosts.
+
+Run the [flow integration test](../../../ci/elide/check-rote-flows.py) with a staged SDK and the LLVM tools directory.
+It checks changed call targets, application-provided dispatch, thrown exceptions, reference fields, wide values, and retained allocations against a JVM reference.
+
+### Compile Surviving Scalar Methods
+
+The `-J-Dsvm.graphCache=true` option also enables [RoteBitcode](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteBitcode.java) for trusted SDK and application method packs.
+External bitcode is executable input.
+A matching digest and symbol table cannot authenticate the publisher or prove the behavior of the bitcode.
+Use `-J-Dsvm.roteBitcode=false` to disable automatic linkage independently.
+Graph verification mode also disables it.
+
+The Graal compiler retains the Java body through inlining.
+For an eligible standalone method with an `int` or `long` result, the builder can use a native call without a thread transition.
+Entry points, deoptimization targets, specialized arguments, uninterruptible methods, and builds with control-flow integrity use ordinary compilation.
+An active machine code archive takes precedence.
+
+The builder selects the Linux AMD64, Linux AArch64, or macOS AArch64 module and checks its digest before invoking the configured Clang.
+It compiles the selected module once to a position-independent object with separate function sections.
+It uses the adjacent `llvm-nm` to check that the external symbols match the function index and that the object has no undefined dependencies.
+It changes a compilation graph only after these checks pass.
+The builder adds the objects to the final linker invocation in digest order.
+A missing tool, unsupported platform, or failed preflight leaves the Java body in place.
+The packaged Windows AMD64 module remains available for explicit linkage.
+
+Run the [paired analysis test](../../../ci/elide/check-rote-analysis.py) against a staged Linux x86-64 SDK and matching LLVM tools.
+It compares ordinary Java calls with a JVM reference across automatic linkage, explicit linkage, graph-only reuse, verification, and GCC fallback.
+It also exercises swapped symbols, altered graphs with recomputed digests, damaged bitcode, and class path and module path discovery.
+This test runs separately from release assembly.
+
+```shell
+python3 ci/elide/check-rote-analysis.py "$JAVA_HOME" "$LLVM_BIN"
+```
+
 ## Precomputed JDK and SDK Facts
 
-The [Elide release workflow](../../../.github/workflows/elide-release.yml) skips graph and machine code generation for Rote.
+The release workflow skips application-specific graph recording and machine code generation for Rote.
 You can run [the platform producer](../../../ci/elide/platform-facts.py) separately on a staged GraalVM Community Edition or Oracle GraalVM home.
 The platform producer uses Rote's pinned `ImageDeclarations` producer to enumerate the system image and the Java 25 view of each SDK JAR.
 The _lib/svm/rote/platform_ file names a content-addressed catalog in _objects/_.
@@ -498,9 +649,10 @@ These results cover different profiles and do not compare the performance of the
 
 ## Dependency Graph Cache
 
-After loading an installed optimized profile for a single image, [`PlatformGraphCache`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/PlatformGraphCache.java) scans application class path and module path entries.
+With graph reuse enabled for a single image, [`PlatformGraphCache`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/PlatformGraphCache.java) scans application class path and module path entries.
 For _library.jar_, [`RoteDependency`](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteDependency.java) checks _library-rote-index.jar_ first.
-If that sibling is absent, it checks the JAR itself for _META-INF/rote/facts.json_ and _META-INF/rote/artifact.sha256_.
+If that sibling is absent, the builder checks classifiers on the application paths, then those bundled in the SDK.
+When no index is available, it checks the JAR or class directory for _META-INF/rote/facts.json_ and _META-INF/rote/artifact.sha256_.
 The [SDK producer](../../../docs/reference-manual/native-image/RoteJavac.md#produce-jar-declarations) emits `rote-jvm-native-v1`.
 The reader also accepts type declarations from `rote-jvm-whole-v1`.
 The declared release must match the builder JDK, with a compatibility exception for Java 21 declarations on ordinary, single-release JARs.
@@ -509,30 +661,35 @@ The sibling digest covers every byte of the final JAR.
 Embedded metadata binds all physical class entries, including versioned entries, in sorted name order.
 The local key also covers the complete container and the declaration bytes.
 The [language repository staging tool](../../../ci/elide/stage-language-repos.py) generates sibling indexes after merging native resources and copies them with the corresponding artifacts.
-Consumers must make those siblings available beside the actual JARs.
+The SDK stores copies of the same classifiers and the builder checks each binding against the binary JAR on the application path.
 
 Declarations only nominate classes to consider.
 The reader checks for a corresponding class entry, removes ambiguous owners, and compares the loaded class's code source with the actual JAR path.
 Malformed, oversized, or stale inputs are cache misses.
 The builder never imports graph encodings, method implementations, or machine code from these declarations.
 
-On a cold build the ordinary parser produces the graphs.
+On a cold build the ordinary parser produces local cache entries outside the shipped graph subset.
 The builder can save graphs for static and instance methods with primitive parameters and a primitive or `void` return type on classes that directly extend `Object` and implement no interfaces.
+For indexed flow methods it also permits `java.lang.Object` values and static calls confined to the same declaring class.
+The builder checks that each call survives parsing at the expected bytecode position and has a matching target, signature, and plugin configuration.
 An instance field access must resolve to a primitive field declared on that same class.
 The reader checks the method bytecode, field identity and modifiers, parser configuration, and host bindings again.
-Methods that depend on calls, constant pool loads, inherited fields, or unsupported bytecodes use ordinary parsing.
+Methods with other calls, constant pool loads, inherited fields, or unsupported bytecodes use ordinary parsing.
 This restriction lets unrelated dependencies change without requiring a digest of the entire application class path.
 
 The builder writes the local archive atomically under _graalvm/native-image/rote-v2_ in the cache root.
 The root is `svm.rote.cacheDir`, then `XDG_CACHE_HOME`, then _.cache_ under the user's home directory.
 The reader checks the dependency key, profile, SDK index, and runtime identity inside the archive.
-Several dependencies share a 128 MiB budget for expanded local archives and new graph records.
+SDK and dependency inputs share a 128 MiB budget for expanded method data, local archives, and new graph records.
 An unavailable or unwritable cache leaves the application build usable.
 
 ## Precompiled Platform Methods
 
-The [compilation queue](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/CompileQueue.java) considers reachable methods after graph preparation and trivial inlining, immediately before the Graal compiler would compile them.
-[`RoteCompilationCache`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteCompilationCache.java) restricts reuse to supported SDK methods and the ordinary low-level intermediate representation (LIR) backend.
+The [compilation queue](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/CompileQueue.java) considers reachable methods after graph preparation and trivial inlining.
+Explicit code archives can also check graphs after hosted inlining.
+[`RoteCompilationCache`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteCompilationCache.java) uses the ordinary low-level intermediate representation (LIR) backend.
+Installed archives cover SDK methods.
+With `-J-Dsvm.graphCache=true`, an explicit `svm.roteCode.read` or `svm.roteCode.write` archive also supports eligible methods from indexed class path and module path JARs.
 The code archive contains individual unpatched compilation results.
 The builder selects only the methods required by the current image.
 
@@ -546,10 +703,232 @@ The builder selects only the methods required by the current image.
    A failed binding discards the partial result and invokes the compiler on the current graph.
 
 The codec handles selected AMD64 and AArch64 instructions and frame values.
-Examples of exclusions include application methods, indirect calls, calls that can still undergo priority inlining, image heap constants, unsupported relocations, and deoptimization targets.
+Examples of exclusions include unindexed application methods, arbitrary object constants, unsupported relocations, and deoptimization targets.
 Layered builds and builds with active BOLT layout feedback bypass this code cache.
 Runtime compilation and dynamically loaded bytecode remain outside the AOT archive.
 This format adds no files to the deployed application.
+
+### Bind Object Layout and Dispatch
+
+The version 8 code archive records dependencies that can survive hosted inlining.
+Recreate older archives to use this format.
+
+* For `instanceof` and checked casts, check exact types, profile hints, and the type-check slots or interface lookup that lowering uses.
+  A change in slot assignment can cause a miss even when the JAR stays the same.
+* For virtual instances and arrays, bind the hosted field order, layout, and array element representation.
+  [RoteVirtualObjects](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteVirtualObjects.java) reconstructs the debug objects before filling their values so aliases and cycles preserve identity.
+  Virtual objects with locks and unsupported materializations fall back to the compiler.
+* For virtual and interface calls with multiple implementations, [RoteDispatch](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteDispatch.java) checks the target, implementations, dispatch slot, and lookup layout.
+  The instruction still loads the address from the current receiver.
+  The builder follows the original call target when scheduling callees.
+* For `getClass()` and class literals, check the object header layout and bind class references to types in the live graph.
+  [RoteHeapPatches](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteHeapPatches.java) checks the instruction and recreates the relocation for the current image.
+  The image writer assigns the address and constructs allocation headers for the selected collector.
+
+Null receivers and failed casts can introduce exception calls during lowering.
+The builder checks the method signature and calling convention of the registered foreign call on the SDK's `ImplicitExceptions` class.
+It also checks whether the calling method can allocate an exception.
+
+Run the [object and dispatch test](../../../ci/elide/check-rote-object-code.py) on a staged Linux SDK.
+The test compares native results with the JVM, verifies the archive against a fresh compilation, edits the application, adds a receiver, and repacks the model JAR.
+It checks hits and misses per method.
+
+```shell
+python3 ci/elide/check-rote-object-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
+python3 ci/elide/check-rote-object-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --open-hubs
+```
+
+### Bind Raw Reads, Monitors, and Image Heap Constants
+
+[`RoteRawAccess`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteRawAccess.java) checks the non-null object base, access kind, memory order, location identity, and array or field layout.
+For a constant instance offset, the builder requires a matching field registered for unsafe access.
+For Truffle nodes, it can also recognize the offset fields on `InlineSupport.UnsafeField` and `NodeClassImpl.NodeFieldData`.
+Those reads still load the offset from the current descriptor.
+The builder preserves the unsafe access flag in the compilation result.
+Absolute addresses, unsupported offset sources, and raw stores remain outside this path.
+
+[`RoteMonitors`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteMonitors.java) checks the selected monitor path.
+The fast path depends on monitor and queue fields, the current virtual thread ID, and the VM operation in progress.
+The builder rebinds the VM operation reference and checks the instruction that reads its executing thread.
+The archive preserves materialized lock owners in call frames and bounds their count across inlined callers.
+Eliminated locks and constant class locks fall back to the compiler.
+
+[`RoteHeapConstants`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteHeapConstants.java) builds a dictionary for each graph.
+It binds supported object layouts, scalar fields, array contents, and aliases, including the storage shared by strings and Truffle `FinalBitSet` objects.
+The archive contains a fingerprint and relocation slots.
+The image writer resolves each slot against the current heap, so equal strings can retain distinct identities.
+The builder rejects nonempty reference arrays, unknown object shapes, and oversized dictionaries.
+
+[`RoteHeapPaths`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteHeapPaths.java) identifies generated Truffle library factories by their private `static final INSTANCE` field.
+A path can end at the factory or follow one private final field declared by `LibraryFactory` to `uncachedCache`, `cachedCache`, or `exportCache`.
+Several factories can share the uncached dispatcher.
+The builder recognizes only the final `InteropLibraryGen.INSTANCE.dispatchLibrary` path to an exact `DynamicDispatchLibraryGen$UncachedDispatch` instance.
+It ignores the volatile `uncachedDispatch` slot.
+The builder constructs a reverse index on first use from the current image heap.
+This includes folded fields that have no storage location.
+The index matches exact snapshot identities and rejects duplicate factory descriptors and ambiguous paths.
+The fingerprint binds the declaring types, their origins, and the selected fields.
+The existing relocation slots refer to objects in the current graph.
+An inlined frame can also contain uncompressed image heap instances in local variables or on the operand stack.
+The frame stores a slot in the graph's heap dictionary for each such reference.
+This preserves the identities of both a factory and a string when the same frame contains both.
+The decoder requires a live binding and an object slot.
+It rejects these references in lock records and virtual object fields.
+Older readers reject the additional frame tag and compile the affected method normally.
+The builder neither walks the map entries nor restores state from another build.
+Reading a field of a symbolically bound object after the graph checkpoint can expose a value absent from the fingerprint.
+The builder excludes affected compilations from the archive.
+
+The [heap path test](../../../ci/elide/check-rote-heap-paths.py) changes the cache owner and the field independently without changing the JARs.
+It also keeps a string and a cache reference live across a call and exposes a field read through loop unrolling.
+The [inlining probe](../../../ci/elide/check-rote-inlining.py) isolates verified Truffle dispatch methods, edits the application, and exercises cached and uncached dispatch.
+It reports the number reused.
+Add `--min-interop-hits 1` to require at least one hit.
+
+```shell
+python3 ci/elide/check-rote-heap-paths.py "$JAVA_HOME" --gc serial
+python3 ci/elide/check-rote-inlining.py "$JAVA_HOME" --truffle --isolate-interop --roots 16 --explain
+```
+
+Run the [memory access test](../../../ci/elide/check-rote-memory-code.py) to check synchronization across calls, exceptions, and competing virtual threads.
+It changes build-time properties without touching the JARs and checks which callers need recompilation.
+
+```shell
+python3 ci/elide/check-rote-memory-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
+python3 ci/elide/check-rote-memory-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --gc shenandoah
+```
+
+### Bind Dynamic Type Checks
+
+[`RoteDynamicTypeChecks`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteDynamicTypeChecks.java) handles `InstanceOfDynamicNode` and the `DynamicPiNode` that refines the result of a cast.
+The graph records the class input, tested value, exactness, and null behavior.
+An exact check compares hub identities.
+Any hub constant in the result still needs a relocation to the current image.
+
+For subtype checks, the fingerprint includes the metadata that the lowering snippets read.
+
+- Closed-world checks use the start, range, and slot fields in the hub and the base offset of the type ID slots.
+- Open-world checks use the class and interface tables, array rank and elemental type fields, and the interface IDs of `Cloneable` and `Serializable`.
+  When interface hashing is active, the key also covers the hash table layout and the choice of hash function.
+
+Unrolling can expose a class literal after the checkpoint.
+The builder excludes a dynamic subtype check if a subsequent phase resolves a constant mirror or reads type metadata that could embed a numeric predicate (`code_dynamic_fold`).
+The open-world snippet can read the two array marker IDs because the key already includes them.
+
+Run the [dynamic type test](../../../ci/elide/check-rote-dynamic-code.py) to check class selection, casts, primitive types, null values, and interface arrays with different ranks.
+
+```shell
+python3 ci/elide/check-rote-dynamic-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
+python3 ci/elide/check-rote-dynamic-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --open-hubs
+```
+
+### Relocate Volatile Static Fields
+
+[`RoteStaticFields`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteStaticFields.java) assigns a graph-local index to each supported field.
+The fingerprint binds that index to the declaring artifact, field name, type, modifiers, read and write state, and location identity.
+The builder requires a materialized, writable, volatile `boolean`, `int`, or `long` field in the current image.
+It rejects stable fields and accesses that use a different offset from the physical layout.
+
+The AMD64 backend can combine a field offset with a reference to the array that stores primitive static fields.
+The writer validates the instruction, access width, direction, and offset, then clears the displacement in the archive copy.
+The reader checks the placeholder and instruction against the live field, restores the current offset, and registers a heap patch for the current storage array.
+The image writer supplies the array address.
+An unsupported instruction or storage representation prevents reuse.
+
+The [static field test](../../../ci/elide/check-rote-static-code.py) exercises a conditional boolean store like the one in Truffle's `EncapsulatingNodeReference`, integer and long accesses, and two fields of the same type.
+It makes another field reachable without changing any indexed JARs, then separately replaces the JAR that declares the fields.
+
+```shell
+python3 ci/elide/check-rote-static-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
+```
+
+### Check Identity Hashes
+
+[`RoteIdentityHash`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteIdentityHash.java) binds the inputs that the identity hash snippets read after the compilation checkpoint.
+The graph key covers the storage mode, header offset when present, bit width, shift, and the relevant hub fields.
+For a known receiver type, the key also includes its layout encoding and identity hash offset.
+This covers fixed header fields, type-specific offsets, and optional slots that can follow the last array element.
+The live image supplies the slow path that installs a hash or handles an absent slot.
+
+A Truffle library can choose between a cached receiver class and the result of `getClass()`.
+A later optimization can simplify the choice to a class literal.
+The graph already includes constants folded before the checkpoint.
+After the checkpoint, the builder counts requests for non-null identity hashes on the compiler thread.
+If the count changes, the builder records `code_identity_fold` and excludes the method from the archive because the resulting integer could depend on the build process.
+
+Run the [identity hash test](../../../ci/elide/check-rote-identity-code.py) to check null handling, competing virtual threads, aliases across garbage collection, and invalidation after a dependency changes.
+The test also checks a merged class reference and a loop that exposes class literals during unrolling.
+The Serial GC run checks that an archive for optional hash slots fails the target check with fixed slots.
+
+```shell
+python3 ci/elide/check-rote-identity-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --gc serial
+python3 ci/elide/check-rote-identity-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --gc shenandoah
+```
+
+### Check the Graph After Priority Inlining
+
+For explicit archives with `-J-Dsvm.graphCache=true`, [RoteInliningContext](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteInliningContext.java) splits the high-tier phase list for a method with an eligible direct call.
+The builder recognizes the hosted priority inliner and the optional Truffle host inliner that precedes it.
+With priority inlining disabled, it also recognizes the Truffle host inliner alone.
+Both the Truffle and bytecode handler features prepend phases.
+When only the host inliner runs, the bytecode handler outlining phase can run immediately before or after it.
+The cache checks the graph after the inliners, handler outlining, dead store removal and unwind removal.
+The builder declines the split for an unknown sequence or an untracked inliner.
+The split uses private phase lists so concurrent compilation tasks can share the original suite.
+
+The builder runs the first part of the suite on the live graph.
+It records direct targets before canonicalization and every method graph the Truffle host or priority inliner consults, including nested and cached graphs.
+This is conservative because the inliner can inspect a target without using its body.
+It also covers calls that disappear after constant folding during this phase.
+A target that disappeared earlier during analysis or trivial inlining may leave no independent provenance record.
+The builder reconstructs those earlier stages and checks their effects in the live graph.
+The fingerprint identifies the compilation stage and includes these method bindings as well as the resulting graph.
+It still rejects unresolved or ambiguous method identities, unsupported dispatch, unsupported nodes, and unsupported machine code.
+A miss or a verification build runs only the remaining phases on that graph.
+A hit retains the usual processing of relocations, reachability, and image layout.
+
+To measure this on a small Linux application, run the [inlining test](../../../ci/elide/check-rote-inlining.py) against a staged SDK.
+
+```shell
+python3 ci/elide/check-rote-inlining.py "$JAVA_HOME" --roots 256 --pairs 3 --parallelism 8
+```
+
+The test keeps the caller methods as independent compilation tasks and compares each executable with the JVM.
+It alternates baseline and reuse builds after an application edit, then repacks a helper JAR and changes its implementation.
+The reported caller CPU time includes the cost of inlining.
+Measure whole-build elapsed time separately.
+
+Use `--nested` to put an unchanged intermediate JAR between the caller and the modified helper.
+Use `--truffle --nested` to exercise host inlining with the optimizing Truffle runtime.
+The test stages indexed copies of the Truffle API and runtime JARs, marks the probe methods with `@InliningRoot`, and disables priority inlining for the helpers.
+It requires the host inliner to load the callee graphs and checks that no helper needs a standalone compilation at `-O3`.
+Each Truffle binary also runs a guest call target through compilation, deoptimization, and recompilation.
+The profile reports the task count and compiler CPU for recorded, verified, or reused methods in the two Truffle libraries separately from the probe roots.
+A verified method still incurs compilation costs in that build.
+The CPU share of verified methods measures coverage and does not predict elapsed time savings.
+Add `--no-priority` to test the host inliner with priority inlining disabled.
+The test uses the local `mx` build outputs by default.
+Pass `--truffle-classpath` to supply compatible Truffle and SDK JARs.
+
+### Bind Compilation Results to Dependency JARs
+
+The compilation queue can reuse a method after an application edit or a move of an unchanged binary.
+Each dependency binding identifies the validated SDK index, the exact binary JAR digest, and the module name when present.
+This applies to the defining class and references in the graph, frame states, and relocation targets.
+An ambiguous owner, a directory projection, or a mismatched code source cannot provide a dependency binding.
+A changed callee JAR can invalidate the caller even if the caller JAR is identical.
+The ordinary compiler handles any failed per-method binding.
+
+The explicit archive writer limits the output to the reader's byte and entry budgets.
+For a dependency recording it selects JAR methods in stable order before filling the remaining space with platform methods.
+Recording and verifying an archive require actual builds for that target.
+These are independent experiments and add no release training builds or machine code classifiers.
+See [Reuse Compiled Dependency Methods](../../../docs/reference-manual/native-image/RoteJavac.md#reuse-compiled-dependency-methods) for the flags.
+
+Run [the compilation archive test](../../../ci/elide/check-rote-dependency-code.py) with a staged SDK to check a class path caller, a module path callee, a relocated application, changed options, repackaged dependencies, and stale classifiers.
+The [cost report](../../../ci/elide/profile-rote-cost.py) aggregates the method flow and compilation reports by declaring module or JAR.
+A compilation outcome describes work performed in the current build.
+Use a baseline with the same reporting options to estimate the cost of a fresh compilation.
 
 ## Verification and Diagnostics
 
@@ -588,8 +967,11 @@ Run target-specific checks before drawing conclusions about other platforms.
 
 Use `-J-Dsvm.graphCache.trace=true` to see graph and code counts, or `-J-Dsvm.roteCode.trace=true` for code alone.
 The diagnostic property `-J-Dsvm.roteCode.explain=true` counts compilation graph rejection reasons.
+With `-H:+PrintMethodFlowProfile`, the compilation report groups the affected tasks by origin, stage and first rejection.
+The inlining test accepts `--explain` to enable this breakdown.
+Use the recording build to see the full set of attempted fingerprints.
 To compare bound candidates against fresh results, use `-J-Dsvm.graphCache.verify=true -J-Dsvm.roteCode.verify=true`.
-To isolate graph savings, use `-J-Dsvm.roteCode=false`.
+To isolate graph savings, use `-J-Dsvm.roteCode=false -J-Dsvm.roteBitcode=false`.
 For a control build, omit explicit archives and use `-J-Dsvm.graphCache=false -J-Dsvm.roteCode=false`.
 Compare actual elapsed time, memory use, artifact size, and application behavior separately from counts.
 

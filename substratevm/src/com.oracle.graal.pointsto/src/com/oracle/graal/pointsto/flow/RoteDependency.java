@@ -31,12 +31,16 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Predicate;
 import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -50,7 +54,7 @@ import jdk.graal.compiler.util.json.JsonParser;
  * Rote JVM declaration hints. Only the builder can produce executable cache entries. Never load
  * serialized graphs, node classes, ABI stubs or machine code supplied by an application JAR.
  */
-record RoteDependency(Path binary, String key, Set<String> owners) {
+record RoteDependency(Path binary, String key, Set<String> owners, String artifact) {
     private static final String FACTS = "META-INF/rote/facts.json";
     private static final String ARTIFACT = "META-INF/rote/artifact.sha256";
     private static final int MEMBER_LIMIT = 48 * 1024 * 1024;
@@ -72,15 +76,22 @@ record RoteDependency(Path binary, String key, Set<String> owners) {
     }
 
     static RoteDependency read(Path binary) throws IOException {
+        return read(binary, new RoteClassifiers(List.of(), null));
+    }
+
+    static RoteDependency read(Path binary, RoteClassifiers classifiers) throws IOException {
+        if (Files.isDirectory(binary)) {
+            return readDirectory(binary);
+        }
         if (binary.getFileName() == null) {
             return null;
         }
         String file = binary.getFileName().toString();
-        if (!file.endsWith(".jar") || file.endsWith("-rote-index.jar") || !Files.isRegularFile(binary)) {
+        if (!file.endsWith(".jar") || file.endsWith(RoteClassifiers.INDEX) || file.endsWith(RoteClassifiers.METHODS) || !Files.isRegularFile(binary)) {
             return null;
         }
-        Path sibling = binary.resolveSibling(file.substring(0, file.length() - 4) + "-rote-index.jar");
-        boolean embedded = !Files.isRegularFile(sibling);
+        Path sibling = classifiers.find(binary, RoteClassifiers.INDEX);
+        boolean embedded = sibling == null;
         if (Files.size(binary) > ARCHIVE_LIMIT || !embedded && Files.size(sibling) > ARCHIVE_LIMIT) {
             throw new IOException("Oversized Rote input");
         }
@@ -122,44 +133,115 @@ record RoteDependency(Path binary, String key, Set<String> owners) {
         if (embedded) {
             actual = classDigest(jar);
         } else {
-            try (InputStream in = Files.newInputStream(binary)) {
-                actual = HexFormat.of().formatHex(digest(in, Files.size(binary)));
-            }
+            actual = binaryDigest(binary);
         }
         if (!artifact.equals(actual + "\n")) {
             throw new IOException("Stale Rote binary binding");
         }
+        Set<String> names = owners(facts, actual, jar.isMultiRelease(), name -> jar.getEntry(name) != null);
+        if (names.isEmpty()) {
+            return null;
+        }
+        // Include both the actual container (even for embedded facts) and the projection.
+        var hash = sha256();
+        String artifactDigest = actual;
+        if (embedded) {
+            try (InputStream in = Files.newInputStream(binary)) {
+                byte[] bytes = digest(in, Files.size(binary));
+                hash.update(bytes);
+                artifactDigest = HexFormat.of().formatHex(bytes);
+            }
+        }
+        return new RoteDependency(binary.toRealPath(), HexFormat.of().formatHex(hash.digest(facts)), names, artifactDigest);
+    }
+
+    static String binaryDigest(Path binary) throws IOException {
+        long size = Files.size(binary);
+        if (size > ARCHIVE_LIMIT) {
+            throw new IOException("Oversized Rote binary");
+        }
+        try (InputStream in = Files.newInputStream(binary)) {
+            return HexFormat.of().formatHex(digest(in, size));
+        }
+    }
+
+    private static Set<String> owners(byte[] facts, String actual, boolean multiRelease, Predicate<String> hasClass) throws IOException {
         checkJsonLimits(facts);
         var data = JsonParser.parseDict(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(facts)).toString());
         if (data == null || !("rote-jvm-whole-v1".equals(data.get("format")) || "rote-jvm-native-v1".equals(data.get("format"))) || !actual.equals(data.get("artifact")) ||
                         !(data.get("declarations") instanceof EconomicMap<?, ?> declarations) ||
                         !(data.get("release") instanceof String release) ||
-                        !(release.equals(GraalServices.getSavedProperty("java.specification.version")) || release.equals("21") && !jar.isMultiRelease())) {
+                        !(release.equals(GraalServices.getSavedProperty("java.specification.version")) || release.equals("21") && !multiRelease)) {
             throw new IOException("Incompatible Rote declarations");
         }
         Set<String> names = new HashSet<>();
         var rows = declarations.getEntries();
         while (rows.advance()) {
             if (rows.getValue() instanceof EconomicMap<?, ?> row) {
-                addOwner(jar, names, rows.getKey(), row);
+                addOwner(hasClass, names, rows.getKey(), row);
             }
         }
-        if (names.isEmpty()) {
+        return Set.copyOf(names);
+    }
+
+    /** Match the javac producer's sorted class set, including module-info and nested classes. */
+    private static RoteDependency readDirectory(Path root) throws IOException {
+        Path factsPath = root.resolve(FACTS);
+        if (!Files.isRegularFile(factsPath, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
-        // Include both the actual container (even for embedded facts) and the projection.
-        var hash = sha256();
-        if (embedded) {
-            try (InputStream in = Files.newInputStream(binary)) {
-                hash.update(digest(in, Files.size(binary)));
+        var classes = new TreeMap<String, Path>();
+        try (var stream = Files.walk(root)) {
+            var paths = stream.iterator();
+            for (int count = 0; paths.hasNext(); count++) {
+                Path file = paths.next();
+                if (count > ENTRY_LIMIT || Files.isSymbolicLink(file)) {
+                    throw new IOException("Unsupported Rote class directory");
+                }
+                if (Files.isRegularFile(file) && file.toString().endsWith(".class")) {
+                    classes.put(root.relativize(file).toString().replace(file.getFileSystem().getSeparator(), "/"), file);
+                }
             }
         }
-        return new RoteDependency(binary.toRealPath(), HexFormat.of().formatHex(hash.digest(facts)), Set.copyOf(names));
+        var hash = sha256();
+        long remaining = ARCHIVE_LIMIT;
+        for (var item : classes.entrySet()) {
+            long size = Files.size(item.getValue());
+            if (size < 1 || size > MEMBER_LIMIT || (remaining -= size) < 0) {
+                throw new IOException("Invalid Rote class entry");
+            }
+            hash.update(item.getKey().getBytes(StandardCharsets.UTF_8));
+            hash.update((byte) 0);
+            try (var in = Files.newInputStream(item.getValue(), LinkOption.NOFOLLOW_LINKS)) {
+                hash.update(digest(in, size));
+            }
+        }
+        String actual = HexFormat.of().formatHex(hash.digest());
+        byte[] facts = readFile(factsPath, MEMBER_LIMIT);
+        if (!new String(readFile(root.resolve(ARTIFACT), 65), StandardCharsets.US_ASCII).equals(actual + "\n")) {
+            throw new IOException("Stale Rote directory binding");
+        }
+        Set<String> names = owners(facts, actual, false, classes::containsKey);
+        hash.update((byte) 1);
+        return names.isEmpty() ? null : new RoteDependency(root.toRealPath(), HexFormat.of().formatHex(hash.digest(facts)), names, null);
+    }
+
+    private static byte[] readFile(Path path, int limit) throws IOException {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.size(path) > limit) {
+            throw new IOException("Invalid Rote file " + path);
+        }
+        try (var in = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] bytes = in.readNBytes(limit + 1);
+            if (bytes.length > limit) {
+                throw new IOException("Oversized Rote file " + path);
+            }
+            return bytes;
+        }
     }
 
     // JsonParser recursively materializes maps, lists and strings. Bound both depth and the
     // potential number of objects before the first allocation. Leave syntax checking to it.
-    private static void checkJsonLimits(byte[] json) throws IOException {
+    static void checkJsonLimits(byte[] json) throws IOException {
         int depth = 0;
         int tokens = 0;
         boolean quoted = false;
@@ -187,19 +269,19 @@ record RoteDependency(Path binary, String key, Set<String> owners) {
     }
 
     @SuppressWarnings("unchecked")
-    private static void addOwner(JarFile jar, Set<String> owners, Object key, EconomicMap<?, ?> row) {
+    private static void addOwner(Predicate<String> hasClass, Set<String> owners, Object key, EconomicMap<?, ?> row) {
         var fields = (EconomicMap<String, Object>) row;
         if (fields.get("kind") instanceof String kind && TYPES.contains(kind) && fields.get("path") instanceof String name &&
                         !name.isEmpty() && name.length() <= 4096 && key.equals(name + "|" + kind) && name.indexOf('/') < 0 && name.indexOf(';') < 0 &&
                         name.indexOf('[') < 0 && name.indexOf('\0') < 0 && !name.startsWith(".") && !name.endsWith(".") && !name.contains("..")) {
             String internal = name.replace('.', '/');
-            if (jar.getEntry(internal + ".class") != null) {
+            if (hasClass.test(internal + ".class")) {
                 owners.add("L" + internal + ";");
             }
         }
     }
 
-    private static byte[] member(ZipFile zip, String name, int limit) throws IOException {
+    static byte[] member(ZipFile zip, String name, int limit) throws IOException {
         ZipEntry entry = zip.getEntry(name);
         if (entry == null || entry.getSize() < 1 || entry.getSize() > limit) {
             throw new IOException("Missing or oversized Rote member " + name);
@@ -251,7 +333,7 @@ record RoteDependency(Path binary, String key, Set<String> owners) {
         return hash.digest();
     }
 
-    private static MessageDigest sha256() {
+    static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {

@@ -18,7 +18,7 @@ EXE = ".exe" if os.name == "nt" else ""
 PROCESSOR = "dev.elide.javac.RoteProcessor"
 
 
-def compile_tools(home, work, compiler):
+def compile_producer(home, work, compiler):
     classes = work / "classes"
     jar = home / "bin" / ("jar" + EXE)
     subprocess.run([compiler, "-proc:none", "-d", classes,
@@ -28,6 +28,11 @@ def compile_tools(home, work, compiler):
     plugin = work / "rote-javac.jar"
     subprocess.run([jar, "--create", "--file", plugin, "--date=2000-01-01T00:00:00Z",
                     "--main-class", "dev.elide.javac.NativeDeclarations", "-C", classes, "."], check=True)
+    return plugin
+
+
+def compile_tools(home, work, compiler):
+    plugin = compile_producer(home, work, compiler)
     launcher = work / ("javac" + EXE)
     if os.name == "nt":
         env = os.environ.copy()

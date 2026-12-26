@@ -50,6 +50,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
 import com.oracle.graal.pointsto.meta.HostedProviders;
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
 import com.oracle.graal.pointsto.reports.ReportUtils;
 import com.oracle.graal.pointsto.util.CompletionExecutor;
 import com.oracle.graal.pointsto.util.CompletionExecutor.DebugContextRunnable;
@@ -107,6 +108,7 @@ import jdk.graal.compiler.core.GraalCompiler;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.graal.compiler.core.common.CompilationIdentifier.Verbosity;
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.core.common.util.CompilationAlarm;
 import jdk.graal.compiler.core.phases.EconomyMarkFixReadsPhase;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
@@ -212,7 +214,9 @@ public class CompileQueue {
     protected final List<Policy> policies;
     protected CompletionExecutor executor;
     protected ConcurrentMap<HostedMethod, CompileTask> compilations;
+    private final CompilationProfile profile;
     private RoteCompilationCache roteCode;
+    private RoteBitcode bitcode;
     protected final RuntimeConfiguration runtimeConfig;
     protected final MetaAccessProvider metaAccess;
     private Suites regularSuites = null;
@@ -398,7 +402,9 @@ public class CompileQueue {
 
         @Override
         public void run(DebugContext debug) {
-            doInlineTrivial(debug, method);
+            try (var _ = profile == null ? null : profile.start(method, "inline")) {
+                doInlineTrivial(debug, method);
+            }
         }
 
         @Override
@@ -421,7 +427,9 @@ public class CompileQueue {
 
         @Override
         public void run(DebugContext debug) {
-            doParse(debug, this);
+            try (var _ = profile == null ? null : profile.start(method, "hosted_parse")) {
+                doParse(debug, this);
+            }
         }
 
         @Override
@@ -449,6 +457,7 @@ public class CompileQueue {
         this.methodOptions = new MethodOptionCache(universe.getBigBang().getOptions());
         this.graphTransplanter = createGraphTransplanter();
         this.defaultParseHooks = new ParseHooks(this);
+        this.profile = AnalysisReportsOptions.PrintMethodFlowProfile.getValue(universe.getBigBang().getOptions()) ? new CompilationProfile() : null;
 
         NativeImageGenerator.prepareHostedSnippetPolicies(debug, featureHandler, runtimeConfig);
         generatedFoldInvocationPluginType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(GeneratedFoldInvocationPlugin.class);
@@ -503,6 +512,7 @@ public class CompileQueue {
             createSuites();
             try (ProgressReporter.ReporterClosable _ = reporter.printCompiling()) {
                 notifyBeforeCompile();
+                bitcode = CFunctionLinkages.singleton().bitcode;
                 roteCode = RoteCompilationCache.open(universe, featureHandler);
                 compileAll();
                 if (roteCode != null) {
@@ -515,6 +525,9 @@ public class CompileQueue {
             metricValues.print(universe.getBigBang().getOptions());
         } catch (InterruptedException ie) {
             throw new InterruptImageBuilding();
+        }
+        if (profile != null) {
+            profile.print(SubstrateOptions.reportsPath(), universe.hostVM().getImageName());
         }
         if (printMethodHistogram) {
             printMethodHistogram();
@@ -1701,18 +1714,27 @@ public class CompileQueue {
     }
 
     protected final CompilationResult doCompile(DebugContext debug, final HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason) {
+        try (var sample = profile == null ? null : profile.start(method, "compile")) {
+            return doCompile(debug, method, compilationIdentifier, reason, sample);
+        }
+    }
+
+    private CompilationResult doCompile(DebugContext debug, HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason, CompilationProfile.Sample sample) {
         CompileFunction customFunction = method.compilationInfo.getCustomCompileFunction();
         if (customFunction != null) {
+            if (sample != null) {
+                sample.outcome("custom");
+            }
             return customFunction.compile(debug, method, compilationIdentifier, reason, runtimeConfig);
         }
         try {
-            return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, false);
+            return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, false, sample);
         } catch (RuntimeException | Error t) {
             if (fallbackCompilation) {
                 // print a warning and fall back
                 LogUtils.warning("Failed to compile %s, retrying in fallback mode due to '%s'. To report the issue please consider disabling the fallback.",
                                 method.format("%r %H.%n(%p)"), SubstrateOptionsParser.commandArgument(SubstrateOptions.EnableFallbackCompilation, "+"));
-                return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, true);
+                return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, true, sample);
             } else {
                 // ensure error is fatal
                 if (canEnableFallbackCompilation) {
@@ -1729,7 +1751,7 @@ public class CompileQueue {
     }
 
     private CompilationResult defaultCompileFunction(DebugContext debug, HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason, RuntimeConfiguration config,
-                    boolean fallback) {
+                    boolean fallback, CompilationProfile.Sample sample) {
 
         if (NativeImageOptions.PrintAOTCompilation.getValue()) {
             TTY.println(String.format("[CompileQueue] Compiling [idHash=%10d] %s Reason: %s", System.identityHashCode(method), method.format("%r %H.%n(%p)"), reason));
@@ -1741,6 +1763,22 @@ public class CompileQueue {
             VMError.guarantee(method.compilationInfo.getCompilationGraph() != null, "The following method is reachable during compilation, but was not seen during Bytecode parsing: %s", method);
             StructuredGraph graph = method.compilationInfo.createGraph(debug, getCustomizedOptions(method, debug), compilationIdentifier, true);
             customizeGraph(graph, reason);
+            if (bitcode != null && roteCode == null && !fallback && !deoptimizeAll && !needsInterpreterOptimizations(method)) {
+                String outcome = bitcode.lower(method, graph);
+                if (sample != null) {
+                    sample.outcome(outcome);
+                }
+            } else if (sample != null) {
+                if (fallback) {
+                    sample.outcome("fallback");
+                } else if (bitcode == null && roteCode == null) {
+                    sample.outcome("disabled");
+                } else if (method.isDeoptTarget() || deoptimizeAll) {
+                    sample.outcome("deopt");
+                } else if (needsInterpreterOptimizations(method)) {
+                    sample.outcome("interpreter");
+                }
+            }
 
             GraalError.guarantee(graph.getGraphState().getGuardsStage().areDeoptsFixed(),
                             "Hosted compilations must have explicit exceptions [guard stage] %s=%s", graph, graph.getGraphState().getGuardsStage());
@@ -1814,31 +1852,60 @@ public class CompileQueue {
 
                 CompilationResult result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
 
-                try (Indent _ = debug.logAndIndent("compile %s", method)) {
+                boolean useArchive = roteCode != null && !fallback && !deoptimizeAll && !needsInterpreterOptimizations(method) &&
+                                (!method.isDeoptTarget() || RoteCompilationCache.DEPENDENCIES && RoteDeoptTargets.eligible(method));
+                boolean checkAfterInlining = useArchive && RoteCompilationCache.DEPENDENCIES && (method.isDeoptTarget() || RoteInliningContext.mayInline(suites));
+                // GraalCompiler reuses an active alarm. Keep one budget across both parts of a
+                // split compilation, including the fallback from a failed cache lookup.
+                try (Indent _ = debug.logAndIndent("compile %s", method);
+                                var _ = checkAfterInlining ? CompilationAlarm.trackCompilationPeriod(graph.getOptions()) : null) {
                     Providers providers = selectCompilationProviders(method, config);
                     OptimisticOptimizations optimisticOpts = getOptimisticOpts();
                     var factory = new HostedCompilationResultBuilderFactory(method);
-                    var request = roteCode == null || fallback || method.isDeoptTarget() || deoptimizeAll || needsInterpreterOptimizations(method) ? null : roteCode.prepare(method, graph);
-                    if (request == null || !request.restore(result)) {
+                    RoteCompilationCache.Request request = null;
+                    long begin = sample == null || !useArchive ? 0 : sample.now();
+                    if (useArchive) {
+                        var inlining = checkAfterInlining ? new RoteInliningContext(providers, optimisticOpts, suites) : null;
+                        request = roteCode.prepare(method, graph, sample, inlining, providers);
+                        if (inlining != null) {
+                            suites = inlining.remaining();
+                        }
+                    }
+                    boolean restored = request != null && request.restore(result);
+                    if (sample != null && useArchive) {
+                        // Includes any inlining prefix needed to compute the lookup key.
+                        sample.lookupSince(begin);
+                    }
+                    if (!restored) {
                         if (request != null) {
                             // A failed rebind may have partially populated the result.
                             result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
                         }
-                        GraalCompiler.compile(new GraalCompiler.Request<>(graph,
-                                        method,
-                                        providers,
-                                        backend,
-                                        null,
-                                        optimisticOpts,
-                                        null,
-                                        suites,
-                                        lirSuites,
-                                        result,
-                                        factory,
-                                        false));
-                        factory.recordLayout(result);
+                        begin = sample == null ? 0 : sample.now();
+                        try (var _ = request == null ? null : request.observeFieldReads()) {
+                            GraalCompiler.compile(new GraalCompiler.Request<>(graph,
+                                            method,
+                                            providers,
+                                            backend,
+                                            null,
+                                            optimisticOpts,
+                                            null,
+                                            suites,
+                                            lirSuites,
+                                            result,
+                                            factory,
+                                            false));
+                            factory.recordLayout(result);
+                        }
+                        if (sample != null) {
+                            sample.compilerSince(begin);
+                        }
                         if (request != null) {
+                            begin = sample == null ? 0 : sample.now();
                             request.capture(result);
+                            if (sample != null) {
+                                sample.captureSince(begin);
+                            }
                         }
                     }
                 }

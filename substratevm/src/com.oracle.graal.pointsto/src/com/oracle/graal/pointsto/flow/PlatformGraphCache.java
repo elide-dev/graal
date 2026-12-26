@@ -50,6 +50,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipFile;
 
 import org.graalvm.collections.Equivalence;
 
@@ -72,6 +73,7 @@ import jdk.graal.compiler.core.common.type.ObjectStamp;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeClass;
 import jdk.graal.compiler.java.BytecodeParserOptions;
+import jdk.graal.compiler.java.FrameStateBuilder;
 import jdk.graal.compiler.nodes.EncodedGraph;
 import jdk.graal.compiler.nodes.GraphDecoder;
 import jdk.graal.compiler.nodes.GraphEncoder;
@@ -102,12 +104,42 @@ public final class PlatformGraphCache {
     private static final int DEPENDENCY_OWNER_LIMIT = 100_000;
     private static final int DEPENDENCY_ARCHIVE_LIMIT = 1024;
     private static final String FINAL_FORMAT = "svm.platform.optimized.1";
-    private static final String LOCAL_FORMAT = "svm.dependency.optimized.2";
+    private static final String LOCAL_FORMAT = "svm.dependency.optimized.3";
     private final Path output;
     private Path verifiedOutput;
     private Set<String> verifiedMethods;
     private final Map<String, PlatformGraphCache> dependencies = new HashMap<>();
+    private record Artifact(RoteDependency index, String binding) {
+    }
+
+    private final Map<String, Artifact> artifacts = new HashMap<>();
+    private final Map<AnalysisType, String> boundArtifacts = new ConcurrentHashMap<>();
+    private final Map<AnalysisMethod, FlowBinding> flowBindings = new ConcurrentHashMap<>();
+    private final Map<AnalysisMethod, LocalAnalysis> localMethods = new ConcurrentHashMap<>();
+    private final Map<String, Long> localSummaries = new ConcurrentHashMap<>();
+    private final LongAdder localReplays = new LongAdder();
+    private final LongAdder flowBound = new LongAdder();
+    private final LongAdder flowRejected = new LongAdder();
+    private final LongAdder flowVerified = new LongAdder();
+    private final LongAdder flowReplayed = new LongAdder();
+    private final LongAdder flowChanged = new LongAdder();
+    private final LongAdder flowCalls = new LongAdder();
+    private final LongAdder flowAllocations = new LongAdder();
+    private final LongAdder flowFields = new LongAdder();
+    private final LongAdder flowBindTime = new LongAdder();
     private RoteDependency dependency;
+    private RoteMethodPack methods;
+    private final Set<AnalysisMethod> scalarMethods = ConcurrentHashMap.newKeySet();
+    private final LongAdder summaries = new LongAdder();
+    private final LongAdder scalarHits = new LongAdder();
+    private final LongAdder scalarMisses = new LongAdder();
+    private final LongAdder scalarVerified = new LongAdder();
+    private final LongAdder accessHits = new LongAdder();
+    private final LongAdder loopHits = new LongAdder();
+    private final LongAdder templateMisses = new LongAdder();
+    private final LongAdder templateVerified = new LongAdder();
+    private final LongAdder accessSummaries = new LongAdder();
+    private final Set<AnalysisMethod> accessMethods = ConcurrentHashMap.newKeySet();
     private Path localArchive;
     private InstalledIndex installedIndex;
     private AtomicLong localBudget;
@@ -134,7 +166,10 @@ public final class PlatformGraphCache {
     private record Entry(String config, byte[] code, int count, byte[] bindings, String dictionary, int offset, byte[] encoding, boolean positions, boolean trivial) {
     }
 
-    private record InstalledIndex(String catalog, byte[] contents) {
+    private static final String TRUFFLE_RUNTIME = "lib/truffle/builder/truffle-runtime-svm.jar";
+    private String truffleRuntimeBinding;
+
+    private record InstalledIndex(String catalog, byte[] contents, String truffleRuntime) {
     }
 
     private PlatformGraphCache(Path output, boolean finalGraphs) {
@@ -211,7 +246,7 @@ public final class PlatformGraphCache {
                 cache.verifiedMethods = ConcurrentHashMap.newKeySet();
             }
             if (installedIndex != null && finalGraphs && !host.buildingImageLayer()) {
-                cache.discover(host.graphCacheDependencies(), home, installedIndex, suffix);
+                cache.discover(host.graphCacheDependencies(), home, installedIndex, suffix, new AtomicLong(EXPANDED_LIMIT));
             }
             if (cache.trace) {
                 System.out.printf("Platform graph archive %s loaded in %d ms%n", path, (System.nanoTime() - start) / 1_000_000);
@@ -224,23 +259,63 @@ public final class PlatformGraphCache {
     }
 
     static PlatformGraphCache openDependencies(Path home, String profile, List<Path> paths) throws IOException {
-        if (paths.isEmpty()) {
+        Path pack = home.resolve("lib/svm/rote/sdk-methods.zip");
+        boolean hasPack = Files.isRegularFile(pack);
+        if (paths.isEmpty() && !hasPack) {
             return null;
         }
         var cache = new PlatformGraphCache(null, true);
-        cache.discover(paths, home, null, profile);
-        return cache.dependencies.isEmpty() ? null : cache;
+        var budget = new AtomicLong(EXPANDED_LIMIT);
+        InstalledIndex platform = null;
+        if (hasPack) {
+            platform = validatedIndex(home, home.resolve("lib/svm/rote/encoded" + profile), true);
+            cache.loadMethods(pack, platform.catalog, true, budget);
+            if (cache.methods != null) {
+                cache.openLocal(platform, budget, "sdk" + profile);
+            }
+        }
+        cache.discover(paths, home, platform, profile, budget);
+        return cache.dependencies.isEmpty() && cache.methods == null ? null : cache;
     }
 
-    private void discover(List<Path> paths, Path home, InstalledIndex platform, String profile) throws IOException {
+    private void loadMethods(Path pack, String binding, boolean sdk, AtomicLong budget) {
+        try {
+            methods = pack == null ? null : RoteMethodPack.read(pack, binding, sdk, budget);
+        } catch (IOException | RuntimeException | StackOverflowError e) {
+            if (trace) {
+                System.out.printf("Rote methods ignored %s (%s)%n", pack, e.getMessage());
+            }
+        }
+    }
+
+    private void openLocal(InstalledIndex platform, AtomicLong budget, String filename) {
+        installedIndex = platform;
+        localBudget = budget;
+        String defaultRoot = System.getenv().getOrDefault("XDG_CACHE_HOME", GraalServices.getSavedProperty("user.home") + "/.cache");
+        var root = Path.of(GraalServices.getSavedProperty("svm.rote.cacheDir", defaultRoot));
+        localArchive = root.resolve("graalvm/native-image/rote-v2").resolve(platform.catalog).resolve(filename);
+        loadLocal();
+    }
+
+    private void discover(List<Path> paths, Path home, InstalledIndex platform, String profile, AtomicLong budget) throws IOException {
+        var classifiers = new RoteClassifiers(paths, home.resolve("lib/svm/rote/maven"));
         var ambiguous = new HashSet<String>();
-        var budget = new AtomicLong(EXPANDED_LIMIT);
         int ownersLeft = DEPENDENCY_OWNER_LIMIT;
         int archivesLeft = DEPENDENCY_ARCHIVE_LIMIT;
         for (Path path : new HashSet<>(paths)) {
             RoteDependency index;
+            Path methodsPath;
+            RoteMethodPack standalone = null;
             try {
-                index = RoteDependency.read(path);
+                index = RoteDependency.read(path, classifiers);
+                methodsPath = Files.isRegularFile(path) ? classifiers.find(path, RoteClassifiers.METHODS) : null;
+                if (index == null && methodsPath != null) {
+                    String artifact = RoteDependency.binaryDigest(path);
+                    standalone = RoteMethodPack.read(methodsPath, artifact, false, budget);
+                    if (standalone != null) {
+                        index = standalone.dependency(path, artifact);
+                    }
+                }
             } catch (IOException | RuntimeException | StackOverflowError e) {
                 // Facts are optional. Malformed JSON, including pathological nesting, is a miss.
                 if (trace) {
@@ -265,13 +340,14 @@ public final class PlatformGraphCache {
                 }
                 var cache = new PlatformGraphCache(null, true);
                 cache.dependency = index;
-                cache.installedIndex = platform;
-                cache.localBudget = budget;
                 cache.owners.addAll(index.owners());
-                String defaultRoot = System.getenv().getOrDefault("XDG_CACHE_HOME", GraalServices.getSavedProperty("user.home") + "/.cache");
-                var root = Path.of(GraalServices.getSavedProperty("svm.rote.cacheDir", defaultRoot));
-                cache.localArchive = root.resolve("graalvm/native-image/rote-v2").resolve(platform.catalog).resolve(index.key() + profile);
-                cache.loadLocal();
+                if (standalone != null) {
+                    // No declaration projection, so do not populate a broader local cache.
+                    cache.methods = standalone;
+                } else {
+                    cache.loadMethods(methodsPath, index.artifact(), false, budget);
+                    cache.openLocal(platform, budget, index.key() + profile);
+                }
                 for (String owner : index.owners()) {
                     if (dependencies.putIfAbsent(owner, cache) != null) {
                         ambiguous.add(owner);
@@ -287,10 +363,45 @@ public final class PlatformGraphCache {
             }
         }
         ambiguous.forEach(dependencies::remove);
+        if (platform != null && (GraalServices.getSavedProperty("svm.roteCode.read") != null || GraalServices.getSavedProperty("svm.roteCode.write") != null)) {
+            // Keep only the verified JAR bindings after the graph cache closes. Directories and
+            // owners supplied by multiple inputs cannot participate in native code reuse.
+            String sdk = HexFormat.of().formatHex(RoteDependency.sha256().digest(platform.contents));
+            if (platform.truffleRuntime != null) {
+                truffleRuntimeBinding = sdk + "/" + platform.truffleRuntime;
+            }
+            var bindings = new HashMap<Path, Artifact>();
+            dependencies.forEach((owner, cache) -> {
+                RoteDependency index = cache.dependency;
+                if (index.artifact() != null) {
+                    artifacts.put(owner, bindings.computeIfAbsent(index.binary(), path -> new Artifact(index, sdk + "/" + index.artifact())));
+                }
+            });
+        }
+    }
+
+    public String artifact(AnalysisType owner) {
+        return artifacts.isEmpty() ? null : boundArtifacts.computeIfAbsent(owner, this::bindArtifact);
+    }
+
+    private String bindArtifact(AnalysisType owner) {
+        if (!owner.getWrapped().isHidden()) {
+            var input = artifacts.get(JVMCIReflectionUtil.getTypeDescriptor(owner));
+            if (input != null && input.index.matches(GuestAccess.get().getCodeSourceLocation(owner.getWrapped()))) {
+                return input.binding;
+            }
+            // Truffle stamps can narrow to an implementation supplied by the builder itself.
+            // Bind it only when validatedIndex checked this exact SDK JAR.
+            if (input == null && truffleRuntimeBinding != null && "org.graalvm.truffle.runtime.svm".equals(GuestAccess.get().getModule(owner.getWrapped()).getName()) &&
+                            RoteMethodPack.matchesSDKJar(TRUFFLE_RUNTIME, GuestAccess.get().getCodeSourceLocation(owner.getWrapped()))) {
+                return truffleRuntimeBinding;
+            }
+        }
+        return null;
     }
 
     private void loadLocal() {
-        if (!Files.isRegularFile(localArchive, LinkOption.NOFOLLOW_LINKS) || localBudget.get() == 0) {
+        if (!Files.isRegularFile(localArchive, LinkOption.NOFOLLOW_LINKS) || localBudget.get() <= 0) {
             return;
         }
         try {
@@ -309,6 +420,7 @@ public final class PlatformGraphCache {
             }
         } catch (IOException | IllegalArgumentException | UnsupportedOperationException e) {
             entries.clear();
+            localSummaries.clear();
         }
     }
 
@@ -334,7 +446,7 @@ public final class PlatformGraphCache {
 
     /** Share one budget across both previously cached and newly captured dependency graphs. */
     private boolean reserve(String key, Entry entry) {
-        long bytesNeeded = 64L + entry.code.length + entry.bindings.length + entry.encoding.length +
+        long bytesNeeded = 64L + Long.BYTES + entry.code.length + entry.bindings.length + entry.encoding.length +
                         3L * (key.length() + entry.config.length() + entry.dictionary.length());
         if (entries.size() >= ENTRY_LIMIT || localBudget.get() < bytesNeeded) {
             return false;
@@ -384,7 +496,7 @@ public final class PlatformGraphCache {
                 validateFile(home.resolve(name), index.getProperty(name));
             }
         }
-        return new InstalledIndex(catalog, contents);
+        return new InstalledIndex(catalog, contents, index.getProperty(TRUFFLE_RUNTIME));
     }
 
     private static void validateFile(Path path, String expected) throws IOException {
@@ -403,7 +515,7 @@ public final class PlatformGraphCache {
     }
 
     private boolean includesOwner(AnalysisMethod method) {
-        return (output != null && owners.isEmpty()) || owners.contains(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()));
+        return (localArchive != null && dependency == null) || (output != null && owners.isEmpty()) || owners.contains(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()));
     }
 
     static boolean supportedCode(byte[] code) {
@@ -432,10 +544,14 @@ public final class PlatformGraphCache {
 
     /**
      * A dependency cache is keyed by the owning JAR and SDK, not by the application's other
-     * dependencies. Permit only leaves whose external references can be ruled out. Fixed-width
-     * instructions also let this check reject truncated bytecode without advancing past the end.
+     * dependencies. Permit leaves and indexed static calls subject to the same-class checks in
+     * plainTarget. Fixed-width instructions let this check reject truncated bytecode.
      */
     static boolean supportedDependencyCode(byte[] code) {
+        return supportedDependencyCode(code, false);
+    }
+
+    static boolean supportedDependencyCode(byte[] code, boolean withFlow) {
         if (code.length == 0 || code.length > 65535) {
             return false;
         }
@@ -445,7 +561,7 @@ public final class PlatformGraphCache {
             if (length == 0 || length > code.length - bci ||
                             !(op < Bytecodes.LDC || op > Bytecodes.LDC2_W && op <= Bytecodes.GOTO ||
                                             op >= Bytecodes.IRETURN && op <= Bytecodes.RETURN || op == Bytecodes.GETFIELD || op == Bytecodes.PUTFIELD ||
-                                            op == Bytecodes.IFNULL || op == Bytecodes.IFNONNULL || op == Bytecodes.GOTO_W)) {
+                                            op == Bytecodes.IFNULL || op == Bytecodes.IFNONNULL || op == Bytecodes.GOTO_W || withFlow && op == Bytecodes.INVOKESTATIC)) {
                 return false;
             }
             bci += length;
@@ -453,14 +569,19 @@ public final class PlatformGraphCache {
         return true;
     }
 
-    private static boolean selfContained(PointsToAnalysis bb, AnalysisMethod method) {
+    private boolean indexedFlow(AnalysisMethod method) {
+        return dependency != null && methods != null && methods.flow(GraphSymbols.key(method)) != null;
+    }
+
+    private static boolean selfContained(PointsToAnalysis bb, AnalysisMethod method, boolean allowObject) {
         var type = method.getDeclaringClass();
         var signature = method.getSignature();
-        if (type.isInterface() || !bb.getObjectType().equals(type.getSuperclass()) || type.getInterfaces().length != 0 || signature.getReturnKind().isObject()) {
+        if (type.isInterface() || !bb.getObjectType().equals(type.getSuperclass()) || type.getInterfaces().length != 0 ||
+                        signature.getReturnKind().isObject() && !(allowObject && signature.getReturnType().equals(bb.getObjectType()))) {
             return false;
         }
         for (int i = 0; i < signature.getParameterCount(false); i++) {
-            if (!signature.getParameterKind(i).isPrimitive()) {
+            if (!signature.getParameterKind(i).isPrimitive() && !(allowObject && signature.getParameterType(i).equals(bb.getObjectType()))) {
                 return false;
             }
         }
@@ -468,14 +589,19 @@ public final class PlatformGraphCache {
     }
 
     private boolean eligible(PointsToAnalysis bb, AnalysisMethod method) {
+        return eligible(bb, method, false, false);
+    }
+
+    private boolean eligible(PointsToAnalysis bb, AnalysisMethod method, boolean template, boolean flow) {
         // A substitution wrapper must never pass as the original, even if it compares equal.
-        if (!method.isOriginalMethod() || method.isConstructor() || method.isClassInitializer() || method.isSynchronized() ||
+        if (!method.isOriginalMethod() || !flow && method.isConstructor() || method.isClassInitializer() || method.isSynchronized() ||
                         !Equivalence.IDENTITY.equals(method.getWrapped(), OriginalMethodProvider.getOriginalMethod(method)) || method.getExceptionHandlers().length != 0) {
             return false;
         }
         if (dependency != null) {
             var owner = method.getWrapped().getDeclaringClass();
-            return !owner.isHidden() && selfContained(bb, method) && dependency.matches(GuestAccess.get().getCodeSourceLocation(owner));
+            // Templates validate their own operands, including any field references, before binding.
+            return !owner.isHidden() && (template || selfContained(bb, method, indexedFlow(method))) && dependency.matches(GuestAccess.get().getCodeSourceLocation(owner));
         }
         return platformMethod(bb, method);
     }
@@ -552,6 +678,11 @@ public final class PlatformGraphCache {
                         symbols.register(target.getDeclaringClass());
                         target.toParameterList().forEach(symbols::register);
                         symbols.register(target.getSignature().getReturnType());
+                        if (dependency != null) {
+                            // An invoke with an unwind edge also refers to the exception object's
+                            // stamp. A private JAR dictionary never sees the JDK's exception graphs.
+                            symbols.register(bb.getMetaAccess().lookupJavaType(Throwable.class));
+                        }
                     }
                 } else if (op == Bytecodes.LDC || op == Bytecodes.LDC_W || op == Bytecodes.LDC2_W) {
                     if (!(method.getWrapped().getConstantPool().lookupConstant(stream.readCPI(), false) instanceof PrimitiveConstant value)) {
@@ -566,10 +697,14 @@ public final class PlatformGraphCache {
         return settings.length() < 16000 ? settings.toString() : null;
     }
 
-    private static boolean plainTarget(PointsToAnalysis bb, AnalysisMethod caller, AnalysisMethod target, int op, GraphBuilderConfiguration config, StructuredGraph graph) {
+    private boolean plainTarget(PointsToAnalysis bb, AnalysisMethod caller, AnalysisMethod target, int op, GraphBuilderConfiguration config, StructuredGraph graph) {
         // A static call outside the declaring class may require class initialization. Plugins can
         // register effects that are not represented in the graph, even if a call survives.
-        return target.isOriginalMethod() && Equivalence.IDENTITY.equals(target.getWrapped(), OriginalMethodProvider.getOriginalMethod(target)) && platformMethod(bb, target) &&
+        // A dependency call needs no further class path assumption when the callee is a static
+        // member of the same class, with only primitive or java.lang.Object boundary values.
+        boolean local = dependency != null && op == Bytecodes.INVOKESTATIC && indexedFlow(caller) && caller.getDeclaringClass().equals(target.getDeclaringClass()) &&
+                        selfContained(bb, target, true);
+        return target.isOriginalMethod() && Equivalence.IDENTITY.equals(target.getWrapped(), OriginalMethodProvider.getOriginalMethod(target)) && (local || platformMethod(bb, target)) &&
                         (op == Bytecodes.INVOKESTATIC ? caller.getDeclaringClass().equals(target.getDeclaringClass()) && target.isStatic() : !target.isStatic()) &&
                         !JVMCIReflectionUtil.getTypeDescriptor(target.getDeclaringClass()).startsWith("Ljava/lang/invoke/") &&
                         config.getPlugins().getInvocationPlugins().lookupInvocation(target, true, false, graph.getOptions()) == null;
@@ -607,6 +742,23 @@ public final class PlatformGraphCache {
         return finalGraphs;
     }
 
+    /** A target module is read only if the host elects to compile one of its live functions. */
+    public record Bitcode(Path pack, Map<String, String> digests, Set<String> symbols) {
+        public byte[] read(String target) throws IOException {
+            String expected = digests.get(target);
+            if (expected == null || Files.size(pack) > 128 * 1024 * 1024) {
+                throw new IOException("Missing Rote target " + target);
+            }
+            try (var zip = new ZipFile(pack.toFile())) {
+                byte[] data = RoteDependency.member(zip, "META-INF/rote/" + target + ".bc", 4 * 1024 * 1024);
+                if (!HexFormat.of().formatHex(RoteDependency.sha256().digest(data)).equals(expected)) {
+                    throw new IOException("Damaged Rote target " + target);
+                }
+                return data;
+            }
+        }
+    }
+
     /** Only hosts which can restore all effects of a supported parse may opt in. */
     public interface FinalGraphSupport {
         String configuration(PointsToAnalysis analysis, AnalysisMethod method);
@@ -621,6 +773,9 @@ public final class PlatformGraphCache {
         boolean isTrivial(AnalysisMethod method);
 
         void replay(AnalysisMethod method, boolean trivial);
+
+        default void registerBitcode(AnalysisMethod method, Bitcode module, String symbol) {
+        }
     }
 
     final class Request {
@@ -672,10 +827,12 @@ public final class PlatformGraphCache {
             if (prior == null) {
                 if (fresh != null) {
                     String key = GraphSymbols.key(method);
-                    if (dependency == null) {
+                    if (localArchive == null) {
                         entries.put(key, fresh);
                     } else {
-                        entries.computeIfAbsent(key, ignored -> reserve(key, fresh) ? fresh : null);
+                        if (entries.computeIfAbsent(key, ignored -> reserve(key, fresh) ? fresh : null) == fresh && !verify) {
+                            analysis.flowCache().localMethods.put(method, new LocalAnalysis(PlatformGraphCache.this, key, 0));
+                        }
                     }
                 }
             } else {
@@ -693,6 +850,164 @@ public final class PlatformGraphCache {
         return recorded.length() > host.length() && recorded.charAt(host.length()) == '|' && recorded.startsWith(host);
     }
 
+    /** Called with live parameters, after the host has had a chance to supply a graph or intrinsic. */
+    public boolean restoreMethodGraph(PointsToAnalysis analysis, AnalysisMethod method, StructuredGraph graph, GraphBuilderConfiguration config, FinalGraphSupport support,
+                    FrameStateBuilder frame, RoteAccessGraph.Access access) {
+        if (!finalGraphs || method.getCodeSize() > 256 || GraalOptions.DeoptALot.getValue(graph.getOptions()) ||
+                        config.insertFullInfopoints() || !config.getSkippedExceptionTypes().isEmpty()) {
+            return false;
+        }
+        var cache = dependencies.getOrDefault(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()), this);
+        if (cache.methods == null) {
+            return false;
+        }
+        String key = GraphSymbols.key(method);
+        var expression = cache.methods.lookup(key);
+        var template = cache.methods.template(key);
+        var flow = cache.methods.flow(key);
+        if ((expression != null ? 1 : 0) + (template != null ? 1 : 0) + (flow != null ? 1 : 0) != 1 ||
+                        !cache.eligible(analysis, method, true, flow != null) || support.configuration(analysis, method) == null) {
+            return false;
+        }
+        if (cache.dependency == null) {
+            var owner = method.getWrapped().getDeclaringClass();
+            String source = expression != null ? expression.source() : template != null ? template.source() : flow.source();
+            if (!source.equals(GuestAccess.get().getModule(owner).getName()) && !RoteMethodPack.matchesSDKJar(source, GuestAccess.get().getCodeSourceLocation(owner))) {
+                return false;
+            }
+        }
+        if (flow != null) {
+            // Use the normal host block map for calls and exceptional exits. The block builder
+            // and the flow builder consume the same validated def-use edges.
+            bindFlow(cache, flow, method);
+            return false;
+        }
+        if (template != null) {
+            boolean matched = template.loop() ? method.isStatic() && RoteLoopGraph.restore(method, graph, frame, template.recipe(), verify) :
+                            RoteAccessGraph.restore(analysis, method, graph, frame, template.recipe(), verify, access);
+            if (!matched) {
+                cache.templateMisses.increment();
+            } else if (verify) {
+                cache.templateVerified.increment();
+            } else if (template.loop()) {
+                cache.loopHits.increment();
+            } else {
+                accessMethods.add(method);
+                cache.accessHits.increment();
+            }
+            return matched && !verify;
+        }
+        if (!method.isStatic()) {
+            return false;
+        }
+        var scalar = new RoteScalarGraph(expression);
+        if (!scalar.matches(method)) {
+            cache.scalarMisses.increment();
+            return false;
+        }
+        if (verify) {
+            cache.scalarVerified.increment();
+            return false;
+        }
+        scalar.restore(graph, frame);
+        scalarMethods.add(method);
+        if (expression.symbol() != null) {
+            support.registerBitcode(method, cache.methods.bitcode(), expression.symbol());
+        }
+        cache.scalarHits.increment();
+        return true;
+    }
+
+    record FlowBinding(PlatformGraphCache origin, RoteFlowRecipe recipe) {
+        void replayed(int calls, int allocations, int fields) {
+            origin.flowReplayed.increment();
+            origin.flowCalls.add(calls);
+            origin.flowAllocations.add(allocations);
+            origin.flowFields.add(fields);
+        }
+
+        void changed() {
+            origin.flowChanged.increment();
+        }
+    }
+
+    FlowBinding flow(AnalysisMethod method) {
+        return flowBindings.get(method);
+    }
+
+    private static String className(String descriptor) {
+        return descriptor.startsWith("L") && descriptor.endsWith(";") ? descriptor.substring(1, descriptor.length() - 1) : descriptor;
+    }
+
+    private static String reference(AnalysisMethod method, BytecodeStream stream, int bci, int op) {
+        // Query the original pool, without creating analysis entities or initializing classes.
+        // The live parser still handles substitutions, dispatch, linkage and exception edges.
+        var original = method.getWrapped();
+        var pool = original.getConstantPool();
+        stream.setBCI(bci);
+        int index = stream.readCPI();
+        if (op == Bytecodes.NEW) {
+            return className(JVMCIReflectionUtil.getTypeDescriptor(pool.lookupType(index, op)));
+        }
+        if (op >= Bytecodes.GETSTATIC && op <= Bytecodes.PUTFIELD) {
+            var field = pool.lookupField(index, original, op);
+            return className(JVMCIReflectionUtil.getTypeDescriptor(field.getDeclaringClass())) + "." + field.getName() + ":" + JVMCIReflectionUtil.getTypeDescriptor(field.getType());
+        }
+        var target = pool.lookupMethod(index, op, original);
+        return className(JVMCIReflectionUtil.getTypeDescriptor(target.getDeclaringClass())) + "." + target.getName() + ":" + target.getSignature().toMethodDescriptor();
+    }
+
+    private void bindFlow(PlatformGraphCache cache, RoteMethodPack.Flow flow, AnalysisMethod method) {
+        long start = cache.cpuTime();
+        try {
+            var recipe = flow.decode();
+            byte[] bytes = method.getCode();
+            var stream = new BytecodeStream(bytes);
+            if (!recipe.matches(bytes, method.getSignature().toMethodDescriptor(), method.isStatic(), (bci, op) -> reference(method, stream, bci, op))) {
+                cache.flowRejected.increment();
+            } else if (verify) {
+                cache.flowVerified.increment();
+            } else {
+                flowBindings.put(method, new FlowBinding(cache, recipe));
+                cache.flowBound.increment();
+            }
+        } catch (IOException | LinkageError | RuntimeException unavailable) {
+            cache.flowRejected.increment();
+        } finally {
+            cache.flowBindTime.add(cache.cpuTime() - start);
+        }
+    }
+
+    public RoteFlowRecipe boundFlow(AnalysisMethod method) {
+        var binding = flowBindings.get(method);
+        return binding == null ? null : binding.recipe;
+    }
+
+    record LocalAnalysis(PlatformGraphCache cache, String key, long effects) {
+        void record(StructuredGraph graph) {
+            long summary = RoteAnalysisSummary.describe(graph);
+            if (summary != 0) {
+                cache.localSummaries.put(key, summary);
+            }
+        }
+
+        void replayed() {
+            cache.localReplays.increment();
+        }
+    }
+
+    LocalAnalysis localAnalysis(AnalysisMethod method) {
+        return localMethods.get(method);
+    }
+
+    public boolean hasSummary(AnalysisMethod method) {
+        return scalarMethods.contains(method) || accessMethods.contains(method);
+    }
+
+    void usedSummary(AnalysisMethod method) {
+        (accessMethods.contains(method) ? accessSummaries : summaries).increment();
+    }
+
     Request prepare(PointsToAnalysis analysis, AnalysisMethod method, StructuredGraph graph, GraphBuilderConfiguration config, FinalGraphSupport support) {
         if (!dependencies.isEmpty()) {
             PlatformGraphCache cache = dependencies.get(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()));
@@ -703,13 +1018,19 @@ public final class PlatformGraphCache {
         if (config.insertFullInfopoints() || !config.getSkippedExceptionTypes().isEmpty() || !includesOwner(method)) {
             return null;
         }
-        Entry prior = output == null ? entries.get(GraphSymbols.key(method)) : null;
-        if ((output == null && dependency == null && prior == null) || !eligible(analysis, method)) {
+        String key = output == null ? GraphSymbols.key(method) : null;
+        // Shipped graphs are rebound directly on every build. Keep their graph encodings
+        // out of the local cache, which is verified against the ordinary bytecode parser.
+        if (methods != null && (methods.lookup(key) != null || methods.template(key) != null)) {
+            return null;
+        }
+        Entry prior = output == null ? entries.get(key) : null;
+        if ((output == null && localArchive == null && prior == null) || !eligible(analysis, method)) {
             return null;
         }
         long start = cpuTime();
         byte[] code = method.getCode();
-        if (code == null || !(dependency == null ? supportedCode(code, true) : supportedDependencyCode(code)) || prior != null && !Arrays.equals(code, prior.code)) {
+        if (code == null || !(dependency == null ? supportedCode(code, true) : supportedDependencyCode(code, indexedFlow(method))) || prior != null && !Arrays.equals(code, prior.code)) {
             return null;
         }
         String host = support.configuration(analysis, method);
@@ -748,6 +1069,12 @@ public final class PlatformGraphCache {
         }
         var encoded = new EncodedGraph(prior.encoding, prior.offset, objects, classes, null, graph.isRecordingInlinedMethods() ? List.of() : null, false, prior.positions);
         support.replay(method, prior.trivial);
+        if (localArchive != null) {
+            Long effects = localSummaries.get(key);
+            if (effects != null) {
+                analysis.flowCache().localMethods.put(method, new LocalAnalysis(this, key, effects));
+            }
+        }
         decodeTime.add(cpuTime() - bound);
         hits.increment();
         bytes.add(prior.encoding.length);
@@ -945,7 +1272,7 @@ public final class PlatformGraphCache {
     private byte[] archive() throws IOException {
         var buffer = new ByteArrayOutputStream();
         try (var out = new DataOutputStream(new GZIPOutputStream(buffer))) {
-            if (dependency != null) {
+            if (localArchive != null) {
                 out.writeUTF(LOCAL_FORMAT);
                 out.writeUTF(localArchive.getFileName().toString());
                 writeBytes(out, installedIndex.contents);
@@ -971,6 +1298,9 @@ public final class PlatformGraphCache {
                 if (finalGraphs) {
                     out.writeBoolean(entry.trivial);
                 }
+                if (localArchive != null) {
+                    out.writeLong(localSummaries.getOrDefault(key, 0L));
+                }
                 if (out.size() > EXPANDED_LIMIT || buffer.size() > COMPRESSED_LIMIT) {
                     throw new IOException("Oversized platform graph archive");
                 }
@@ -987,8 +1317,8 @@ public final class PlatformGraphCache {
             throw new IOException("Invalid platform graph archive size");
         }
         try (var in = new DataInputStream(new ByteArrayInputStream(data))) {
-            if (dependency != null) {
-                // Check the JAR + facts key, selected profile and the exact validated SDK index.
+            if (localArchive != null) {
+                // Check the local archive key, selected profile and the exact validated SDK index.
                 // A renamed archive or changed compiler JAR must miss even if runtime() matches.
                 if (!LOCAL_FORMAT.equals(in.readUTF()) || !localArchive.getFileName().toString().equals(in.readUTF()) ||
                                 in.readInt() != installedIndex.contents.length || !Arrays.equals(in.readNBytes(installedIndex.contents.length), installedIndex.contents)) {
@@ -1017,6 +1347,12 @@ public final class PlatformGraphCache {
                     throw new IOException("Undeclared dependency graph owner");
                 }
                 Entry entry = new Entry(in.readUTF(), readBytes(in), in.readInt(), readBytes(in), in.readUTF(), in.readInt(), readBytes(in), in.readBoolean(), finalGraphs && in.readBoolean());
+                if (localArchive != null) {
+                    long effects = in.readLong();
+                    if (effects != 0) {
+                        localSummaries.put(key, effects);
+                    }
+                }
                 if (entry.count <= 0 || entry.count > 1_000_000 || entry.code.length > 65535 || entry.dictionary.isEmpty() ||
                                 entry.offset < 0 || entry.offset >= entry.encoding.length || entries.put(key, entry) != null) {
                     throw new IOException("Invalid platform graph entry");
@@ -1053,8 +1389,19 @@ public final class PlatformGraphCache {
             cache.finish();
         }
         dependencies.clear();
-        if (dependency != null) {
+        if (localArchive != null) {
             saveLocal();
+        }
+        if (trace && methods != null) {
+            System.out.printf("Rote methods %s indexed=%d restored=%d rejected=%d verified=%d%n", dependency == null ? "SDK" : dependency.binary(),
+                            methods.size(), scalarHits.sum(), scalarMisses.sum(), scalarVerified.sum());
+            System.out.printf("Rote graph templates %s indexed=%d access=%d loops=%d rejected=%d verified=%d%n", dependency == null ? "SDK" : dependency.binary(),
+                            methods.templateCount(), accessHits.sum(), loopHits.sum(), templateMisses.sum(), templateVerified.sum());
+            System.out.printf("Rote flows %s indexed=%d bound=%d rejected=%d verified=%d replayed=%d changed=%d calls=%d allocations=%d fields=%d bind_cpu_ns=%d%n",
+                            dependency == null ? "SDK" : dependency.binary(), methods.flowCount(), flowBound.sum(), flowRejected.sum(), flowVerified.sum(), flowReplayed.sum(),
+                            flowChanged.sum(), flowCalls.sum(), flowAllocations.sum(), flowFields.sum(), flowBindTime.sum());
+        }
+        if (dependency != null) {
             if (trace) {
                 System.out.printf("Rote dependency %s captured=%d skipped=%d verified=%d%n", dependency.binary(), entries.size() - initialSize, hits.sum(), verified.sum());
             }
@@ -1071,6 +1418,21 @@ public final class PlatformGraphCache {
             System.out.printf(report,
                             bindTime.sum() / 1_000_000, parserTime.sum() / 1_000_000, decodeTime.sum() / 1_000_000);
         }
+        if (trace && !scalarMethods.isEmpty()) {
+            System.out.printf("Rote scalar analysis summaries=%d%n", summaries.sum());
+        }
+        if (trace && !accessMethods.isEmpty()) {
+            System.out.printf("Rote access analysis summaries=%d%n", accessSummaries.sum());
+        }
+        if (trace && localArchive != null) {
+            System.out.printf("Rote local analysis %s summaries=%d replayed=%d%n", dependency == null ? "SDK" : dependency.binary(), localSummaries.size(), localReplays.sum());
+        }
+        localMethods.clear();
+        localSummaries.clear();
+        flowBindings.clear();
+        methods = null;
+        accessMethods.clear();
+        scalarMethods.clear();
         owners.clear();
         entries.clear();
         dictionaries.clear();

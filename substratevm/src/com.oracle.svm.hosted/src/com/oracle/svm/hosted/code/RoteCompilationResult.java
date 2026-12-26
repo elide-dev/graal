@@ -36,19 +36,23 @@ import java.util.Map;
 
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.core.graal.code.SubstrateBackend.SubstrateMarkId;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
 import com.oracle.svm.core.heap.SubstrateReferenceMap;
+import com.oracle.svm.core.snippets.ImplicitExceptions;
 import com.oracle.svm.hosted.image.RelocatableBuffer;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.code.DebugInfo;
+import jdk.vm.ci.code.VirtualObject;
 import jdk.vm.ci.code.site.Call;
 import jdk.vm.ci.code.site.Reference;
 
@@ -65,23 +69,29 @@ final class RoteCompilationResult {
     }
 
     static String key(HostedMethod method) {
-        return JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()) + "." + method.getName() + method.getSignature().toMethodDescriptor();
+        return JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()) + "." + method.getName() + method.getSignature().toMethodDescriptor() + (method.isDeoptTarget() ? "#deopt" : "");
     }
 
     // Lowering can introduce new calls, e.g., an overflow slow path. Their ABI is not
     // necessarily included in the encoded input graph. Word types can also have a different
     // storage kind than the Java reference kind in the method descriptor.
     private static String methodBinding(HostedMethod method) {
-        if (!method.isOriginalMethod() || method.isEntryPoint() || method.getCallingConventionKind().isCustom()) {
+        if (!(method.isOriginalMethod() || method.isDeoptTarget()) || method.isEntryPoint() || method.getCallingConventionKind().isCustom()) {
             return null;
         }
         var owner = method.getDeclaringClass();
-        String module = CompilationGraphFingerprint.platformModule(owner);
-        if (module == null) {
+        String origin = CompilationGraphFingerprint.origin(owner);
+        // ImplicitExceptions has @FactoryMethodMarker and is excluded from general core
+        // graph reuse. Lowering can still call its registered slow paths, e.g. for a null
+        // getClass receiver. Bind only foreign call targets on the exact guest SDK class.
+        if (origin == null && method.isForeignCallTarget() && GuestAccess.get().lookupType(ImplicitExceptions.class).equals(owner.getWrapped().getWrapped())) {
+            origin = "sdk/implicit-exception";
+        }
+        if (origin == null) {
             return null;
         }
         var signature = method.getSignature();
-        var result = new StringBuilder(module).append('/').append(method.getCallingConventionKind().name()).append('/').append(method.getModifiers())
+        var result = new StringBuilder(origin).append('/').append(method.getCallingConventionKind().name()).append('/').append(method.getModifiers())
                         .append('/').append(method.hasCalleeSavedRegisters()).append('/').append(method.getCodeSize()).append('/');
         if (!method.isStatic()) {
             result.append(owner.getStorageKind().getTypeChar());
@@ -118,21 +128,21 @@ final class RoteCompilationResult {
             if (annotation instanceof CompilationResult.CodeComment) {
                 continue;
             }
-            if (!(annotation instanceof HostedPatcher) || patches.put(annotation.getPosition(), annotation) != null) {
+            if (!(annotation instanceof HostedPatcher || annotation instanceof HostedImageHeapConstantPatch) || patches.put(annotation.getPosition(), annotation) != null) {
                 return null;
             }
         }
         return patches;
     }
 
-    static byte[] encode(HostedMethod method, CompilationResult result) throws IOException {
+    static byte[] encode(HostedMethod method, CompilationResult result, CompilationGraphFingerprint.Bindings bindings) throws IOException {
         String architecture = SubstrateTarget.getArchitecture().getName();
         if (!supported(architecture) || !(result instanceof SharedCompilationResult shared) || result.getTargetCodeSize() <= 0 || result.getTargetCodeSize() > LIMIT ||
                         result.getEntryBCI() != -1 || result.getBytecodeSize() < 0 ||
                         result.getAssumptions() != null || result.getSpeculationLog() != null || result.getCustomStackArea() != null ||
-                        result.hasUnsafeAccess() || !result.getSourceMappings().isEmpty() || !result.getDataPatches().isEmpty() ||
+                        result.hasUnsafeAccess() != bindings.unsafeAccess || !result.getSourceMappings().isEmpty() ||
                         result.getDataSection().iterator().hasNext() || result.getMethodDependencies() == null || result.getMethodDependencies().length != 1 ||
-                        !method.equals(result.getRootMethod()) || shared.hasDeoptSlot() || result instanceof SubstrateCompilationResult) {
+                        !method.equals(result.getRootMethod()) || !RoteDeoptTargets.valid(method, result) || shared.hasDeoptSlot() || result instanceof SubstrateCompilationResult) {
             return null;
         }
         var bytes = new ByteArrayOutputStream();
@@ -168,31 +178,58 @@ final class RoteCompilationResult {
             }
             out.writeInt(result.getInfopoints().size());
             for (var point : result.getInfopoints()) {
-                if (!(point instanceof Call call) || !call.direct || !(call.target instanceof HostedMethod target) ||
-                                target.forceIndirectCall() || !directCall(patches.remove(call.pcOffset), call, result) || !writeMethod(out, target)) {
+                if (method.isDeoptTarget()) {
+                    out.writeBoolean(point instanceof DeoptEntryInfopoint);
+                    if (point instanceof DeoptEntryInfopoint) {
+                        out.writeInt(point.pcOffset);
+                        if (!writeDebug(out, point.debugInfo, bindings)) {
+                            return null;
+                        }
+                        continue;
+                    }
+                }
+                if (!(point instanceof Call call) || !(call.target instanceof HostedMethod target) || !target.isOriginalMethod() || target.forceIndirectCall() || !writeMethod(out, target)) {
                     return null;
                 }
+                if (call.direct) {
+                    if (!directCall(patches.remove(call.pcOffset), call, result)) {
+                        return null;
+                    }
+                } else if (!bindings.dispatches.contains(target) || patches.containsKey(call.pcOffset) ||
+                                !validDispatchInstruction(architecture, call.pcOffset, call.size, result.getTargetCode(), result.getTargetCodeSize())) {
+                    return null;
+                }
+                out.writeBoolean(call.direct);
                 out.writeInt(call.pcOffset);
                 out.writeInt(call.size);
                 out.writeBoolean(result.isValidCallDeoptimizationState(call));
                 out.writeBoolean(call.debugInfo != null);
-                if (call.debugInfo != null && !writeDebug(out, call.debugInfo)) {
+                if (call.debugInfo != null && !writeDebug(out, call.debugInfo, bindings)) {
                     return null;
                 }
             }
-            if (!patches.isEmpty()) {
+            if (!RoteHeapPatches.write(out, result, patches, bindings, architecture) || !patches.isEmpty()) {
                 return null;
             }
         }
-        return bytes.size() <= LIMIT ? bytes.toByteArray() : null;
+        if (bytes.size() > LIMIT) {
+            return null;
+        }
+        byte[] archive = bytes.toByteArray();
+        if (bindings.staticFields != null && !bindings.staticFields.normalize(result, archive)) {
+            return null;
+        }
+        return archive;
     }
 
-    private static boolean writeDebug(DataOutputStream out, DebugInfo info) throws IOException {
-        if (info.getVirtualObjectMapping() != null || info.getCalleeSaveInfo() != null || !info.hasFrame() ||
+    private static boolean writeDebug(DataOutputStream out, DebugInfo info, CompilationGraphFingerprint.Bindings bindings) throws IOException {
+        if (info.getCalleeSaveInfo() != null || !info.hasFrame() ||
                         !(info.getReferenceMap() instanceof SubstrateReferenceMap refs) || !refs.hasNoDerivedOffsets()) {
             return false;
         }
-        if (!writeFrame(out, info.frame(), 0)) {
+        var objects = info.getVirtualObjectMapping();
+        if (!RoteVirtualObjects.write(out, objects, bindings == null ? List.of() : bindings.virtualLayouts) || !writeFrame(out, info.frame(), 0, objects, bindings) ||
+                        !RoteVirtualObjects.reachable(info.frame(), objects)) {
             return false;
         }
         var iterator = refs.getOffsets();
@@ -205,12 +242,12 @@ final class RoteCompilationResult {
         return true;
     }
 
-    private static boolean writeFrame(DataOutputStream out, BytecodeFrame frame, int depth) throws IOException {
+    private static boolean writeFrame(DataOutputStream out, BytecodeFrame frame, int depth, VirtualObject[] objects, CompilationGraphFingerprint.Bindings bindings) throws IOException {
         out.writeBoolean(frame != null);
         if (frame == null) {
             return true;
         }
-        if (depth >= MAX_FRAMES || !writeFrame(out, frame.caller(), depth + 1) ||
+        if (depth >= MAX_FRAMES || !writeFrame(out, frame.caller(), depth + 1, objects, bindings) ||
                         !(frame.getMethod() instanceof HostedMethod owner) || !writeMethod(out, owner)) {
             return false;
         }
@@ -219,26 +256,32 @@ final class RoteCompilationResult {
         out.writeInt(frame.numStack);
         out.writeBoolean(frame.rethrowException);
         out.writeBoolean(frame.duringCall);
-        return RoteFrameValues.write(out, frame);
+        return RoteFrameValues.write(out, frame, objects, bindings);
     }
 
-    private static BytecodeFrame readFrame(DataInputStream in, Map<String, HostedMethod> symbols, int depth) throws IOException {
+    private static BytecodeFrame readFrame(DataInputStream in, Map<String, HostedMethod> symbols, int depth, VirtualObject[] objects, CompilationGraphFingerprint.Bindings bindings) throws IOException {
         if (!in.readBoolean()) {
             return null;
         }
         if (depth >= MAX_FRAMES) {
             throw new IOException("Too many inlined frames");
         }
-        var caller = readFrame(in, symbols, depth + 1);
-        return RoteFrameValues.read(in, caller, readMethod(in, symbols), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean());
+        var caller = readFrame(in, symbols, depth + 1, objects, bindings);
+        var owner = readMethod(in, symbols);
+        if (!owner.isOriginalMethod() && (bindings == null || !owner.equals(bindings.deoptTarget))) {
+            throw new IOException("Unexpected deoptimization frame");
+        }
+        return RoteFrameValues.read(in, caller, owner, in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean(), objects, bindings);
     }
 
-    private static DebugInfo readDebug(DataInputStream in, Map<String, HostedMethod> symbols) throws IOException {
-        var frame = readFrame(in, symbols, 0);
-        if (frame == null) {
-            throw new IOException("Missing bytecode frame");
+    private static DebugInfo readDebug(DataInputStream in, Map<String, HostedMethod> symbols, CompilationGraphFingerprint.Bindings bindings, int totalFrameSize) throws IOException {
+        var objects = RoteVirtualObjects.read(in, bindings == null ? List.of() : bindings.virtualLayouts);
+        var frame = readFrame(in, symbols, 0, objects, bindings);
+        if (frame == null || !RoteVirtualObjects.reachable(frame, objects)) {
+            throw new IOException("Missing bytecode frame or unreachable virtual object");
         }
-        var info = new DebugInfo(frame);
+        RoteFrameValues.validateOffsets(frame, objects, totalFrameSize);
+        var info = new DebugInfo(frame, objects);
         var refs = new SubstrateReferenceMap();
         int nextMin = -LIMIT;
         while (in.readBoolean()) {
@@ -262,12 +305,19 @@ final class RoteCompilationResult {
         return value;
     }
 
-    static void decode(HostedMethod method, SharedCompilationResult result, byte[] data, Map<String, HostedMethod> symbols) throws IOException {
-        readBody(result, data, symbols, SubstrateTarget.getArchitecture().getName());
+    static void decode(HostedMethod method, SharedCompilationResult result, byte[] data, Map<String, HostedMethod> symbols, CompilationGraphFingerprint.Bindings bindings) throws IOException {
+        readBody(result, data, symbols, SubstrateTarget.getArchitecture().getName(), bindings);
+        if (!RoteDeoptTargets.valid(method, result)) {
+            throw new IOException("Invalid deoptimization target frames");
+        }
         result.setMethodDependencies(method, List.of());
     }
 
     static void readBody(SharedCompilationResult result, byte[] data, Map<String, HostedMethod> symbols, String architecture) throws IOException {
+        readBody(result, data, symbols, architecture, null);
+    }
+
+    private static void readBody(SharedCompilationResult result, byte[] data, Map<String, HostedMethod> symbols, String architecture, CompilationGraphFingerprint.Bindings bindings) throws IOException {
         if (!supported(architecture) || data.length > LIMIT) {
             throw new IOException("Unsupported target or oversized compilation");
         }
@@ -282,6 +332,7 @@ final class RoteCompilationResult {
                 throw new IOException("Unexpected OSR entry in precompiled code");
             }
             result.setEntryBCI(-1);
+            result.setHasUnsafeAccess(bindings != null && bindings.unsafeAccess);
             result.setBytecodeSize(bounded(in, Integer.MAX_VALUE));
             int totalFrameSize = bounded(in, LIMIT);
             result.setTotalFrameSize(totalFrameSize);
@@ -335,25 +386,45 @@ final class RoteCompilationResult {
                 }
                 result.recordExceptionHandler(pc, handler);
             }
-            int callCount = bounded(in, size / 4);
-            BitSet patched = callCount > 1 ? new BitSet() : null;
+            int callCount = bounded(in, size / (amd64 ? 2 : 4));
+            BitSet patched = new BitSet();
             for (int n = callCount; n > 0; n--) {
+                if (bindings != null && bindings.deoptTarget != null && in.readBoolean()) {
+                    int entryPC = bounded(in, size - 1);
+                    result.addInfopoint(new DeoptEntryInfopoint(entryPC, readDebug(in, symbols, bindings, totalFrameSize)));
+                    continue;
+                }
                 HostedMethod target = readMethod(in, symbols);
+                if (!target.isOriginalMethod()) {
+                    throw new IOException("Invalid call to deoptimization target");
+                }
+                int kind = in.readUnsignedByte();
+                boolean direct = kind == 1;
                 int pc = bounded(in, size);
                 int length = bounded(in, 6);
-                if (target.forceIndirectCall() || !validInstruction(architecture, pc, length, result.getTargetCode(), size)) {
-                    throw new IOException("Invalid direct call");
+                if (kind > 1 || target.forceIndirectCall()) {
+                    throw new IOException("Invalid call kind");
                 }
-                if (patched != null) {
-                    claimPatch(patched, pc, length);
+                if (direct) {
+                    if (!validInstruction(architecture, pc, length, result.getTargetCode(), size)) {
+                        throw new IOException("Invalid direct call");
+                    }
+                } else if (bindings == null || !bindings.dispatches.contains(target) || !validDispatchInstruction(architecture, pc, length, result.getTargetCode(), size)) {
+                    throw new IOException("Invalid virtual dispatch");
                 }
+                claimPatch(patched, pc, length);
                 boolean valid = in.readBoolean();
-                var call = result.recordCall(pc, length, target, in.readBoolean() ? readDebug(in, symbols) : null, true);
+                var call = result.recordCall(pc, length, target, in.readBoolean() ? readDebug(in, symbols, bindings, totalFrameSize) : null, direct);
                 if (!valid) {
                     result.recordCallInvalidForDeoptimization(call);
                 }
-                result.addAnnotation(new CallPatch(pc, length));
+                // Indirect calls keep their live dispatch target for ensureCalleesCompiled,
+                // but load the address from the receiver and have no call displacement.
+                if (direct) {
+                    result.addAnnotation(new CallPatch(pc, length));
+                }
             }
+            RoteHeapPatches.read(in, result, patched, bindings, amd64);
             if (in.available() != 0) {
                 throw new IOException("Trailing target metadata");
             }
@@ -367,7 +438,7 @@ final class RoteCompilationResult {
     static void claimPatch(BitSet patched, int pc, int length) throws IOException {
         int next = patched.nextSetBit(pc);
         if (next >= 0 && next < pc + length) {
-            throw new IOException("Overlapping precompiled call sites");
+            throw new IOException("Overlapping precompiled patch sites");
         }
         patched.set(pc, pc + length);
     }
@@ -383,6 +454,19 @@ final class RoteCompilationResult {
         }
         return !architecture.equalsIgnoreCase("AMD64") || annotation instanceof HostedPatcher.ContiguousOperandPatchSite patch && patch.instructionPosition() == pc &&
                         patch.operandSize() == 4 && patch.operandPosition() == pc + call.size - 4 && patch.nextInstructionPosition() == pc + call.size;
+    }
+
+    static boolean validDispatchInstruction(String architecture, int pc, int size, byte[] code, int limit) {
+        if (pc < 0 || size < 2 || size > 4 || limit < size || limit > code.length || pc > limit - size) {
+            return false;
+        }
+        // SubstrateAMD64NodeLIRBuilder uses CALL RAX for ordinary Java dispatch.
+        // SubstrateAArch64NodeLIRBuilder uses BLR LR. Neither has a relocatable operand.
+        if (architecture.equalsIgnoreCase("AMD64")) {
+            return size == 2 && code[pc] == (byte) 0xff && code[pc + 1] == (byte) 0xd0;
+        }
+        return architecture.equalsIgnoreCase("AArch64") && size == 4 && (pc & 3) == 0 &&
+                        code[pc] == (byte) 0xc0 && code[pc + 1] == 0x03 && code[pc + 2] == 0x3f && code[pc + 3] == (byte) 0xd6;
     }
 
     static boolean validInstruction(String architecture, int pc, int size, byte[] code, int limit) {

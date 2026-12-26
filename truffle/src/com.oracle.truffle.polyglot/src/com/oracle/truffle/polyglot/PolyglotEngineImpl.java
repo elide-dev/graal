@@ -528,12 +528,16 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
             return;
         }
         runtimeInitialized = true;
-        if (ImageInfo.inImageRuntimeCode()) {
-            // we do not need to trigger runtime in native image
+        if (ImageInfo.inImageRuntimeCode() || (ImageInfo.inImageBuildtimeCode() && inEnginePreInitialization)) {
+            /*
+             * Native Image initializes the runtime on first use. Creating a dummy call target
+             * during engine preinitialization would leave a weak reference in the instrumentation
+             * handler, making image reachability depend on when the builder collects the root.
+             */
             return;
         }
 
-        // we crate a dummy node
+        // Create a dummy node.
         RootNode node = RootNode.createConstantNode(42);
         // since we are not entered we need to set the sharing layer here
         EngineAccessor.NODES.setSharingLayer(node, context.layer);

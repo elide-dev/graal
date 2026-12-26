@@ -30,6 +30,8 @@ import java.util.List;
 import org.junit.Assert;
 import org.junit.Test;
 
+import com.oracle.svm.core.meta.SubstrateMethodRefStamp;
+
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.StampPair;
 import jdk.graal.compiler.nodes.EncodedGraph;
@@ -65,6 +67,12 @@ public class CompilationGraphFingerprintTest {
         Assert.assertNotNull(left);
         Assert.assertNotNull(right);
         Assert.assertFalse(Arrays.equals(left, right));
+    }
+
+    @Test
+    public void methodReferenceStampsBindNullabilityAndRepresentation() {
+        different(graph(SubstrateMethodRefStamp.pointerNonNull()), graph(SubstrateMethodRefStamp.pointerAlwaysNull()));
+        different(graph(SubstrateMethodRefStamp.pointerNonNull()), graph(SubstrateMethodRefStamp.offsetNonNull()));
     }
 
     @Test

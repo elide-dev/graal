@@ -24,7 +24,9 @@
  */
 package com.oracle.graal.pointsto.results;
 
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -146,6 +148,18 @@ public abstract class StrengthenGraphs {
      * provides a proper hashCode.
      */
     record CachedJavaMethodProfile(JavaMethodProfile profile, int hash) {
+        static CachedJavaMethodProfile create(double notRecordedProb, JavaMethodProfile.ProfiledMethod[] items, Comparator<JavaMethodProfile.ProfiledMethod> order) {
+            /* The interning hash must use the same target order as the profile. */
+            if (order != null && items.length > 1) {
+                Arrays.sort(items, order);
+            }
+            int hashCode = 0;
+            for (var item : items) {
+                hashCode = hashCode * 31 + item.getMethod().hashCode();
+            }
+            return new CachedJavaMethodProfile(new JavaMethodProfile(notRecordedProb, items), hashCode);
+        }
+
         @Override
         public int hashCode() {
             return hash;
@@ -172,6 +186,7 @@ public abstract class StrengthenGraphs {
 
     /* Cached option values to avoid repeated option lookup. */
     private final int analysisSizeCutoff;
+    private final Comparator<JavaMethodProfile.ProfiledMethod> syntheticMethodOrder;
     protected final boolean strengthenGraphWithConstants;
 
     private final StrengthenGraphsCounters beforeCounters;
@@ -183,6 +198,11 @@ public abstract class StrengthenGraphs {
     protected final boolean buildingSharedLayer;
 
     public StrengthenGraphs(BigBang bb, Universe converter) {
+        this(bb, converter, null);
+    }
+
+    protected StrengthenGraphs(BigBang bb, Universe converter, Comparator<JavaMethodProfile.ProfiledMethod> syntheticMethodOrder) {
+        this.syntheticMethodOrder = syntheticMethodOrder;
         this.bb = bb;
         this.converter = converter;
 
@@ -448,7 +468,6 @@ public abstract class StrengthenGraphs {
 
     private CachedJavaMethodProfile createMethodProfile(Collection<AnalysisMethod> callees, boolean injectNotRecordedProbability) {
         JavaMethodProfile.ProfiledMethod[] pitems = new JavaMethodProfile.ProfiledMethod[callees.size()];
-        int hashCode = 0;
         final double notRecordedProb = injectNotRecordedProbability ? BranchProbabilityNode.EXTREMELY_SLOW_PATH_PROBABILITY : 0.0d;
         final double probability = (1.0 - notRecordedProb) / pitems.length;
 
@@ -456,9 +475,8 @@ public abstract class StrengthenGraphs {
         for (AnalysisMethod aMethod : callees) {
             ResolvedJavaMethod convertedMethod = converter == null ? aMethod : converter.lookup(aMethod);
             pitems[idx++] = new JavaMethodProfile.ProfiledMethod(convertedMethod, probability);
-            hashCode = hashCode * 31 + convertedMethod.hashCode();
         }
-        return new CachedJavaMethodProfile(new JavaMethodProfile(notRecordedProb, pitems), hashCode);
+        return CachedJavaMethodProfile.create(notRecordedProb, pitems, syntheticMethodOrder);
     }
 }
 

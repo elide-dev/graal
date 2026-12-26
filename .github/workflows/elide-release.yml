@@ -46,7 +46,8 @@ concurrency:
 
 env:
   GRAALJS_REPOSITORY: elide-dev/graaljs
-  # Keep SDK precomputation out of release builds, including on persistent runners.
+  # Extract facts directly. Never select the application training and machine-code matrix.
+  ROTE_RELEASE_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
   ROTE_PLATFORM_PRODUCER: ""
   GRAALJS_REF: 2a6531b1e816b14dbfb10e256ce146d7b40d47a3
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
@@ -247,6 +248,14 @@ jobs:
       # natives would otherwise ship with this release.
       - name: Remove previous output
         run: rm -rf out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee build-dist.out build-ee.out graalvm-home.txt cet-work cet-static-libs "${RUNNER_TEMP}"/graalvm-ee-*
+      - name: Check out the Rote JDK declaration producer
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: elide-dev/rote
+          ref: 1456a2ac15871052b8cff90436f64fba70e88b21
+          path: rote
+          sparse-checkout: experiments/17-intellij-index/full
+          persist-credentials: false
       # Use the published bundles on all four platforms. Only Linux installs the full toolchain.
       - name: Fetch and verify the Elide toolchain
         id: tools
@@ -848,6 +857,20 @@ jobs:
           home=$(grep '^home=' build-ee.out | cut -d= -f2-)
           ./graal/ci/elide/check-guest-release.sh "${home}" "${WS}/out/maven" "${VERSION}"
 
+      - name: Stage the pinned LLVM assembler and optimizer for release assembly
+        if: matrix.maven
+        run: |
+          home=$(grep '^home=' build-dist.out | cut -d= -f2-)
+          python3 graal/ci/elide/test-rote-methods.py "$home" "$ELIDE_TOOLCHAIN_HOME/bin"
+          mkdir -p out/rote/bin
+          cp -L "${ELIDE_TOOLCHAIN_HOME}/bin/"{llvm-as,opt} out/rote/bin/
+      - name: Upload Rote method facts for assembly
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: rote-${{ matrix.platform }}
+          path: out/rote
+          if-no-files-found: error
+          retention-days: 7
       - name: Upload distribution
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
@@ -869,7 +892,7 @@ jobs:
       - name: Clean up
         if: always()
         run: |
-          rm -rf graal graaljs graalpython labs-openjdk cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
+          rm -rf graal graaljs graalpython labs-openjdk rote cosmo-jdk-src cosmo-work cosmo-static-libs mx out smoke smoke-ee smoke-ee-js lto-check llvm-backend-check jdwp-check jdwp-check-ee labsjdk cet-work cet-static-libs build-dist.out build-ee.out graalvm-home.txt "${RUNNER_TEMP}/jdks" "${RUNNER_TEMP}/maven.tar.gz" "${RUNNER_TEMP}"/apache-maven-* "${RUNNER_TEMP}"/graalvm-ee-*
           df -Pk . | awk 'NR==2 {printf "free after cleanup: %d GB\n", $4 / 1024 / 1024}'
 
   sanitizer-natives:
@@ -976,12 +999,14 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           path: graal-src
-          sparse-checkout: ci/elide
+          sparse-checkout: |
+            ci/elide
+            substratevm/src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow
       - name: Prepare a clean assembly workspace
         shell: bash
         run: |
           # The sparse checkout leaves these job outputs from previous runs on persistent runners.
-          rm -rf -- stage natives graal-ci
+          rm -rf -- stage natives graal-ci rote-inputs
           ln -s graal-src/ci/elide graal-ci
       - name: Refuse to overwrite a published version
         if: needs.meta.outputs.publish == 'true'
@@ -1043,6 +1068,20 @@ jobs:
             fi
           done
           (cd "stage/${VERSION}/dist" && sha256sum --strict -c -- *.sha256)
+      - name: Download method facts and pinned LLVM tools
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: rote-*
+          merge-multiple: true
+          path: rote-inputs
+      - name: Assemble portable graphs and bitcode in every standard SDK and Maven repository
+        shell: bash
+        run: |
+          chmod +x rote-inputs/bin/{llvm-as,opt}
+          args=()
+          if [ "$BUILD_EE" != true ]; then args+=(--ce-only); fi
+          python3 graal-ci/package-rote.py stage "$VERSION" rote-inputs "${args[@]}"
+          (cd "stage/$VERSION/dist" && sha256sum --strict -c -- *.sha256)
       - name: Stage component repositories with merged native resources
         shell: bash
         run: |
@@ -1099,7 +1138,11 @@ jobs:
               js | python) repo="graal${ga%/*}" ;;
               truffle | tools) repo=replay ;;
             esac
-            for suffix in .jar .pom; do
+            suffixes=(.jar .pom)
+            if [ -f "stage/$VERSION/org/graalvm/$ga/$VERSION/${ga##*/}-$VERSION-rote-index.jar" ]; then
+              suffixes+=(-rote-index.jar -rote-methods.jar)
+            fi
+            for suffix in "${suffixes[@]}"; do
               file="org/graalvm/${ga}/${VERSION}/${ga##*/}-${VERSION}${suffix}"
               for root in "${VERSION}" "${repo}/${VERSION}"; do
                 curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published${suffix}"

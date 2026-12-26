@@ -87,7 +87,10 @@ if [ -d "${staged_home}/lib/svm/tools/llvm-backend" ]; then
   echo "llvm_backend_addon=${OUT}/${ADDON_NAME}.tar.gz"
 fi
 
-if [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
+if [ -n "${ROTE_RELEASE_PRODUCER:-}" ]; then
+  "${MX_PYTHON:-python3}" "$WORKSPACE/graal/ci/elide/platform-facts.py" "$staged_home" "$WORKSPACE/$ROTE_RELEASE_PRODUCER" \
+    --declarations-only --release-methods "$OUT/../rote/$NAME.zip"
+elif [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
   "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/platform-facts.py" "${staged_home}" "${WORKSPACE}/${ROTE_PLATFORM_PRODUCER}"
 fi
 

@@ -47,14 +47,69 @@ import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 
 import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.java.BytecodeParserOptions;
+import jdk.graal.compiler.nodes.BeginNode;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
+import jdk.graal.compiler.nodes.IfNode;
+import jdk.graal.compiler.nodes.LogicConstantNode;
+import jdk.graal.compiler.nodes.ProfileData.BranchProbabilityData;
+import jdk.graal.compiler.nodes.ReturnNode;
 import jdk.graal.compiler.nodes.StartNode;
+import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
+import jdk.graal.compiler.nodes.java.FinalFieldBarrierNode;
 import jdk.graal.compiler.options.OptionValues;
 
 public class PlatformGraphCacheTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void localBranchRequiresBothArmsAndKeepsTheOptimizer() {
+        var options = new OptionValues(OptionValues.newOptionMap());
+        var graph = new StructuredGraph.Builder(options, DebugContext.disabled(options)).build();
+        var taken = graph.add(new BeginNode());
+        var skipped = graph.add(new BeginNode());
+        graph.start().setNext(graph.add(new IfNode(LogicConstantNode.tautology(graph), taken, skipped, BranchProbabilityData.unknown())));
+        taken.setNext(graph.add(new ReturnNode(null)));
+        Assert.assertEquals(0, RoteAnalysisSummary.describe(graph));
+        skipped.setNext(graph.add(new ReturnNode(null)));
+        long effects = RoteAnalysisSummary.describe(graph);
+        Assert.assertNotEquals(0, effects);
+        Assert.assertFalse(RoteAnalysisSummary.straightLine(effects));
+        graph.addBeforeFixed(taken.next(), graph.add(new FinalFieldBarrierNode(null)));
+        Assert.assertNotEquals(effects, RoteAnalysisSummary.describe(graph));
+    }
+
+    @Test
+    public void localAnalysisRequiresACompleteBoundedChain() {
+        var options = new OptionValues(OptionValues.newOptionMap());
+        var graph = new StructuredGraph.Builder(options, DebugContext.disabled(options)).build();
+        Assert.assertEquals(0, RoteAnalysisSummary.describe(graph));
+        var ret = graph.add(new ReturnNode(null));
+        graph.start().setNext(ret);
+        long previous = RoteAnalysisSummary.describe(graph);
+        Assert.assertNotEquals(0, previous);
+        for (int i = 1; i < Long.BYTES; i++) {
+            graph.addBeforeFixed(ret, graph.add(new FinalFieldBarrierNode(null)));
+            long current = RoteAnalysisSummary.describe(graph);
+            Assert.assertNotEquals(0, current);
+            Assert.assertNotEquals(previous, current);
+            previous = current;
+        }
+        graph.addBeforeFixed(ret, graph.add(new FinalFieldBarrierNode(null)));
+        Assert.assertEquals(0, RoteAnalysisSummary.describe(graph));
+    }
+
+    @Test
+    public void localAnalysisRejectsUnrecognizedFixedNodes() {
+        var options = new OptionValues(OptionValues.newOptionMap());
+        var graph = new StructuredGraph.Builder(options, DebugContext.disabled(options)).build();
+        var begin = graph.add(new BeginNode());
+        graph.start().setNext(begin);
+        begin.setNext(graph.add(new ReturnNode(null)));
+        Assert.assertEquals(0, RoteAnalysisSummary.describe(graph));
+    }
 
     @Test
     public void hostProfileRequiresAnExactDelimitedMatch() {
@@ -93,12 +148,14 @@ public class PlatformGraphCacheTest {
         Files.createFile(home.resolve("release"));
         Files.createFile(builder.resolve("svm.jar"));
         Files.createFile(builder.resolve("pointsto.jar"));
+        Files.createFile(Files.createDirectories(home.resolve("lib/truffle/builder")).resolve("truffle-runtime-svm.jar"));
         Files.writeString(directory.resolve("platform.properties"), """
                         platform=%1$s
                         release=%1$s
                         lib/modules=%1$s
                         lib/svm/builder/svm.jar=%1$s
                         lib/svm/builder/pointsto.jar=%1$s
+                        lib/truffle/builder/truffle-runtime-svm.jar=%1$s
                         encoded.bin=%1$s
                         """.formatted(empty));
         return home;
@@ -111,7 +168,7 @@ public class PlatformGraphCacheTest {
         Path modules = home.resolve("lib/modules");
         Path pointsto = home.resolve("lib/svm/builder/pointsto.jar");
         PlatformGraphCache.validateInstalledArchive(home, archive);
-        for (var file : new Path[]{archive, modules, pointsto}) {
+        for (var file : new Path[]{archive, modules, pointsto, home.resolve("lib/truffle/builder/truffle-runtime-svm.jar")}) {
             Files.writeString(file, "changed");
             Assert.assertThrows(IOException.class, () -> PlatformGraphCache.validateInstalledArchive(home, archive));
             Files.writeString(file, "");
@@ -150,6 +207,19 @@ public class PlatformGraphCacheTest {
         Assert.assertNull(PlatformGraphCache.openDependencies(home, profile, List.of(home)));
         Files.writeString(jar, "stale");
         Assert.assertNull(PlatformGraphCache.openDependencies(home, profile, List.of(jar)));
+    }
+
+    @Test
+    public void sdkBundledClassifierRequiresExactLibraryBinding() throws IOException, NoSuchAlgorithmException {
+        Path home = installPlatform();
+        Path binary = indexedJar(home);
+        Path directory = Files.createDirectories(home.resolve("lib/svm/rote/maven/org/graalvm/example/1"));
+        Files.move(home.resolve("dependency-rote-index.jar"), directory.resolve("dependency-rote-index.jar"));
+        var cache = PlatformGraphCache.openDependencies(home, "-locals.bin", List.of(binary));
+        Assert.assertNotNull(cache);
+        cache.finish();
+        Files.writeString(binary, "replaced");
+        Assert.assertNull(PlatformGraphCache.openDependencies(home, "-locals.bin", List.of(binary)));
     }
 
     @Test

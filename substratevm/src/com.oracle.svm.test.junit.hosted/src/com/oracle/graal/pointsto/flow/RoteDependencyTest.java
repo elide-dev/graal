@@ -28,7 +28,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HexFormat;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.jar.JarFile;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -68,6 +71,52 @@ public class RoteDependencyTest {
         }
     }
 
+    private static String digest(byte[] bytes) {
+        return HexFormat.of().formatHex(RoteDependency.sha256().digest(bytes));
+    }
+
+    private Path methodPack(String artifact, boolean duplicate, boolean corrupt) throws IOException {
+        String symbol = "rote_" + artifact + "_0";
+        String row = "[\"jar\",\"dep/Choice\",\"choose\",\"(I)I\",\"" + symbol + "\"]\n";
+        byte[] functions = row.repeat(duplicate ? 2 : 1).getBytes(StandardCharsets.UTF_8);
+        byte[] graphs = (symbol + "\t(I)I\tParameter:0\tReturn:0\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] portable = {0x42, 0x43, (byte) 0xc0, (byte) 0xde};
+        byte[] manifest = """
+                        {"format":"rote-jvm-methods-v1","release":25,"artifact":"%s","graphs":1,
+                         "graphFormat":"graal-scalar-v1","analysisFormat":"scalar-return-v1",
+                         "functions":"%s","graphDigest":"%s","bitcode":{"portable":"%s"}}
+                        """.formatted(artifact, digest(functions), digest(graphs), digest(portable)).getBytes(StandardCharsets.UTF_8);
+        if (corrupt) {
+            graphs[0] = 'x';
+        }
+        Path pack = Files.createTempFile(temporary.getRoot().toPath(), "dep-", "-rote-methods.jar");
+        try (var out = new ZipOutputStream(Files.newOutputStream(pack))) {
+            entry(out, "META-INF/rote/manifest.json", manifest);
+            entry(out, "META-INF/rote/functions.jsonl", functions);
+            entry(out, "META-INF/rote/graphs.tsv", graphs);
+            entry(out, "META-INF/rote/portable.bc", portable);
+        }
+        return pack;
+    }
+
+    @Test
+    public void standaloneMethodsRequireAnExactArtifactAndUnambiguousIndex() throws IOException {
+        Path binary = jar(new byte[]{1}, null, null);
+        String artifact = RoteDependency.binaryDigest(binary);
+        Path path = methodPack(artifact, false, false);
+        var budget = new AtomicLong(8192);
+        var methods = RoteMethodPack.read(path, artifact, false, budget);
+        String key = "Ldep/Choice;.choose(I)I";
+        Assert.assertEquals("(I)I", methods.lookup(key).descriptor());
+        Assert.assertEquals(Set.of("Ldep/Choice;"), methods.dependency(binary, artifact).owners());
+        Assert.assertNull(RoteMethodPack.read(methodPack(artifact, true, false), artifact, false, budget).lookup(key));
+        Assert.assertThrows(IOException.class, () -> RoteMethodPack.read(path, "0".repeat(64), false, budget));
+        Assert.assertThrows(IOException.class, () -> RoteMethodPack.read(path, artifact, true, budget));
+        Assert.assertThrows(IOException.class, () -> RoteMethodPack.read(path, artifact, false, new AtomicLong(1)));
+        Path corrupt = methodPack(artifact, false, true);
+        Assert.assertThrows(IOException.class, () -> RoteMethodPack.read(corrupt, artifact, false, budget));
+    }
+
     private static byte[] facts(String binding, String extra) {
         return """
                         {"format":"rote-jvm-native-v1","release":"%d","artifact":"%s","declarations":{
@@ -91,6 +140,39 @@ public class RoteDependencyTest {
         Assert.assertFalse(index.matches(original.toUri().toURL()));
         Assert.assertFalse(index.matches(null));
         Assert.assertNotEquals(index.key(), RoteDependency.read(jar(code, binding, facts(binding, "null"))).key());
+    }
+
+    @Test
+    public void indexedClassDirectoryRequiresTheCurrentClassSet() throws IOException {
+        byte[] code = {1, 2, 3};
+        String digest = binding(jar(code, null, null));
+        Path root = temporary.newFolder("classes").toPath();
+        Path metadata = Files.createDirectories(root.resolve("META-INF/rote"));
+        Path file = Files.createDirectories(root.resolve("dep")).resolve("Choice.class");
+        Files.write(file, code);
+        Files.write(metadata.resolve("facts.json"), facts(digest, "null"));
+        Files.writeString(metadata.resolve("artifact.sha256"), digest + "\n");
+        var index = RoteDependency.read(root);
+        Assert.assertEquals(Set.of("Ldep/Choice;"), index.owners());
+        Assert.assertTrue(index.matches(root.toUri().toURL()));
+        Files.write(file, new byte[]{4});
+        Assert.assertThrows(IOException.class, () -> RoteDependency.read(root));
+    }
+
+    @Test
+    public void explicitClassifiersTakePrecedenceAndAmbiguityIsRejected() throws IOException {
+        Path home = temporary.newFolder("sdk").toPath();
+        Path binary = temporary.newFile("library.jar").toPath();
+        String classifier = "library-rote-index.jar";
+        Path bundled = Files.createFile(home.resolve(classifier));
+        Path listed = Files.createFile(temporary.newFolder("first").toPath().resolve(classifier));
+        Path other = Files.createFile(temporary.newFolder("second").toPath().resolve(classifier));
+        Assert.assertEquals(bundled, new RoteClassifiers(List.of(), home).find(binary, RoteClassifiers.INDEX));
+        Assert.assertEquals(listed, new RoteClassifiers(List.of(listed), home).find(binary, RoteClassifiers.INDEX));
+        var conflict = new RoteClassifiers(List.of(listed, other), home);
+        Assert.assertThrows(IOException.class, () -> conflict.find(binary, RoteClassifiers.INDEX));
+        Path sibling = Files.createFile(binary.resolveSibling(classifier));
+        Assert.assertEquals(sibling, conflict.find(binary, RoteClassifiers.INDEX));
     }
 
     @Test

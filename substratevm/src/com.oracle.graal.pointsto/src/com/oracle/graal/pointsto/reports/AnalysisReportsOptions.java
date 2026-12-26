@@ -33,7 +33,7 @@ import jdk.graal.compiler.options.OptionKey;
 
 public class AnalysisReportsOptions {
 
-    @Option(help = "Report method flow construction time and allocation by module or code source.")//
+    @Option(help = "Report method flow construction time and allocation, and hosted compilation time by module or code source.")//
     public static final OptionKey<Boolean> PrintMethodFlowProfile = new OptionKey<>(false);
 
     @Option(help = "Print analysis results statistics.")//

@@ -257,6 +257,73 @@ Only parsing within a full method flow build contributes to the report.
 Workers can run concurrently, so their totals can exceed elapsed analysis time.
 Use a separate build with profiling disabled to measure end-to-end performance.
 
+### Compilation Costs by Origin
+
+A full Native Image build with `-H:+PrintMethodFlowProfile` also writes _method_compilation_profile_ followed by the image name, timestamp, and _.csv_ extension.
+The compilation report groups tasks by declaring module or code source, source location, phase, and outcome.
+The phases are `hosted_parse`, `inline`, and `compile`.
+The `tasks` column counts completed measurements.
+The `cpu_ns` column reports worker CPU time, or `worker_ns` reports elapsed worker time when the CPU counter is unavailable.
+The `compile` rows also show where the worker spent that time.
+Columns starting with `lookup_` cover preparing a cache key, checking the archive, and restoring a match.
+Columns starting with `prefix_` cover the compiler phases run to reach the inlining checkpoint.
+Columns starting with `compiler_` cover Graal compilation after a miss, including code generation.
+Columns starting with `capture_` cover encoding the result and comparing it with a recorded compilation during verification.
+These columns use the same `_cpu_ns` or `_worker_ns` suffix as the total.
+The total already includes these costs.
+
+The `code_reused` outcome identifies a hit before high-tier optimization.
+The outcomes `code_deopt_record`, `code_deopt_verify`, and `code_deopt_reused` identify deoptimization targets separately from ordinary compilations.
+For explicit archives, `code_post_inline_record`, `code_post_inline_verify`, and `code_post_inline_reused` identify recordings, verification matches, and reuse after hosted inlining.
+When the Truffle host inliner loads a callee graph, the corresponding outcomes are `code_post_host_inline_record`, `code_post_host_inline_verify`, and `code_post_host_inline_reused`.
+These outcomes indicate that the inliner examined a callee, even if it eventually retained the call.
+A hit at this stage includes time spent running the inliners and binding the entry.
+
+Add `-J-Dsvm.roteCode.explain=true` during recording to group graph rejections by their first cause.
+For example, `code_post_host_inline_ineligible/indirect-call` measures compilations that still contain an indirect call after the Truffle host inliner examined a callee.
+The time in that row includes the work to finish those compilations.
+It does not estimate how much of the time a cache hit could save.
+A read-only build skips fingerprinting when the archive lacks an entry, so that build usually reports `code_no_entry` instead.
+
+With `-J-Dsvm.graphCache.trace=true`, the `Rote restored bindings` line counts reused compilations by feature.
+The `method_load` count covers dispatch table lookups and `method_reference` covers method addresses that the linker must resolve.
+The `arraycopy`, `copy_of`, and `sdk_root` counts cover array copies, copies that create a new array, and SDK constants reached through static fields.
+A method can contribute to more than one count.
+
+Use the same JARs, compiler settings, and application revision when comparing the CPU time of those tasks with a build that has code reuse disabled.
+A hit does not tell you what a fresh compilation would have cost.
+
+From a source checkout, use the following command to combine the two reports from the same build.
+Replace the example paths with your own files.
+
+```shell
+python3 ci/elide/profile-rote-cost.py --flow reports/flow.csv --compile reports/compile.csv \
+    --trace build.log --top 20
+```
+
+The optional `--trace` input reads the log of a build with `-J-Dsvm.graphCache.trace=true`.
+Use `--json` for machine-readable output.
+Compare the same input JARs, target, and compiler settings with and without reuse.
+Method CPU time excludes other work such as global propagation, image layout, and linking.
+
+For an elapsed-time comparison, run the small Truffle benchmark from a source checkout on Linux.
+It requires a staged SDK with Rote data and locally built Truffle and SDK JARs.
+Pass `--truffle-classpath` to specify the JARs explicitly.
+
+```shell
+python3 ci/elide/check-rote-inlining.py "$JAVA_HOME" --truffle --phase-benchmark \
+    --work-dir ./measurements --roots 16 --pairs 2
+```
+
+The benchmark records and verifies a code archive, edits the application, and compares three builds of the edited application.
+The first disables Rote, the second enables graph and analysis reuse, and the third also reuses compiled code.
+The benchmark reverses the order on alternate repetitions and keeps bitcode linkage disabled in all three modes.
+Each timed build writes _phases.json_ under the work directory.
+The `stage_ms` values measure elapsed milliseconds.
+For example, `classlist` measures class discovery, `analysis` includes global propagation, and `link` measures the native linker invocation.
+The `write` time includes linking.
+Do not add nested stage times or worker CPU times to the elapsed build time.
+
 ## Report Files
 
 The reports are generated in the `reports` subdirectory, relative to the build directory.

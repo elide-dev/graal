@@ -36,11 +36,14 @@ import org.junit.Test;
 
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
 import com.oracle.svm.core.meta.CompressedNullConstant;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.core.common.LIRKind;
 import jdk.vm.ci.code.Architecture;
+import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.code.StackSlot;
+import jdk.vm.ci.code.VirtualObject;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaValue;
@@ -97,6 +100,27 @@ public class RoteFrameValuesTest {
     }
 
     @Test
+    public void checksRelativeOffsetsInCallersAndVirtualValues() throws IOException, NoSuchMethodException {
+        var method = GuestAccess.get().getProviders().getMetaAccess().lookupJavaMethod(Object.class.getMethod("hashCode"));
+        var kind = LIRKind.value(ARCH.getPlatformKind(JavaKind.Int));
+        var kinds = new JavaKind[]{JavaKind.Int};
+        var caller = new BytecodeFrame(null, method, 0, false, false, new JavaValue[]{StackSlot.get(kind, -32, true)}, kinds, 1, 0, 0);
+        var frame = new BytecodeFrame(caller, method, 0, false, false, new JavaValue[]{StackSlot.get(kind, 8, true)}, kinds, 1, 0, 0);
+        RoteFrameValues.validateOffsets(frame, null, 32);
+        Assert.assertThrows(IOException.class, () -> RoteFrameValues.validateOffsets(frame, null, 16));
+
+        var object = VirtualObject.get(null, 0);
+        var objects = new VirtualObject[]{object};
+        object.setValues(new JavaValue[]{StackSlot.get(kind, -48, true)}, kinds);
+        Assert.assertThrows(IOException.class, () -> RoteFrameValues.validateOffsets(frame, objects, 32));
+        RoteFrameValues.validateOffsets(frame, objects, 48);
+        object.setValues(new JavaValue[]{StackSlot.get(kind, 8, true)}, kinds);
+        Assert.assertThrows(IOException.class, () -> RoteFrameValues.validateOffsets(null, objects, 0));
+        object.setValues(new JavaValue[]{StackSlot.get(kind, 8, false)}, kinds);
+        RoteFrameValues.validateOffsets(null, objects, 0);
+    }
+
+    @Test
     public void rejectsUnsafeValuesAndBrokenWideSlots() throws IOException {
         var word = ARCH.getWordKind();
         var base = register(JavaKind.Long).asValue(LIRKind.reference(word));
@@ -119,6 +143,15 @@ public class RoteFrameValuesTest {
         // The scalar tag for an integer stack location must be a canonical platform width.
         bytes[2] = (byte) JavaKind.Char.ordinal();
         Assert.assertThrows(IOException.class, () -> decode(bytes, new JavaKind[1], new JavaValue[1]));
+    }
+
+    @Test
+    public void rejectsSymbolicReferenceWithoutLiveBindings() {
+        // An object tag with slot zero is invalid without a dictionary, even on an object slot.
+        byte[] encoded = {(byte) JavaKind.Object.ordinal(), 7, 0};
+        Assert.assertThrows(IOException.class, () -> decode(encoded, new JavaKind[1], new JavaValue[1]));
+        encoded[0] = (byte) JavaKind.Int.ordinal();
+        Assert.assertThrows(IOException.class, () -> decode(encoded, new JavaKind[1], new JavaValue[1]));
     }
 
     @Test

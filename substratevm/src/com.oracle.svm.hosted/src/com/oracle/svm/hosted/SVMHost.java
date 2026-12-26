@@ -371,6 +371,11 @@ public class SVMHost extends HostVM {
     public List<Path> graphCacheDependencies() {
         var paths = new ArrayList<>(loader.applicationClassPath());
         paths.addAll(loader.applicationModulePath());
+        // A module path entry can be a directory of modular JARs. Use the module finder's
+        // selected locations without treating unrelated JARs in class path directories as inputs.
+        for (var reference : loader.classLoaderSupport.getModulePathsFinder().findAll()) {
+            reference.location().filter(uri -> "file".equals(uri.getScheme())).map(Path::of).ifPresent(paths::add);
+        }
         return paths;
     }
 
