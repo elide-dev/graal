@@ -26,6 +26,7 @@
 package com.oracle.svm.core.code;
 
 import org.graalvm.nativeimage.Platform;
+import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.c.function.CFunction;
 import org.graalvm.nativeimage.c.function.CLibrary;
 import org.graalvm.word.Pointer;
@@ -52,6 +53,7 @@ final class RuntimeCodeTableRoots {
         }
     }
 
+    @Platforms(Platform.LINUX.class)
     @CFunction(value = "svm_update_code_table_root", transition = CFunction.Transition.NO_TRANSITION)
     private static native void updateRoot(Pointer slot, boolean register);
 }
