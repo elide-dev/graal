@@ -386,7 +386,9 @@ Recording and verification have an upfront cost, so measure them separately from
 ### Reuse Code That Depends on the Object Layout
 
 The builder can reuse selected `instanceof` checks, casts, class literals, `getClass()` calls, virtual objects, and virtual or interface calls.
-It checks each method against the types and layout of the current application.
+When you record or read an explicit dependency archive, Native Image orders equally likely call targets from static analysis before inlining.
+This lets two builds reuse a method even if parallel analysis discovers its targets in different orders.
+Native Image preserves the order of measured profiles and checks each method against the types and layout of the current application.
 For example, adding an implementation of an interface can invalidate a cached caller even if the JAR containing the caller is unchanged.
 An independent method in the same JAR can still match.
 The builder resolves class references in the new image and compiles methods with unsupported references normally.
@@ -411,6 +413,11 @@ For example, `InteropLibraryGen.INSTANCE.uncachedCache` identifies a particular 
 Native Image matches each reference to a unique field path in the current image and uses that image's object.
 The archive contains no cache entries.
 If the path changes or becomes ambiguous, Native Image compiles the method normally.
+
+A reference to a simple enum constant can also match across builds.
+Native Image checks the enum type, layout, name, and ordinal and uses the constant from the current image.
+If the compiler has already replaced an enum hash with a literal, that value must still match.
+If the compiler reads a field of the enum after the cache lookup, Native Image excludes that compilation from the archive.
 
 The builder can also reuse code for `System.identityHashCode` and the default implementation of `Object.hashCode`.
 For example, Truffle dispatch code can hash a receiver's class at run time.

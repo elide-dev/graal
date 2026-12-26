@@ -12,6 +12,7 @@ import jdk.internal.misc.Unsafe;
 
 public final class Model {
     public enum Choice { YES, NO }
+    public static final Choice PICK = Boolean.getBoolean("probe.other") ? Choice.NO : Choice.YES;
     public static final Unsafe U = Unsafe.getUnsafe();
     public static final String LEFT = new String(System.getProperty("probe.left", "same"));
     public static final String RIGHT = new String("same");
@@ -49,6 +50,8 @@ PROBES = {
     "nested": "int run(Object g, int x) { synchronized (g) { return Model.opaque(g, x); } }",
     "empty": "java.util.List<?> run() { return java.util.Collections.emptyList(); }",
     "choice": "Model.Choice run(int x) { return x < 0 ? Model.Choice.YES : Model.Choice.NO; }",
+    "choicehash": "int run() { return Model.Choice.YES.hashCode(); }",
+    "picked": "Model.Choice run() { return Model.PICK; }",
     "literal": 'String run(int x) { return x < 0 ? "negative" : "positive"; }',
     "distinct": "String run(int x) { return x < 0 ? Model.LEFT : Model.RIGHT; }",
     "table": "int run(int x) { return Model.TABLE[x & 3]; }",
@@ -90,6 +93,10 @@ public final class Runner {
         Model.Choice selected = choice.Probe.run(x);
         System.out.println(selected.name());
         System.out.println(selected.ordinal());
+        Model.Choice expected = x < 0 ? Model.Choice.YES : Model.Choice.NO;
+        if (selected != expected) throw new AssertionError("wrong live enum");
+        if (choicehash.Probe.run() != Model.Choice.YES.hashCode()) throw new AssertionError("stale enum hash");
+        System.out.println(picked.Probe.run().name());
         String value = literal.Probe.run(x);
         System.out.println(value);
         System.out.println(value == value.intern());
@@ -110,18 +117,27 @@ class Fixture(objects["Fixture"]):
 
     def __init__(self, options, root):
         super().__init__(options, root)
-        self.flags.extend([*self.java_options, "--initialize-at-build-time=model.Model"])
+        self.flags.extend([*self.java_options, "--initialize-at-build-time=model.Model,model.Model$Choice"])
 
     def application(self, revision):
         source = self.root / "Runner.java"
         source.write_text(RUNNER.replace("REVISION", str(revision)), encoding="utf-8")
         self.jdk("javac", *self.java_options, "-proc:none", "-d", "app", "-cp", self.paths, source)
 
-    @staticmethod
-    def expect(outcomes, action, changed=False):
+    def expect(self, outcomes, action, changed=False):
         failures = []
         for name, counts in outcomes.items():
-            expected = ("code_graph",) if changed and name in ("table", "distinct") else (f"code_{action}", f"code_post_inline_{action}")
+            expected = (f"code_{action}", f"code_post_inline_{action}")
+            if changed and name in ("table", "distinct", "picked"):
+                expected = ("code_graph",)
+            elif name in self.uncached:
+                expected = ("code_no_entry",)
+            elif name == "choicehash" and action != "record":
+                # A folded hash can change even when the enum itself still matches. Check
+                # its live value in Runner and require that verification filters any miss.
+                expected += ("code_graph",)
+                if action == "verify" and counts["code_graph"]:
+                    self.uncached.add(name)
             if sum(counts.values()) != 1 or not any(counts[key] for key in expected):
                 failures.append(f"{name} expected {expected}, got {dict(counts)}")
         if failures:
@@ -130,7 +146,7 @@ class Fixture(objects["Fixture"]):
     def changed(self, read):
         # All indexed JARs and application classes stay byte-identical. Only
         # values read by the build-time initializer change.
-        properties = ("-Dprobe.table=57", "-Dprobe.left=diff")
+        properties = ("-Dprobe.table=57", "-Dprobe.left=diff", "-Dprobe.other=true")
         self.java_options += properties
         self.expect(self.build("changed", read, *properties), "reused", changed=True)
 

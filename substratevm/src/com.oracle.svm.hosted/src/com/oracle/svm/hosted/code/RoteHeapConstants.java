@@ -41,6 +41,7 @@ import com.oracle.svm.util.JVMCIReflectionUtil;
 import jdk.graal.compiler.core.common.type.CompressibleConstant;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.vm.ci.meta.JavaConstant;
+import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.PrimitiveConstant;
 
 /**
@@ -55,6 +56,13 @@ final class RoteHeapConstants {
     private int remaining = MAX_ELEMENTS;
     private List<ImageHeapInstance> symbolic;
     private boolean readSymbolicField;
+
+    private void trackSymbolicInstance(ImageHeapInstance instance) {
+        if (symbolic == null) {
+            symbolic = new ArrayList<>();
+        }
+        symbolic.add(instance);
+    }
 
     DebugCloseable observeFieldReads() {
         if (symbolic == null) {
@@ -137,10 +145,7 @@ final class RoteHeapConstants {
             if (!bindings.paths.write(out, instance, type, bindings.reflection)) {
                 return false;
             }
-            if (symbolic == null) {
-                symbolic = new ArrayList<>();
-            }
-            symbolic.add(instance);
+            trackSymbolicInstance(instance);
             return true;
         }
         var fields = type.getInstanceFields(true);
@@ -161,8 +166,19 @@ final class RoteHeapConstants {
                     name = write(out, text, bindings);
                 } else if (field.getName().equals("ordinal")) {
                     ordinal = writePrimitive(out, value);
-                } else if (!field.getName().equals("hash") || !writePrimitive(out, value)) {
-                    // Some JDKs cache the enum hash alongside its name and ordinal.
+                } else if (field.getName().equals("hash") && field.getStorageKind() == JavaKind.Int && value instanceof PrimitiveConstant hash && hash.getJavaKind() == JavaKind.Int) {
+                    /*
+                     * ImageHeapScanner eagerly initializes Enum.hash from the builder's object
+                     * identity. A reference uses the new image's enum. A hash already folded into
+                     * the graph is still a literal, and a later field read bars recording.
+                     */
+                    if (RoteCompilationCache.DEPENDENCIES && bindings.reflection.getClass() == HostedConstantReflectionProvider.class && hash.asInt() != 0) {
+                        out.writeByte(0); // Distinct from every primitive kind, including the old exact hash.
+                        trackSymbolicInstance(instance);
+                    } else if (!writePrimitive(out, hash)) {
+                        return false;
+                    }
+                } else {
                     return false;
                 }
             } else if ((string || bitSet) && value instanceof ImageHeapPrimitiveArray array) {
