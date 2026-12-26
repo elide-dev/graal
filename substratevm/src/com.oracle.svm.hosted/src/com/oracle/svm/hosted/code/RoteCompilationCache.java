@@ -435,6 +435,7 @@ final class RoteCompilationCache {
         private final Stage stage;
         private final CompilationGraphFingerprint.Bindings bindings;
         private final long identityHashQueries;
+        private final long typeCheckQueries;
         private boolean decoded;
 
         Request(HostedMethod method, String key, String input, Entry previous, boolean dependency, CompilationProfile.Sample sample, Stage stage,
@@ -447,6 +448,7 @@ final class RoteCompilationCache {
             this.sample = sample;
             this.stage = stage;
             this.bindings = bindings;
+            this.typeCheckQueries = bindings.dynamicSubtype ? HostedConstantReflectionProvider.typeCheckQueries() : 0;
             this.identityHashQueries = bindings.identityHashes.isEmpty() ? 0 : HostedConstantReflectionProvider.identityHashQueries();
         }
 
@@ -484,6 +486,14 @@ final class RoteCompilationCache {
 
         void capture(CompilationResult result) {
             if (previous != null && (!verify || !decoded)) {
+                return;
+            }
+            // A dynamic subtype check can become a static check after unrolling. Its numeric
+            // predicate was absent from the graph at the checkpoint. Exact tests compare
+            // identities, so any resulting hub constant still requires a dictionary entry.
+            if (bindings.dynamicSubtype && typeCheckQueries != HostedConstantReflectionProvider.typeCheckQueries()) {
+                outcome(sample, "code_dynamic_fold");
+                rejected.increment();
                 return;
             }
             // Canonicalization can expose a class literal or an image object through a phi

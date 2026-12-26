@@ -26,11 +26,13 @@ package com.oracle.svm.hosted.meta;
 
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereAtRuntime;
 
+import java.io.Serializable;
 import java.util.Objects;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
@@ -46,7 +48,12 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 public class HostedConstantReflectionProvider extends AnalysisConstantReflectionProvider {
     // A hosted compilation runs synchronously on one worker. Count queries across provider
     // instances so a snippet or a nested phase cannot hide a fold from the enclosing compilation.
-    private static final ThreadLocal<long[]> IDENTITY_HASH_QUERIES = ThreadLocal.withInitial(() -> new long[1]);
+    private static final ThreadLocal<FoldQueries> FOLD_QUERIES = ThreadLocal.withInitial(FoldQueries::new);
+
+    private static final class FoldQueries {
+        long identityHashes;
+        long typeChecks;
+    }
 
     private final HostedUniverse hUniverse;
     private final HostedMetaAccess hMetaAccess;
@@ -62,14 +69,14 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
 
     /** Number of non-null identity hashes requested by this compiler thread. */
     public static long identityHashQueries() {
-        return IDENTITY_HASH_QUERIES.get()[0];
+        return FOLD_QUERIES.get().identityHashes;
     }
 
     @Override
     public int identityHashCode(JavaConstant constant) {
         int hash = super.identityHashCode(constant);
         if (!constant.isNull()) {
-            IDENTITY_HASH_QUERIES.get()[0]++;
+            FOLD_QUERIES.get().identityHashes++;
         }
         return hash;
     }
@@ -79,9 +86,18 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
         return hMemoryAccess;
     }
 
+    /** Count late mirror resolutions and reads of image-specific type check metadata. */
+    public static long typeCheckQueries() {
+        return FOLD_QUERIES.get().typeChecks;
+    }
+
     @Override
     public ResolvedJavaType asJavaType(Constant constant) {
-        return hUniverse.lookup(super.asJavaType(constant));
+        var type = hUniverse.lookup(super.asJavaType(constant));
+        if (type != null) {
+            FOLD_QUERIES.get().typeChecks++;
+        }
+        return type;
     }
 
     @Override
@@ -102,7 +118,32 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
     private JavaConstant readFieldValueHelper(ResolvedJavaField field, JavaConstant receiver, boolean readRelocatableValues) {
         var hField = (HostedField) field;
         assert checkHub(receiver) : "Receiver " + receiver + " of field " + hField + " read should not be java.lang.Class. Expecting to see DynamicHub here.";
-        return super.readValue(hField.getWrapped(), receiver, true, readRelocatableValues);
+        var value = super.readValue(hField.getWrapped(), receiver, true, readRelocatableValues);
+        if (receiver != null && value != null && isTypeCheckField(hField.getName())) {
+            // Open-world checks embed the two array marker IDs even for dynamic mirrors.
+            // These are already in the layout key.
+            if (!"interfaceID".equals(hField.getName()) || !isArrayMarker(receiver)) {
+                FOLD_QUERIES.get().typeChecks++;
+            }
+        }
+        return value;
+    }
+
+    private boolean isArrayMarker(JavaConstant receiver) {
+        if (receiver instanceof ImageHeapConstant image && !image.isBackedByHostedObject()) {
+            return false;
+        }
+        var resolved = super.asJavaType(receiver);
+        var type = resolved == null ? null : hUniverse.optionalLookup(resolved);
+        return type != null && (type.getJavaClass() == Cloneable.class || type.getJavaClass() == Serializable.class);
+    }
+
+    private static boolean isTypeCheckField(String name) {
+        return switch (name) {
+            case "typeCheckStart", "typeCheckRange", "typeCheckSlot", "typeID", "typeIDDepth", "numClassTypes", "numIterableInterfaceTypes",
+                            "openTypeWorldTypeCheckSlots", "interfaceID", "arrayDimensions", "arrayElementalType", "openTypeWorldInterfaceHashParam", "openTypeWorldInterfaceHashTable" -> true;
+            default -> false;
+        };
     }
 
     private boolean checkHub(JavaConstant constant) {

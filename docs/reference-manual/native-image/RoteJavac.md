@@ -391,6 +391,14 @@ For example, adding an implementation of an interface can invalidate a cached ca
 An independent method in the same JAR can still match.
 The builder resolves class references in the new image and compiles methods with unsupported references normally.
 
+The builder can reuse `Class.isInstance` and `Class.cast` when the application selects the class at run time.
+This includes checks against a receiver class cached by a Truffle library.
+If a later optimization turns a dynamic subtype check into a check that depends on a build-specific type ID, the builder excludes the method from the archive.
+
+On AMD64, the builder can also reuse selected loads and stores of `static volatile` fields of type `boolean`, `int`, or `long`.
+The builder resolves each reference to the field in the new image, even if adding another field moved it.
+The archive does not store the field's value.
+
 The same archive can reuse methods that read arrays through `Unsafe`, use `synchronized` blocks on live objects, or refer to selected objects in the image heap.
 The builder checks memory ordering, object layouts, and the monitor implementation for the current image.
 It also checks the contents of supported constants, including strings and primitive arrays.

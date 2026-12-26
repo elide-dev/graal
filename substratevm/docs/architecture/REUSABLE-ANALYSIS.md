@@ -767,6 +767,50 @@ python3 ci/elide/check-rote-memory-code.py "$JAVA_HOME" --parallelism 10 --heap 
 python3 ci/elide/check-rote-memory-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --gc shenandoah
 ```
 
+### Bind Dynamic Type Checks
+
+[`RoteDynamicTypeChecks`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteDynamicTypeChecks.java) handles `InstanceOfDynamicNode` and the `DynamicPiNode` that refines the result of a cast.
+The graph records the class input, tested value, exactness, and null behavior.
+An exact check compares hub identities.
+Any hub constant in the result still needs a relocation to the current image.
+
+For subtype checks, the fingerprint includes the metadata that the lowering snippets read.
+
+- Closed-world checks use the start, range, and slot fields in the hub and the base offset of the type ID slots.
+- Open-world checks use the class and interface tables, array rank and elemental type fields, and the interface IDs of `Cloneable` and `Serializable`.
+  When interface hashing is active, the key also covers the hash table layout and the choice of hash function.
+
+Unrolling can expose a class literal after the checkpoint.
+The builder excludes a dynamic subtype check if a subsequent phase resolves a constant mirror or reads type metadata that could embed a numeric predicate (`code_dynamic_fold`).
+The open-world snippet can read the two array marker IDs because the key already includes them.
+
+Run the [dynamic type test](../../../ci/elide/check-rote-dynamic-code.py) to check class selection, casts, primitive types, null values, and interface arrays with different ranks.
+
+```shell
+python3 ci/elide/check-rote-dynamic-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
+python3 ci/elide/check-rote-dynamic-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --open-hubs
+```
+
+### Relocate Volatile Static Fields
+
+[`RoteStaticFields`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteStaticFields.java) assigns a graph-local index to each supported field.
+The fingerprint binds that index to the declaring artifact, field name, type, modifiers, read and write state, and location identity.
+The builder requires a materialized, writable, volatile `boolean`, `int`, or `long` field in the current image.
+It rejects stable fields and accesses that use a different offset from the physical layout.
+
+The AMD64 backend can combine a field offset with a reference to the array that stores primitive static fields.
+The writer validates the instruction, access width, direction, and offset, then clears the displacement in the archive copy.
+The reader checks the placeholder and instruction against the live field, restores the current offset, and registers a heap patch for the current storage array.
+The image writer supplies the array address.
+An unsupported instruction or storage representation prevents reuse.
+
+The [static field test](../../../ci/elide/check-rote-static-code.py) exercises a conditional boolean store like the one in Truffle's `EncapsulatingNodeReference`, integer and long accesses, and two fields of the same type.
+It makes another field reachable without changing any indexed JARs, then separately replaces the JAR that declares the fields.
+
+```shell
+python3 ci/elide/check-rote-static-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
+```
+
 ### Check Identity Hashes
 
 [`RoteIdentityHash`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteIdentityHash.java) binds the inputs that the identity hash snippets read after the compilation checkpoint.

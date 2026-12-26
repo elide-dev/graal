@@ -201,7 +201,14 @@ final class RoteCompilationResult {
                 return null;
             }
         }
-        return bytes.size() <= LIMIT ? bytes.toByteArray() : null;
+        if (bytes.size() > LIMIT) {
+            return null;
+        }
+        byte[] archive = bytes.toByteArray();
+        if (bindings.staticFields != null && !bindings.staticFields.normalize(result, archive)) {
+            return null;
+        }
+        return archive;
     }
 
     private static boolean writeDebug(DataOutputStream out, DebugInfo info, CompilationGraphFingerprint.Bindings bindings) throws IOException {

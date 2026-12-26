@@ -62,6 +62,7 @@ final class RoteHeapPatches {
     private static final int COMPRESSED = 1;
     private static final int HEADER = 2;
     private static final int HEAP_DISPLACEMENT = 4;
+    private static final int STATIC_FIELD = 8;
 
     private RoteHeapPatches() {
     }
@@ -78,6 +79,24 @@ final class RoteHeapPatches {
         // the live object's offset to the existing disp32, with no JVMCI DataPatch.
         for (var annotation : result.getCodeAnnotations()) {
             if (annotation instanceof HostedImageHeapConstantPatch patch) {
+                if (bindings.staticFields != null && patch.constant.equals(bindings.staticFields.base())) {
+                    var heap = ReservedRegisters.singleton().getHeapBaseRegister();
+                    int operand = patch.getPosition();
+                    if (!amd64 || heap == null || operand < 3 || operand > result.getTargetCodeSize() - Integer.BYTES) {
+                        return false;
+                    }
+                    int slot = bindings.staticFields.fieldAt(result.getTargetCode(), operand);
+                    int offset = bindings.staticFields.prefix(result.getTargetCode(), result.getTargetCodeSize(), operand, heap.encoding(), slot);
+                    if (offset < 0) {
+                        return false;
+                    }
+                    patches.remove(operand);
+                    out.writeInt(slot);
+                    out.writeInt(operand - offset);
+                    out.writeByte(offset);
+                    out.writeByte(STATIC_FIELD);
+                    continue;
+                }
                 int slot = index(bindings, patch.constant);
                 if (!amd64 || slot < 0 || CompressibleConstant.isCompressed(patch.constant)) {
                     return false;
@@ -189,6 +208,16 @@ final class RoteHeapPatches {
             int pc = in.readInt();
             int offset = in.readUnsignedByte();
             int flags = in.readUnsignedByte();
+            if (flags == STATIC_FIELD) {
+                var heap = ReservedRegisters.singleton().getHeapBaseRegister();
+                if (!amd64 || heap == null || bindings.staticFields == null) {
+                    throw new IOException("Missing static field base");
+                }
+                int length = bindings.staticFields.rebind(result.getTargetCode(), result.getTargetCodeSize(), pc, offset, heap.encoding(), slot);
+                RoteCompilationResult.claimPatch(patched, pc, length);
+                result.addAnnotation(new HostedImageHeapConstantPatch(pc + offset, bindings.staticFields.base()));
+                continue;
+            }
             if (slot < 0 || slot >= size(bindings) || flags != COMPRESSED && flags != HEADER && flags != HEAP_DISPLACEMENT) {
                 throw new IOException("Invalid heap reference");
             }
@@ -256,7 +285,7 @@ final class RoteHeapPatches {
         return -1;
     }
 
-    private static boolean displacementEquals(byte[] code, int operand, int value) {
+    static boolean displacementEquals(byte[] code, int operand, int value) {
         return value >= 0 && (code[operand] & 255) == (value & 255) && (code[operand + 1] & 255) == ((value >>> 8) & 255) &&
                         (code[operand + 2] & 255) == ((value >>> 16) & 255) && (code[operand + 3] & 255) == (value >>> 24);
     }

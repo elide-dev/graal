@@ -93,6 +93,7 @@ import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.StampPair;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.NodeSourcePosition;
+import jdk.graal.compiler.nodes.DynamicPiNode;
 import jdk.graal.compiler.nodes.EncodedGraph;
 import jdk.graal.compiler.nodes.FieldLocationIdentity;
 import jdk.graal.compiler.nodes.GraphEncoder;
@@ -107,6 +108,8 @@ import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.calc.IntegerBelowNode.BelowOp;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
 import jdk.graal.compiler.nodes.extended.RawLoadNode;
+import jdk.graal.compiler.nodes.java.AccessFieldNode;
+import jdk.graal.compiler.nodes.java.InstanceOfDynamicNode;
 import jdk.graal.compiler.nodes.java.InstanceOfNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
@@ -146,6 +149,9 @@ final class CompilationGraphFingerprint {
         final List<SubstrateIdentityHashCodeNode> identityHashes = new ArrayList<>();
         final List<RawLoadNode> rawLoads = new ArrayList<>();
         final RoteHeapConstants heapObjects = new RoteHeapConstants();
+        RoteStaticFields staticFields;
+        boolean dynamicType;
+        boolean dynamicSubtype;
         boolean unsafeAccess;
         final List<HostedType> hubs = new ArrayList<>();
         final Set<HostedMethod> dispatches = new LinkedHashSet<>();
@@ -210,6 +216,23 @@ final class CompilationGraphFingerprint {
                 return reject("virtual-state", node);
             } else if (node instanceof CommitAllocationNode commit && !supportsCommit(commit)) {
                 return reject("virtual-commit", node);
+            }
+            if (node instanceof AccessFieldNode access && access.isStatic()) {
+                if (bindings.staticFields == null) {
+                    bindings.staticFields = new RoteStaticFields();
+                }
+                if (!bindings.staticFields.add(access, bindings.providers)) {
+                    return reject("static-field", access);
+                }
+            }
+            if (node instanceof InstanceOfDynamicNode test) {
+                if (test.getMirrorOrHub().isConstant()) {
+                    return reject("dynamic-mirror", test.getMirrorOrHub());
+                }
+                bindings.dynamicType = true;
+                bindings.dynamicSubtype |= !test.isExact();
+            } else if (node instanceof DynamicPiNode) {
+                bindings.dynamicType = true;
             }
             if (node instanceof InstanceOfNode test) {
                 var checked = test.type();
@@ -276,7 +299,7 @@ final class CompilationGraphFingerprint {
             case "jdk.graal.compiler.nodes" -> switch (ClassUtil.getUnqualifiedName(node)) {
                 case "StartNode", "BeginNode", "BeginStateSplitNode", "ReturnNode", "ParameterNode", "FrameState", "ConstantNode",
                                 "MergeNode", "EndNode", "IfNode", "LogicConstantNode", "LogicNegationNode", "ShortCircuitOrNode",
-                                "LoopBeginNode", "LoopEndNode", "LoopExitNode", "PiNode", "PiArrayNode", "ValuePhiNode", "ValueProxyNode",
+                                "LoopBeginNode", "LoopEndNode", "LoopExitNode", "DynamicPiNode", "PiNode", "PiArrayNode", "ValuePhiNode", "ValueProxyNode",
                                 "GuardPhiNode", "GuardProxyNode", "InvokeNode", "InvokeWithExceptionNode", "UnwindNode", "SafepointNode", "PauseNode", "DeadEndNode" -> true;
                 default -> false;
             };
@@ -289,7 +312,7 @@ final class CompilationGraphFingerprint {
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.java" -> switch (ClassUtil.getUnqualifiedName(node)) {
-                case "ArrayLengthNode", "LoadIndexedNode", "StoreIndexedNode", "LoadFieldNode", "StoreFieldNode", "MethodCallTargetNode", "ExceptionObjectNode", "InstanceOfNode",
+                case "ArrayLengthNode", "LoadIndexedNode", "StoreIndexedNode", "LoadFieldNode", "StoreFieldNode", "MethodCallTargetNode", "ExceptionObjectNode", "InstanceOfNode", "InstanceOfDynamicNode",
                                 "MonitorEnterNode", "MonitorExitNode", "MonitorIdNode" -> true;
                 default -> false;
             };
@@ -382,7 +405,7 @@ final class CompilationGraphFingerprint {
                             return reject("binding", value);
                         }
                     }
-                } else if (!writeObject(out, value)) {
+                } else if (!writeObject(out, value, bindings)) {
                     return reject("binding", value);
                 }
             }
@@ -406,6 +429,9 @@ final class CompilationGraphFingerprint {
                 }
                 if (!bindings.identityHashes.isEmpty() && !RoteIdentityHash.write(out, bindings.identityHashes)) {
                     return reject("identity-layout", null);
+                }
+                if (bindings.dynamicType && !RoteDynamicTypeChecks.write(out, bindings.providers, bindings.dynamicSubtype)) {
+                    return reject("dynamic-layout", null);
                 }
             }
             if (EXPLAIN) {
@@ -648,19 +674,32 @@ final class CompilationGraphFingerprint {
     }
 
     static boolean writeField(DataOutputStream out, HostedField field) throws IOException {
-        if (field.isStatic() || !field.hasLocation() || !writeType(out, field.getDeclaringClass()) || !writeName(out, field.getType())) {
+        return writeField(out, field, null);
+    }
+
+    private static boolean writeField(DataOutputStream out, HostedField field, Bindings bindings) throws IOException {
+        if (field.isStatic() && (bindings == null || bindings.staticFields == null || bindings.staticFields.slot(field) < 0)) {
+            return false;
+        }
+        if (!field.hasLocation() || !writeType(out, field.getDeclaringClass()) || !writeName(out, field.getType())) {
             return false;
         }
         out.writeUTF(field.getName());
         out.writeUTF(field.getStorageKind().name());
         out.writeInt(field.getModifiers());
-        out.writeInt(field.getLocation());
+        // The image assigns primitive static offsets independently. A negative value binds
+        // the symbolic slot to this field and cannot alias an instance offset.
+        out.writeInt(field.isStatic() ? ~bindings.staticFields.slot(field) : field.getLocation());
         out.writeBoolean(field.isRead());
         out.writeBoolean(field.isWritten());
         return true;
     }
 
     private static boolean writeObject(DataOutputStream out, Object value) throws IOException {
+        return writeObject(out, value, null);
+    }
+
+    private static boolean writeObject(DataOutputStream out, Object value, Bindings bindings) throws IOException {
         if (value == null) {
             out.writeUTF("");
             return true;
@@ -676,7 +715,7 @@ final class CompilationGraphFingerprint {
         } else if (value instanceof JavaMethodProfile profile) {
             return RoteDispatch.writeProfile(out, profile);
         } else if (value instanceof HostedField field) {
-            return writeField(out, field);
+            return writeField(out, field, bindings);
         } else if (value instanceof ResolvedJavaField[] fields) {
             out.writeInt(fields.length);
             for (var entry : fields) {
@@ -688,8 +727,16 @@ final class CompilationGraphFingerprint {
             return writeCommitData(out, (ArrayList<?>) value);
         } else if (kind == FieldLocationIdentity.class || kind == SubstrateFieldLocationIdentity.class) {
             var location = (FieldLocationIdentity) value;
+            if (!(location.getField() instanceof HostedField field)) {
+                return false;
+            }
+            // Equality also uses the original immutable bit. A hosted location can report
+            // immutable solely because the field was never written in this application.
             out.writeBoolean(location.isImmutable());
-            return location.getField() instanceof HostedField field && writeField(out, field);
+            if (location.isImmutable() && kind == SubstrateFieldLocationIdentity.class) {
+                out.writeBoolean(location.equals(new FieldLocationIdentity(field, true)));
+            }
+            return writeField(out, field, bindings);
         } else if (kind == ResolvedJavaMethodBytecode.class) {
             var code = (ResolvedJavaMethodBytecode) value;
             return code.getOrigin() == ResolvedJavaMethodBytecodeProvider.INSTANCE && code.getMethod() instanceof HostedMethod method && writeMethod(out, method);
