@@ -522,6 +522,10 @@ jobs:
           # Reading memory pool usage pulls the GC MXBeans into the image (elide-dev/graal#320).
           printf 'public class Hello { public static void main(String[] a) { for (java.lang.management.MemoryPoolMXBean p : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) { p.getUsage(); } System.out.println("hello from " + System.getProperty("java.vendor.version")); } }\n' > Hello.java
           "${home}/bin/javac" Hello.java
+          if [[ "${PLATFORM}" == linux-* ]]; then
+            "${home}/bin/native-image" --verbose --dry-run -cp . Hello hello > driver.log 2>&1
+            grep -F -- '-H:-OutlinedDataSidecars@driver' driver.log
+          fi
           "${home}/bin/native-image" -cp . Hello hello
           ./hello
           # The svmgc component: an image with the Shenandoah GC (generational mode).

@@ -261,6 +261,9 @@ You can still compress embedded resources and heap dump metadata.
 On Linux and macOS, you can store selected image heap data in separate files next to a native executable.
 This option excludes Cosmopolitan targets and requires a non-layered executable built with the low-level intermediate representation (LIR) backend and both `-H:+CompressHeapBlobs` and `-H:+OutlineHeapBlobs` enabled.
 
+For Linux targets, the Native Image driver passes `-H:-OutlinedDataSidecars` by default.
+You can override this default with `-H:+OutlinedDataSidecars`.
+
 The following command enables sidecars and heap dumps.
 
 ```shell
