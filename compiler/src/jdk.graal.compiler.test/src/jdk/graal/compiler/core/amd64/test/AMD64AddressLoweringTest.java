@@ -30,10 +30,13 @@ import jdk.graal.compiler.core.common.Stride;
 import jdk.graal.compiler.core.amd64.AMD64AddressLowering;
 import jdk.graal.compiler.core.amd64.AMD64AddressNode;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
+import jdk.graal.compiler.core.common.type.StampFactory;
+import jdk.graal.compiler.core.common.type.StampPair;
 import jdk.graal.compiler.core.test.GraalCompilerTest;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.LoopBeginNode;
 import jdk.graal.compiler.nodes.NodeView;
+import jdk.graal.compiler.nodes.ParameterNode;
 import jdk.graal.compiler.nodes.ReturnNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.StructuredGraph.AllowAssumptions;
@@ -42,6 +45,8 @@ import jdk.graal.compiler.nodes.ValuePhiNode;
 import jdk.graal.compiler.nodes.calc.AddNode;
 import jdk.graal.compiler.nodes.calc.LeftShiftNode;
 import jdk.graal.compiler.nodes.calc.NegateNode;
+import jdk.graal.compiler.nodes.calc.SignExtendNode;
+import jdk.graal.compiler.nodes.calc.ZeroExtendNode;
 import jdk.graal.compiler.nodes.memory.address.AddressNode;
 import jdk.graal.compiler.nodes.util.GraphUtil;
 import org.junit.Assert;
@@ -49,6 +54,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import jdk.vm.ci.amd64.AMD64;
+import jdk.vm.ci.meta.JavaKind;
 
 public class AMD64AddressLoweringTest extends GraalCompilerTest {
 
@@ -60,6 +66,27 @@ public class AMD64AddressLoweringTest extends GraalCompilerTest {
         assumeTrue("skipping AMD64 specific test", getTarget().arch instanceof AMD64);
         graph = new StructuredGraph.Builder(getInitialOptions(), getDebugContext()).build();
         lowering = new AMD64AddressLowering();
+    }
+
+    @Test
+    public void scaleExtendedIntOffsetsOnlyWithoutWraparound() {
+        checkExtendedOffset(true, Integer.MIN_VALUE >> 3, Integer.MAX_VALUE >> 3, 3, true);
+        checkExtendedOffset(true, (Integer.MIN_VALUE >> 3) - 1, 0, 3, false);
+        checkExtendedOffset(true, 0, (Integer.MAX_VALUE >> 3) + 1, 3, false);
+        checkExtendedOffset(false, 0, 0x1fff_ffff, 3, true);
+        checkExtendedOffset(false, 0, 0x2000_0000, 3, false);
+        checkExtendedOffset(false, -1, 100, 3, false);
+        checkExtendedOffset(false, 0, 1024, 4, false);
+        checkExtendedOffset(false, 0, 1024, 35, true);
+    }
+
+    private void checkExtendedOffset(boolean signed, int min, int max, int distance, boolean fold) {
+        ValueNode index = graph.addWithoutUnique(new ParameterNode(0, StampPair.createSingle(StampFactory.forInteger(JavaKind.Int, min, max))));
+        ValueNode shift = graph.addOrUniqueWithInputs(new LeftShiftNode(index, const32(distance)));
+        ValueNode offset = graph.addOrUniqueWithInputs(signed ? new SignExtendNode(shift, 64) : new ZeroExtendNode(shift, 64));
+        ValueNode expected = fold ? graph.addOrUniqueWithInputs(signed ? new SignExtendNode(index, 64) : new ZeroExtendNode(index, 64)) : offset;
+        AddressNode address = lowering.lower(graph.unique(const64(16)), offset);
+        assertAddress(address, null, expected, fold ? Stride.S8 : Stride.S1, 16);
     }
 
     @Test

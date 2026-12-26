@@ -36,8 +36,11 @@ import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.calc.AddNode;
+import jdk.graal.compiler.nodes.calc.IntegerConvertNode;
 import jdk.graal.compiler.nodes.calc.LeftShiftNode;
 import jdk.graal.compiler.nodes.calc.NegateNode;
+import jdk.graal.compiler.nodes.calc.SignExtendNode;
+import jdk.graal.compiler.nodes.calc.ZeroExtendNode;
 import jdk.graal.compiler.nodes.memory.address.AddressNode;
 import jdk.graal.compiler.phases.common.AddressLoweringByNodePhase.AddressLowering;
 import jdk.vm.ci.meta.JavaConstant;
@@ -97,6 +100,26 @@ public class AMD64AddressLowering extends AddressLowering {
                 if (AMD64Address.isScaleShiftSupported(amount)) {
                     ret.setIndex(shift.getX());
                     ret.setScale(Stride.fromLog2(amount));
+                    return true;
+                }
+            }
+        }
+
+        if (ret.getIndex() instanceof IntegerConvertNode<?> extend && (extend instanceof SignExtendNode || extend instanceof ZeroExtendNode) &&
+                        extend.getInputBits() == Integer.SIZE && extend.getResultBits() == ADDRESS_BITS &&
+                        extend.getValue() instanceof LeftShiftNode shift && shift.getY().isConstant()) {
+            int distance = shift.getConstantShiftAmount();
+            int scale = ret.getScale().log2 + distance;
+            // Move the scale outside the extension only when no significant bit is discarded.
+            // Keep the extension itself, since an address must still have a 64-bit index.
+            if (distance > 0 && AMD64Address.isScaleShiftSupported(scale) && shift.getX().stamp(NodeView.DEFAULT) instanceof IntegerStamp stamp && stamp.getBits() == Integer.SIZE) {
+                boolean signed = extend instanceof SignExtendNode;
+                long min = signed ? Integer.MIN_VALUE >> distance : 0;
+                long max = signed ? Integer.MAX_VALUE >> distance : 0xffff_ffffL >> distance;
+                if (stamp.lowerBound() >= min && stamp.upperBound() <= max) {
+                    ValueNode index = signed ? new SignExtendNode(shift.getX(), ADDRESS_BITS) : new ZeroExtendNode(shift.getX(), ADDRESS_BITS);
+                    ret.setIndex(graph.addOrUniqueWithInputs(index));
+                    ret.setScale(Stride.fromLog2(scale));
                     return true;
                 }
             }
