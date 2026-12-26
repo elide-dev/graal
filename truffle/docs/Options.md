@@ -196,7 +196,10 @@ OSR roots themselves are not forced to compile.
 - `--engine.TraversingQueueStaleTaskDelay=[0, inf)` : Maximum time in milliseconds a queued compilation task may stay without invocation activity before it is considered stale. Set to 0 to disable. (default: 100)
 - `--engine.TraversingQueueWeightingBothTiers=true|false` : Traversing queue uses rate as priority for both tier. (default: true)
 - `--compiler.CompilationTimeout` : Time limit in seconds before a compilation expires and throws a bailout (0 to disable the limit). 
-- `--compiler.DeoptCycleDetectionAllowedRepeats` : Maximum allowed repeats of the same compiled code for the same compilable. Works only if the detection of repeated compilation is enabled after DeoptCycleDetectionThreshold has been reached for the compilable. (negative integer means 0, default: 0)
+- `--compiler.DeoptCycleDetectionAllowedRepeats` controls the maximum retries after a deoptimization at the same location in a graph with the same structure.
+  The limit applies after `compiler.DeoptCycleDetectionThreshold` is reached.
+  Negative values count as zero.
+  The default is `4`.
 - `--compiler.DeoptCycleDetectionThreshold` : Threshold for enabling deopt cycle detection for a call target. When the number of successful compilation of the call target reaches the threshold, deopt cycle detection is enabled for the call target. (negative integer means the detection is never enabled, default: 15)
 - `--compiler.DiagnoseFailure` : Forces diagnostics for compilation failures (default: false).
 - `--compiler.ExcludeAssertions` : Exclude assertion code from Truffle compilations (default: true)

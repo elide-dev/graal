@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2024, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -281,9 +281,9 @@ public class TruffleCompilerOptions implements OptionsContainer {
             "deopt cycle detection is enabled for the call target. (negative integer means the detection is never enabled, default: 15)")
     public static final OptionKey<Integer> DeoptCycleDetectionThreshold = new OptionKey<>(15);
 
-    @Option(help = "Maximum allowed repeats of the same compiled code for the same compilable. " + //
-            "Works only if the detection of repeated compilation is enabled after DeoptCycleDetectionThreshold has been reached for the compilable. (negative integer means 0, default: 0)", type = OptionType.Debug) //
-    public static final OptionKey<Integer> DeoptCycleDetectionAllowedRepeats = new OptionKey<>(0);
+    @Option(help = "Maximum retries after a deoptimization at the same location in a graph with the same structure. " + //
+            "Applies after DeoptCycleDetectionThreshold is reached. Negative values count as zero. The default is 4.", type = OptionType.Debug) //
+    public static final OptionKey<Integer> DeoptCycleDetectionAllowedRepeats = new OptionKey<>(4);
 
     @Option(help = "Allow assumptions during parsing of seed graphs for partial evaluation. Disables the persistent encoded graph cache 'engine.EncodedGraphCache'. (default: false).", type = OptionType.Debug) //
     public static final OptionKey<Boolean> ParsePEGraphsWithAssumptions = new OptionKey<>(false);
