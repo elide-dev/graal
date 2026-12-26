@@ -47,6 +47,8 @@ import org.graalvm.word.WordBase;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.guest.staging.core.handles.PrimitiveArrayView;
+import com.oracle.svm.core.os.VirtualMemoryProvider;
+import com.oracle.svm.core.os.VirtualMemoryProvider.Access;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.c.function.CEntryPointActions;
@@ -60,6 +62,8 @@ import com.oracle.svm.guest.staging.core.headers.LibC;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
+import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.truffle.nfi.LibFFI.ClosureData;
 import com.oracle.svm.truffle.nfi.LibFFI.NativeClosureHandle;
 import com.oracle.svm.truffle.nfi.NativeAPI.NativeTruffleEnv;
@@ -142,16 +146,46 @@ final class NativeClosure {
         NativeClosureHandle handle = ImageSingletons.lookup(TruffleNFISupport.class).createClosureHandle(closure);
 
         WordPointer codePtr = UnsafeStackValue.get(WordPointer.class);
-        ClosureData data = ffi_closure_alloc(SizeOf.unsigned(ClosureData.class), codePtr);
+        ClosureData data;
+        if (LibCBase.targetLibCIs(CosmoLibC.class)) {
+            /*
+             * libffi uses malloc for closures on Cosmopolitan. Give the trampoline a private
+             * mapping so that we can seal it without changing permissions on other heap objects.
+             */
+            data = (ClosureData) VirtualMemoryProvider.get().commit(Word.nullPointer(), SizeOf.unsigned(ClosureData.class), Access.READ | Access.WRITE | Access.FUTURE_EXECUTE);
+            codePtr.write(data);
+        } else {
+            data = ffi_closure_alloc(SizeOf.unsigned(ClosureData.class), codePtr);
+        }
+        if (data.isNull()) {
+            ImageSingletons.lookup(TruffleNFISupport.class).destroyClosureHandle(handle);
+            throw new OutOfMemoryError("Could not allocate an NFI closure");
+        }
         data.setNativeClosureHandle(handle);
         data.setIsolate(CurrentIsolate.getIsolate());
 
         data.setEnvArgIdx(envArgIdx);
 
         PointerBase code = codePtr.read();
-        LibFFI.ffi_prep_closure_loc(data.ffiClosure(), Word.pointer(signature.cif), callback, data, code);
+        if (LibFFI.ffi_prep_closure_loc(data.ffiClosure(), Word.pointer(signature.cif), callback, data, code) != LibFFI.FFI_OK()) {
+            freeClosure(data);
+            throw new IllegalStateException("Could not prepare an NFI closure");
+        }
+        if (LibCBase.targetLibCIs(CosmoLibC.class) && VirtualMemoryProvider.get().protect(data, SizeOf.unsigned(ClosureData.class), Access.READ | Access.EXECUTE) != 0) {
+            freeClosure(data);
+            throw new IllegalStateException("Could not make an NFI closure executable");
+        }
 
         return ctx.createClosureNativePointer(data.rawValue(), code.rawValue(), callTarget, signature, receiver);
+    }
+
+    static void freeClosure(ClosureData data) {
+        ImageSingletons.lookup(TruffleNFISupport.class).destroyClosureHandle(data.nativeClosureHandle());
+        if (LibCBase.targetLibCIs(CosmoLibC.class)) {
+            VirtualMemoryProvider.get().free(data, SizeOf.unsigned(ClosureData.class));
+        } else {
+            LibFFI.ffi_closure_free(data);
+        }
     }
 
     private Object call(WordPointer argPointers, Target_com_oracle_truffle_nfi_backend_libffi_NativeArgumentBuffer_Pointer retBuffer) {

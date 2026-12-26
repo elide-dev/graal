@@ -24,7 +24,9 @@
  */
 package com.oracle.svm.core.graal.bitcode;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.regex.Pattern;
 
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
@@ -75,6 +77,8 @@ import jdk.graal.compiler.graph.NodeClass;
 import jdk.graal.compiler.nodes.java.LoadExceptionObjectNode;
 import jdk.graal.compiler.nodes.spi.PlatformConfigurationProvider;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.phases.schedule.SchedulePhase.FinalSchedulePhase;
+import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.DefaultJavaLoweringProvider;
 import jdk.graal.compiler.replacements.TargetGraphBuilderPlugins;
@@ -90,8 +94,9 @@ import jdk.vm.ci.meta.MetaAccessProvider;
  * instead of the bytedeco binding.
  */
 @AutomaticallyRegisteredFeature
-@Platforms(Platform.LINUX.class)
+@Platforms({Platform.LINUX.class, Platform.MACOS_AARCH64.class, Platform.WINDOWS_AMD64.class})
 public class BitcodeFeature implements InternalFeature {
+    private BitcodeScalarPhase scalarPhase;
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
@@ -103,6 +108,8 @@ public class BitcodeFeature implements InternalFeature {
             }
             return false;
         }
+        UserError.guarantee(!Platform.includedIn(Platform.WINDOWS_AMD64.class) || SubstrateOptions.useBitcodeWithLIR(),
+                        "Windows AMD64 supports only scalar bitcode with -H:+RuntimeClassLoading. The full bitcode backend requires Windows exception and unwind support.");
         if (LLVMOptions.UseLLVMDataSection.hasBeenSet()) {
             throw UserError.abort("Flag %s is not supported by the bitcode backend", LLVMOptions.UseLLVMDataSection.getName());
         }
@@ -112,6 +119,22 @@ public class BitcodeFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         checkLLVMVersion();
+        if (SubstrateOptions.useBitcodeWithLIR()) {
+            UserError.guarantee(!BitcodeOptions.BitcodeLLVMLibrary.hasBeenSet() && !BitcodeOptions.BitcodeInProcessLLVM.hasBeenSet(),
+                            "Runtime class loading uses llc for scalar code generation and does not support selecting an in-process LLVM library.");
+            String compiler = Platform.includedIn(Platform.WINDOWS_AMD64.class) ? "llc.exe" : "llc";
+            UserError.guarantee(Files.isExecutable(LLVMToolchain.getLLVMBinDir().resolve(compiler)), "The bitcode backend with runtime class loading requires %s.", compiler);
+            ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, BitcodeFeature.class, false, "jdk.internal.vm.ci", "jdk.vm.ci.code", "jdk.vm.ci.meta");
+            ModuleSupport.accessModuleByClass(ModuleSupport.Access.EXPORT, NodeClass.class, BitcodeFeature.class);
+            scalarPhase = new BitcodeScalarPhase();
+            return;
+        }
+        if (Platform.includedIn(Platform.MACOS_AARCH64.class)) {
+            Path bin = LLVMToolchain.getLLVMBinDir();
+            Path linker = Path.of(LLVMOptions.CustomLD.hasBeenSet() ? LLVMOptions.CustomLD.getValue() : "/usr/bin/ld");
+            UserError.guarantee(Files.isExecutable(bin.resolve("llvm-mc")) && Files.isExecutable(bin.resolve("llvm-objcopy")) && Files.isExecutable(linker),
+                            "The macOS bitcode backend requires llvm-mc and llvm-objcopy in %s and a linker supporting relocatable Mach-O output at %s.", bin, linker);
+        }
         LLVMLibrary.load();
 
         ModuleSupport.accessModuleByClass(ModuleSupport.Access.EXPORT, NodeClass.class, LLVMGraphBuilderPlugins.class);
@@ -132,7 +155,28 @@ public class BitcodeFeature implements InternalFeature {
     }
 
     @Override
+    public void registerGraalPhases(Providers providers, Suites suites, boolean hosted, boolean fallback) {
+        if (scalarPhase != null && hosted && !fallback) {
+            var position = suites.getLowTier().findPhase(FinalSchedulePhase.class);
+            if (position != null) {
+                position.previous();
+                position.add(scalarPhase);
+            }
+        }
+    }
+
+    @Override
+    public void afterCompilation(AfterCompilationAccess access) {
+        if (scalarPhase != null) {
+            scalarPhase.report();
+        }
+    }
+
+    @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (scalarPhase != null) {
+            return;
+        }
         FeatureImpl.BeforeAnalysisAccessImpl accessImpl = (FeatureImpl.BeforeAnalysisAccessImpl) access;
         accessImpl.registerAsRoot((AnalysisMethod) LLVMExceptionUnwind.getRetrieveExceptionMethod(accessImpl.getMetaAccess()), true, "LLVM exception unwind, registered in " + BitcodeFeature.class);
     }
@@ -140,7 +184,9 @@ public class BitcodeFeature implements InternalFeature {
     @Override
     public void registerLowerings(RuntimeConfiguration runtimeConfig, OptionValues options, Providers providers,
                     java.util.Map<Class<? extends Node>, NodeLoweringProvider<?>> lowerings, boolean hosted) {
-        lowerings.put(LoadExceptionObjectNode.class, new LLVMLoadExceptionObjectLowering());
+        if (scalarPhase == null) {
+            lowerings.put(LoadExceptionObjectNode.class, new LLVMLoadExceptionObjectLowering());
+        }
     }
 
     private static final int MIN_LLVM_VERSION = 23;
@@ -152,7 +198,15 @@ public class BitcodeFeature implements InternalFeature {
     private static void checkLLVMVersion() {
         String versionString;
         try {
-            versionString = LLVMToolchain.runLLVMCommand("llvm-config", null, "--version");
+            if (Platform.includedIn(Platform.WINDOWS_AMD64.class)) {
+                // The scalar path needs only the Windows LLVM code generator.
+                String output = LLVMToolchain.runLLVMCommand("llc.exe", null, "--version");
+                var match = Pattern.compile("LLVM version ([0-9]+)\\.").matcher(output);
+                UserError.guarantee(match.find(), "Could not determine the LLVM version from llc.exe --version.");
+                versionString = match.group(1);
+            } else {
+                versionString = LLVMToolchain.runLLVMCommand("llvm-config", null, "--version");
+            }
         } catch (RunFailureException e) {
             throw UserError.abort("Using the bitcode backend requires elide-toolchain's LLVM. Set its bin directory with -J-Dllvm.bin.dir=<dir>.");
         }
@@ -188,7 +242,7 @@ public class BitcodeFeature implements InternalFeature {
     private static final class BitcodeCodeCacheFactory extends NativeImageCodeCacheFactory {
         @Override
         public NativeImageCodeCache newCodeCache(CompileQueue compileQueue, NativeImageHeap heap, org.graalvm.nativeimage.Platform platform, Path tempDir) {
-            LLVMBatchCompiler batchCompiler = BitcodeOptions.BitcodeInProcessLLVM.getValue() ? new LLVMInProcessCompiler() : LLVMBatchCompiler.EXTERNAL_TOOLS;
+            LLVMBatchCompiler batchCompiler = BitcodeOptions.BitcodeInProcessLLVM.getValue() ? new LLVMInProcessCompiler(LLVMLibrary.load()) : LLVMBatchCompiler.EXTERNAL_TOOLS;
             return new LLVMNativeImageCodeCache(compileQueue.getCompilationResults(), heap, platform, tempDir, batchCompiler);
         }
     }

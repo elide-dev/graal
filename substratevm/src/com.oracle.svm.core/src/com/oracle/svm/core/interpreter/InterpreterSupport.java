@@ -144,6 +144,10 @@ public abstract class InterpreterSupport {
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public abstract boolean isInterpreterBytecodeHandlerStub(FrameInfoQueryResult frameInfo);
 
+    /** Whether the method is the interpreter loop that dispatches to the handler stubs. */
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public abstract boolean isInterpreterBytecodeRoot(ResolvedJavaMethod method);
+
     /**
      * Returns whether {@code method} is a bytecode-handler stub generated from a method annotated
      * with {@link BytecodeInterpreterHandler}.

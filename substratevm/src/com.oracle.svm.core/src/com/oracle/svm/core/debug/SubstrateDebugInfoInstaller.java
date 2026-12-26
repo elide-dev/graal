@@ -39,7 +39,6 @@ import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue;
 import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.code.CompilationResult;
@@ -49,16 +48,18 @@ import jdk.graal.compiler.options.Option;
 public final class SubstrateDebugInfoInstaller implements InstalledCodeObserver {
     public static final String DEBUG_INFO_OBJFILE_NAME = "objfile";
     public static final String DEBUG_INFO_JITDUMP_NAME = "jitdump";
+    public static final String DEBUG_INFO_PERFMAP_NAME = "perfmap";
 
     public static class Options {
 
-        private static final Set<String> DEBUG_INFO_ALL_FORMATS = Set.of(DEBUG_INFO_OBJFILE_NAME, DEBUG_INFO_JITDUMP_NAME);
+        private static final Set<String> DEBUG_INFO_ALL_FORMATS = Set.of(DEBUG_INFO_OBJFILE_NAME, DEBUG_INFO_JITDUMP_NAME, DEBUG_INFO_PERFMAP_NAME);
 
         @Option(help = """
                         Specify formats for run-time debug info generation as a comma-separated list.
                         Possible values are:
                           "objfile" (default): Generate and install a full in-memory object file for each run-time compilation.
-                          "jitdump": Include support for writing run-time compilation metadata in jitdump format. Enable writing at image runtime with RuntimeJitdump.""")//
+                          "jitdump": Include support for writing run-time compilation metadata in jitdump format. Enable writing at image runtime with RuntimeJitdump.
+                          "perfmap": Include support for writing a Linux perf map. Enable writing at image runtime with PerfMap.""")//
         public static final HostedOptionKey<AccumulatingLocatableMultiOptionValue.Strings> RuntimeDebugInfoFormat = new HostedOptionKey<>(
                         AccumulatingLocatableMultiOptionValue.Strings.buildWithCommaDelimiter(),
                         Options::validateRuntimeDebugInfoFormat);

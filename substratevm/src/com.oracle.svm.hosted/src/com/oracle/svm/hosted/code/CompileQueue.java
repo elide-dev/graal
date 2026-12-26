@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted.code;
 
+import com.oracle.svm.hosted.RestrictHeapAccessGuestValue;
 import static com.oracle.svm.hosted.code.SubstrateCompilationDirectives.DEOPT_TARGET_METHOD;
 
 import java.io.File;
@@ -41,16 +42,15 @@ import java.util.Map.Entry;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 
-import com.oracle.svm.core.graal.code.MethodRefPLTOffsetCodeAnnotation;
-import com.oracle.svm.core.meta.SubstrateMethodRefConstant;
-import com.oracle.svm.hosted.RestrictHeapAccessGuestValue;
 import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
 import com.oracle.graal.pointsto.meta.HostedProviders;
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
 import com.oracle.graal.pointsto.reports.ReportUtils;
 import com.oracle.graal.pointsto.util.CompletionExecutor;
 import com.oracle.graal.pointsto.util.CompletionExecutor.DebugContextRunnable;
@@ -73,6 +73,8 @@ import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
+import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.hosted.FeatureHandler;
 import com.oracle.svm.hosted.HostedConfiguration;
@@ -106,6 +108,7 @@ import jdk.graal.compiler.core.GraalCompiler;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.graal.compiler.core.common.CompilationIdentifier.Verbosity;
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.core.common.util.CompilationAlarm;
 import jdk.graal.compiler.core.phases.EconomyMarkFixReadsPhase;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
@@ -156,6 +159,7 @@ import jdk.graal.compiler.phases.common.CanonicalizerPhase;
 import jdk.graal.compiler.phases.common.DominatorBasedGlobalValueNumberingPhase;
 import jdk.graal.compiler.phases.common.ExpandLogicPhase;
 import jdk.graal.compiler.phases.common.FixReadsPhase;
+import jdk.graal.compiler.phases.common.HighTierLoweringPhase;
 import jdk.graal.compiler.phases.common.LoweringPhase;
 import jdk.graal.compiler.phases.common.priorityinline.PriorityInliningPhase;
 import jdk.graal.compiler.phases.schedule.SchedulePhase;
@@ -164,6 +168,7 @@ import jdk.graal.compiler.phases.tiers.LowTierContext;
 import jdk.graal.compiler.phases.tiers.MidTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.virtual.phases.ea.FinalPartialEscapePhase;
+import jdk.graal.compiler.virtual.phases.ea.PartialEscapePhase;
 import jdk.graal.compiler.phases.util.GraphOrder;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.replacements.PEGraphDecoder;
@@ -180,6 +185,7 @@ import jdk.vm.ci.code.site.Infopoint;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
+import jdk.vm.ci.meta.VMConstant;
 
 public class CompileQueue {
 
@@ -208,6 +214,9 @@ public class CompileQueue {
     protected final List<Policy> policies;
     protected CompletionExecutor executor;
     protected ConcurrentMap<HostedMethod, CompileTask> compilations;
+    private final CompilationProfile profile;
+    private RoteCompilationCache roteCode;
+    private RoteBitcode bitcode;
     protected final RuntimeConfiguration runtimeConfig;
     protected final MetaAccessProvider metaAccess;
     private Suites regularSuites = null;
@@ -223,6 +232,7 @@ public class CompileQueue {
     protected final GlobalMetrics metricValues = new GlobalMetrics();
     private final AnalysisToHostedGraphTransplanter graphTransplanter;
     private final ParseHooks defaultParseHooks;
+    private final MethodOptionCache methodOptions;
 
     private volatile boolean inliningProgress;
 
@@ -392,7 +402,9 @@ public class CompileQueue {
 
         @Override
         public void run(DebugContext debug) {
-            doInlineTrivial(debug, method);
+            try (var _ = profile == null ? null : profile.start(method, "inline")) {
+                doInlineTrivial(debug, method);
+            }
         }
 
         @Override
@@ -415,7 +427,9 @@ public class CompileQueue {
 
         @Override
         public void run(DebugContext debug) {
-            doParse(debug, this);
+            try (var _ = profile == null ? null : profile.start(method, "hosted_parse")) {
+                doParse(debug, this);
+            }
         }
 
         @Override
@@ -440,8 +454,10 @@ public class CompileQueue {
         this.policies = policies;
         this.executor = new CompletionExecutor(debug, universe.getBigBang());
         this.featureHandler = featureHandler;
+        this.methodOptions = new MethodOptionCache(universe.getBigBang().getOptions());
         this.graphTransplanter = createGraphTransplanter();
         this.defaultParseHooks = new ParseHooks(this);
+        this.profile = AnalysisReportsOptions.PrintMethodFlowProfile.getValue(universe.getBigBang().getOptions()) ? new CompilationProfile() : null;
 
         NativeImageGenerator.prepareHostedSnippetPolicies(debug, featureHandler, runtimeConfig);
         generatedFoldInvocationPluginType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(GeneratedFoldInvocationPlugin.class);
@@ -496,13 +512,22 @@ public class CompileQueue {
             createSuites();
             try (ProgressReporter.ReporterClosable _ = reporter.printCompiling()) {
                 notifyBeforeCompile();
+                bitcode = CFunctionLinkages.singleton().bitcode;
+                roteCode = RoteCompilationCache.open(universe, featureHandler);
                 compileAll();
+                if (roteCode != null) {
+                    roteCode.finish();
+                    roteCode = null;
+                }
                 notifyAfterCompile();
             }
 
             metricValues.print(universe.getBigBang().getOptions());
         } catch (InterruptedException ie) {
             throw new InterruptImageBuilding();
+        }
+        if (profile != null) {
+            profile.print(SubstrateOptions.reportsPath(), universe.hostVM().getImageName());
         }
         if (printMethodHistogram) {
             printMethodHistogram();
@@ -1352,14 +1377,69 @@ public class CompileQueue {
         return SubstrateOptions.optimizationLevel() == SubstrateOptions.OptimizationLevel.O2;
     }
 
+    private static boolean needsInterpreterOptimizations(HostedMethod method) {
+        if (!InterpreterSupport.isEnabled()) {
+            return false;
+        }
+        InterpreterSupport interpreter = InterpreterSupport.singleton();
+        /* Quick builds also leave the virtual operand stack materialized in the dispatch loop. */
+        return interpreter.isInterpreterBytecodeHandlerStub(method) || (SubstrateOptions.useEconomyCompilerConfig() && interpreter.isInterpreterBytecodeRoot(method));
+    }
+
     protected OptionValues getCustomizedOptions(HostedMethod method, DebugContext debug) {
-        OptionValues customizedOptions = debug.getOptions();
-        if (InterpreterSupport.isEnabled() && InterpreterSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
+        OptionValues options = debug.getOptions();
+        boolean interpreter = needsInterpreterOptimizations(method);
+        boolean optimizeForSize = SubstrateOptions.isOptimizedForSize(method.getDeclaringClass().toJavaName()) || (method.isDeoptTarget() && SubstrateOptions.OptimizeDeoptTargetsForSize.getValue());
+        InliningTuning tuning = InliningTuning.DEFAULT;
+        if (omitPriorityInliningTuning()) {
+            tuning = InliningTuning.OMIT;
+        } else if (!PriorityInliningPhase.Options.TuneInlinerExploration.hasBeenSet(options) && reduceInlinerExploration()) {
+            tuning = InliningTuning.REDUCED;
+        }
+        return methodOptions.get(options, interpreter, optimizeForSize, tuning);
+    }
+
+    enum InliningTuning {
+        OMIT,
+        DEFAULT,
+        REDUCED
+    }
+
+    /**
+     * Parsing, trivial inlining and compilation use the same immutable options for many methods.
+     * Only cache customizations of the queue's own options. A debug or retry context can provide
+     * its own options, which must neither reuse nor replace the ordinary entries.
+     */
+    static final class MethodOptionCache {
+        private final OptionValues base;
+        private final AtomicReferenceArray<OptionValues> entries = new AtomicReferenceArray<>(InliningTuning.values().length * 4);
+
+        MethodOptionCache(OptionValues base) {
+            this.base = base;
+        }
+
+        OptionValues get(OptionValues options, boolean interpreter, boolean optimizeForSize, InliningTuning tuning) {
+            if (options != base) {
+                return customizeOptions(options, interpreter, optimizeForSize, tuning);
+            }
+            int index = tuning.ordinal() * 4 + (interpreter ? 2 : 0) + (optimizeForSize ? 1 : 0);
+            OptionValues result = entries.get(index);
+            if (result != null) {
+                return result;
+            }
+            OptionValues created = customizeOptions(options, interpreter, optimizeForSize, tuning);
+            OptionValues existing = entries.compareAndExchange(index, null, created);
+            return existing == null ? created : existing;
+        }
+    }
+
+    private static OptionValues customizeOptions(OptionValues customizedOptions, boolean interpreter, boolean optimizeForSize, InliningTuning tuning) {
+        if (interpreter) {
             // Keep handler reads fixed and branch-local to avoid increasing register pressure.
             customizedOptions = new OptionValues(customizedOptions, GraalOptions.OptFloatingReads, false, GraalOptions.OptDeduplicateReadsAcrossBranches, false,
                             LinearScan.Options.LIROptLSRACallClobberAwareSpilling, true);
         }
-        if (SubstrateOptions.isOptimizedForSize(method.getDeclaringClass().toJavaName()) || (method.isDeoptTarget() && SubstrateOptions.OptimizeDeoptTargetsForSize.getValue())) {
+        if (optimizeForSize) {
             /*
              * Cold packages and deoptimization targets get the -Os settings while the rest of the
              * image keeps its level. The -Os settings only disable optimizations, so deoptimization
@@ -1369,7 +1449,7 @@ public class CompileQueue {
             SubstrateOptions.configureOptimizeForCodeSize(sizeOptions, true, true, true);
             customizedOptions = new OptionValues(customizedOptions, sizeOptions);
         }
-        if (omitPriorityInliningTuning()) {
+        if (tuning == InliningTuning.OMIT) {
             return customizedOptions;
         }
 
@@ -1378,7 +1458,7 @@ public class CompileQueue {
          * automatic tuning over representative benchmark suites and can be overridden explicitly.
          */
         EconomicMap<OptionKey<?>, Object> extraOptions = OptionValues.newOptionMap();
-        if (!PriorityInliningPhase.Options.TuneInlinerExploration.hasBeenSet(customizedOptions) && reduceInlinerExploration()) {
+        if (tuning == InliningTuning.REDUCED) {
             extraOptions.put(PriorityInliningPhase.Options.TuneInlinerExploration, -1.0);
         }
 
@@ -1634,18 +1714,27 @@ public class CompileQueue {
     }
 
     protected final CompilationResult doCompile(DebugContext debug, final HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason) {
+        try (var sample = profile == null ? null : profile.start(method, "compile")) {
+            return doCompile(debug, method, compilationIdentifier, reason, sample);
+        }
+    }
+
+    private CompilationResult doCompile(DebugContext debug, HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason, CompilationProfile.Sample sample) {
         CompileFunction customFunction = method.compilationInfo.getCustomCompileFunction();
         if (customFunction != null) {
+            if (sample != null) {
+                sample.outcome("custom");
+            }
             return customFunction.compile(debug, method, compilationIdentifier, reason, runtimeConfig);
         }
         try {
-            return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, false);
+            return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, false, sample);
         } catch (RuntimeException | Error t) {
             if (fallbackCompilation) {
                 // print a warning and fall back
                 LogUtils.warning("Failed to compile %s, retrying in fallback mode due to '%s'. To report the issue please consider disabling the fallback.",
                                 method.format("%r %H.%n(%p)"), SubstrateOptionsParser.commandArgument(SubstrateOptions.EnableFallbackCompilation, "+"));
-                return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, true);
+                return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, true, sample);
             } else {
                 // ensure error is fatal
                 if (canEnableFallbackCompilation) {
@@ -1662,7 +1751,7 @@ public class CompileQueue {
     }
 
     private CompilationResult defaultCompileFunction(DebugContext debug, HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason, RuntimeConfiguration config,
-                    boolean fallback) {
+                    boolean fallback, CompilationProfile.Sample sample) {
 
         if (NativeImageOptions.PrintAOTCompilation.getValue()) {
             TTY.println(String.format("[CompileQueue] Compiling [idHash=%10d] %s Reason: %s", System.identityHashCode(method), method.format("%r %H.%n(%p)"), reason));
@@ -1674,6 +1763,22 @@ public class CompileQueue {
             VMError.guarantee(method.compilationInfo.getCompilationGraph() != null, "The following method is reachable during compilation, but was not seen during Bytecode parsing: %s", method);
             StructuredGraph graph = method.compilationInfo.createGraph(debug, getCustomizedOptions(method, debug), compilationIdentifier, true);
             customizeGraph(graph, reason);
+            if (bitcode != null && roteCode == null && !fallback && !deoptimizeAll && !needsInterpreterOptimizations(method)) {
+                String outcome = bitcode.lower(method, graph);
+                if (sample != null) {
+                    sample.outcome(outcome);
+                }
+            } else if (sample != null) {
+                if (fallback) {
+                    sample.outcome("fallback");
+                } else if (bitcode == null && roteCode == null) {
+                    sample.outcome("disabled");
+                } else if (method.isDeoptTarget() || deoptimizeAll) {
+                    sample.outcome("deopt");
+                } else if (needsInterpreterOptimizations(method)) {
+                    sample.outcome("interpreter");
+                }
+            }
 
             GraalError.guarantee(graph.getGraphState().getGuardsStage().areDeoptsFixed(),
                             "Hosted compilations must have explicit exceptions [guard stage] %s=%s", graph, graph.getGraphState().getGuardsStage());
@@ -1725,11 +1830,18 @@ public class CompileQueue {
                     }
                 }
 
-                if (InterpreterSupport.isEnabled() && InterpreterSupport.singleton().isInterpreterBytecodeHandlerStub(method)) {
-                    // Suites are shared between compilation threads; specialize only this stub.
+                if (needsInterpreterOptimizations(method)) {
+                    // Suites are shared between compilation threads; specialize only this method.
                     suites = suites.copy();
                     if (suites.getHighTier().findPhase(FinalPartialEscapePhase.class) != null) {
                         suites.getHighTier().insertAfterPhase(FinalPartialEscapePhase.class, new TailCallDuplicationPhase(CanonicalizerPhase.create()));
+                    } else if (!fallback && !method.isDeoptTarget() && (SubstrateOptions.useCodeSizeCompilerConfig() || SubstrateOptions.useEconomyCompilerConfig())) {
+                        /*
+                         * Quick and size builds skip escape analysis. For handler stubs, scalar
+                         * replacement exposes the constant stack shape and eliminates the paths
+                         * for every other state before lowering.
+                         */
+                        suites.getHighTier().insertBeforePhase(HighTierLoweringPhase.class, new PartialEscapePhase(false, false, CanonicalizerPhase.create(), null, graph.getOptions()));
                     }
                     // Keep reloads after calls instead of extending their live ranges through GVN.
                     suites.getHighTier().removeSubTypePhases(DominatorBasedGlobalValueNumberingPhase.class);
@@ -1740,23 +1852,62 @@ public class CompileQueue {
 
                 CompilationResult result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
 
-                try (Indent _ = debug.logAndIndent("compile %s", method)) {
+                boolean useArchive = roteCode != null && !fallback && !deoptimizeAll && !needsInterpreterOptimizations(method) &&
+                                (!method.isDeoptTarget() || RoteCompilationCache.DEPENDENCIES && RoteDeoptTargets.eligible(method));
+                boolean checkAfterInlining = useArchive && RoteCompilationCache.DEPENDENCIES && (method.isDeoptTarget() || RoteInliningContext.mayInline(suites));
+                // GraalCompiler reuses an active alarm. Keep one budget across both parts of a
+                // split compilation, including the fallback from a failed cache lookup.
+                try (Indent _ = debug.logAndIndent("compile %s", method);
+                                var _ = checkAfterInlining ? CompilationAlarm.trackCompilationPeriod(graph.getOptions()) : null) {
                     Providers providers = selectCompilationProviders(method, config);
                     OptimisticOptimizations optimisticOpts = getOptimisticOpts();
                     var factory = new HostedCompilationResultBuilderFactory(method);
-                    GraalCompiler.compile(new GraalCompiler.Request<>(graph,
-                                    method,
-                                    providers,
-                                    backend,
-                                    null,
-                                    optimisticOpts,
-                                    null,
-                                    suites,
-                                    lirSuites,
-                                    result,
-                                    factory,
-                                    false));
-                    factory.recordLayout(result);
+                    RoteCompilationCache.Request request = null;
+                    long begin = sample == null || !useArchive ? 0 : sample.now();
+                    if (useArchive) {
+                        var inlining = checkAfterInlining ? new RoteInliningContext(providers, optimisticOpts, suites) : null;
+                        request = roteCode.prepare(method, graph, sample, inlining, providers);
+                        if (inlining != null) {
+                            suites = inlining.remaining();
+                        }
+                    }
+                    boolean restored = request != null && request.restore(result);
+                    if (sample != null && useArchive) {
+                        // Includes any inlining prefix needed to compute the lookup key.
+                        sample.lookupSince(begin);
+                    }
+                    if (!restored) {
+                        if (request != null) {
+                            // A failed rebind may have partially populated the result.
+                            result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
+                        }
+                        begin = sample == null ? 0 : sample.now();
+                        try (var _ = request == null ? null : request.observeFieldReads()) {
+                            GraalCompiler.compile(new GraalCompiler.Request<>(graph,
+                                            method,
+                                            providers,
+                                            backend,
+                                            null,
+                                            optimisticOpts,
+                                            null,
+                                            suites,
+                                            lirSuites,
+                                            result,
+                                            factory,
+                                            false));
+                            factory.recordLayout(result);
+                        }
+                        if (sample != null) {
+                            sample.compilerSince(begin);
+                        }
+                        if (request != null) {
+                            begin = sample == null ? 0 : sample.now();
+                            request.capture(result);
+                            if (sample != null) {
+                                sample.captureSince(begin);
+                            }
+                        }
+                    }
                 }
                 graph.getOptimizationLog().emit();
                 method.compilationInfo.numNodesAfterCompilation = graph.getNodeCount();
@@ -1841,21 +1992,19 @@ public class CompileQueue {
     protected final void ensureCompiledForMethodRefConstants(HostedMethod method, CompileReason reason, CompilationResult result) {
         for (DataPatch dataPatch : result.getDataPatches()) {
             if (dataPatch.reference instanceof ConstantReference constantRef) {
-                if (constantRef.getConstant() instanceof SubstrateMethodRefConstant constant) {
-                    ensureCompiledForMethodRefConstant(method, reason, constant.getMethodRef());
+                VMConstant constant = constantRef.getConstant();
+                MethodRef ref = null;
+                if (constant instanceof SubstrateMethodPointerConstant pointerConstant) {
+                    ref = pointerConstant.pointer();
+                } else if (constant instanceof SubstrateMethodOffsetConstant offsetConstant) {
+                    ref = offsetConstant.offset();
+                }
+                if (ref != null) {
+                    HostedMethod referencedMethod = (HostedMethod) MethodRefSupport.getMethod(ref);
+                    ensureCompiled(referencedMethod, new MethodRefConstantReason(method, referencedMethod, reason));
                 }
             }
         }
-        for (CompilationResult.CodeAnnotation annotation : result.getCodeAnnotations()) {
-            if (annotation instanceof MethodRefPLTOffsetCodeAnnotation methodRefAnnotation) {
-                ensureCompiledForMethodRefConstant(method, reason, methodRefAnnotation.getMethodRef());
-            }
-        }
-    }
-
-    private void ensureCompiledForMethodRefConstant(HostedMethod method, CompileReason reason, MethodRef ref) {
-        HostedMethod referencedMethod = (HostedMethod) MethodRefSupport.getMethod(ref);
-        ensureCompiled(referencedMethod, new MethodRefConstantReason(method, referencedMethod, reason));
     }
 
     public Map<HostedMethod, CompilationResult> getCompilationResults() {

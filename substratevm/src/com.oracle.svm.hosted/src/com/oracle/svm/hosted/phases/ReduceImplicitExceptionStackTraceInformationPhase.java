@@ -27,6 +27,7 @@ package com.oracle.svm.hosted.phases;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Map;
+import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicMap;
 
@@ -123,7 +124,12 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * method: all implicit exceptions of a compilation unit, including those of inlined callees, are
  * either reduced or kept.
  */
-class ReduceImplicitExceptionStackTraceInformationPhase extends BasePhase<LowTierContext> {
+public class ReduceImplicitExceptionStackTraceInformationPhase extends BasePhase<LowTierContext> {
+
+    /** Share the effective per-method policy with hosted code reuse. */
+    public static Predicate<ResolvedJavaMethod> reductionPolicy() {
+        return Scope.fromOptions()::appliesTo;
+    }
 
     /**
      * Decides which compilation units the phase applies to: a method is reduced if its declaring

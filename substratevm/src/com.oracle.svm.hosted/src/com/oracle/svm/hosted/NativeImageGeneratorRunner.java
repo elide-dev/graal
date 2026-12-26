@@ -568,6 +568,10 @@ public class NativeImageGeneratorRunner {
             if (imageName.isEmpty()) {
                 throw UserError.abort("No output file name specified. Use '%s'", SubstrateOptionsParser.commandArgument(SubstrateOptions.Name, "<output-file>"));
             }
+            if (SubstrateOptions.useCosmoLibC(parsedHostedOptions) && !imageName.endsWith(".com") && !imageName.endsWith(".exe")) {
+                // The single-architecture cosmocc driver emits an APE only for these exact suffixes.
+                imageName += ".com";
+            }
             Path imageNamePath = Path.of(imageName);
             assert imageNamePath.equals(imageNamePath.getFileName()) : "Expected a simple filename for -H:Name, got: " + imageName;
             try {
@@ -580,7 +584,17 @@ public class NativeImageGeneratorRunner {
                 boolean isStaticExecutable = SubstrateOptions.StaticExecutable.getValue(parsedHostedOptions);
                 boolean isSharedLibrary = SubstrateOptions.SharedLibrary.getValue(parsedHostedOptions);
                 boolean layerCreateOptionEnabled = HostedImageLayerBuildingSupport.isLayerCreateOptionEnabled(parsedHostedOptions);
-                if (isStaticExecutable && isSharedLibrary) {
+                boolean isStaticLibrary = SubstrateOptions.StaticLibrary.getValue(parsedHostedOptions);
+                if (isStaticLibrary && isStaticExecutable) {
+                    reportConflictingOptions(SubstrateOptions.StaticLibrary, SubstrateOptions.StaticExecutable);
+                } else if (isStaticLibrary && SubstrateOptions.StaticExecutableWithDynamicLibC.getValue(parsedHostedOptions)) {
+                    reportConflictingOptions(SubstrateOptions.StaticLibrary, SubstrateOptions.StaticExecutableWithDynamicLibC);
+                } else if (isStaticLibrary && layerCreateOptionEnabled) {
+                    reportConflictingOptions(SubstrateOptions.StaticLibrary, LayeredImageOptions.LayerCreate);
+                } else if (isStaticLibrary) {
+                    // A combined build uses the shared library ABI and archives the same objects.
+                    imageKind = isSharedLibrary ? NativeImageKind.SHARED_LIBRARY : NativeImageKind.STATIC_LIBRARY;
+                } else if (isStaticExecutable && isSharedLibrary) {
                     reportConflictingOptions(SubstrateOptions.SharedLibrary, SubstrateOptions.StaticExecutable);
                 } else if (isStaticExecutable && layerCreateOptionEnabled) {
                     reportConflictingOptions(SubstrateOptions.StaticExecutable, LayeredImageOptions.LayerCreate);
@@ -605,36 +619,44 @@ public class NativeImageGeneratorRunner {
 
                 reporter.printStart(imageName, imageKind);
 
+                ResolvedJavaMethod mainEntryMethod = null;
                 if (!className.isEmpty() || !moduleName.isEmpty()) {
                     String mainEntryPointName = SubstrateOptions.Method.getValue(parsedHostedOptions);
                     if (mainEntryPointName.isEmpty()) {
                         throw UserError.abort("Must specify main entry point method when building %s native image. Use '%s'.", imageKind,
                                         SubstrateOptionsParser.commandArgument(SubstrateOptions.Method, "<method-name>"));
                     }
-                    ResolvedJavaMethod mainEntryMethod;
                     GuestAccess access = GuestAccess.get();
                     try {
                         ResolvedJavaType buildTimeSupport = access.lookupType("com.oracle.svm.guest.hosted.BuildTimeSupport");
                         ResolvedJavaMethod getMainEntryPointInfoMethod = access.lookupMethod(buildTimeSupport, "getMainEntryPointInfo",
                                         String.class,
                                         String.class,
-                                        String.class);
+                                        String.class,
+                                        boolean.class);
+                        boolean optionalMain = isStaticLibrary && isSharedLibrary && !SubstrateOptions.Method.hasBeenSet(parsedHostedOptions);
                         JavaConstant mainEntryPointInfo = access.invokeStatic(getMainEntryPointInfoMethod,
                                         access.asGuestString(className),
                                         access.asGuestString(moduleName),
-                                        access.asGuestString(mainEntryPointName));
+                                        access.asGuestString(mainEntryPointName),
+                                        JavaConstant.forBoolean(optionalMain));
                         ResolvedJavaType mainEntryPointInfoType = access.lookupType("com.oracle.svm.guest.hosted.BuildTimeSupport$MainEntryPointInfo");
                         ResolvedJavaMethod mainClassAccessor = access.lookupMethod(mainEntryPointInfoType, "mainClass");
                         ResolvedJavaMethod mainMethodAccessor = access.lookupMethod(mainEntryPointInfoType, "mainMethod");
-                        applicationMainClass = access.getProviders().getConstantReflection().asJavaType(access.invoke(mainClassAccessor, mainEntryPointInfo));
-                        mainEntryMethod = access.asResolvedJavaMethod(access.invoke(mainMethodAccessor, mainEntryPointInfo));
+                        JavaConstant mainMethod = access.invoke(mainMethodAccessor, mainEntryPointInfo);
+                        if (!mainMethod.isNull()) {
+                            applicationMainClass = access.getProviders().getConstantReflection().asJavaType(access.invoke(mainClassAccessor, mainEntryPointInfo));
+                            mainEntryMethod = access.asResolvedJavaMethod(mainMethod);
+                        }
                     } catch (InvocationException ex) {
                         if (ex.getCause() instanceof ClassNotFoundException cnfe && cnfe.getMessage().equals(className)) {
                             throw UserError.abort(classLoader.getMainClassNotFoundErrorMessage(className));
                         }
                         throw UserError.abort(ex, "Error in guest");
                     }
+                }
 
+                if (mainEntryMethod != null) {
                     ResolvedJavaMethod cEntryPointMethod;
                     String cEntryFunctionSig = "(I" + MetaUtil.toInternalName(CCharPointerPointer.class.getName()) + ";)";
                     if (mainEntryMethod.getSignature().toMethodDescriptor().startsWith(cEntryFunctionSig)) {

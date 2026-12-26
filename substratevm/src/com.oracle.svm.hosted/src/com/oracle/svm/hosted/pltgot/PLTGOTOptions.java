@@ -36,4 +36,6 @@ public class PLTGOTOptions {
     @Option(help = "Prints the contents of the GOT.", type = OptionType.Debug)//
     public static final HostedOptionKey<Boolean> PrintGOT = new HostedOptionKey<>(false);
 
+    @Option(help = "Prints Infopoint call sites inside methods called through PLT/GOT.", type = OptionType.Debug)//
+    public static final HostedOptionKey<Boolean> PrintPLTGOTCallsInfo = new HostedOptionKey<>(false);
 }

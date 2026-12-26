@@ -41,6 +41,8 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
 
+import jdk.graal.compiler.api.replacements.Fold;
+
 /**
  * Records which compressed image-heap blobs a run reads, so that a later build can store them
  * uncompressed and spare startup the inflation ({@link CompressedBlobOptions#HeapBlobProfile}).
@@ -53,21 +55,21 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
  * <pre>
  * whole    &lt;kind&gt;                      a blob that is only ever read whole
  * chunk    &lt;kind&gt; &lt;index&gt; &lt;hash&gt;     one chunk of a chunked blob, with the hash of its contents
+ * frame    &lt;hash&gt;                      one compact slice, identified by its sequence of source locations
  * resource &lt;module&gt; &lt;name&gt;            an embedded resource (empty module for the class path)
  * </pre>
  *
- * Chunk entries name chunks by index and identify them by a hash of their uncompressed contents,
- * so a profile only applies to chunks whose contents did not change since it was recorded; the
- * build warns about entries it cannot match. Blobs that were stored raw because of a profile are
- * recorded as well when read, so re-recording with an image built from a profile yields the same
- * profile.
+ * Version 2 adds sampled source slices. A match only selects newly encoded data for raw
+ * storage. Exact chunk entries still require identical contents. The builder accepts version 1
+ * profiles, which contain no source slices.
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, other = DisallowLayered.class)
 public final class HeapBlobProfile {
-    public static final String HEADER = "# Native Image heap-blob profile, version 1";
+    public static final String HEADER = "# Native Image heap-blob profile, version 2";
 
     public static final String WHOLE = "whole";
     public static final String CHUNK = "chunk";
+    public static final String FRAME = "frame";
     public static final String RESOURCE = "resource";
 
     /** Blob kinds, as they appear in profiles and in the build output. */
@@ -97,6 +99,10 @@ public final class HeapBlobProfile {
             out.append(CHUNK).append('\t').append(kind).append('\t').append(index).append('\t').append(formatHash(hash)).append('\n');
         }
 
+        public void frame(long hash) {
+            out.append(FRAME).append('\t').append(formatHash(hash)).append('\n');
+        }
+
         public void resource(String module, String name) {
             out.append(RESOURCE).append('\t').append(escape(module == null ? "" : module)).append('\t').append(escape(name)).append('\n');
         }
@@ -113,6 +119,7 @@ public final class HeapBlobProfile {
     }
 
     /** Whether the image can record a profile; folds to a constant in image code. */
+    @Fold
     public static boolean isSupported() {
         return ImageSingletons.contains(HeapBlobProfile.class);
     }
@@ -157,6 +164,24 @@ public final class HeapBlobProfile {
                 Log.log().string("Writing the heap-blob profile to ").string(path).string(" failed: ").string(e.toString()).newline();
             }
         }
+    }
+
+    /** The same source slice can have different method numbers and shared-frame offsets. */
+    public static long appendFrame(long hash, Class<?> declaringClass, String method, int line) {
+        long result = appendString(hash, declaringClass == null ? null : declaringClass.getName());
+        result = appendString(result, method);
+        return (result ^ line) * FNV_PRIME;
+    }
+
+    private static long appendString(long hash, String value) {
+        if (value == null) {
+            return (hash ^ -1) * FNV_PRIME;
+        }
+        long result = (hash ^ value.length()) * FNV_PRIME;
+        for (int i = 0; i < value.length(); i++) {
+            result = (result ^ value.charAt(i)) * FNV_PRIME;
+        }
+        return result;
     }
 
     /** FNV-1a hash of uncompressed blob contents, identical at build time and at run time. */

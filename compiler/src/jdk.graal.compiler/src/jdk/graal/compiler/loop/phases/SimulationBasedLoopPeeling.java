@@ -601,6 +601,11 @@ public class SimulationBasedLoopPeeling {
         return true;
     }
 
+    /** EA.03 callers do not provide the graph size cache. */
+    public static boolean shouldPeel(LoopPeelingFactors factors, Loop loop, ControlFlowGraph cfg, CoreProviders providers, int peelingIteration) {
+        return shouldPeel(factors, loop, cfg, providers, peelingIteration, () -> NodeCostUtil.computeGraphSize(cfg.graph));
+    }
+
     @SuppressWarnings("try")
     public static boolean shouldPeel(LoopPeelingFactors factors, Loop loop, ControlFlowGraph cfg, CoreProviders providers, int peelingIteration, IntSupplier graphSize) {
         LoopBeginNode lb = loop.loopBegin();

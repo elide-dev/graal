@@ -50,6 +50,11 @@ public interface SVMParsingSupport {
 
     GraphBuilderConfiguration updateGraphBuilderConfiguration(GraphBuilderConfiguration config, AnalysisMethod method);
 
+    /** True only if skipping the parsing and validation hooks has no observable effect. */
+    default boolean canReuseEncodedGraph(AnalysisMethod method) {
+        return false;
+    }
+
     boolean validateGraph(PointsToAnalysis bb, StructuredGraph graph);
 
     void afterParsingHook(AnalysisMethod method, StructuredGraph graph);

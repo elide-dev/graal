@@ -493,6 +493,12 @@ def truffle_unittest_task(extra_build_args=None):
                             '--features=jdk.graal.compiler.truffle.test.FFMDowncallPartialEvaluationTest$TestFeature'])
         native_unittest(tests + truffle_args(test_build_args))
 
+        if mx.get_arch() == 'amd64':
+            # The Truffle native API suite tests FMA at the default target. Use a separate
+            # compatibility image to exercise the software fallback without retargeting other tests.
+            fma_build_args = [arg for arg in extra_build_args if not arg.startswith('-march=')] + ['-march=compatibility']
+            native_unittest(['com.oracle.truffle.api.test.polyglot.MathFmaPartialEvaluationTest'] + truffle_args(fma_build_args))
+
         # Static objects with field-based storage are pods in an image. With VirtualizePods (the
         # default), escape analysis scalar-replaces them in runtime compilation (elide-dev/graal#65),
         # except when the assertions of DebugInfoBuilder, which assume virtual objects have only
@@ -623,9 +629,8 @@ def svm_gate_body(args, tasks):
                 # GR-74135: Instantiate the configured concrete class when its instance main is
                 # inherited from an abstract superclass.
                 helloworld(['--variant', 'inheritedInstance'] + args.extra_image_builder_arguments)
-                # Run-time class loading in an image without foreign function support: Crema must
-                # not touch its foreign-functions singleton when the analysis did not reach it
-                # (elide-dev/graal#108).
+                # GR-82520: Run-time class loading in an image without foreign function support must
+                # not touch its foreign-functions singleton when the analysis did not reach it.
                 helloworld(svm_experimental_options(['-H:+RuntimeClassLoading', '-H:-ForeignAPISupport']) + args.extra_image_builder_arguments)
                 if mx.is_linux() and mx.get_arch() == 'amd64':
                     # Control flow integrity in an image without virtual threads: the backend's
@@ -702,6 +707,7 @@ def svm_gate_body(args, tasks):
                 # required build arguments (--add-modules=jdk.incubator.vector, ...) with
                 # @NativeImageBuildArgs, so it is excluded from the default image group above.
                 native_unittest(['com.oracle.svm.test.junit.nativeimage.foreign.SharedArenaVectorAPITest', '--build-args'] + args.extra_image_builder_arguments)
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.foreign.HeapSegmentVectorAPITest', '--build-args'] + args.extra_image_builder_arguments)
                 # Code cache size counters (non-heap memory usage) while runtime-compiled code is
                 # installed and freed, with and without compilation isolates (elide-dev/graal#227).
                 # The test class declares its build arguments with @NativeImageBuildArgs.
@@ -2590,11 +2596,38 @@ def mx_post_parse_cmd_line(opts):
         for d in all_jar_dists:
             d.add_module_info_compilation_participant(NoJlinkModuleInfoCompilationParticipant(d, "jdk.graal.compiler").__process__)
 
+    if not _cosmo_static_jdk_libs:
+        selections = list(opts.multitarget or []) + [mx.get_env('MULTITARGET', '')]
+        if any(target.split('-')[2:3] == ['cosmo'] for arg in selections for target in arg.split(',')):
+            mx.abort('Set COSMO_STATIC_JDK_LIBS to the directory of Cosmopolitan JDK archives to build the cosmo target.')
+
 
 def native_image_context_run(func, func_args=None, config=None, build_if_missing=False):
     func_args = [] if func_args is None else func_args
     with native_image_context(config=config, build_if_missing=build_if_missing) as native_image:
         func(native_image, func_args)
+
+
+def _svm_extra_native_targets():
+    if not mx.is_linux() or mx.get_arch() == 'riscv64':
+        return None
+    targets = ['linux-default-glibc', 'linux-default-musl']
+    if _cosmo_static_jdk_libs:
+        targets.append('linux-default-cosmo')
+    return targets
+
+
+_cosmo_static_jdk_libs = mx.get_env('COSMO_STATIC_JDK_LIBS')
+if _cosmo_static_jdk_libs:
+    if not mx.is_linux() or mx.get_arch() != 'amd64':
+        mx.abort('COSMO_STATIC_JDK_LIBS requires a Linux AMD64 host.')
+    if not os.path.isdir(_cosmo_static_jdk_libs):
+        mx.abort('COSMO_STATIC_JDK_LIBS is not a directory: ' + _cosmo_static_jdk_libs)
+    _cosmo_static_jdk_libs = os.path.abspath(_cosmo_static_jdk_libs)
+    for _archive in ('libjava.a', 'libnet.a', 'libnio.a'):
+        if not os.path.isfile(join(_cosmo_static_jdk_libs, _archive)):
+            mx.abort(f'COSMO_STATIC_JDK_LIBS is missing {_archive}: {_cosmo_static_jdk_libs}')
+
 
 svm = mx_sdk_vm.GraalVmJreComponent(
     suite=suite,
@@ -2639,7 +2672,7 @@ svm = mx_sdk_vm.GraalVmJreComponent(
         'compiler:HOSTVMACCESS',
     ] + (['substratevm:SVM_FOREIGN'] if mx_sdk_vm.base_jdk().javaCompliance >= '22' else []),
     support_distributions=['substratevm:SVM_GRAALVM_SUPPORT'],
-    extra_native_targets=['linux-default-glibc', 'linux-default-musl'] if mx.is_linux() and not mx.get_arch() == 'riscv64' else None,
+    extra_native_targets=_svm_extra_native_targets(),
     stability="earlyadopter",
     jlink=False,
 )
@@ -2784,6 +2817,9 @@ mx_sdk_vm.register_graalvm_component(mx_sdk_vm.GraalVmJreComponent(
     jlink=False,
 ))
 
+# Apple Silicon and Windows x64 use only the binding-independent LLVM code.
+# The original LLVM backend (GR-34811) and its bytedeco bindings remain unavailable.
+llvm_bridge_only = (mx.is_darwin() and mx.get_arch() == "aarch64") or (mx.is_windows() and mx.get_arch() == "amd64")
 ce_llvm_backend = mx_sdk_vm.GraalVmSvmTool(
     suite=suite,
     name='Native Image LLVM Backend',
@@ -2793,22 +2829,21 @@ ce_llvm_backend = mx_sdk_vm.GraalVmSvmTool(
     third_party_license_files=[],
     dependencies=[
         'SubstrateVM',
-        'LLVM.org toolchain',
-    ],
+    ] + ([] if llvm_bridge_only else ['LLVM.org toolchain']),
     builder_jar_distributions=[
         'substratevm:SVM_LLVM',
+    ] + ([] if llvm_bridge_only else [
         'substratevm:LLVM_WRAPPER_SHADOWED',
         'substratevm:JAVACPP_SHADOWED',
         'substratevm:LLVM_PLATFORM_SPECIFIC_SHADOWED',
         'substratevm:JAVACPP_PLATFORM_SPECIFIC_SHADOWED',
-    ],
-    support_distributions=['substratevm:SVM_LLVM_GRAALVM_SUPPORT'],
+    ]),
+    support_distributions=[] if llvm_bridge_only else ['substratevm:SVM_LLVM_GRAALVM_SUPPORT'],
     stability="experimental-earlyadopter",
     jlink=False,
 )
-# GR-34811
-llvm_supported = not (mx.is_windows() or (mx.is_darwin() and mx.get_arch() == "aarch64"))
-if llvm_supported:
+llvm_supported = not (mx.is_windows() or llvm_bridge_only)
+if llvm_supported or llvm_bridge_only:
     mx_sdk_vm.register_graalvm_component(ce_llvm_backend)
 
 # The bitcode backend reuses the LLVM backend's binding-independent code from svm-llvm.jar (in the
@@ -2831,7 +2866,7 @@ ce_bitcode_backend = mx_sdk_vm.GraalVmSvmTool(
     stability="experimental",
     jlink=False,
 )
-if llvm_supported and mx.is_linux():
+if mx.is_linux() or llvm_bridge_only:
     mx_sdk_vm.register_graalvm_component(ce_bitcode_backend)
 
 # Legacy Truffle Macro
@@ -4285,6 +4320,23 @@ class BaseJDKStaticLibrarySymbolsBuilder(StaticLibrarySymbolsBuilder):
         return prefixes
 
 
+class CosmoJDKStaticLibrarySymbolsBuilder(BaseJDKStaticLibrarySymbolsBuilder):
+    # The Cosmo build provides flat static archives. Read JNI symbols from these archives
+    # and infer JDK library dependencies from the matching base JDK's shared libraries.
+    def __init__(self):
+        super().__init__(name='cosmo-jdk-static-library-symbols')
+
+    def _static_lib_root(self):
+        return _cosmo_static_jdk_libs
+
+    def _has_dedicated_static_lib_root(self):
+        return False
+
+    def _dependency_static_libs(self):
+        # Keep the libjvm dependency even when only Native Image supplies the archive.
+        return self._static_libs() + ['libjvm.a']
+
+
 class SVMStaticLibrarySymbolsBuilder(StaticLibrarySymbolsBuilder):
     # The SVM libjvm archive is a Native Image replacement, not the static variant of a JDK
     # dynamic library. It intentionally has a symbol-only manifest and no matching dynamic
@@ -4555,7 +4607,39 @@ def mx_register_dynamic_suite_constituents(register_project, register_distributi
                 'dependency:jdk-static-library-symbols/*',
             ]
         }
+    if _cosmo_static_jdk_libs:
+        register_distribution(_cosmo_ninja_toolchain())
+        register_project(CosmoJDKStaticLibrarySymbolsBuilder())
+        layout['static/linux-amd64/cosmo/'] = [
+            {
+                'source_type': 'file',
+                'path': join(_cosmo_static_jdk_libs, 'lib*.a'),
+                'exclude': [join(_cosmo_static_jdk_libs, jvm_library)],
+            },
+            'dependency:cosmo-jdk-static-library-symbols/*',
+        ]
     register_distribution(JDKLayoutTARDistribution(suite, 'SVM_STATIC_LIBRARIES_SUPPORT', [], layout, None, True, None))
+
+
+def _cosmo_ninja_toolchain():
+    # Register only for explicit Cosmo builds so wildcard multitarget builds still work
+    # on hosts without the Cosmopolitan toolchain.
+    cc = 'x86_64-unknown-cosmo-cc'
+    cxx = 'x86_64-unknown-cosmo-c++'
+    ar = 'x86_64-linux-cosmo-ar'
+    for tool in (cc, cxx, ar):
+        if not shutil.which(tool):
+            mx.abort(f'Add the Cosmopolitan toolchain directory containing {tool} to PATH.')
+    toolchain = f"""
+include <ninja-toolchain:GCC_NINJA_TOOLCHAIN>
+CC={cc}
+CXX={cxx}
+AR={ar}
+LDFLAGS=
+"""
+    layout = {'toolchain.ninja': {'source_type': 'string', 'value': toolchain}}
+    return mx.LayoutDirDistribution(suite, 'COSMO_NINJA_TOOLCHAIN', ['mx:GCC_NINJA_TOOLCHAIN'], layout, None, True, None,
+                                    native_toolchain={'kind': 'ninja', 'compiler': 'gcc', 'target': {'libc': 'cosmo'}})
 
 
 def _lto_ninja_toolchain():
@@ -4577,7 +4661,7 @@ def _lto_ninja_toolchain():
     version = re.sub(r'^clang', '', basename(cc))
     cxx = mx.get_env('SVM_LTO_CXX') or join(bin_dir, 'clang++' + version)
     ar = mx.get_env('SVM_LTO_AR') or join(bin_dir, 'llvm-ar' + version)
-    flags = '-flto=thin -ffat-lto-objects'
+    flags = '-flto=thin -ffat-lto-objects -ffunction-sections -fdata-sections -fno-omit-frame-pointer -gline-tables-only'
     toolchain = f"""
 include <ninja-toolchain:GCC_NINJA_TOOLCHAIN>
 CC={cc}
@@ -4607,7 +4691,7 @@ def _lto_musl_ninja_toolchain():
     bin_dir = dirname(cc)
     cxx = mx.get_env('SVM_LTO_MUSL_CXX') or (cc + '++' if cc.endswith('clang') else join(bin_dir, 'clang++'))
     ar = mx.get_env('SVM_LTO_MUSL_AR') or join(bin_dir, 'llvm-ar')
-    flags = '-flto=thin -ffat-lto-objects'
+    flags = '-flto=thin -ffat-lto-objects -ffunction-sections -fdata-sections -fno-omit-frame-pointer -gline-tables-only'
     toolchain = f"""
 include <ninja-toolchain:GCC_NINJA_TOOLCHAIN>
 CC={cc}

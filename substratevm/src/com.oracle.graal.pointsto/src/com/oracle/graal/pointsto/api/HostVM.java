@@ -27,6 +27,7 @@
 package com.oracle.graal.pointsto.api;
 
 import java.lang.reflect.AnnotatedElement;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -482,6 +483,14 @@ public abstract class HostVM {
 
     public boolean enableReachableInCurrentLayer() {
         return false;
+    }
+
+    public List<Path> graphCacheDependencies() {
+        return List.of();
+    }
+
+    public String platformGraphProfile(boolean retainLocals) {
+        return retainLocals ? "-locals" : "";
     }
 
     public boolean buildingImageLayer() {

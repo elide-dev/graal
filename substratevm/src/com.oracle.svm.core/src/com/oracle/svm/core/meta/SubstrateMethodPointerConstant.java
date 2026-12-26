@@ -32,8 +32,9 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 
 import jdk.vm.ci.meta.ResolvedJavaMethod;
+import jdk.vm.ci.meta.VMConstant;
 
-public final class SubstrateMethodPointerConstant implements SubstrateMethodRefConstant {
+public final class SubstrateMethodPointerConstant implements VMConstant {
 
     /*
      * This entire class should be hosted-only, but with runtime compilation the analysis encounters
@@ -48,18 +49,12 @@ public final class SubstrateMethodPointerConstant implements SubstrateMethodRefC
         this.pointer = Objects.requireNonNull(pointer);
     }
 
-    @Override
-    public MethodPointer getMethodRef() {
+    public MethodPointer pointer() {
         return pointer;
     }
 
     public ResolvedJavaMethod getMethod() {
         return MethodRefSupport.getMethod(pointer);
-    }
-
-    @Override
-    public SubstrateMethodPointerConstant toMethodPointerConstant() {
-        return this;
     }
 
     @Override

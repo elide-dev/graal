@@ -61,6 +61,7 @@ import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.shared.ImageLayerBuildingSupportProvider;
 import com.oracle.svm.shared.c.libc.BionicLibC;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.GLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
@@ -135,7 +136,11 @@ final class GuestImageGeneratorSupport {
      */
     static void installPlatformRuntimeSupport() {
         if (Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class)) {
-            if (Platform.includedIn(Platform.LINUX.class)) {
+            boolean cosmo = CosmoLibC.NAME.equals(SubstrateOptions.UseLibC.getValue());
+            if (cosmo) {
+                installPlatformSingleton(StackOverflowCheck.PlatformSupport.class, "com.oracle.svm.core.posix.cosmo.CosmoStackOverflowSupport");
+                installPlatformSingleton(ThreadCpuTimeSupport.class, "com.oracle.svm.core.posix.cosmo.CosmoThreadCpuTimeSupport");
+            } else if (Platform.includedIn(Platform.LINUX.class)) {
                 installPlatformSingleton(StackOverflowCheck.PlatformSupport.class, "com.oracle.svm.guest.staging.core.posix.linux.LinuxStackOverflowSupport");
                 installPlatformSingleton(ThreadCpuTimeSupport.class, "com.oracle.svm.guest.staging.core.posix.linux.LinuxThreadCpuTimeSupport", type -> {
                     GuestAccess access = GuestAccess.get();
@@ -148,7 +153,7 @@ final class GuestImageGeneratorSupport {
             }
             installPlatformSingleton(StdErrWriter.class, "com.oracle.svm.guest.staging.core.posix.PosixStdErrWriter");
             installPlatformSingleton(LibMSupport.class, "com.oracle.svm.guest.staging.core.posix.PosixLibMSupport");
-            installPlatformSingleton(PlatformTimeUtils.class, "com.oracle.svm.guest.staging.core.posix.PosixPlatformTimeUtils");
+            installPlatformSingleton(PlatformTimeUtils.class, cosmo ? "com.oracle.svm.core.posix.cosmo.CosmoPlatformTimeUtils" : "com.oracle.svm.guest.staging.core.posix.PosixPlatformTimeUtils");
         } else if (Platform.includedIn(Platform.WINDOWS.class)) {
             installPlatformSingleton(StackOverflowCheck.PlatformSupport.class, "com.oracle.svm.guest.staging.core.windows.WindowsStackOverflowSupport");
             installPlatformSingleton(ThreadCpuTimeSupport.class, "com.oracle.svm.guest.staging.core.windows.WindowsThreadCpuTimeSupport");
@@ -182,6 +187,8 @@ final class GuestImageGeneratorSupport {
             return MuslLibC.class;
         } else if (selectedLibC instanceof BionicLibC) {
             return BionicLibC.class;
+        } else if (selectedLibC instanceof CosmoLibC) {
+            return CosmoLibC.class;
         } else if (selectedLibC instanceof NoLibC) {
             return NoLibC.class;
         }
@@ -221,7 +228,7 @@ final class GuestImageGeneratorSupport {
         if (Platform.includedIn(Platform.LINUX.class)) {
             if (selectedLibC instanceof BionicLibC) {
                 implementationClassName = BIONIC_LIBC_SUPPORT_CLASS_NAME;
-            } else if (selectedLibC instanceof GLibC || selectedLibC instanceof MuslLibC) {
+            } else if (selectedLibC instanceof GLibC || selectedLibC instanceof MuslLibC || selectedLibC instanceof CosmoLibC) {
                 implementationClassName = LINUX_LIBC_SUPPORT_CLASS_NAME;
             } else {
                 throw VMError.shouldNotReachHere("No libc selected for a Linux target");

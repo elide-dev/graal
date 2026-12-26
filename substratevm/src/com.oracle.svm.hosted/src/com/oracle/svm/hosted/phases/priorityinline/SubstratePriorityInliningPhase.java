@@ -42,6 +42,7 @@ import com.oracle.svm.core.nodes.CFunctionPrologueNode;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.hosted.cai.PrefixTree;
 import com.oracle.svm.hosted.code.CompileQueue;
+import com.oracle.svm.hosted.code.RoteInliningContext;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
@@ -304,6 +305,9 @@ public class SubstratePriorityInliningPhase extends PriorityInliningPhase {
             HostedMethod caller = (HostedMethod) invoke.asNode().graph().method();
             HostedMethod inlinee = CompileQueue.selectInlineeMethod(caller, (HostedMethod) targetMethod);
             CompileQueue.verifyInliningProviders((HostedMethod) root.getReadonlySubgraph().method(), inlinee, runtimeConfig);
+            if (getContext() instanceof RoteInliningContext rote) {
+                rote.recordCallee(inlinee);
+            }
 
             GraphCache<ResolvedJavaMethod, StructuredGraph> selectedGraphCache = getGraphCache(inOOMEProtectedInlineContext);
             GraphCache.Ref<ResolvedJavaMethod, StructuredGraph> ref = UseGraphCache.getValue(getOptions()) ? selectedGraphCache.getRef(inlinee) : null;

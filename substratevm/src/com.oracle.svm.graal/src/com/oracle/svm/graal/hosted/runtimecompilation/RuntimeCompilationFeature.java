@@ -889,6 +889,15 @@ public final class RuntimeCompilationFeature implements Feature, RuntimeCompilat
         }
 
         @Override
+        public boolean canReuseEncodedGraph(AnalysisMethod method) {
+            // Both Truffle and Ristretto use the default parser and inlining policy for the
+            // original AOT variant. Keep runtime compilations and deoptimization targets on
+            // their own parsing paths. For originals, validateGraph only has side effects for
+            // deoptimization tests and, with deoptimizeAll false, never consults the graph.
+            return method.isOriginalMethod() && !DeoptimizationUtils.canDeoptForTesting(method, false, () -> false);
+        }
+
+        @Override
         public boolean validateGraph(PointsToAnalysis bb, StructuredGraph graph) {
             PointsToAnalysisMethod aMethod = (PointsToAnalysisMethod) graph.method();
             MethodVariant.MethodVariantKey methodVariantKey = aMethod.getMethodVariantKey();

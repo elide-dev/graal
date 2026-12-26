@@ -26,6 +26,7 @@ package com.oracle.svm.graal.meta;
 
 import static com.oracle.svm.shared.util.VMError.shouldNotReachHereAtRuntime;
 
+import java.lang.ref.Reference;
 import java.lang.reflect.Array;
 import java.util.Objects;
 
@@ -35,6 +36,7 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.StaticFieldsSupport;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.meta.SharedConstantReflectionProvider;
+import com.oracle.svm.core.heap.ReferenceInternals;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.meta.ObjectConstantEquality;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
@@ -205,7 +207,18 @@ public class SubstrateConstantReflectionProvider extends SharedConstantReflectio
          * use read methods that do not perform further checks.
          */
         if (kind.isObject()) {
-            result = SubstrateMemoryAccessProviderImpl.readObjectUnchecked(baseObject, location, false, isVolatile);
+            if (!SubstrateUtil.HOSTED && baseObject instanceof Reference<?> reference && field.getDeclaringClass().getHub() == DynamicHub.fromClass(Reference.class) &&
+                            field.getName().equals(ReferenceInternals.REFERENT_FIELD_NAME)) {
+                /*
+                 * A compiler can fold Reference.get() while Shenandoah is concurrently marking or
+                 * processing weak references. A generic field read does not atomically keep the
+                 * referent alive before wrapping it in a newly allocated object constant. Use the
+                 * same read and keep-alive barrier as Reference.get().
+                 */
+                result = SubstrateObjectConstant.forObject(ReferenceInternals.getReferent(reference));
+            } else {
+                result = SubstrateMemoryAccessProviderImpl.readObjectUnchecked(baseObject, location, false, isVolatile);
+            }
         } else {
             result = SubstrateMemoryAccessProviderImpl.readPrimitiveUnchecked(kind, baseObject, location, kind.getByteCount(), isVolatile);
         }

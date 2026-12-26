@@ -27,6 +27,7 @@ package com.oracle.graal.pointsto.flow;
 import java.util.List;
 
 import com.oracle.graal.pointsto.BigBang;
+import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.api.HostVM;
 import com.oracle.graal.pointsto.infrastructure.GraphProvider.Purpose;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -152,6 +153,18 @@ public final class AnalysisParsedGraph {
         /** Collects metadata during one parsing operation, before publishing the encoded graph. */
         public static final class Builder {
             private List<AnalysisField> closedFieldWrites = List.of();
+            private EncodedGraphProbe probe;
+            private EncodedGraphProbe.Inputs inputs;
+            private long prepareNanos;
+
+            /** Take the experimental binding snapshot after mandatory host checks and before optimizations. */
+            public void captureGraphInputs(StructuredGraph graph) {
+                if (probe != null) {
+                    long start = probe.now();
+                    inputs = probe.inputs(graph);
+                    prepareNanos = probe.now() - start;
+                }
+            }
 
             public void setClosedFieldWrites(List<AnalysisField> closedFieldWrites) {
                 this.closedFieldWrites = List.copyOf(closedFieldWrites);
@@ -203,12 +216,16 @@ public final class AnalysisParsedGraph {
         Description description = new Description(method, ClassUtil.getUnqualifiedName(method.getClass()) + ":" + method.getId());
         DebugContext debug = new Builder(options, new GraalDebugHandlersFactory(bb.getSnippetReflectionProvider())).description(description).build();
 
-        try (Indent indent = debug.logAndIndent("parse graph %s", method)) {
+        var probe = bb instanceof PointsToAnalysis p && stage == Stage.OPTIMIZATIONS_APPLIED && method.isOriginalMethod() ? p.getGraphProbe() : null;
+        var attempt = probe == null ? null : probe.begin(method);
+        var profiler = bb instanceof PointsToAnalysis analysis ? analysis.getMethodFlowProfile() : null;
+        try (var profile = profiler == null ? null : profiler.startParse(method);
+                        Indent indent = debug.logAndIndent("parse graph %s", method)) {
 
             Object result = bb.getHostVM().parseGraph(bb, debug, method);
             if (result != HostVM.PARSING_UNHANDLED) {
                 if (result instanceof StructuredGraph) {
-                    return optimizeAndEncode(bb, method, (StructuredGraph) result, false, stage);
+                    return optimizeAndEncode(bb, method, (StructuredGraph) result, false, stage, attempt);
                 } else {
                     assert result == HostVM.PARSING_FAILED : result;
                     return EMPTY;
@@ -217,7 +234,7 @@ public final class AnalysisParsedGraph {
 
             StructuredGraph graph = method.buildGraph(debug, method, bb.getProviders(method), Purpose.ANALYSIS);
             if (graph != null) {
-                return optimizeAndEncode(bb, method, graph, false, stage);
+                return optimizeAndEncode(bb, method, graph, false, stage, attempt);
             }
 
             InvocationPlugin plugin = bb.getProviders(method).getGraphBuilderPlugins().getInvocationPlugins().lookupInvocation(method, options);
@@ -225,7 +242,7 @@ public final class AnalysisParsedGraph {
                 Bytecode code = new ResolvedJavaMethodBytecode(method);
                 graph = new SubstrateIntrinsicGraphBuilder(options, debug, bb.getProviders(method), code).buildGraph(plugin);
                 if (graph != null) {
-                    return optimizeAndEncode(bb, method, graph, true, stage);
+                    return optimizeAndEncode(bb, method, graph, true, stage, attempt);
                 }
             }
 
@@ -233,6 +250,7 @@ public final class AnalysisParsedGraph {
                 return EMPTY;
             }
 
+            PlatformGraphCache.Request request = null;
             graph = new StructuredGraph.Builder(options, debug)
                             .method(method)
                             .recordInlinedMethods(bb.getHostVM().recordInlinedMethods(method))
@@ -251,7 +269,18 @@ public final class AnalysisParsedGraph {
 
                     config = bb.getHostVM().updateGraphBuilderConfiguration(config, method);
 
-                    bb.getHostVM().createGraphBuilderPhase(bb.getProviders(method), config, OptimisticOptimizations.NONE, null).apply(graph);
+                    var phase = bb.getHostVM().createGraphBuilderPhase(bb.getProviders(method), config, OptimisticOptimizations.NONE, null);
+                    if (stage == Stage.OPTIMIZATIONS_APPLIED && probe == null && bb instanceof PointsToAnalysis analysis &&
+                                    phase instanceof PlatformGraphCache.FinalGraphSupport support) {
+                        var cache = analysis.getPlatformGraphCache(config.retainLocalVariables());
+                        if (cache != null && cache.isFinalGraphCache()) {
+                            request = cache.prepare(analysis, method, graph, config, support);
+                            if (request != null && request.hit() != null) {
+                                return new AnalysisParsedGraph(request.hit(), false, GraphMetadata.EMPTY);
+                            }
+                        }
+                    }
+                    phase.apply(graph);
                 } catch (PermanentBailoutException ex) {
                     bb.getUnsupportedFeatures().addMessage(method.format("%H.%n(%p)"), method, ex.getLocalizedMessage(), null, ex);
                     return EMPTY;
@@ -259,7 +288,11 @@ public final class AnalysisParsedGraph {
             } catch (Throwable e) {
                 throw debug.handle(e);
             }
-            return optimizeAndEncode(bb, method, graph, false, stage);
+            var parsed = optimizeAndEncode(bb, method, graph, false, stage, attempt);
+            if (request != null) {
+                request.complete(graph, parsed);
+            }
+            return parsed;
         }
     }
 
@@ -289,7 +322,7 @@ public final class AnalysisParsedGraph {
         if (stage1Graph.encodedGraph == null) {
             return EMPTY;
         }
-        return optimizeAndEncode(bb, method, decodeParsedGraph(bb, method, stage1Graph), stage1Graph.isIntrinsic, Stage.OPTIMIZATIONS_APPLIED);
+        return optimizeAndEncode(bb, method, decodeParsedGraph(bb, method, stage1Graph), stage1Graph.isIntrinsic, Stage.OPTIMIZATIONS_APPLIED, null);
     }
 
     /** Decode a non-empty parsed graph without inlining or applying optimizations. */
@@ -317,19 +350,23 @@ public final class AnalysisParsedGraph {
     }
 
     @SuppressWarnings("try")
-    private static AnalysisParsedGraph optimizeAndEncode(BigBang bb, AnalysisMethod method, StructuredGraph graph, boolean isIntrinsic, Stage stage) {
+    private static AnalysisParsedGraph optimizeAndEncode(BigBang bb, AnalysisMethod method, StructuredGraph graph, boolean isIntrinsic, Stage stage, EncodedGraphProbe.Attempt attempt) {
         try (DebugContext.Scope s = graph.getDebug().scope("ClosedWorldAnalysis", graph, method)) {
             /*
              * Must be called before any other thread can access the graph, i.e., before the graph
              * is published.
              */
+            EncodedGraphProbe probe = attempt == null ? null : attempt.probe();
+            long parsed = probe == null ? 0 : probe.now();
             GraphMetadata.Builder metadata = new GraphMetadata.Builder();
+            metadata.probe = probe;
             switch (stage) {
                 case BYTECODE_PARSED -> bb.getHostVM().methodAfterBytecodeParsedHook(bb, method, graph);
                 case OPTIMIZATIONS_APPLIED -> bb.getHostVM().methodAfterParsingHook(bb, method, graph, metadata);
             }
 
-            EncodedGraph encodedGraph = GraphEncoder.encodeSingleGraph(graph, HOST_ARCHITECTURE);
+            EncodedGraph encodedGraph = metadata.inputs == null ? GraphEncoder.encodeSingleGraph(graph, HOST_ARCHITECTURE)
+                            : probe.encode(method, graph, metadata.inputs, attempt.early(), attempt.start() + metadata.prepareNanos, parsed + metadata.prepareNanos);
             return new AnalysisParsedGraph(encodedGraph, isIntrinsic, metadata.build());
         } catch (Throwable e) {
             throw graph.getDebug().handle(e);

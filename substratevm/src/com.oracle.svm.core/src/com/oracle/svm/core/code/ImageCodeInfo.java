@@ -46,8 +46,6 @@ import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
-import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
-import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
@@ -84,6 +82,10 @@ public class ImageCodeInfo {
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) byte[] frameInfoEncodings;
     /** Compressed frame information; when set, {@link #frameInfoEncodings} is null in the image. */
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) CompressedBlob frameInfoBlob;
+    /** One sampled slice offset plus one per 4 KiB of metadata, only in profiling images. */
+    static final int SAMPLE_SHIFT = 12;
+    @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) int[] frameSamples;
+
     /**
      * Where the deoptimization-entry frames start in the frame information: everything before is
      * read by ordinary stack walks, everything from here on only when deoptimizing to an AOT
@@ -91,6 +93,7 @@ public class ImageCodeInfo {
      * {@code deopt} role (see {@link HostedImageCodeInfo#getFirstDeoptOnlyFrameInfoChunk}).
      */
     @UnknownPrimitiveField(availability = AfterCompilation.class) int frameInfoDeoptStart;
+    @UnknownPrimitiveField(availability = AfterCompilation.class) int frameInfoMaxSliceBytes;
     @UnknownObjectField(availability = AfterCompilation.class) Object[] objectConstants;
     @UnknownObjectField(availability = AfterCompilation.class) Class<?>[] classes;
     @UnknownObjectField(availability = AfterCompilation.class) String[] memberNames;
@@ -138,36 +141,17 @@ public class ImageCodeInfo {
         }
     }
 
-    /**
-     * The compressed frame information of the given image code info, or null if its frame
-     * information is stored uncompressed or {@code info} is not image code.
-     */
+    /** Finds the image code metadata for this layer, or null for runtime code. */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    static CompressedBlob getFrameInfoBlob(CodeInfo info) {
+    static ImageCodeInfo forCodeInfo(CodeInfo info) {
         ImageCodeInfo[] imageCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class);
         ImageCodeInfoStorage[] runtimeCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfoStorage.class);
         for (int i = 0; i < imageCodeInfos.length; i++) {
             if (runtimeCodeInfos[i].getCodeInfo().equal(info)) {
-                return imageCodeInfos[i].frameInfoBlob;
+                return imageCodeInfos[i];
             }
         }
         return null;
-    }
-
-    /**
-     * The end of the frame information that ordinary stack walks read (see
-     * {@link #frameInfoDeoptStart}), or {@link Integer#MAX_VALUE} if {@code info} is not image code.
-     */
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
-    static int getFrameInfoDeoptStart(CodeInfo info) {
-        ImageCodeInfo[] imageCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfo.class);
-        ImageCodeInfoStorage[] runtimeCodeInfos = MultiLayeredImageSingleton.getAllLayers(ImageCodeInfoStorage.class);
-        for (int i = 0; i < imageCodeInfos.length; i++) {
-            if (runtimeCodeInfos[i].getCodeInfo().equal(info)) {
-                return imageCodeInfos[i].frameInfoDeoptStart;
-            }
-        }
-        return Integer.MAX_VALUE;
     }
 
     /**
@@ -211,9 +195,9 @@ public class ImageCodeInfo {
         @Override
         public void record(HeapBlobProfile.Recorder recorder) {
             CodeInfo info = CodeInfoTable.getFirstImageCodeInfo();
-            CompressedBlob blob = getFrameInfoBlob(info);
-            if (blob != null) {
-                CodeInfoAccess.recordInflatedFrameInfoChunks(info, blob, recorder);
+            ImageCodeInfo image = forCodeInfo(info);
+            if (image != null && image.frameInfoBlob != null) {
+                CodeInfoAccess.recordInflatedFrameInfoChunks(info, image, recorder);
             }
         }
     }
@@ -475,7 +459,11 @@ public class ImageCodeInfo {
                 return;
             }
             CompressedBlob blob = HeapBlobCompression.singleton().compressUniform(encodings, kind);
-            if (blob != null && maxSliceBytes <= blob.getChunkLength(0)) {
+            if (blob != null && maxSliceBytes > 0 && maxSliceBytes <= blob.getChunkLength(0)) {
+                if (HeapBlobProfile.isSupported()) {
+                    frameSamples = new int[1 + ((encodings.length - 1) >>> SAMPLE_SHIFT)];
+                }
+                frameInfoMaxSliceBytes = maxSliceBytes;
                 frameInfoBlob = blob;
                 frameInfoEncodings = null;
             }
@@ -697,12 +685,12 @@ public class ImageCodeInfo {
         }
 
         @Override
-        public NonmovableArray<InstalledCodeObserverHandle> getCodeObserverHandles() {
+        public NonmovableArray<InstalledCodeObserver.InstalledCodeObserverHandle> getCodeObserverHandles() {
             throw VMError.shouldNotReachHere("not supported for image code");
         }
 
         @Override
-        public void setCodeObserverHandles(NonmovableArray<InstalledCodeObserverHandle> handles) {
+        public void setCodeObserverHandles(NonmovableArray<InstalledCodeObserver.InstalledCodeObserverHandle> handles) {
             throw VMError.shouldNotReachHere("not supported for image code");
         }
 

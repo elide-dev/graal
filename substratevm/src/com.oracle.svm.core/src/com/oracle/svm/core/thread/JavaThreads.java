@@ -183,6 +183,17 @@ public final class JavaThreads {
         return toTarget(thread).interrupted;
     }
 
+    /// Restore the current thread's interrupt status without invoking a user-defined Thread
+    /// override while the VM owns a class-loading claim.
+    public static void restoreCurrentThreadInterrupt() {
+        Thread current = Thread.currentThread();
+        if (isVirtual(current)) {
+            SubstrateUtil.cast(current, Target_java_lang_VirtualThread.class).interrupt();
+        } else {
+            toTarget(current).setInterrupt();
+        }
+    }
+
     /**
      * Indicates whether a thread is <em>truly</em> virtual, whereas {@link Thread#isVirtual()} also
      * returns {@code true} for platform threads of type {@code BoundVirtualThread}.
@@ -422,6 +433,28 @@ public final class JavaThreads {
             assert id != 0 && id == getThreadId(Thread.currentThread());
         }
         return id;
+    }
+
+    /**
+     * Run synchronous VM work as the carrier, as in VirtualThread.switchToCarrierThread.
+     * The caller must not call back into Java application code and must restore the returned
+     * virtual thread in a finally block. The continuation remains mounted throughout.
+     */
+    @Uninterruptible(reason = "Switch the current thread and its cached id together.")
+    public static Thread switchToCarrierThread() {
+        Thread carrier = PlatformThreads.currentThread.get();
+        Thread virtualThread = carrier == null ? null : toTarget(carrier).vthread;
+        if (virtualThread != null) {
+            setCurrentThread(carrier, carrier);
+        }
+        return virtualThread;
+    }
+
+    @Uninterruptible(reason = "Restore the current thread and its cached id together.")
+    public static void restoreVirtualThread(Thread virtualThread) {
+        if (virtualThread != null) {
+            setCurrentThread(PlatformThreads.currentThread.get(), virtualThread);
+        }
     }
 
     @Uninterruptible(reason = "Ensure consistency of vthread and cached vthread id.")

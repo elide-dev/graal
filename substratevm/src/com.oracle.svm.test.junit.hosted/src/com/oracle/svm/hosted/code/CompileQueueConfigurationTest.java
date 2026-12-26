@@ -33,6 +33,10 @@ import org.junit.Test;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.HostedOptimisticAliasingAnalysis;
+import com.oracle.svm.core.graal.phases.DeadStoreRemovalPhase;
+import com.oracle.svm.core.graal.phases.RemoveUnwindPhase;
+import com.oracle.svm.hosted.SubstrateOutlineBytecodeHandlerPhase;
+import com.oracle.svm.hosted.code.CompileQueue.InliningTuning;
 
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.phases.EconomyHighTier;
@@ -51,11 +55,15 @@ import jdk.graal.compiler.loop.phases.LoopInversionPhase;
 import jdk.graal.compiler.loop.phases.LoopRotationPhase;
 import jdk.graal.compiler.loop.phases.NonCountedStripMiningPhase;
 import jdk.graal.compiler.loop.phases.SimpleLoopPartialUnrollPhase;
+import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.options.OptionKey;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.PhaseSuite;
+import jdk.graal.compiler.phases.common.AbstractInliningPhase;
 import jdk.graal.compiler.phases.common.FixReadsPhase;
+import jdk.graal.compiler.phases.common.priorityinline.PriorityInliningPhase;
 import jdk.graal.compiler.phases.schedule.PartialRedundancySchedulePhase;
+import jdk.graal.compiler.phases.tiers.HighTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.vector.phases.ConditionalMoveOptimizationPhase;
 import jdk.graal.compiler.vector.phases.LoopVectorizationPhase;
@@ -64,6 +72,84 @@ import jdk.graal.compiler.vector.replacements.VectorIntrinsics;
 
 /// Verifies CE compile-queue suite and code-size configuration policies.
 public class CompileQueueConfigurationTest {
+
+    private static final class TestHostInliningPhase extends AbstractInliningPhase implements RoteInliningContext.TrackedHostInliner {
+        @Override
+        protected void runInlining(StructuredGraph graph, HighTierContext context) {
+            Assert.fail("Inspecting the suite must never run its phases");
+        }
+    }
+
+    @Test
+    public void deoptCheckpointStopsAfterTrackedHostInlining() {
+        var high = new PhaseSuite<HighTierContext>();
+        Assert.assertEquals(-1, RoteInliningContext.deoptBoundary(high));
+        high.appendPhase(new TestHostInliningPhase());
+        Assert.assertEquals(1, RoteInliningContext.deoptBoundary(high));
+        high.prependPhase(new SubstrateOutlineBytecodeHandlerPhase(null, null));
+        Assert.assertEquals(2, RoteInliningContext.deoptBoundary(high));
+        var nested = new PhaseSuite<HighTierContext>();
+        nested.appendPhase(new TestHostInliningPhase());
+        high.appendPhase(nested);
+        Assert.assertEquals(-1, RoteInliningContext.deoptBoundary(high));
+    }
+
+    @Test
+    public void postInliningRequiresTheExpectedHostedPhases() {
+        var high = new PhaseSuite<HighTierContext>();
+        high.appendPhase(new TestHostInliningPhase());
+        high.appendPhase(new DeadStoreRemovalPhase());
+        Assert.assertEquals(-1, RoteInliningContext.boundary(high, false));
+        high.appendPhase(new RemoveUnwindPhase());
+        Assert.assertEquals(3, RoteInliningContext.boundary(high, false));
+        // If priority inlining is enabled the host inliner alone is insufficient.
+        Assert.assertEquals(-1, RoteInliningContext.boundary(high, true));
+
+        high.insertBeforePhase(DeadStoreRemovalPhase.class, new SubstrateOutlineBytecodeHandlerPhase(null, null));
+        Assert.assertEquals(4, RoteInliningContext.boundary(high, false));
+        high.removePhase(SubstrateOutlineBytecodeHandlerPhase.class);
+        high.prependPhase(new SubstrateOutlineBytecodeHandlerPhase(null, null));
+        Assert.assertEquals(4, RoteInliningContext.boundary(high, false));
+
+        var nested = new PhaseSuite<HighTierContext>();
+        nested.appendPhase(new TestHostInliningPhase());
+        high.appendPhase(nested);
+        Assert.assertEquals(-1, RoteInliningContext.boundary(high, false));
+        Assert.assertEquals(5, high.getPhases().size());
+    }
+
+    @Test
+    public void methodOptionsSeparateInterpreterSizeAndInliningPolicies() {
+        OptionValues defaults = new OptionValues(OptionValues.newOptionMap());
+        var cache = new CompileQueue.MethodOptionCache(defaults);
+        for (InliningTuning tuning : InliningTuning.values()) {
+            for (boolean interpreter : List.of(false, true)) {
+                for (boolean size : List.of(false, true)) {
+                    OptionValues options = cache.get(defaults, interpreter, size, tuning);
+                    Assert.assertSame(options, cache.get(defaults, interpreter, size, tuning));
+                    Assert.assertEquals(!interpreter, GraalOptions.OptFloatingReads.getValue(options));
+                    Assert.assertEquals(size, GraalOptions.ReduceCodeSize.getValue(options));
+                    Assert.assertEquals(tuning != InliningTuning.OMIT, PriorityInliningPhase.Options.TypicalGraphSize.hasBeenSet(options));
+                    Assert.assertEquals(tuning == InliningTuning.REDUCED, PriorityInliningPhase.Options.TuneInlinerExploration.hasBeenSet(options));
+                }
+            }
+        }
+        Assert.assertTrue(defaults.getMap().isEmpty());
+    }
+
+    @Test
+    public void methodOptionsPreserveOverridesAndIsolateDebugContexts() {
+        OptionValues base = new OptionValues(OptionValues.asMap(PriorityInliningPhase.Options.TypicalGraphSize, 1200));
+        var cache = new CompileQueue.MethodOptionCache(base);
+        OptionValues ordinary = cache.get(base, false, false, InliningTuning.DEFAULT);
+        Assert.assertEquals(1200, PriorityInliningPhase.Options.TypicalGraphSize.getValue(ordinary).intValue());
+        OptionValues debug = base.derive(PriorityInliningPhase.Options.TypicalGraphSize, 2000);
+        OptionValues overridden = cache.get(debug, false, false, InliningTuning.DEFAULT);
+        Assert.assertEquals(2000, PriorityInliningPhase.Options.TypicalGraphSize.getValue(overridden).intValue());
+        Assert.assertNotSame(overridden, cache.get(debug, false, false, InliningTuning.DEFAULT));
+        Assert.assertSame(ordinary, cache.get(base, false, false, InliningTuning.DEFAULT));
+        Assert.assertNotSame(ordinary, new CompileQueue.MethodOptionCache(base).get(base, false, false, InliningTuning.DEFAULT));
+    }
 
     @Test
     public void hostedSuitesUseNonDeoptimizingAliasingGuards() {

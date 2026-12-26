@@ -36,7 +36,7 @@ import org.graalvm.nativeimage.c.type.CDoublePointer;
 /**
  * Definitions manually translated from the C header file stdlib.h.
  */
-@CContext(PosixDirectives.class)
+@CContext(PosixDirectives.Common.class)
 public class Stdlib {
 
     @CFunction(transition = NO_TRANSITION)

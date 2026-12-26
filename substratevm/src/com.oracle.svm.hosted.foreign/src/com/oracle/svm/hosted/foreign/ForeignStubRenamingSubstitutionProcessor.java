@@ -79,10 +79,10 @@ final class ForeignStubRenamingSubstitutionProcessor extends SubstitutionProcess
 
     @Override
     public ResolvedJavaType lookup(ResolvedJavaType type) {
-        if (type instanceof ForeignStubSubstitutionType || type instanceof BaseLayerType || prefixOf(type.toClassName()) == null) {
+        // Avoid allocating a Java class name for every type lookup during heap scanning.
+        if (type instanceof ForeignStubSubstitutionType || type instanceof BaseLayerType || !type.isHidden() || prefixOf(type.toClassName()) == null) {
             return type;
         }
-        VMError.guarantee(type.isHidden(), "Expected a hidden foreign stub class: %s", type);
         String stableName = stableNames.get(OriginalClassProvider.getJavaClass(type));
         if (stableName == null) {
             return type;

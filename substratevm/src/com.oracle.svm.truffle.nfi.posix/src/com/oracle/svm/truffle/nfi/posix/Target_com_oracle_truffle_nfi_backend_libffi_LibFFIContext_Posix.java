@@ -31,9 +31,8 @@ import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.guest.staging.core.posix.headers.Dlfcn;
-import com.oracle.svm.truffle.nfi.TruffleNFIFeature;
 
-@TargetClass(className = "com.oracle.truffle.nfi.backend.libffi.LibFFIContext", onlyWith = TruffleNFIFeature.IsEnabled.class)
+@TargetClass(className = "com.oracle.truffle.nfi.backend.libffi.LibFFIContext", onlyWith = PosixTruffleNFIFeature.IsEnabled.class)
 @Platforms({Platform.LINUX.class, Platform.DARWIN.class})
 final class Target_com_oracle_truffle_nfi_backend_libffi_LibFFIContext_Posix {
 

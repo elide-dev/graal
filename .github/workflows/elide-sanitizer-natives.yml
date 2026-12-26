@@ -21,23 +21,28 @@ on:
         type: string
       graalpython-ref:
         description: Immutable GraalPy revision matching the release
-        default: 64a08ecf26e0fda314d36fb43397a1782c61c124
+        default: 339cc8b60cc487239f5f469aa8e733bb53abba4b
         required: true
         type: string
       toolchain-version:
         description: Elide toolchain version (including the sanitizer add-ons)
-        default: "2026.11.5"
+        default: "2026.12.5"
         required: true
         type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
     name: Linux amd64 ${{ matrix.sanitizer }} natives
     runs-on: linux-amd64-cipool
-    container: docker.io/library/ubuntu:22.04
+    container:
+      image: docker.io/library/ubuntu:22.04
+      # Docker's default seccomp profile rejects personality(ADDR_NO_RANDOMIZE), so TSan and
+      # MSan cannot re-exec without ASLR. On hosts with high mmap entropy every layout collides.
+      options: --security-opt seccomp=unconfined
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -54,22 +59,35 @@ jobs:
           apt-get install -y -q --no-install-recommends build-essential zlib1g-dev git curl ca-certificates \
             python3 unzip zip xz-utils file binutils cmake ninja-build patch pkg-config
           git config --global --add safe.directory '*'
-      - name: Install Elide toolchain and sanitizer add-on
-        uses: elide-dev/toolchain/action@9087560dc52456a9ea1daf3708416295a9f3acc4  # v2026.11.5
-        with:
-          version: ${{ inputs.toolchain-version }}
-          target: x86_64-unknown-linux-gnu
-          sanitizer: ${{ matrix.sanitizer }}
       - name: Checkout graal
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           path: graal
+      - name: Install Elide toolchain and sanitizer add-on
+        id: toolchain
+        uses: elide-dev/toolchain/action@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6  # v2026.12.5
+        with:
+          version: ${{ inputs.toolchain-version }}
+          target: x86_64-unknown-linux-gnu
+          sanitizer: ${{ matrix.sanitizer }}
+      # The installer otherwise treats a missing ASan or TSan add-on as optional.
+      - name: Require the matching sanitizer add-on
+        env:
+          EXPECTED: elide-toolchain-${{ inputs.toolchain-version }}-linux-amd64-sanitizer-${{ matrix.sanitizer }}.tar.xz
+          INSTALLED: ${{ steps.toolchain.outputs.sanitizer-addon }}
+        run: |
+          [[ "$INSTALLED" == "$EXPECTED" ]] || { echo "::error::Expected $EXPECTED, got $INSTALLED"; exit 1; }
       - name: Checkout graalpython
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
         with:
           repository: elide-dev/graalpython
           ref: ${{ inputs.graalpython-ref }}
           path: graalpython
+      # The runners are persistent and shared with other workflows of this repository, which leave
+      # their own checkouts here (for example source/). mx resolves suites in sibling directories, so
+      # a second graal tree makes every suite import ambiguous ("Multiple suites match").
+      - name: Remove other workflows' checkouts
+        run: find . -mindepth 1 -maxdepth 1 ! -name graal ! -name graalpython ! -name refcache -print -exec rm -rf {} +
       - name: Set up environment
         run: |
           {
@@ -88,7 +106,18 @@ jobs:
           path: mx
       - name: Fetch LabsJDK
         run: |
-          "${MX}" -p graal/vm --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to jdks --alias "${JAVA_HOME}"
+          # GitHub sometimes answers release-asset downloads with 504 for minutes at a time; retry.
+          for attempt in 1 2 3 4 5; do
+            if "${MX}" -p graal/vm --java-home= fetch-jdk --jdk-id labsjdk-ce-latest --to jdks --alias "${JAVA_HOME}"; then
+              break
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              echo "::error::fetch-jdk failed 5 times"
+              exit 1
+            fi
+            echo "fetch-jdk failed (attempt ${attempt}); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
       - name: Test artifact validation
         if: matrix.sanitizer == 'asan'
         run: python3 graal/ci/elide/test-sanitizer-natives.py

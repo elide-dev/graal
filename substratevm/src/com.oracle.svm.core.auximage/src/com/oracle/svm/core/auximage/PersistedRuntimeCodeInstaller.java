@@ -38,7 +38,6 @@ import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.core.code.AbstractRuntimeCodeInstaller;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
-import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
 import com.oracle.svm.core.code.CodeInfoAccess;
 import com.oracle.svm.core.code.InstalledCodeObserver;
 import com.oracle.svm.core.code.InstalledCodeObserverSupport;
@@ -118,7 +117,7 @@ final class PersistedRuntimeCodeInstaller extends AbstractRuntimeCodeInstaller {
             buffer.position(persisted.dataOffset);
             buffer.put(persisted.dataBytes);
 
-            NonmovableArray<InstalledCodeObserverHandle> observerHandles;
+            NonmovableArray<InstalledCodeObserver.InstalledCodeObserverHandle> observerHandles;
             try (Indent _ = debug.logAndIndent("Registering code observers while installing persisted method %s", persisted.name)) {
                 InstalledCodeObserver[] observers = ImageSingletons.lookup(InstalledCodeObserverSupport.class).createObservers(debug, persisted.method, null, codeAndData, codeSize);
                 observerHandles = InstalledCodeObserverSupport.installObservers(observers);
@@ -144,7 +143,7 @@ final class PersistedRuntimeCodeInstaller extends AbstractRuntimeCodeInstaller {
     }
 
     private void attachCodeAndMetadata(CodeInfo info, int codeSize, int dataOffset, int dataSize, int codeAndDataMemorySize,
-                    NonmovableArray<InstalledCodeObserverHandle> observerHandles) {
+                    NonmovableArray<InstalledCodeObserver.InstalledCodeObserverHandle> observerHandles) {
         RuntimeCodeInfoAccess.initialize(info, codeAndData, persisted.entryPointOffset, codeSize, dataOffset, dataSize, codeAndDataMemorySize, persisted.tier, observerHandles, true);
         RuntimeCodeInfoAccess.setCodeObjectConstantsInfo(info, fromImageHeap(persisted.codeConstantsReferenceMapEncoding), persisted.codeConstantsReferenceMapIndex);
         CodeInfoAccess.setState(info, CodeInfo.STATE_CODE_CONSTANTS_LIVE);

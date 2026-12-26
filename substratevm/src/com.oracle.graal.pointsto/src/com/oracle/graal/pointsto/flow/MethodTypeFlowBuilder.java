@@ -52,11 +52,13 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisField;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisMethod;
 import com.oracle.graal.pointsto.phases.InlineBeforeAnalysis;
+import com.oracle.graal.pointsto.reports.MethodFlowProfile;
 import com.oracle.graal.pointsto.typestate.TypeState;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.util.GuestAnnotationAccess;
 
+import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
 import jdk.graal.compiler.core.common.type.AbstractObjectStamp;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
@@ -78,6 +80,7 @@ import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.EndNode;
 import jdk.graal.compiler.nodes.FixedGuardNode;
 import jdk.graal.compiler.nodes.FixedNode;
+import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.GraphEncoder;
 import jdk.graal.compiler.nodes.IfNode;
 import jdk.graal.compiler.nodes.Invoke;
@@ -170,6 +173,8 @@ public class MethodTypeFlowBuilder {
     protected final MethodFlowsGraph flowsGraph;
     protected final PointsToAnalysisMethod method;
     protected StructuredGraph graph;
+    private PlatformGraphCache methodSummary;
+    private PlatformGraphCache.LocalAnalysis localAnalysis;
     private NodeBitMap processedNodes;
     private Map<PhiNode, TypeFlowBuilder<?>> loopPhiFlows;
     private final GraphKind graphKind;
@@ -215,7 +220,7 @@ public class MethodTypeFlowBuilder {
     }
 
     @SuppressWarnings("try")
-    private boolean parse(Object reason, boolean forceReparse) {
+    private boolean parse(Object reason, boolean forceReparse, MethodFlowProfile.Scope profile) {
         AnalysisParsedGraph analysisParsedGraph = forceReparse ? method.reparseGraph(bb) : method.ensureGraphParsed(bb);
 
         if (analysisParsedGraph.isIntrinsic()) {
@@ -225,10 +230,31 @@ public class MethodTypeFlowBuilder {
         if (analysisParsedGraph.getEncodedGraph() == null) {
             return false;
         }
+        if (profile != null) {
+            profile.enter(MethodFlowProfile.Phase.DECODE);
+        }
         graph = InlineBeforeAnalysis.decodeGraph(bb, method, analysisParsedGraph);
 
         try (DebugContext.Scope s = graph.getDebug().scope("MethodTypeFlowBuilder", graph)) {
-            optimizeGraphBeforeAnalysis(bb, method, graph);
+            if (profile != null) {
+                profile.enter(MethodFlowProfile.Phase.OPTIMIZE);
+            }
+            methodSummary = bb.methodSummary(method);
+            var cache = bb.flowCache();
+            var local = cache == null || forceReparse ? null : cache.localAnalysis(method);
+            if (local != null && RoteAnalysisSummary.straightLine(local.effects()) && local.effects() == RoteAnalysisSummary.describe(graph)) {
+                // The cached flow chain contains neither control splits nor allocations.
+                // Still fold live constants, then check again after the host's flow hook.
+                CanonicalizerPhase.create().apply(graph, bb.getProviders(method));
+                localAnalysis = local;
+            } else if (methodSummary != null && matchesSummary()) {
+                // These verified graphs have no escaping allocations or control splits.
+                // Keep canonicalization, host validation and live field and return flows.
+                CanonicalizerPhase.create().apply(graph, bb.getProviders(method));
+            } else {
+                methodSummary = null;
+                optimizeGraphBeforeAnalysis(bb, method, graph);
+            }
 
             if (!bb.getUniverse().hostVM().validateGraph(bb, graph)) {
                 graph = null;
@@ -236,12 +262,30 @@ public class MethodTypeFlowBuilder {
             }
 
             // Register used elements after graph optimization, which may change type checks and field accesses.
+            if (profile != null) {
+                profile.enter(MethodFlowProfile.Phase.REGISTER);
+            }
             bb.registerUsedElements(graph);
+            if (local != null) {
+                if (local.effects() == 0) {
+                    local.record(graph);
+                } else if (localAnalysis == null && local.effects() == RoteAnalysisSummary.describe(graph)) {
+                    // Preserve the general optimizer for calls, guards and branches. Reuse
+                    // their traversal only if the optimized effects still match.
+                    localAnalysis = local;
+                }
+            }
 
             return true;
         } catch (Throwable ex) {
             throw graph.getDebug().handle(ex);
         }
+    }
+
+    private boolean matchesSummary() {
+        FixedNode first = graph.start().next();
+        return first instanceof ReturnNode || first instanceof LoadFieldNode load && load.next() instanceof ReturnNode ||
+                        first instanceof StoreFieldNode store && store.next() instanceof ReturnNode;
     }
 
     public static void optimizeGraphBeforeAnalysis(AbstractAnalysisEngine bb, AnalysisMethod method, StructuredGraph graph) {
@@ -372,7 +416,12 @@ public class MethodTypeFlowBuilder {
 
         var typeFlows = bb.usePredicates() ? new TypeFlowsOfNodesWithPredicates() : new TypeFlowsOfNodes();
         typeFlows.setPredicate(alwaysEnabled);
-        for (Node n : graph.getNodes()) {
+        var cache = bb.flowCache();
+        var binding = cache == null ? null : cache.flow(method);
+        // With predicates, boxes and constants are materialized on demand. Only parameter
+        // definitions need a preliminary pass before instantiating the published edges.
+        boolean parametersOnly = (binding != null || methodSummary != null || localAnalysis != null) && typeFlows.usePredicates();
+        for (Node n : parametersOnly ? graph.getNodes(ParameterNode.TYPE) : graph.getNodes()) {
             if (n instanceof ParameterNode) {
                 ParameterNode node = (ParameterNode) n;
                 if (bb.isSupportedJavaKind(node.getStackKind())) {
@@ -413,6 +462,9 @@ public class MethodTypeFlowBuilder {
                 typeFlows.add(node, boxBuilder);
             }
 
+            if (parametersOnly) {
+                continue;
+            }
             for (Node input : n.inputs()) {
                 /*
                  * GR-58474: Change the handling of constants so that the SourceTypeFlow is created
@@ -453,7 +505,30 @@ public class MethodTypeFlowBuilder {
         }
 
         // Propagate the type flows through the method's graph
-        new NodeIterator(graph.start(), typeFlows).apply();
+        var iterator = new NodeIterator(graph.start(), typeFlows);
+        if (localAnalysis != null && localAnalysis.effects() == RoteAnalysisSummary.describe(graph)) {
+            iterator.replayLocal(graph.start());
+            localAnalysis.replayed();
+        } else if (methodSummary != null && matchesSummary()) {
+            // The host may fold an access away. Inspect the final shape before visiting
+            // the exact fixed nodes in order with the ordinary handlers and subclass hooks.
+            iterator.node(graph.start());
+            FixedNode first = graph.start().next();
+            iterator.node(first);
+            if (first instanceof LoadFieldNode load) {
+                iterator.node(load.next());
+            } else if (first instanceof StoreFieldNode store) {
+                iterator.node(store.next());
+            }
+            methodSummary.usedSummary(method);
+        } else {
+            var plan = binding == null ? null : RoteFlowPlan.bind(binding, graph);
+            if (plan != null) {
+                iterator.replay(plan);
+            } else {
+                iterator.apply();
+            }
+        }
 
         /* Prune the method graph. Eliminate nodes with no uses. Collect flows that need init. */
         postInitFlows = typeFlowGraphBuilder.build();
@@ -523,10 +598,20 @@ public class MethodTypeFlowBuilder {
             return;
         }
 
-        if (!parse(reason, forceReparse)) {
+        MethodFlowProfile profiler = bb.getMethodFlowProfile();
+        try (var profile = profiler == null ? null : profiler.start(method, forceReparse)) {
+            buildFlows(reason, forceReparse, insertPlaceholderFlows, profile);
+        }
+    }
+
+    private void buildFlows(Object reason, boolean forceReparse, boolean insertPlaceholderFlows, MethodFlowProfile.Scope profile) {
+        if (!parse(reason, forceReparse, profile)) {
             return;
         }
 
+        if (profile != null) {
+            profile.enter(MethodFlowProfile.Phase.FLOWS);
+        }
         bb.getHostVM().methodBeforeTypeFlowCreationHook(bb, method, graph);
 
         createTypeFlow();
@@ -536,7 +621,13 @@ public class MethodTypeFlowBuilder {
         }
 
         if (bb.getHostVM().shouldStoreAnalyzedGraph(bb, method)) {
+            if (profile != null) {
+                profile.enter(MethodFlowProfile.Phase.ENCODE);
+            }
             method.setAnalyzedGraph(GraphEncoder.encodeSingleGraph(graph, AnalysisParsedGraph.HOST_ARCHITECTURE, flowsGraph.getNodeFlows().getKeys()));
+        }
+        if (profile != null) {
+            profile.completed();
         }
     }
 
@@ -1195,6 +1286,104 @@ public class MethodTypeFlowBuilder {
                     return filterFlow;
                 });
                 handleUnaryOpLogicNode(instanceOf, filterBuilder);
+            }
+        }
+
+        /*
+         * Install the published edges directly. The live handlers own registration, predicates,
+         * class initialization, dispatch and solver policy. Every ordinary and exceptional exit
+         * has been checked before the first call into those handlers.
+         */
+        private void replay(RoteFlowPlan plan) {
+            node(graph.start());
+            var steps = plan.nodes();
+            for (int i = 0; i < steps.length; i++) {
+                var effect = plan.effect(i);
+                if (effect == null) {
+                    continue;
+                }
+                var step = steps[i];
+                switch (step.opcode()) {
+                    case Bytecodes.GETFIELD, Bytecodes.GETSTATIC, Bytecodes.PUTFIELD, Bytecodes.PUTSTATIC -> {
+                        processedNodes.mark(effect);
+                        if (delegateNodeProcessing(effect, state)) {
+                            continue;
+                        }
+                        boolean instance = step.opcode() == Bytecodes.GETFIELD || step.opcode() == Bytecodes.PUTFIELD;
+                        var receiver = instance ? plan.input(i, 0) : null;
+                        if (effect instanceof LoadFieldNode load) {
+                            processLoadField(load, (PointsToAnalysisField) load.field(), receiver, state);
+                        } else {
+                            var store = (StoreFieldNode) effect;
+                            var value = plan.input(i, instance ? 1 : 0);
+                            processStoreField(store, (PointsToAnalysisField) store.field(), receiver, value, value.getStackKind(), state);
+                        }
+                        if (instance) {
+                            processImplicitNonNull(receiver, state);
+                        }
+                    }
+                    case Bytecodes.NEW -> {
+                        processedNodes.mark(effect);
+                        if (!delegateNodeProcessing(effect, state)) {
+                            processNewInstance((NewInstanceNode) effect, state, true);
+                        }
+                    }
+                    case Bytecodes.INVOKESTATIC, Bytecodes.INVOKEVIRTUAL, Bytecodes.INVOKEINTERFACE, Bytecodes.INVOKESPECIAL -> {
+                        processedNodes.mark(effect);
+                        if (!delegateNodeProcessing(effect, state)) {
+                            var invoke = (Invoke) effect;
+                            var target = (MethodCallTargetNode) invoke.callTarget();
+                            processMethodInvocation(state, invoke, target.invokeKind(), (PointsToAnalysisMethod) target.targetMethod(), target.arguments());
+                            if (target.invokeKind().hasReceiver()) {
+                                processImplicitNonNull(plan.input(i, 0), effect, state);
+                            }
+                        }
+                        if (effect instanceof InvokeWithExceptionNode split) {
+                            var normal = state;
+                            state = normal.clone();
+                            state.afterSplit(split.exceptionEdge());
+                            node(split.exceptionEdge());
+                            node(split.exceptionEdge().next());
+                            state = normal;
+                            state.afterSplit(split.next());
+                            node(split.next());
+                        }
+                    }
+                    default -> node(effect);
+                }
+            }
+            plan.replayed();
+        }
+
+        /**
+         * The validated schedule has no joins. Preserve the general iterator's split order,
+         * predicates and subclass callbacks while avoiding its work queue and state map.
+         */
+        private void replayLocal(FixedNode current) {
+            while (true) {
+                node(current);
+                if (current instanceof FixedWithNextNode step) {
+                    current = step.next();
+                } else if (current instanceof InvokeWithExceptionNode split) {
+                    var normal = state;
+                    state = normal.clone();
+                    state.afterSplit(split.exceptionEdge());
+                    node(split.exceptionEdge());
+                    node(split.exceptionEdge().next());
+                    state = normal;
+                    state.afterSplit(split.next());
+                    current = split.next();
+                } else if (current instanceof IfNode split) {
+                    var before = state;
+                    state = before.clone();
+                    state.afterSplit(split.falseSuccessor());
+                    replayLocal(split.falseSuccessor());
+                    state = before.clone();
+                    state.afterSplit(split.trueSuccessor());
+                    current = split.trueSuccessor();
+                } else {
+                    return;
+                }
             }
         }
 

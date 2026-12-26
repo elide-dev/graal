@@ -25,6 +25,7 @@
 package com.oracle.svm.core.graal.amd64;
 
 import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.COMPOSITE;
+import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.HINT;
 import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.REG;
 import static jdk.vm.ci.code.ValueUtil.asRegister;
 
@@ -34,9 +35,9 @@ import com.oracle.svm.core.gc.shenandoah.ShenandoahConstants;
 import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64Address;
 import jdk.graal.compiler.asm.amd64.AMD64Assembler.ConditionFlag;
-import jdk.graal.compiler.asm.amd64.AMD64BaseAssembler.OperandSize;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
 import jdk.graal.compiler.core.common.spi.ForeignCallLinkage;
+import jdk.graal.compiler.debug.GraalError;
 import jdk.graal.compiler.lir.LIRInstructionClass;
 import jdk.graal.compiler.lir.Opcode;
 import jdk.graal.compiler.lir.amd64.AMD64AddressValue;
@@ -53,9 +54,9 @@ import jdk.vm.ci.meta.AllocatableValue;
  * Based on the HotSpot backend op
  * {@link jdk.graal.compiler.hotspot.amd64.shenandoah.AMD64HotSpotShenandoahLoadRefBarrierOp}:
  * <ol>
- * <li>Inlined fast path: if the loaded reference is null, or the per-thread {@code gc_state} shows
- * a stable heap (no forwarded objects; for non-strong references additionally no weak-roots
- * processing), the reference is returned unchanged.</li>
+ * <li>Inlined fast path: if the per-thread {@code gc_state} shows a stable heap (no forwarded
+ * objects; for non-strong references additionally no weak-roots processing), the reference is
+ * returned unchanged.</li>
  * <li>Out-of-line mid-path (strong references only): the collection-set fast test. Only references
  * into the collection set can be stale; the biased per-region byte map (thread-local
  * {@code csetMapAddress}, indexed by {@code address >> regionSizeShift}) filters everything else
@@ -77,121 +78,99 @@ public class AMD64SubstrateShenandoahLoadRefBarrierOp extends AMD64LIRInstructio
     @Def({REG}) private AllocatableValue result;
 
     /** The reference that was just loaded (input). */
-    @Alive({REG}) private AllocatableValue object;
+    @Use({REG, HINT}) private AllocatableValue object;
 
     /** The address of the memory location the reference was loaded from. */
     @Alive({COMPOSITE}) private AMD64AddressValue loadAddress;
 
-    /** Scratch register holding the gc_state byte / the cset map base. */
-    @Temp({REG}) private AllocatableValue tmp;
-
-    /** Scratch register holding the region index for the cset fast test. */
-    @Temp({REG}) private AllocatableValue tmp2;
-
     @Temp({REG}) private AllocatableValue callArg0;
     @Temp({REG}) private AllocatableValue callArg1;
-    @Temp({REG}) private AllocatableValue callRet;
 
-    /** The runtime stub implementing the slow-path load-reference barrier. */
-    private final ForeignCallLinkage callTarget;
-
-    /** How the slow path calls {@link #callTarget}. */
+    /** How the slow path calls the runtime stub. */
     private final AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall;
 
     private final ReferenceStrength strength;
 
     private final boolean notNull;
+    private final boolean unsignedOffset;
 
-    public AMD64SubstrateShenandoahLoadRefBarrierOp(AllocatableValue result, AllocatableValue object, AMD64AddressValue loadAddress, AllocatableValue tmp, AllocatableValue tmp2,
-                    ForeignCallLinkage callTarget, AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall, ReferenceStrength strength, boolean notNull) {
+    public AMD64SubstrateShenandoahLoadRefBarrierOp(AllocatableValue result, AllocatableValue object, AMD64AddressValue loadAddress,
+                    ForeignCallLinkage callTarget, AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall, ReferenceStrength strength, boolean notNull, boolean unsignedOffset) {
         super(TYPE);
         this.result = result;
         this.object = object;
         this.loadAddress = loadAddress;
-        this.tmp = tmp;
-        this.tmp2 = tmp2;
         this.callArg0 = callTarget.getOutgoingCallingConvention().getArgument(0);
         this.callArg1 = callTarget.getOutgoingCallingConvention().getArgument(1);
-        this.callRet = callTarget.getOutgoingCallingConvention().getReturn();
-        this.callTarget = callTarget;
+
+        GraalError.guarantee(!asRegister(result).equals(asRegister(callArg0)) && !asRegister(result).equals(asRegister(callArg1)), "Indirect target must not alias a barrier argument");
         this.stubCall = stubCall;
         this.strength = strength;
         this.notNull = notNull;
+        this.unsignedOffset = unsignedOffset;
     }
 
     @Override
     public void emitCode(CompilationResultBuilder crb, AMD64MacroAssembler masm) {
         Register thread = ReservedRegisters.singleton().getThreadRegister();
-        Register rtmp = asRegister(tmp);
         Register objReg = asRegister(object);
         Register resReg = asRegister(result);
-
-        Register rtmp2 = asRegister(tmp2);
         AMD64Address loadAddr = loadAddress.toAddress(masm);
 
         Label done = new Label();
-        Label csetCheck = new Label();
         Label slowPath = new Label();
 
-        // Fast path: assume the heap is stable, result == object.
-        masm.movq(resReg, objReg);
-
-        if (!notNull) {
-            // Null comes in two encodings here: a reference loaded in compressed form decompresses
-            // null to the heap base (lea heapBase(compressed*shift)), while a value-passed reference
-            // uses plain 0 (the same dual encoding as in AMD64SubstrateShenandoahSATBBarrierOp). The
-            // heap-base check is not just cosmetic: a decompressed null that falls through to the
-            // collection-set fast test indexes the biased map below region 0 (the image heap starts
-            // above the heap base), reading outside the map allocation, which segfaults when the map
-            // happens to sit at the start of an mmap'd area.
-            masm.cmpqAndJcc(resReg, ReservedRegisters.singleton().getHeapBaseRegister(), ConditionFlag.Equal, done, false);
-            masm.testAndJcc(OperandSize.QWORD, resReg, resReg, ConditionFlag.Zero, done, false);
+        // Consume the input here. It can already be in the stub's return register.
+        if (!resReg.equals(objReg)) {
+            masm.movq(resReg, objReg);
         }
+        AMD64SubstrateShenandoahBarrierSetLIRGenerator.skipIfUnattached(crb, masm, thread, done);
 
-        // Skip the barrier if the thread register is not yet set up (very early isolate-creation
-        // code, before the current IsolateThread has been installed). No objects are forwarded then.
-        masm.testq(thread, thread);
-        masm.jcc(ConditionFlag.Zero, done);
-
-        // Check for heap stability (any forwarded objects?). Strong references continue to the
-        // out-of-line collection-set fast test; non-strong references go straight to the runtime
-        // stub, because during the weak-roots phase (WEAK_ROOTS gc_state bit; also reachable via a
-        // short-cut cycle without evacuation) the stub must return null for unreachable referents,
-        // even ones outside the collection set.
-        masm.movb(rtmp, new AMD64Address(thread, ShenandoahConstants.gcStateOffset()));
-        if (strength == ReferenceStrength.STRONG) {
-            masm.testlAndJcc(rtmp, ShenandoahConstants.GC_STATE_HAS_FORWARDED, ConditionFlag.NotZero, csetCheck, false);
-        } else {
-            int mask = ShenandoahConstants.GC_STATE_HAS_FORWARDED | ShenandoahConstants.GC_STATE_WEAK_ROOTS;
-            masm.testlAndJcc(rtmp, mask, ConditionFlag.NotZero, slowPath, false);
+        // Read only the state byte. Non-strong barriers must also run during weak processing,
+        // even in cycles without evacuation.
+        int mask = ShenandoahConstants.GC_STATE_HAS_FORWARDED;
+        if (strength != ReferenceStrength.STRONG) {
+            mask |= ShenandoahConstants.GC_STATE_WEAK_ROOTS;
         }
+        AMD64SubstrateShenandoahBarrierSetLIRGenerator.testGCState(masm, thread, mask);
+        masm.jcc(ConditionFlag.NotZero, slowPath);
         masm.bind(done);
 
-        // Out-of-line mid path (strong only): the collection-set fast test. Only references into
-        // the collection set can be stale; everything else returns unchanged without a runtime
-        // call. The biased map is indexed directly by (address >> regionSizeShift), exactly like in
-        // AMD64SubstrateShenandoahCASHealOp.
-        if (strength == ReferenceStrength.STRONG) {
-            crb.getLIR().addSlowPath(this, () -> {
-                masm.bind(csetCheck);
-                masm.movq(rtmp2, objReg);
-                masm.shrq(rtmp2, ShenandoahConstants.logOfHeapRegionGrainBytes());
-                masm.movq(rtmp, new AMD64Address(thread, ShenandoahConstants.csetMapAddressOffset()));
-                masm.addq(rtmp2, rtmp);
-                masm.cmpb(new AMD64Address(rtmp2), 0);
-                masm.jcc(ConditionFlag.NotZero, slowPath);
-                masm.jmp(done);
-            });
-        }
-
-        // Out-of-line slow path: call the runtime load-reference barrier with the loaded reference
-        // and the address it was loaded from, so the runtime can self-heal the location.
         crb.getLIR().addSlowPath(this, () -> {
             masm.bind(slowPath);
-            masm.leaq(asRegister(callArg1), loadAddr);
-            masm.movq(asRegister(callArg0), objReg);
-            stubCall.emit(crb, masm, rtmp);
-            masm.movq(resReg, asRegister(callRet));
+            Label resume = new Label();
+            if (!notNull) {
+                // A decompressed null can be the heap base. A value passed directly can be zero.
+                // Neither encoding may index the biased map or reach the runtime stub.
+                masm.cmpq(resReg, ReservedRegisters.singleton().getHeapBaseRegister());
+                if (unsignedOffset) {
+                    // heapBase + (zeroExtend(offset32) << shift) is strictly above heapBase for
+                    // every non-null object. One unsigned comparison excludes both nulls.
+                    masm.jcc(ConditionFlag.BelowEqual, resume);
+                } else {
+                    masm.jcc(ConditionFlag.Equal, resume);
+                    masm.testq(resReg, resReg);
+                    masm.jcc(ConditionFlag.Zero, resume);
+                }
+            }
+
+            // The argument registers are already reserved. Use them as scratch until the call.
+            Register arg0 = asRegister(callArg0);
+            Register arg1 = asRegister(callArg1);
+            if (strength == ReferenceStrength.STRONG) {
+                masm.movq(arg0, resReg);
+                masm.shrq(arg0, ShenandoahConstants.logOfHeapRegionGrainBytes());
+                masm.addq(arg0, new AMD64Address(thread, ShenandoahConstants.csetMapAddressOffset()));
+                masm.cmpb(new AMD64Address(arg0), 0);
+                masm.jcc(ConditionFlag.Zero, resume);
+            }
+
+            // Keep the load address alive for self-healing. The return register is distinct
+            // from the argument registers and can hold the indirect call target until the call.
+            masm.leaq(arg1, loadAddr);
+            masm.movq(arg0, resReg);
+            stubCall.emit(crb, masm, resReg);
+            masm.bind(resume);
             masm.jmp(done);
         });
     }

@@ -44,6 +44,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import tempfile
 import difflib
 import zipfile
@@ -2308,9 +2309,9 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                     if "CC" in env:
                         mx.warn(f"Current $CC ({env['CC']}) will be overridden for '{self}'.")
 
-                    # extract CC from toolchain definition and pass it to configure via the environment
-                    def _find_cc_var():
-                        target = "printCC"
+                    # Pass the Ninja toolchain drivers to configure via the environment.
+                    def _find_tool_var(name):
+                        target = "print" + name
                         filename = "extract_toolchain_info.ninja"
 
                         with mx_native.NinjaManifestGenerator(
@@ -2321,7 +2322,7 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                             gen.include(os.path.join(self.toolchain.get_path(), "toolchain.ninja"))
                             gen.newline()
 
-                            gen.n.rule(target + "var", command="echo $CC")
+                            gen.n.rule(target + "var", command="echo $" + name)
                             gen.n.build(target, target + "var")
                             gen.newline()
 
@@ -2337,10 +2338,17 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                         if os.path.exists(candidate):
                             env[var] = candidate
 
-                    cc = _find_cc_var()
+                    cc = _find_tool_var("CC")
                     env["CC"] = cc
                     _find_tool_relative(env, cc, "OBJDUMP", "objdump")
-                    _find_tool_relative(env, cc, "AR", "ar")
+                    if self.toolchain.spec.compiler == "svm-lto":
+                        # Host binutils can load an incompatible LLVM plugin and index
+                        # only the assembly members. Keep both index writers on LLVM.
+                        ar = _find_tool_var("AR")
+                        env["AR"] = ar
+                        env["RANLIB"] = ar + " s"
+                    else:
+                        _find_tool_relative(env, cc, "AR", "ar")
                     return cmdline, cwd, env
 
                 def verify_include_dirs(self):
@@ -2388,7 +2396,10 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                 os.path.join(self.out_dir, toolchain.spec.target.subdir, "libffi-3.4.8"),
                 self.include_dirs,
             )
-            configure_args = ["--disable-dependency-tracking", "--disable-shared", "--with-pic"]
+            cosmo = toolchain.spec.target.libc == "cosmo"
+            configure_args = ["--disable-dependency-tracking", "--disable-shared", "--without-pic" if cosmo else "--with-pic"]
+            if cosmo:
+                configure_args += ["--disable-exec-static-tramp"]
 
             if mx.get_os() == "darwin":
                 configure_args += ["--disable-multi-os-directory"]
@@ -2400,7 +2411,7 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                     toolchain.spec.target.arch
                 )
 
-                configure_libc = {"glibc": "gnu", "musl": "musl"}.get(toolchain.spec.target.libc)
+                configure_libc = {"glibc": "gnu", "musl": "musl", "cosmo": "gnu"}.get(toolchain.spec.target.libc)
                 assert configure_libc, "translation to configure style libc is not supported yet for" + str(
                     toolchain.spec.target.libc
                 )
@@ -2413,6 +2424,19 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
                 # -H:CFI=HW images require from every linked object. libffi's assembly adds the note when __CET__ is
                 # defined, which this flag does.
                 cflags_list += ["-fcf-protection=return"]
+                if cosmo:
+                    # cosmocc omits cet.h. Use the bundled Clang resource headers only as a fallback.
+                    toolchain_home = mx.get_env("ELIDE_COSMO_TOOLCHAIN_HOME") or mx.get_env("ELIDE_TOOLCHAIN_HOME")
+                    if toolchain_home:
+                        clang = os.path.join(toolchain_home, "bin", "clang")
+                        resource_dir = subprocess.check_output([clang, "-print-resource-dir"], text=True).strip()
+                        cflags_list += ["-idirafter", os.path.join(resource_dir, "include")]
+            if toolchain.spec.compiler == "svm-lto":
+                # libffi runs configure with its own flags, bypassing the Ninja CFLAGS.
+                # Use LLD for configure probes as the host linker may have no LLVM plugin.
+                cflags_list += ["-flto=thin", "-ffat-lto-objects", "-ffunction-sections", "-fdata-sections",
+                                "-fno-omit-frame-pointer", f"-fdebug-prefix-map={self.out_dir}=libffi"]
+                configure_args += ["LDFLAGS=-fuse-ld=lld"]
             cflags = " ".join(cflags_list)
             configure_args += [f' CFLAGS="{cflags}"', 'CPPFLAGS="-DNO_JAVA_RAW_API"']
 
@@ -2488,7 +2512,7 @@ class LibffiBuilderProject(mx_native.MultitargetProject):
 
     def target_libs(self, target):
         for toolchain, delegate in self.delegates.items():
-            if toolchain.spec.target == target:
+            if toolchain.spec.target.name == target.name:
                 return delegate.libs
         mx.abort("could not find libs for target " + target.name)
 

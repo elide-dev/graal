@@ -29,12 +29,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import org.graalvm.word.WordBase;
 
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.heap.HeapSnapshotVerifier;
@@ -236,18 +234,6 @@ public class ObjectScanner {
         return bb.getUniverse().getHostedValuesProvider().readFieldValueWithReplacement(field, receiver);
     }
 
-    /**
-     * Must unwrap the receiver if it is an ImageHeapConstant to scan the hosted value, if any, for
-     * verification, otherwise the verification just compares shadow heap with shadow heap for
-     * embedded roots, which is completely useless.
-     */
-    private static JavaConstant maybeUnwrap(JavaConstant receiver) {
-        if (receiver instanceof ImageHeapConstant heapConstant && heapConstant.getHostedObject() != null) {
-            return heapConstant.getHostedObject();
-        }
-        return receiver;
-    }
-
     private static boolean isUnwrapped(JavaConstant receiver) {
         if (receiver instanceof ImageHeapConstant heapConstant) {
             // Non hosted backed ImageHeapConstant is considered unwrapped
@@ -262,9 +248,11 @@ public class ObjectScanner {
      * @param array the array to be scanned
      */
     protected final void scanArray(JavaConstant array, ScanReason prevReason) {
+        scanArray(array, bb.getMetaAccess().lookupJavaType(array), prevReason);
+    }
 
+    private void scanArray(JavaConstant array, AnalysisType arrayType, ScanReason prevReason) {
         assert isUnwrapped(array) : array;
-        AnalysisType arrayType = bb.getMetaAccess().lookupJavaType(array);
         ScanReason reason = new ArrayScan(arrayType, array, prevReason);
 
         if (array instanceof ImageHeapConstant) {
@@ -307,20 +295,29 @@ public class ObjectScanner {
          * for observers that expect to see the receiver before any of its referenced elements are
          * being scanned.
          */
-        scanConstant(elementConstant, reason);
+        scanConstant(elementConstant, elementType, reason);
     }
 
     public void scanConstant(JavaConstant value, ScanReason reason) {
-        if (value.isNull() || value.getJavaKind().isPrimitive() || bb.getMetaAccess().isInstanceOf(value, WordBase.class)) {
+        scanConstant(value, bb.getMetaAccess().lookupJavaType(value), reason);
+    }
+
+    private void scanConstant(JavaConstant value, AnalysisType type, ScanReason reason) {
+        if (type == null || type.isWordType()) {
             return;
         }
-        JavaConstant unwrappedValue = maybeUnwrap(value);
-        if (scannedObjects.putAndAcquire(unwrappedValue) == null) {
+        // Verify embedded roots against the hosted object whenever one backs the heap constant.
+        JavaConstant hosted = value instanceof ImageHeapConstant heap ? heap.getHostedObject() : null;
+        JavaConstant unwrappedValue = hosted == null ? value : hosted;
+        AtomicInteger claim = scannedObjects.acquire(unwrappedValue);
+        if (claim != null) {
+            // A hosted object can have a different type from its simulated heap constant.
+            AnalysisType knownType = hosted == null ? type : null;
             try {
-                scanningObserver.forScannedConstant(unwrappedValue, reason);
+                scanningObserver.forScannedConstant(unwrappedValue, knownType, reason);
             } finally {
-                scannedObjects.release(unwrappedValue);
-                WorklistEntry worklistEntry = new WorklistEntry(unwrappedValue, reason);
+                scannedObjects.release(claim);
+                WorklistEntry worklistEntry = new WorklistEntry(unwrappedValue, knownType, reason);
                 if (executor != null) {
                     executor.execute(debug -> doScan(worklistEntry));
                 } else {
@@ -467,7 +464,7 @@ public class ObjectScanner {
      */
     private void doScan(WorklistEntry entry) {
         try {
-            AnalysisType type = bb.getMetaAccess().lookupJavaType(entry.constant);
+            AnalysisType type = entry.type != null ? entry.type : bb.getMetaAccess().lookupJavaType(entry.constant);
             type.registerAsReachable(entry.reason);
 
             if (entry.constant instanceof ImageHeapConstant heapConstant && heapConstant.getHostedObject() == null) {
@@ -490,7 +487,7 @@ public class ObjectScanner {
                 }
             } else if (type.isArray() && type.getComponentType().getJavaKind() == JavaKind.Object) {
                 /* Scan the array elements. */
-                scanArray(entry.constant, entry.reason);
+                scanArray(entry.constant, type, entry.reason);
             }
         } catch (UnsupportedFeatureException | AnalysisError.TypeNotFoundError ex) {
             unsupportedFeatureDuringConstantScan(bb, entry.constant, ex, entry.reason);
@@ -526,6 +523,7 @@ public class ObjectScanner {
     static class WorklistEntry {
         /** The constant to be scanned. */
         private final JavaConstant constant;
+        private final AnalysisType type;
         /**
          * The reason this constant was scanned, i.e., either reached from a method scan, from a
          * static field, from an instance field resolved on another constant, or from a constant
@@ -533,8 +531,9 @@ public class ObjectScanner {
          */
         private final ScanReason reason;
 
-        WorklistEntry(JavaConstant constant, ScanReason reason) {
+        WorklistEntry(JavaConstant constant, AnalysisType type, ScanReason reason) {
             this.constant = constant;
+            this.type = type;
             this.reason = reason;
         }
 
@@ -802,76 +801,42 @@ public class ObjectScanner {
     }
 
     /**
-     * This datastructure keeps track if an object was already put or not atomically. It takes
-     * advantage of the fact that each typeflow iteration adds more objects to the set but never
-     * removes elements. Since insertions into maps are expensive we keep the map around over
-     * multiple iterations and only update the AtomicInteger sequence number after each iteration.
-     *
-     * Furthermore it also serializes on the object put until the method release is called with this
-     * object. So each object goes through two states:
-     * <li>In flight: counter = sequence - 1
-     * <li>Committed: counter = sequence
-     *
-     * If the object is in state in flight, all other calls with this object to putAndAcquire will
-     * block until release with the object is called.
+     * Keep one counter per constant across scans. During an iteration a counter is either stale,
+     * in flight (sequence - 1), or committed (sequence). A competing scanner must observe the
+     * completed notification before following references to the same object.
      */
     public static final class ReusableSet {
-        /**
-         * The storage of atomic integers. During analysis the constant count for rather large
-         * programs such as the JS interpreter are 90k objects. Hence we use 64k as a good start.
-         * <p/>
-         * The specification of {@link Object#equals(Object)} and {@link Object#hashCode()}} for
-         * {@link JavaConstant} states that they are based on the identity of the wrapped object,
-         * thus we can use {@link JavaConstant} as keys here.
-         */
-        private final HashMap<JavaConstant, AtomicInteger> store = new HashMap<>(65536);
-        private int sequence = 0;
+        private final ConcurrentHashMap<JavaConstant, AtomicInteger> store = new ConcurrentHashMap<>(65536);
+        private int sequence;
 
-        public Object putAndAcquire(JavaConstant object) {
-            Map<JavaConstant, AtomicInteger> map = this.store;
-            AtomicInteger i = map.get(object);
-            int seq = this.sequence;
-            int inflightSequence = seq - 1;
-            while (true) {
-                if (i != null) {
-                    int current = i.get();
-                    if (current == seq) {
-                        return object; // Found and is already released
-                    } else {
-                        if (current != inflightSequence && i.compareAndSet(current, inflightSequence)) {
-                            return null; // We have successfully acquired
-                        } else { // Someone else has acquired
-                            while (i.get() != seq) { // Wait until released
-                                Thread.yield();
-                            }
-                            return object; // Object has been released
-                        }
-                    }
-                } else {
-                    AtomicInteger newSequence = new AtomicInteger(inflightSequence);
-                    synchronized (map) {
-                        i = map.putIfAbsent(object, newSequence);
-                        if (i == null) {
-                            return null;
-                        } else {
-                            continue;
-                        }
-                    }
+        /** Returns the counter to release, or null if this iteration already scanned the object. */
+        private AtomicInteger acquire(JavaConstant object) {
+            int seq = sequence;
+            int inFlight = seq - 1;
+            AtomicInteger counter = store.get(object);
+            if (counter == null) {
+                AtomicInteger fresh = new AtomicInteger(inFlight);
+                counter = store.putIfAbsent(object, fresh);
+                if (counter == null) {
+                    return fresh;
                 }
             }
+
+            int current = counter.get();
+            if (current == seq) {
+                return null;
+            }
+            if (current != inFlight && counter.compareAndSet(current, inFlight)) {
+                return counter;
+            }
+            while (counter.get() != seq) {
+                Thread.yield();
+            }
+            return null;
         }
 
-        public void release(JavaConstant object) {
-            Map<JavaConstant, AtomicInteger> map = this.store;
-            AtomicInteger i = map.get(object);
-            if (i == null) {
-                // We have missed a value likely someone else has updated the map at the same time.
-                // Now synchronize
-                synchronized (map) {
-                    i = map.get(object);
-                }
-            }
-            i.set(sequence);
+        private void release(AtomicInteger claim) {
+            claim.set(sequence);
         }
 
         public void reset() {

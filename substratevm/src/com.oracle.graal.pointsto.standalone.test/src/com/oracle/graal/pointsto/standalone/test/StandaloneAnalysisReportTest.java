@@ -27,9 +27,13 @@
 package com.oracle.graal.pointsto.standalone.test;
 
 import static org.junit.Assume.assumeTrue;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import org.junit.Rule;
@@ -56,6 +60,48 @@ public class StandaloneAnalysisReportTest extends StandaloneAnalysisTest {
      * temporary root without relying on the shared harness temp-directory bookkeeping.
      */
     @Rule public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    @Test
+    public void testMethodFlowProfileDisabled() {
+        assertNull(createAnalysis(TEST_CLASS, "-H:-PrintMethodFlowProfile").getMethodFlowProfile());
+    }
+
+    @Test
+    public void testMethodFlowProfile() throws IOException {
+        Path root = temporaryFolder.getRoot().toPath();
+        runAnalysis(TEST_CLASS, REPORTS_PATH_OPTION + root, "-H:+PrintMethodFlowProfile");
+        Path report;
+        try (var files = Files.list(root.resolve("reports"))) {
+            var profiles = files.filter(path -> path.getFileName().toString().startsWith("method_flow_profile_")).toList();
+            assertEquals(1, profiles.size());
+            report = profiles.getFirst();
+        }
+        var lines = Files.readAllLines(report);
+        assertTrue(lines.getFirst().startsWith("origin,attempts,built,stored,forced_reparses,parses,graph_"));
+        long built = 0;
+        long parses = 0;
+        for (String row : lines.subList(1, lines.size())) {
+            // Code source URLs may contain commas. The remaining columns are all numeric.
+            String[] values = row.substring(row.lastIndexOf('"') + 2).split(",");
+            assertEquals(19, values.length);
+            long attempts = Long.parseLong(values[0]);
+            long count = Long.parseLong(values[1]);
+            long parseCount = Long.parseLong(values[4]);
+            assertTrue(attempts > 0 || parseCount > 0);
+            parses += parseCount;
+            assertTrue(count >= 0 && count <= attempts);
+            built += count;
+            // StandaloneHost does not retain analyzed graphs.
+            assertEquals(0, Long.parseLong(values[2]));
+            assertEquals(0, Long.parseLong(values[17]));
+            for (int i = 5; i < values.length; i += 2) {
+                assertTrue(Long.parseLong(values[i]) >= 0);
+                assertTrue(Long.parseLong(values[i + 1]) >= -1);
+            }
+        }
+        assertTrue(built > 0);
+        assertTrue(parses > 0);
+    }
 
     /**
      * Verifies that analyzing {@link ClassEqualityCase} with report generation enabled writes at

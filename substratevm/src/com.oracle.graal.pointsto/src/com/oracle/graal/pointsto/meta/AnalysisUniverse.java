@@ -38,17 +38,20 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 import org.graalvm.collections.EconomicSet;
+import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.hosted.Feature.DuringAnalysisAccess;
 import org.graalvm.word.WordBase;
 
 import com.oracle.graal.pointsto.AnalysisPolicy;
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.ObjectScanner;
+import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.api.HostVM;
 import com.oracle.graal.pointsto.api.ImageLayerLoader;
 import com.oracle.graal.pointsto.api.ImageLayerWriter;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatureException;
 import com.oracle.graal.pointsto.constraints.UnsupportedPlatformException;
+import com.oracle.graal.pointsto.flow.GraphSymbols;
 import com.oracle.graal.pointsto.heap.HeapSnapshotVerifier;
 import com.oracle.graal.pointsto.heap.HostedValuesProvider;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
@@ -129,6 +132,7 @@ public class AnalysisUniverse implements Universe {
     private ImageLayerLoader imageLayerLoader;
     private HeapSnapshotVerifier heapVerifier;
     private BigBang bb;
+    private GraphSymbols graphSymbols;
     private DuringAnalysisAccess concurrentAnalysisAccess;
 
     private final Map<AnalysisMethod, Set<MethodOverrideReachableNotification>> methodOverrideReachableNotifications = new ConcurrentHashMap<>();
@@ -182,8 +186,11 @@ public class AnalysisUniverse implements Universe {
     }
 
     public AnalysisType optionalLookup(ResolvedJavaType type) {
-        ResolvedJavaType actualType = substitutions.lookup(type);
-        Object claim = types.get(actualType);
+        return lookupExistingType(substitutions.lookup(type));
+    }
+
+    private AnalysisType lookupExistingType(ResolvedJavaType type) {
+        Object claim = types.get(type);
         if (claim instanceof AnalysisType) {
             return (AnalysisType) claim;
         }
@@ -213,7 +220,8 @@ public class AnalysisUniverse implements Universe {
 
         ResolvedJavaType hostType = (ResolvedJavaType) rawType;
         ResolvedJavaType type = substitutions.lookup(hostType);
-        AnalysisType result = optionalLookup(type);
+        // Even a replacement equal to the original can need another pass through the chain.
+        AnalysisType result = Equivalence.IDENTITY.equals(type, hostType) ? lookupExistingType(type) : optionalLookup(type);
         if (result == null) {
             result = createType(type);
             if (hostVM.buildingExtensionLayer() && result.isInSharedLayer()) {
@@ -331,6 +339,9 @@ public class AnalysisUniverse implements Universe {
              * Trigger type creation callbacks. Note this will run in parallel with other threads
              * being able to retrieve this AnalysisType from {@code types}.
              */
+            if (graphSymbols != null) {
+                graphSymbols.register(newValue);
+            }
             runOnTypeCreatedCallbacks(newValue);
 
             return newValue;
@@ -393,6 +404,9 @@ public class AnalysisUniverse implements Universe {
             if (newValue.isInSharedLayer()) {
                 getImageLayerLoader().initializeBaseLayerField(newValue);
             }
+            if (graphSymbols != null) {
+                graphSymbols.register(newValue);
+            }
         }
 
         return result;
@@ -454,6 +468,9 @@ public class AnalysisUniverse implements Universe {
         });
 
         if (result.equals(newValue)) {
+            if (graphSymbols != null) {
+                graphSymbols.register(newValue);
+            }
             prepareMethodImplementations(newValue);
         }
 
@@ -856,6 +873,18 @@ public class AnalysisUniverse implements Universe {
 
     public void setBigBang(BigBang bb) {
         this.bb = bb;
+        if (bb instanceof PointsToAnalysis analysis && analysis.getGraphProbe() != null) {
+            graphSymbols = analysis.getGraphProbe().symbols();
+            if (graphSymbols != null) {
+                getTypes().forEach(graphSymbols::register);
+                getMethods().forEach(graphSymbols::register);
+                getFields().forEach(graphSymbols::register);
+            }
+        }
+    }
+
+    public void releaseGraphSymbols() {
+        graphSymbols = null;
     }
 
     public BigBang getBigbang() {

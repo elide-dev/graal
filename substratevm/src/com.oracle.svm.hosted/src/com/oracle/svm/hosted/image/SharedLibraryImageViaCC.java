@@ -43,7 +43,12 @@ public class SharedLibraryImageViaCC extends NativeImageViaCC {
 
     public SharedLibraryImageViaCC(HostedUniverse universe, HostedMetaAccess metaAccess, NativeLibraries nativeLibs, NativeImageHeap heap,
                     ImageHeapLayoutInfo heapLayout, NativeImageCodeCache codeCache, List<HostedMethod> entryPoints, ClassLoader imageLoader) {
-        super(NativeImageKind.SHARED_LIBRARY, universe, metaAccess, nativeLibs, heap, heapLayout, codeCache, entryPoints, imageLoader);
+        this(NativeImageKind.SHARED_LIBRARY, universe, metaAccess, nativeLibs, heap, heapLayout, codeCache, entryPoints, imageLoader);
+    }
+
+    SharedLibraryImageViaCC(NativeImageKind kind, HostedUniverse universe, HostedMetaAccess metaAccess, NativeLibraries nativeLibs, NativeImageHeap heap,
+                    ImageHeapLayoutInfo heapLayout, NativeImageCodeCache codeCache, List<HostedMethod> entryPoints, ClassLoader imageLoader) {
+        super(kind, universe, metaAccess, nativeLibs, heap, heapLayout, codeCache, entryPoints, imageLoader);
     }
 
     @Override

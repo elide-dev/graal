@@ -57,6 +57,11 @@ public class NativeImageDebugInfoStripFeature implements InternalFeature {
 
     @Override
     public void afterImageWrite(AfterImageWriteAccess access) {
+        if (SubstrateOptions.StaticLibrary.getValue() && !SubstrateOptions.SharedLibrary.getValue()) {
+            // Keep debug sections in the relocatable objects until the consumer links them.
+            ProgressReporter.singleton().setStrippedDebugInfoSuccessfully(false);
+            return;
+        }
         AfterImageWriteAccessImpl accessImpl = (AfterImageWriteAccessImpl) access;
         try (Indent _ = accessImpl.getDebugContext().logAndIndent("Stripping debuginfo")) {
             boolean strippedSuccessfully;

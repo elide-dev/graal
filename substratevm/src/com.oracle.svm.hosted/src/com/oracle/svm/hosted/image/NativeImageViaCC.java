@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2013, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2013, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -41,6 +41,7 @@ import java.util.regex.Pattern;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.core.BuildArtifacts;
 import com.oracle.svm.core.BuildArtifacts.ArtifactType;
@@ -53,9 +54,11 @@ import com.oracle.svm.hosted.FeatureImpl.BeforeImageWriteAccessImpl;
 import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.hosted.c.util.FileUtils;
+import com.oracle.svm.hosted.code.RoteBitcode;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedUniverse;
+import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.debug.DebugContext;
@@ -106,12 +109,27 @@ public abstract class NativeImageViaCC extends NativeImage {
              * the executable, but avoiding clobbering will help debugging.
              */
 
+            List<ObjectFile.Symbol> symbols = codeCache.getSymbols(getObjectFile());
             LinkerInvocation inv = CCLinkerInvocation.getLinkerInvocation(imageKind, nativeLibs, codeCache.getCCInputFiles(tempDirectory, imageName),
-                            outputDirectory, tempDirectory, imageName, codeCache.getSymbols(getObjectFile()));
+                            outputDirectory, tempDirectory, imageName, symbols);
+            RoteBitcode.link(inv);
             for (Function<LinkerInvocation, LinkerInvocation> fn : config.getLinkerInvocationTransformers()) {
                 inv = fn.apply(inv);
             }
 
+            if (imageKind == NativeImageKind.SHARED_LIBRARY && SubstrateOptions.StaticLibrary.getValue()) {
+                /*
+                 * Feature transformers can add objects and are not necessarily repeatable. Archive
+                 * their final inputs before the shared link, without forwarding linker flags.
+                 * The shared library remains the image for afterImageWrite and size reporting.
+                 */
+                StaticLibraryInvocation archive = new StaticLibraryInvocation(nativeLibs, symbols);
+                archive.configureOutput(outputDirectory, tempDirectory, imageName);
+                inv.getInputFiles().forEach(archive::addInputFile);
+                runLinkerCommand(imageName, archive, archive.getCommand(), NativeImageKind.STATIC_LIBRARY);
+            }
+
+            long linkStart = System.nanoTime();
             try {
                 List<String> cmd = inv.getCommand();
                 runLinkerCommand(imageName, inv, cmd, imageKind);
@@ -124,6 +142,9 @@ public abstract class NativeImageViaCC extends NativeImage {
                 }
             }
 
+            if (AnalysisReportsOptions.PrintMethodFlowProfile.getValue(HostedOptionValues.singleton().get())) {
+                System.out.println("Native Image link_ms=" + (System.nanoTime() - linkStart) / 1_000_000);
+            }
             return inv;
         }
     }
@@ -134,6 +155,7 @@ public abstract class NativeImageViaCC extends NativeImage {
         try {
             ProcessBuilder linkerCommand = FileUtils.prepareCommand(cmd, inv.getTempDirectory());
             linkerCommand.redirectErrorStream(true);
+            Path archive = inv instanceof StaticLibraryInvocation library && ObjectFile.getNativeFormat() == ObjectFile.Format.ELF ? library.prepareMRI(linkerCommand) : null;
 
             FileUtils.traceCommand(linkerCommand);
 
@@ -160,17 +182,36 @@ public abstract class NativeImageViaCC extends NativeImage {
             }
 
             Path imagePath = inv.getOutputFile();
+            if (archive != null) {
+                Files.move(archive, imagePath, StandardCopyOption.REPLACE_EXISTING);
+            }
             imageFileSize = (int) imagePath.toFile().length();
-            BuildArtifacts.singleton().add(kind.isExecutable ? ArtifactType.EXECUTABLE : kind.isImageLayer ? ArtifactType.IMAGE_LAYER : ArtifactType.SHARED_LIBRARY, imagePath);
+            ArtifactType artifact = switch (kind) {
+                case STATIC_LIBRARY -> ArtifactType.STATIC_LIBRARY;
+                case SHARED_LIBRARY -> ArtifactType.SHARED_LIBRARY;
+                case IMAGE_LAYER -> ArtifactType.IMAGE_LAYER;
+                case EXECUTABLE, STATIC_EXECUTABLE -> ArtifactType.EXECUTABLE;
+            };
+            BuildArtifacts.singleton().add(artifact, imagePath);
 
-            if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && !kind.isExecutable) {
+            if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class) && !kind.isExecutable && kind != NativeImageKind.STATIC_LIBRARY) {
                 /* Provide an import library for the built shared library. */
                 Path importLib = inv.getTempDirectory().resolve(imageName + ".lib");
-                Path importLibCopy = Files.copy(importLib, imagePath.resolveSibling(importLib.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                Path destination = imagePath.resolveSibling(importLib.getFileName());
+                if (SubstrateOptions.StaticLibrary.getValue() && importLib.getFileName().toString().equalsIgnoreCase(NativeImageKind.STATIC_LIBRARY.getOutputFilename(imageName))) {
+                    // Append to the requested name even if it already includes the DLL suffix.
+                    destination = imagePath.resolveSibling(imageName + ".dll.lib");
+                }
+                Path importLibCopy = Files.copy(importLib, destination, StandardCopyOption.REPLACE_EXISTING);
                 BuildArtifacts.singleton().add(ArtifactType.IMPORT_LIBRARY, importLibCopy);
             }
 
             if (SubstrateOptions.useDebugInfoGeneration()) {
+                if (kind != imageKind) {
+                    // The archive keeps its relocatable debug sections. Copy shared helpers once.
+                    BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, imagePath);
+                    return;
+                }
                 BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, SubstrateOptions.getDebugInfoSourceCacheRoot());
                 Path svmDebugHelper = Path.of(System.getProperty("java.home"), "lib", "svm", "debug", "gdb-debughelpers.py");
                 if (Files.exists(svmDebugHelper)) {
@@ -178,7 +219,9 @@ public abstract class NativeImageViaCC extends NativeImage {
                     Files.copy(svmDebugHelper, svmDebugHelperCopy, StandardCopyOption.REPLACE_EXISTING);
                     BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, svmDebugHelperCopy);
                 }
-                if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)) {
+                if (kind == NativeImageKind.STATIC_LIBRARY) {
+                    BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, imagePath);
+                } else if (Platform.includedIn(InternalPlatform.WINDOWS_BASE.class)) {
                     BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, imagePath.resolveSibling(imageName + ".pdb"));
                 } else if (!SubstrateOptions.StripDebugInfo.getValue()) {
                     BuildArtifacts.singleton().add(ArtifactType.DEBUG_INFO, imagePath);

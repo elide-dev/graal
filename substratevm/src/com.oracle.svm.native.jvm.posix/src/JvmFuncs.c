@@ -225,13 +225,21 @@ JNIEXPORT void* JNICALL JVM_LoadLibrary(const char* name) {
     if (name == NULL) {
         return NULL;
     }
+#ifdef __COSMOPOLITAN__
+    return cosmo_dlopen(name, RTLD_LAZY);
+#else
     return dlopen(name, RTLD_LAZY);
+#endif
 }
 
 /* Used by Java_jdk_internal_loader_NativeLibraries_load. */
 JNIEXPORT void JNICALL JVM_UnloadLibrary(void* handle) {
     if (handle != NULL) {
+#ifdef __COSMOPOLITAN__
+        cosmo_dlclose(handle);
+#else
         dlclose(handle);
+#endif
     }
 }
 
@@ -267,6 +275,12 @@ void* JVM_FindLibraryEntry(void* handle, const char* name) {
         if (result != NULL) {
             return result;
         }
+#ifdef __COSMOPOLITAN__
+        /* Only explicit foreign library handles belong to the host's dynamic loader. */
+        if (handle != NULL) {
+            return cosmo_dlsym(handle, name);
+        }
+#endif
         fprintf(stderr, "Internal error: JVM_FindLibraryEntry called from a static native image with symbol: %s. Results may be unpredictable. Please report this issue to the SubstrateVM team.", name);
         fflush(stderr);
         exit(1);

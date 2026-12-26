@@ -21,6 +21,8 @@ It is optimized for low memory footprint and small Java heap sizes.
 * The **G1 GC** is a multithreaded GC that is optimized to reduce stop-the-world pauses and therefore improve latency, while achieving high throughput.
 To enable it, pass the option `--gc=G1` to the `native-image` builder.
 Currently, G1 Garbage Collector can be used with Native Image on the Linux AMD64 and AArch64 architectures. (Not available in GraalVM Community Edition.)
+* The Elide distribution includes the **Shenandoah GC** on Linux and macOS.
+To enable it, pass `--gc=shenandoah` to the `native-image` builder.
 * The **Epsilon GC** (available with GraalVM 21.2 or later) is a no-op garbage collector that does not do any garbage collection and therefore never frees any allocated memory.
 The primary use case for this GC are very short running applications that only allocate a small amount of memory.
 To enable the Epsilon GC, specify the option `--gc=epsilon` at image build time.
@@ -157,6 +159,41 @@ native-image --gc=G1 -H:G1HeapRegionSize=2m -R:MaxGCPauseMillis=100 HelloWorld
 # Execute the native image from above and override the maximum pause time goal
 ./helloworld -XX:MaxGCPauseMillis=50
 ```
+
+## Shenandoah Startup in the Elide Distribution
+
+Shenandoah delays starting the control thread, the periodic task thread, and the generational regulator until the isolate needs them.
+An allocation failure or an explicit collection such as `System.gc()` starts the threads immediately.
+Otherwise, when an application thread takes a new heap region, Shenandoah checks whether the isolate has allocated at least 64 MiB or one thirty-second of the soft maximum heap size, whichever is smaller, or has been running for more than one second.
+The collector starts evaluating its heuristics when either condition holds.
+
+The one-second check runs on region acquisition.
+If your isolate stops allocating before either condition holds, the default five-minute periodic collection cannot run until another region allocation or a direct collection request starts the threads.
+The `jvmstat` heap counters retain their initial values until the threads start.
+
+### Shenandoah Heap Footprint
+
+With the default single-generation collector, Shenandoah can start a collection early when the heap grows relative to the estimated live data and recent collections have been inexpensive.
+This lets the application reuse regions before it touches the entire heap.
+Large objects can leave unused space in their last heap region.
+When that space exceeds both the free-space reserve and the estimated space occupied by surviving objects, Shenandoah shortens the wait before the next early collection.
+The usual allocation and minimum heap size checks still apply.
+To use the original adaptive triggers, pass `-XX:ShenandoahGCHeuristics=adaptive` at run time.
+Selecting another heuristic, using generational mode, or setting `-Xms` and `-Xmx` to the same size also disables the extra trigger.
+
+After a successful explicit collection such as `System.gc()`, the control thread can return empty regions to the operating system in either mode.
+It preserves the minimum heap size specified by `-Xms`.
+The request can take longer when many regions are empty, and later allocations can recommit those regions.
+
+### Shenandoah Under Allocation Pressure
+
+With the adaptive heuristic in single-generation mode, an allocation failure can force Shenandoah to finish a concurrent phase while application threads pause.
+If the default thread counts provide only one concurrent worker and more than one parallel worker, Shenandoah can temporarily use the existing parallel workers for concurrent marking, evacuation, and reference updates.
+This can reduce long pauses at the cost of more CPU use during a burst.
+Shenandoah returns to one concurrent worker after eight successful concurrent collections.
+Another allocation failure during one of these phases restarts the count if the collector switches to a degenerated collection.
+
+To keep the concurrent worker count fixed, set `-XX:ConcGCThreads` or `-XX:ParallelGCThreads` explicitly at run time.
 
 ## Memory Management Options
 

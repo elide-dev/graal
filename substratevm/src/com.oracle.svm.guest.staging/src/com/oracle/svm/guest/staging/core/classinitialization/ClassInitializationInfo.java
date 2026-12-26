@@ -527,6 +527,21 @@ public final class ClassInitializationInfo {
             setInitializationStateAndNotify(InitState.Loaded);
             throw ex;
         }
+
+        // Only the successful linker reaches this point. Release initLock and finish the rollback
+        // scope before notifying the compiler. Another thread may already be initializing the class.
+        if (RuntimeClassProfileSupport.isEnabled()) {
+            if (Platform.includedIn(NATIVE_ONLY.class)) {
+                StackOverflowCheck.singleton().protectYellowZone();
+            }
+            try {
+                RuntimeClassProfileSupport.singleton().onLinked(hub);
+            } finally {
+                if (Platform.includedIn(NATIVE_ONLY.class)) {
+                    StackOverflowCheck.singleton().makeYellowZoneAvailable();
+                }
+            }
+        }
     }
 
     private static void prepareAndVerify(DynamicHub hub) {

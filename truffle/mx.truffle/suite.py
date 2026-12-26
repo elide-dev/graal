@@ -1172,7 +1172,9 @@ suite = {
     "libffi" : {
       "class" : "LibffiBuilderProject",
       "multitarget": {
-         "libc": ["glibc", "musl", "default"],
+         "libc": ["glibc", "musl", "default", "cosmo"],
+         # The optional SVM toolchains produce dual-use ELF archives for Native Image.
+         "compiler": ["svm-lto", "host", "*"],
       },
       "dependencies" : [
         "LIBFFI_SOURCES",

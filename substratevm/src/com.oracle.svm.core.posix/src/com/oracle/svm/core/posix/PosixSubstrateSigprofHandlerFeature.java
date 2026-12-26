@@ -33,6 +33,8 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.svm.core.IsolateListenerSupport;
+import com.oracle.svm.core.posix.cosmo.CosmoLibCSupplier;
+import com.oracle.svm.core.posix.cosmo.CosmoSubstrateGlobalSigprofHandler;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -90,6 +92,10 @@ public class PosixSubstrateSigprofHandlerFeature implements InternalFeature {
      * sampling frequency specified in .jfc (JFR's configuration).
      */
     private static SubstrateSigprofHandler createSigprofHandler() {
+        if (CosmoLibCSupplier.isSelected()) {
+            // Cosmopolitan has a process-wide interval timer, but no per-thread timer_create.
+            return new CosmoSubstrateGlobalSigprofHandler();
+        }
         if (Platform.includedIn(Platform.DARWIN.class) || HasJfrSupport.get()) {
             return new PosixSubstrateGlobalSigprofHandler();
         } else if (Platform.includedIn(Platform.LINUX.class)) {

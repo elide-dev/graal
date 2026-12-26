@@ -59,7 +59,7 @@ These deprecated URL protocol options are omitted from the generated table; see 
 | `--future-defaults` | String | enable options that are planned to become defaults in future releases. Comma-separated list can contain 'all', 'none', 'run-time-initialize-jdk', 'class-for-name-respects-class-loader', 'exact-reflection', 'run-time-initialize-file-system-providers', 'run-time-initialize-security-providers', 'run-time-initialize-resource-bundles', 'run-time-initialize-xml', 'explicit-feature-singleton-registration'. The preferred usage is '--future-defaults=all'. | &lt;default-value&gt; | `--future-defaults=future-defaults` |
 | `--initialize-at-build-time` | String | a comma-separated list of packages and classes (and implicitly all of their superclasses) that are initialized during image generation. An empty string designates all packages. |  | `--initialize-at-build-time=initialize-at-build-time` |
 | `--initialize-at-run-time` | String | a comma-separated list of packages and classes (and implicitly all of their subclasses) that must be initialized at runtime and not during image building. An empty string is currently not supported. |  | `--initialize-at-run-time=initialize-at-run-time` |
-| `--libc` | String | selects the libc implementation to use. Available implementations: glibc, musl, bionic | None | `--libc=libc` |
+| `--libc` | String | selects the libc implementation to use. Available implementations: glibc, musl, bionic, cosmo (experimental on Linux x64) | None | `--libc=libc` |
 | `--link-at-build-time` | String | require types to be fully defined at image build-time. If used without args, all classes in scope of the option are required to be fully defined. |  | `--link-at-build-time=link-at-build-time` |
 | `--link-at-build-time-paths` | String | require all types in given class or module-path entries to be fully defined at image build-time. | None | `--link-at-build-time-paths=link-at-build-time-paths` |
 | `--list-cpu-features` | String | show CPU features specific to the target platform and exit. | None | `--list-cpu-features=list-cpu-features` |
@@ -74,6 +74,7 @@ These deprecated URL protocol options are omitted from the generated table; see 
 | `--shared` | String | build shared library | None | `--shared=shared` |
 | `--silent` | String | silence build output | None | `--silent=silent` |
 | `--static` | String | build statically linked executable (requires static libc and zlib) | None | `--static=static` |
+| `--static-lib` | Boolean | build a static library with C entry points | false | `--static-lib` |
 | `--static-nolibc` | String | build statically linked executable with libc dynamically linked | None | `--static-nolibc=static-nolibc` |
 | `--target` | String | selects native-image compilation target (in &lt;OS&gt;-&lt;architecture&gt; format). Defaults to host's OS-architecture pair. | None | `--target=target` |
 | `--trace-object-instantiation` | String | comma-separated list of fully-qualified class names that object instantiation is traced for. | None | `--trace-object-instantiation=trace-object-instantiation` |

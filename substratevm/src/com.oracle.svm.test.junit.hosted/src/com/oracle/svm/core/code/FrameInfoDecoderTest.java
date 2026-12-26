@@ -24,10 +24,17 @@
  */
 package com.oracle.svm.core.code;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.junit.Assert;
 import org.junit.Test;
 
 import com.oracle.svm.core.c.NonmovableArrays;
+import com.oracle.svm.core.code.FrameInfoEncoder.CanonicalFrame;
+import com.oracle.svm.core.code.FrameInfoEncoder.CompressedFrameData;
+import com.oracle.svm.core.code.FrameInfoEncoder.CompressedFrameInfoEncodingMetadata;
+import com.oracle.svm.core.code.FrameInfoEncoder.FullFrameData;
 import com.oracle.svm.core.code.FrameInfoQueryResult.ValueInfo;
 import com.oracle.svm.core.code.FrameInfoQueryResult.ValueType;
 
@@ -37,6 +44,63 @@ import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 
 public class FrameInfoDecoderTest {
+    @Test
+    public void codeInfoLookupSizesMatchTheFormat() {
+        for (int first = 0; first <= 0xff; first++) {
+            checkEntrySize(first);
+            if (CodeInfoFormat.isExtendedEntryMarker(first)) {
+                for (int basic = 0; basic <= 0xff; basic++) {
+                    checkEntrySize(CodeInfoFormat.decodeExtendedEntryFlags(first, basic));
+                }
+            }
+        }
+    }
+
+    private static void checkEntrySize(int flags) {
+        Assert.assertEquals(CodeInfoFormat.entrySize(flags, false), CodeInfoFormat.lookupEntrySize(flags, false));
+        Assert.assertEquals(CodeInfoFormat.entrySize(flags, true), CodeInfoFormat.lookupEntrySize(flags, true));
+    }
+
+    @Test
+    public void sharedFrameSuccessorsSurviveSliceDeduplication() {
+        CompressedFrameInfoEncodingMetadata metadata = new CompressedFrameInfoEncodingMetadata();
+        int first = addSlice(metadata, 1, 2, 3);
+        Assert.assertEquals(first, addSlice(metadata, 1, 2, 3));
+        Assert.assertEquals(1, metadata.frameSlices.size());
+        CanonicalFrame shared = metadata.frameSlices.get(first).get(1);
+        Assert.assertEquals(1, shared.frequency);
+
+        int second = addSlice(metadata, 4, 2, 3);
+        Assert.assertSame(shared, metadata.frameSlices.get(second).get(1));
+        Assert.assertSame(metadata.frameSlices.get(first).get(2), shared.uniqueSuccessor);
+        Assert.assertFalse(shared.multipleSuccessors);
+        addSlice(metadata, 5, 2, 6);
+        addSlice(metadata, 7, 2, 3);
+        Assert.assertEquals(4, shared.frequency);
+        Assert.assertNull(shared.uniqueSuccessor);
+        Assert.assertTrue(shared.multipleSuccessors);
+        Assert.assertEquals(first, addSlice(metadata, 1, 2, 3));
+    }
+
+    private static int addSlice(CompressedFrameInfoEncodingMetadata metadata, int... methods) {
+        FullFrameData data = new FullFrameData(null, 0, null, false, false);
+        List<CanonicalFrame> slice = new ArrayList<>();
+        FrameInfoQueryResult frame = data.frame;
+        for (int i = 0; i < methods.length; i++) {
+            boolean end = i == methods.length - 1;
+            frame.sourceMethodId = methods[i];
+            frame.setSourceFields(Object.class, "method", "()V", 0);
+            frame.sourceLineNumber = 42;
+            frame.encodedBci = FrameInfoEncoder.encodeBci(0, FrameState.StackState.BeforePop);
+            slice.add(metadata.canonicalize(new CompressedFrameData(methods[i], null, Object.class, "method", "()V", 0, 42, frame.encodedBci, end)));
+            if (!end) {
+                frame.caller = new FrameInfoQueryResult();
+                frame = frame.caller;
+            }
+        }
+        return metadata.addFrameSlice(data, slice).frameSliceIndex;
+    }
+
     @Test
     public void discardedVirtualObjectsPreserveLocals() {
         for (int virtualObjectCount = 0; virtualObjectCount <= 2; virtualObjectCount++) {

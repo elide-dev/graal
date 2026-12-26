@@ -33,11 +33,10 @@ import org.graalvm.nativeimage.c.type.CCharPointer;
 
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.core.c.NonmovableArrays;
+import com.oracle.svm.core.code.InstalledCodeObserver;
 import com.oracle.svm.guest.staging.core.memory.NativeMemory;
 import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
 import com.oracle.svm.core.thread.VMOperation;
-import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
-import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandleAccessor;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -51,7 +50,7 @@ import jdk.graal.compiler.debug.DebugContext;
  * The accessor for a {@link GdbJitHandle}.
  */
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class)
-public class GdbJitHandleAccessor implements InstalledCodeObserverHandleAccessor {
+public class GdbJitHandleAccessor implements InstalledCodeObserver.InstalledCodeObserverHandleAccessor {
 
     @Fold
     public static GdbJitHandleAccessor singleton() {
@@ -67,7 +66,7 @@ public class GdbJitHandleAccessor implements InstalledCodeObserverHandleAccessor
      * @param debugInfoData the runtime debug info for a runtime compilation
      * @return the {@code GdbJitHandle} for the runtime debug info
      */
-    public static InstalledCodeObserverHandle createHandle(DebugContext debug, NonmovableArray<Byte> debugInfoData) {
+    public static InstalledCodeObserver.InstalledCodeObserverHandle createHandle(DebugContext debug, NonmovableArray<Byte> debugInfoData) {
         GdbJitHandle handle = NativeMemory.malloc(SizeOf.get(GdbJitHandle.class), NmtCategory.Code);
         GdbJitInterface.JITCodeEntry entry = NativeMemory.calloc(SizeOf.get(GdbJitInterface.JITCodeEntry.class), NmtCategory.Code);
         handle.setAccessor(singleton());
@@ -90,7 +89,7 @@ public class GdbJitHandleAccessor implements InstalledCodeObserverHandleAccessor
      *            corresponding debug info
      */
     @Override
-    public void activate(InstalledCodeObserverHandle installedCodeObserverHandle) {
+    public void activate(InstalledCodeObserver.InstalledCodeObserverHandle installedCodeObserverHandle) {
         GdbJitHandle handle = (GdbJitHandle) installedCodeObserverHandle;
         VMOperation.guaranteeInProgressAtSafepoint("GdbJitHandleAccessor.activate must run in a VMOperation");
         VMError.guarantee(handle.getState() == GdbJitHandle.INITIALIZED);
@@ -118,7 +117,7 @@ public class GdbJitHandleAccessor implements InstalledCodeObserverHandleAccessor
      */
     @Override
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-    public void release(InstalledCodeObserverHandle installedCodeObserverHandle) {
+    public void release(InstalledCodeObserver.InstalledCodeObserverHandle installedCodeObserverHandle) {
         GdbJitHandle handle = (GdbJitHandle) installedCodeObserverHandle;
         GdbJitInterface.JITCodeEntry entry = handle.getRawHandle();
         // Handle may still be just initialized here, so it never got registered in GDB.
@@ -132,13 +131,13 @@ public class GdbJitHandleAccessor implements InstalledCodeObserverHandleAccessor
     }
 
     @Override
-    public void detachFromCurrentIsolate(InstalledCodeObserverHandle installedCodeObserverHandle) {
+    public void detachFromCurrentIsolate(InstalledCodeObserver.InstalledCodeObserverHandle installedCodeObserverHandle) {
         GdbJitHandle handle = (GdbJitHandle) installedCodeObserverHandle;
         NonmovableArrays.untrackUnmanagedArray(handle.getDebugInfoData());
     }
 
     @Override
-    public void attachToCurrentIsolate(InstalledCodeObserverHandle installedCodeObserverHandle) {
+    public void attachToCurrentIsolate(InstalledCodeObserver.InstalledCodeObserverHandle installedCodeObserverHandle) {
         GdbJitHandle handle = (GdbJitHandle) installedCodeObserverHandle;
         NonmovableArrays.trackUnmanagedArray(handle.getDebugInfoData());
     }

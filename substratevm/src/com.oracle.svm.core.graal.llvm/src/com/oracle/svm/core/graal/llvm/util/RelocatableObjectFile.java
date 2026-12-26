@@ -34,8 +34,8 @@ import java.util.List;
 import jdk.graal.compiler.debug.GraalError;
 
 /**
- * A minimal reader for the relocatable objects that llc produces (64-bit little-endian ELF and
- * Mach-O): sections, symbols and relocations. It replaces reading the objects through LLVM's
+ * A minimal reader for the relocatable objects that llc produces (64-bit little-endian ELF,
+ * Mach-O and AMD64 COFF): sections, symbols and relocations. It replaces reading the objects through LLVM's
  * in-process object file API, so that the backend needs LLVM in-process only to author bitcode.
  */
 public final class RelocatableObjectFile {
@@ -45,13 +45,14 @@ public final class RelocatableObjectFile {
     }
 
     /** A symbol; {@code address} is in the same address space as {@link Section#address()}. */
-    public record Symbol(String name, long address, int sectionIndex) {
+    public record Symbol(String name, long address, int sectionIndex, int valueOffset) {
     }
 
     /** A relocation at {@code offset} within its section, against {@code symbol} (may be null). */
     public record Relocation(long offset, Symbol symbol) {
     }
 
+    private boolean amd64Coff;
     private final List<Section> sections = new ArrayList<>();
     private final List<Symbol> symbols = new ArrayList<>();
     private final List<List<Relocation>> relocations = new ArrayList<>();
@@ -66,8 +67,10 @@ public final class RelocatableObjectFile {
             file.readELF(buffer);
         } else if (bytes.length >= 4 && buffer.getInt(0) == 0xfeedfacf) {
             file.readMachO(buffer);
+        } else if (bytes.length >= COFF_HEADER && Short.toUnsignedInt(buffer.getShort(0)) == COFF_AMD64) {
+            file.readCoff(buffer);
         } else {
-            throw new GraalError("Unsupported object file format (expected 64-bit little-endian ELF or Mach-O)");
+            throw new GraalError("Unsupported object file format (expected 64-bit little-endian ELF, Mach-O or AMD64 COFF)");
         }
         return file;
     }
@@ -120,6 +123,177 @@ public final class RelocatableObjectFile {
         byte[] bytes = new byte[end - offset];
         buffer.get(offset, bytes);
         return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    // AMD64 COFF object records. Section ordinals are one based, and relocation indices count
+    // auxiliary symbol records too. A long section name uses a decimal slash offset in the COFF
+    // string table. This includes .llvm_stackmaps, which does not fit in the eight-byte field.
+    private static final int COFF_AMD64 = 0x8664;
+    private static final int COFF_HEADER = 20;
+    private static final int COFF_SECTION = 40;
+    private static final int COFF_SYMBOL = 18;
+    private static final int COFF_RELOCATION = 10;
+    private static final int COFF_NRELOC_OVFL = 0x0100_0000;
+
+    private void readCoff(ByteBuffer buffer) {
+        amd64Coff = true;
+        int count = Short.toUnsignedInt(buffer.getShort(2));
+        int symbolsOffset = buffer.getInt(8);
+        int symbolCount = buffer.getInt(12);
+        if (buffer.getShort(16) != 0 || count == 0 || symbolCount < 1 || symbolsOffset < COFF_HEADER + count * COFF_SECTION) {
+            throw new GraalError("Invalid AMD64 COFF object header");
+        }
+        int stringsOffset = Math.addExact(symbolsOffset, Math.multiplyExact(symbolCount, COFF_SYMBOL));
+        ByteBuffer strings = slice(buffer, stringsOffset, buffer.getInt(stringsOffset));
+        Symbol[] byIndex = new Symbol[symbolCount];
+        for (int index = 0; index < symbolCount;) {
+            int e = symbolsOffset + index * COFF_SYMBOL;
+            String name = buffer.getInt(e) == 0 ? cString(strings, buffer.getInt(e + 4)) : fixedString(buffer, e, 8);
+            int section = buffer.getShort(e + 12);
+            int auxiliary = Byte.toUnsignedInt(buffer.get(e + 17));
+            var symbol = new Symbol(name, Integer.toUnsignedLong(buffer.getInt(e + 8)), section, e + 8);
+            byIndex[index] = symbol;
+            // Section definitions carry an auxiliary record and are not method symbols.
+            if (section > 0 && !name.isEmpty() && !(buffer.get(e + 16) == 3 && auxiliary != 0)) {
+                symbols.add(symbol);
+            }
+            index += 1 + auxiliary;
+        }
+
+        relocations.add(List.of());
+        for (int i = 0; i < count; i++) {
+            int h = COFF_HEADER + i * COFF_SECTION;
+            String name = fixedString(buffer, h, 8);
+            if (name.startsWith("/")) {
+                name = cString(strings, Integer.parseInt(name.substring(1)));
+            }
+            long size = Integer.toUnsignedLong(buffer.getInt(h + 16));
+            int fileOffset = buffer.getInt(h + 20);
+            ByteBuffer contents = fileOffset == 0 ? ByteBuffer.allocate(0) : slice(buffer, fileOffset, size);
+            sections.add(new Section(i + 1, name, 0, size, contents));
+            int start = buffer.getInt(h + 24);
+            int n = Short.toUnsignedInt(buffer.getShort(h + 32));
+            int first = 0;
+            if ((buffer.getInt(h + 36) & COFF_NRELOC_OVFL) != 0) {
+                if (n != 0xffff || buffer.getInt(start) <= 0xffff) {
+                    throw new GraalError("Invalid extended COFF relocation count");
+                }
+                n = buffer.getInt(start);
+                first = 1;
+            }
+            ByteBuffer table = slice(buffer, start, (long) n * COFF_RELOCATION);
+            var entries = new ArrayList<Relocation>();
+            for (int r = first; r < n; r++) {
+                int e = r * COFF_RELOCATION;
+                entries.add(new Relocation(Integer.toUnsignedLong(table.getInt(e)), byIndex[table.getInt(e + 4)]));
+            }
+            entries.sort(Comparator.comparingLong(Relocation::offset));
+            relocations.add(entries);
+        }
+    }
+
+    /**
+     * In Windows x64 code LLVM can insert a NOP between a call and a frame teardown. Its stack
+     * map names the instruction after that padding, but the saved return PC points to the NOP.
+     * Confirm the CALL boundary before correcting it. A displacement can itself end in 0x90.
+     */
+    public int statepointReturnOffset(Section stackMaps, int functionIndex, int offset) {
+        if (!amd64Coff) {
+            return offset;
+        }
+        /* Stack map v3 has a 16-byte header and a 24-byte record per function. */
+        Relocation relocation = relocationsFor(stackMaps).get(functionIndex);
+        Symbol symbol = relocation.symbol();
+        if (relocation.offset() != 16 + 24L * functionIndex || symbol == null || symbol.sectionIndex() < 1) {
+            throw new GraalError("Missing COFF stack map function relocation");
+        }
+        Section section = sections.get(symbol.sectionIndex() - 1);
+        ByteBuffer code = section.contents();
+        int start = Math.toIntExact(symbol.address() + stackMaps.contents().getLong(Math.toIntExact(relocation.offset())));
+        int pc = Math.addExact(start, offset);
+        if (!section.name().equals(".text") || offset <= 0 || pc > code.limit()) {
+            throw new GraalError("Invalid COFF stack map instruction offset");
+        }
+        if (code.get(pc - 1) != (byte) 0x90) {
+            return offset;
+        }
+        boolean padded = endsWithNearCall(code, start, pc - 1);
+        if (padded == endsWithNearCall(code, start, pc)) {
+            throw new GraalError("Ambiguous Windows statepoint return address in " + symbol.name() + " at " + offset);
+        }
+        return padded ? offset - 1 : offset;
+    }
+
+    private static boolean endsWithNearCall(ByteBuffer code, int start, int end) {
+        if (end - start >= 5 && code.get(end - 5) == (byte) 0xe8) {
+            return true; // CALL rel32
+        }
+        /* CALL r/m64 is FF /2 followed by an optional SIB and 0, 1 or 4 displacement bytes. */
+        for (int opcode = end - 2; opcode >= start && opcode >= end - 7; opcode--) {
+            if (code.get(opcode) != (byte) 0xff) {
+                continue;
+            }
+            int modrm = Byte.toUnsignedInt(code.get(opcode + 1));
+            if ((modrm & 0x38) != 0x10) {
+                continue;
+            }
+            int mode = modrm >>> 6;
+            int base = modrm & 7;
+            int next = opcode + 2;
+            if (mode != 3 && base == 4) {
+                if (next == end) {
+                    continue;
+                }
+                base = code.get(next++) & 7;
+            }
+            int displacement = mode == 2 || (mode == 0 && base == 5) ? 4 : (mode == 1 ? 1 : 0);
+            if (next + displacement == end) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * LLVM's objcopy cannot add symbols to Mach-O or COFF. For these formats reserve two
+     * global text labels first. Resolve them in place after stripping stack maps,
+     * without renumbering symbols or touching the unwind and relocation records.
+     */
+    public static void resolveTextBoundaries(byte[] bytes, String start, String end, long expectedSize) {
+        var file = read(bytes);
+        ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        boolean coff = Short.toUnsignedInt(buffer.getShort(0)) == COFF_AMD64;
+        String sectionName = coff ? ".text" : "__text";
+        Section text = file.findSection(sectionName);
+        if (text == null || !text.name().equals(sectionName) || text.size() != expectedSize || file.findSection(coff ? ".llvm_stackmaps" : "__llvm_stackmaps") != null) {
+            throw new GraalError("Unexpected LLVM object sections after stack map removal");
+        }
+        if (!coff) {
+            /* SVM offsets are now fixed. Do not let the final link split text at method symbols. */
+            int flagsOffset = 24;
+            int subsectionsViaSymbols = 0x2000;
+            buffer.putInt(flagsOffset, buffer.getInt(flagsOffset) & ~subsectionsViaSymbols);
+        }
+        int found = 0;
+        for (Symbol symbol : file.symbolsIn(text)) {
+            boolean isStart = symbol.name().equals(start);
+            if (isStart || symbol.name().equals(end)) {
+                int bit = isStart ? 1 : 2;
+                if ((found & bit) != 0 || symbol.valueOffset() < 0) {
+                    throw new GraalError("Unexpected LLVM text boundary symbol " + symbol.name());
+                }
+                found |= bit;
+                long value = text.address() + (isStart ? 0 : text.size());
+                if (coff) {
+                    buffer.putInt(symbol.valueOffset(), Math.toIntExact(value));
+                } else {
+                    buffer.putLong(symbol.valueOffset(), value);
+                }
+            }
+        }
+        if (found != 3) {
+            throw new GraalError("Missing LLVM text boundary symbols");
+        }
     }
 
     // ELF
@@ -198,7 +372,7 @@ public final class RelocatableObjectFile {
                 } else if (shndx >= SHN_LORESERVE) {
                     shndx = -1;
                 }
-                Symbol symbol = new Symbol(name, table.getLong(e + 8), shndx);
+                Symbol symbol = new Symbol(name, table.getLong(e + 8), shndx, -1);
                 symbolsByIndex.add(symbol);
                 if (s != 0 && stType != STT_SECTION && stType != STT_FILE && !name.isEmpty()) {
                     symbols.add(symbol);
@@ -276,7 +450,7 @@ public final class RelocatableObjectFile {
                 int sect = buffer.get(e + 5) & 0xff;
                 String name = cString(strtab, buffer.getInt(e));
                 boolean inSection = (type & N_STAB) == 0 && (type & N_TYPE) == N_SECT;
-                Symbol symbol = new Symbol(name, buffer.getLong(e + 8), inSection ? sect : -1);
+                Symbol symbol = new Symbol(name, buffer.getLong(e + 8), inSection ? sect : -1, e + 8);
                 symbolsByIndex.add(symbol);
                 if (inSection && !name.isEmpty()) {
                     symbols.add(symbol);

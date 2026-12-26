@@ -80,6 +80,25 @@ suite = {
             "digest" : "sha512:bcb73fed249ef14e61b7be4153cede889de7aba4344884a54a84fc2d78f59a0b56b5045f390c378ffb727f454f26e48f92d2f6d4bad8a94ff05ad3949335c7f6",
             "sourceDigest" : "sha512:31796d30a17df22e6624300f360cef39ce4a8ab06605d31fa4809f16ce347ebfa94e87e2ddedaf4d6e7b7682fa3192d8561bb056d797f09b27c101a9a0d98cde",
             "dependencies" : ["JAVACPP_SHADOWED"],
+            # Only the original LLVM backend needs the native bytedeco bindings. Windows x64
+            # and Apple Silicon use the portable Java classes for compilation. Requiring the
+            # missing Windows native JARs makes mx prune both backend projects.
+            "os_arch": {
+                "windows": {
+                    "<others>": {},
+                },
+                "darwin": {
+                    "aarch64": {},
+                    "amd64": {
+                        "dependencies": ["LLVM_PLATFORM_SPECIFIC_SHADOWED", "JAVACPP_PLATFORM_SPECIFIC_SHADOWED"],
+                    },
+                },
+                "<others>": {
+                    "<others>": {
+                        "dependencies": ["LLVM_PLATFORM_SPECIFIC_SHADOWED", "JAVACPP_PLATFORM_SPECIFIC_SHADOWED"],
+                    },
+                },
+            },
             "urlbase": "https://lafo.ssw.uni-linz.ac.at/pub/graal-external-deps/native-image",
             "urls": ["{urlbase}/llvm-shadowed-13.0.1-1.5.7.jar"],
             "sourceUrls": ["{urlbase}/llvm-shadowed-13.0.1-1.5.7-sources.jar"],
@@ -100,9 +119,9 @@ suite = {
             # elide-dev/toolchain's seam/llvm-c/llvm_c.seam. Used by the bitcode backend.
             "digest" : "sha512:11864c9780195b50d039e3bc7c477c0eeac3db597d7ddd521f4af46e1d28ef31e5271a92fa9eaa4e659695398e711e5b2f387119822cb2ac85d8886203b9aaff",
             "sourceDigest" : "sha512:0e271ff78cdfccc2816b19ae9269a766d920ac8fc360d429e1c2b09db45aea0ccab905c86f24c65226c83196beaa310bd01cf73183b78733aec587250e5346d5",
-            "urlbase" : "https://github.com/elide-dev/toolchain/releases/download/v2026.12.0",
-            "urls" : ["{urlbase}/llvm-c-ffm-2026.12.0.jar"],
-            "sourceUrls" : ["{urlbase}/llvm-c-ffm-2026.12.0-sources.jar"],
+            "urlbase" : "https://github.com/elide-dev/toolchain/releases/download/v2026.12.3",
+            "urls" : ["{urlbase}/llvm-c-ffm-2026.12.3.jar"],
+            "sourceUrls" : ["{urlbase}/llvm-c-ffm-2026.12.3-sources.jar"],
             "license" : "Apache-2.0",
         },
         "LLVM_PLATFORM_SPECIFIC_SHADOWED": {
@@ -662,8 +681,6 @@ suite = {
             "dependencies": [
                 "com.oracle.svm.hosted",
                 "LLVM_WRAPPER_SHADOWED",
-                "LLVM_PLATFORM_SPECIFIC_SHADOWED",
-                "JAVACPP_PLATFORM_SPECIFIC_SHADOWED",
             ],
             "requiresConcealed" : {
                 "java.base" : [
@@ -1049,7 +1066,7 @@ suite = {
             "subDir": "src",
             "native": "static_lib",
             "multitarget": {
-                "libc": ["glibc", "musl", "default"],
+                "libc": ["glibc", "musl", "default", "cosmo"],
                 # "svm-lto" exists only when SVM_LTO_CC is set, see mx_substratevm.py.
                 "compiler": ["svm-lto", "host", "*"],
             },
@@ -1105,7 +1122,7 @@ suite = {
             ],
             "includeDirs": [".", "common", "decompress"],
             "multitarget": {
-                "libc": ["glibc", "musl", "default"],
+                "libc": ["glibc", "musl", "default", "cosmo"],
                 "compiler": ["svm-lto", "host", "*"],
             },
             "os_arch": {
@@ -1185,7 +1202,7 @@ suite = {
             "deliverable" : "jvm",
             "use_jdk_headers" : True,
             "multitarget": {
-                "libc": ["glibc", "musl", "default"],
+                "libc": ["glibc", "musl", "default", "cosmo"],
                 # "svm-lto" exists only when SVM_LTO_CC is set, see mx_substratevm.py.
                 "compiler": ["svm-lto", "host", "*"],
             },
@@ -1243,7 +1260,7 @@ suite = {
             "subDir": "src",
             "native": "static_lib",
             "multitarget": {
-                "libc": ["glibc", "musl", "default"],
+                "libc": ["glibc", "musl", "default", "cosmo"],
                 # "svm-lto" exists only when SVM_LTO_CC is set, see mx_substratevm.py.
                 "compiler": ["svm-lto", "host", "*"],
             },
@@ -2028,6 +2045,7 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.truffle.nfi",
+                "com.oracle.svm.core.posix",
             ],
             "checkstyle": "com.oracle.svm.hosted",
             "javaCompliance" : "24+",
@@ -3624,8 +3642,6 @@ suite = {
             },
             "exclude": [
                 "LLVM_WRAPPER_SHADOWED",
-                "LLVM_PLATFORM_SPECIFIC_SHADOWED",
-                "JAVACPP_PLATFORM_SPECIFIC_SHADOWED",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.llvm",
@@ -3659,8 +3675,6 @@ suite = {
             ],
             "exclude": [
                 "LLVM_WRAPPER_SHADOWED",
-                "LLVM_PLATFORM_SPECIFIC_SHADOWED",
-                "JAVACPP_PLATFORM_SPECIFIC_SHADOWED",
             ],
             "moduleInfo" : {
                 "name" : "org.graalvm.nativeimage.bitcode",

@@ -257,6 +257,11 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
             return false;
         }
 
+        /** Allows analysis to use a checked scalar graph while preserving the host hooks below. */
+        protected boolean restoreAnalysisGraph(FrameStateBuilder startFrameState) {
+            return false;
+        }
+
         @SuppressWarnings("unchecked")
         @Override
         protected void build(FixedWithNextNode startInstruction, FrameStateBuilder startFrameState) {
@@ -264,7 +269,9 @@ public abstract class SharedGraphBuilderPhase extends GraphBuilderPhase.Instance
                 startFrameState.disableStateVerification();
             }
 
-            super.build(startInstruction, startFrameState);
+            if (!restoreAnalysisGraph(startFrameState)) {
+                super.build(startInstruction, startFrameState);
+            }
 
             if (isMethodDeoptTarget()) {
                 /*

@@ -8,6 +8,7 @@ permalink: /reference-manual/native-image/optimizations-and-performance/
 # Optimizations and Performance
 
 Native Image provides different mechanisms that enable users to optimize a generated binary in terms of performance, file size, build time, debuggability, and other metrics.
+For experimental Elide JDKs with precomputed archives, see [Rote Build-Time Reuse](RoteJavac.md).
 
 ### Optimization Levels
 
@@ -23,6 +24,28 @@ The following table provides an overview of the different optimization levels an
 | `-O1` | Basic | Trades performance for reduced file size and build time. Oracle GraalVM's `-O1` is somewhat comparable to `-O2` in GraalVM Community Edition. |
 | `-O2` | Advanced | **Default:** Aims for good performance at a reasonable file size. |
 | `-O3` | All | Aims for the best performance at the cost of longer build times. Used automatically by Oracle GraalVM for [PGO builds](guides/optimize-native-executable-with-pgo.md) (`--pgo` option). `-O3` and `-O2` are identical in GraalVM Community Edition. |
+
+### Measure Code Size by Method
+
+Use `-H:+PrintMethodHistogram` to write a method histogram to the reports directory.
+Compare builds with the same inputs, target CPU, and optimization level.
+For profile-guided builds with layout feedback, compare the final reports from both builds.
+The two code size columns contain the ordinary method body and its deoptimization target in bytes.
+The totals exclude alignment, native libraries, and the image heap.
+Equal node counts do not establish that two compiler graphs are identical.
+
+To apply size optimizations to a specific set of classes, pass a comma-separated list of class name prefixes to `-H:OptimizeForSizePackages`.
+For example, you can test smaller generated object factories while keeping `-O3` for the rest of a native Java compiler.
+
+```shell
+native-image -O3 -H:+UnlockExperimentalVMOptions -H:+PrintMethodHistogram \
+  -H:OptimizeForSizePackages=com.oracle.svm.core.code.FactoryMethodHolder,com.oracle.svm.core.code.FactoryThrowMethodHolder \
+  -H:IncludeResourceBundles=com.sun.tools.javac.resources.compiler,com.sun.tools.javac.resources.javac,com.sun.tools.javac.resources.version \
+  -H:-UnlockExperimentalVMOptions -o native-javac com.sun.tools.javac.Main
+```
+
+Compare the stripped binary size, throughput, startup time, and peak memory use before selecting a configuration.
+The effect depends on how often the application calls these factories.
 
 ### Profile-Guided Optimization for Improved Throughput
 
@@ -97,6 +120,33 @@ To let BOLT analyze more methods on AMD64 and AArch64, try `-H:-UseSwitchJumpTab
 This changes switch and array intrinsic dispatch to use direct branches.
 Measure the effect on your workload before adopting it.
 
+### Profiling Shenandoah with ThinLTO
+
+The Elide Linux builds include both machine code and LLVM 23 ThinLTO bitcode in the Shenandoah static libraries.
+The C++ objects include frame pointers, function sections, and source line tables.
+Assembly remains native.
+Ordinary links use the machine code and require no LLVM installation.
+
+To profile the collector, set `ELIDE_TOOLCHAIN_HOME` to the LLVM 23 toolchain directory.
+Use the same compiler and ThinLTO options in the profiling and final builds.
+The following command also preserves relocations and local symbols for BOLT in the profiling executable.
+
+```shell
+native-image --gc=shenandoah --native-compiler-path="$ELIDE_TOOLCHAIN_HOME/bin/clang" \
+  -H:+UnlockExperimentalVMOptions -H:-DeleteLocalSymbols -H:-StripDebugInfo \
+  -H:NativeLinkerOption=-flto=thin -H:NativeLinkerOption=-ffat-lto-objects \
+  -H:NativeLinkerOption=-fuse-ld=lld -H:NativeLinkerOption=-Wl,--emit-relocs \
+  -H:NativeLinkerOption=-Wl,--build-id=sha1 -H:NativeLinkerOption=-Wl,--save-temps=resolution \
+  -H:BOLTLayoutOutput=original.layout -H:-UnlockExperimentalVMOptions -o original Main
+```
+
+Check _original.resolution.txt_ for members of the Shenandoah archive to verify that LLD used the bitcode.
+Collect a profile that includes garbage collections and the collector worker threads.
+The Java layout plan covers only methods compiled by the Graal compiler.
+The Elide virtual sessions benchmark passes a separate list of sampled collector symbols to LLD with `--symbol-ordering-file` and checks the final symbol addresses.
+Keep debug information and link maps with the profiling artifacts.
+You can strip the final native executable without distributing any extra runtime files.
+
 ### ML-Powered Profile Inference for Enhanced Performance
 
 Native Image supports machine learning-driven static profiling, as a built-in capability.
@@ -117,6 +167,13 @@ Native Image provides a `-march` option that works similarly to the ones in `gcc
 By default, Native Image targets `haswell` on x64, `armv8.1-a+aes` on Linux AArch64, and `apple-m1` on macOS AArch64.
 If the build machine lacks any of the default target’s required CPU features, Native Image falls back to `-march=compatibility`.
 Use `-march=list` to list all available machine types.
+
+On AMD64, `-march=znver5` selects a fixed subset of Zen 5 instructions for the Graal compiler.
+It adds `AVX512_VNNI`, `AVX512_BITALG`, and `AVX512_VPOPCNTDQ` to the Native Image `znver4` preset.
+The preset specifies the required CPU features independently of the build host.
+It does not select a scheduling model or set options for an external C compiler or linker.
+The deployment CPU must support the full selected feature set.
+
 If the generated binary is built on the same or similar machine type that it is also deployed on, use `-march=native`.
 This option instructs the compiler to use all instructions that it finds available on the machine the binary is generated on.
 If the generated binary, on the other hand, is distributed to users with many different, and potentially very old machines, use `-march=compatibility`.

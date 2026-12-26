@@ -168,7 +168,69 @@ The advantage of using the Native Image C API is that you can determine what you
 The restriction is that your parameter and return types must be non-object types.
 If you want to manage Java objects from C, you should consider [JNI Invocation API](../JNI.md).
 
-### Related Documentation
+## Build a Static Library
+
+Use `--static-lib` to link the same C entry points into a native application at build time.
+For example, from the directory containing the compiled classes and _main.c_ above, run these commands on Linux:
+
+```shell
+native-image --static-lib -cp . -o libenvmap
+cc -I. main.c libenvmap.a -o envmap -ldl -lm -pthread -lrt -lz
+./envmap PATH
+```
+
+On macOS, use the same Native Image command and link the C application with the Foundation framework.
+
+```shell
+cc -I. main.c libenvmap.a -o envmap -ldl -pthread -lz -framework Foundation
+```
+
+On Windows, run the following commands in a Visual Studio x64 Native Tools command prompt.
+
+```bat
+native-image --static-lib -cp . -o libenvmap
+cl /MD /I. main.c libenvmap.lib /Fe:envmap.exe /link /FILEALIGN:4096 /NODEFAULTLIB:LIBCMT advapi32.lib ws2_32.lib secur32.lib iphlpapi.lib userenv.lib mswsock.lib shell32.lib ole32.lib version.lib
+```
+
+You can omit the Java main class when you supply the output name with `-o`.
+For example, `-o calc` produces _calc.h_ and _libcalc.a_ on Linux and macOS, or _calc.h_ and _libcalc.lib_ on Windows.
+The builder preserves an existing `lib` prefix and platform archive suffix.
+
+The archive contains the generated object files and members of the static libraries selected during the build.
+The final link belongs to your application.
+Supply the system libraries listed in the build output and any additional linker options your application needs.
+On Windows, use the MSVC linker with `/FILEALIGN:4096` to align the image heap.
+Keep the generated headers for compiling your C code.
+You can discard the archive after linking.
+
+The `--static` and `--static-nolibc` options select executable output and cannot be combined with `--static-lib`.
+To build a fully static executable directly, see [Build a Statically Linked or Mostly-Statically Linked Native Executable](build-static-and-mostly-static-executable.md).
+
+## Build Both Libraries in One Invocation
+
+Combine `--shared` and `--static-lib` in either order to run analysis and compilation once.
+Native Image uses the same position-independent objects and C headers for both libraries.
+You can omit the main class when you specify the output name.
+
+```shell
+native-image --shared --static-lib -cp . -o engine
+```
+
+| Platform | Shared library | Static archive | Import library |
+| --- | --- | --- | --- |
+| Linux | _engine.so_ | _libengine.a_ | None |
+| macOS | _engine.dylib_ | _libengine.a_ | None |
+| Windows | _engine.dll_ | _libengine.lib_ | _engine.lib_ |
+
+On Windows, if the two `.lib` names would collide, Native Image appends `.dll.lib` to the requested name for the import library.
+For example, `-o libengine` produces _libengine.dll_, _libengine.dll.lib_, and the static archive _libengine.lib_.
+Link your application against the archive to run it independently of the shared library.
+
+Both outputs must support the same configuration.
+For example, if a JNI dependency needs a shim library, use static JNI linkage or build only the shared library.
+The build artifacts manifest lists both outputs under `shared_libraries` and `static_libraries`.
+
+## Related Documentation
 
 * [Embedding Truffle Languages](https://nirvdrum.com/2022/05/09/truffle-language-embedding.html)-- a blog post by Kevin Menard where he compares both mechanisms for exposing Java methods.
 * [Interoperability with Native Code](../InteropWithNativeCode.md)

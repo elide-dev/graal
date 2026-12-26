@@ -28,6 +28,7 @@ import java.io.Console;
 
 import org.graalvm.nativeimage.StackValue;
 
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.annotate.Alias;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
@@ -36,7 +37,7 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.guest.staging.core.posix.headers.Time;
 import com.oracle.svm.shared.util.TimeUtils;
 
-@TargetClass(java.lang.System.class)
+@TargetClass(value = java.lang.System.class, onlyWith = CosmoLibC.NotSelected.class)
 final class Target_java_lang_System_Posix {
 
     @Alias @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.Reset)//

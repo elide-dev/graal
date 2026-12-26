@@ -653,9 +653,9 @@ public class DebuggerFeature implements InternalFeature {
 
         DebuggerSupport supportImpl = DebuggerSupport.singleton();
         for (InterpreterResolvedJavaMethod method : BuildTimeInterpreterUniverse.singleton().getMethods()) {
-            ReferenceConstant<MethodRefHolder> nativeEntryPointHolderConstant = method.getNativeEntryPointHolderConstant();
-            if (nativeEntryPointHolderConstant != null) {
-                supportImpl.ensureMethodRefIsInImage(nativeEntryPointHolderConstant.getReferent());
+            MethodRefHolder nativeEntryPoint = method.getNativeEntryPointHolder();
+            if (nativeEntryPoint != null) {
+                supportImpl.ensureMethodRefIsInImage(nativeEntryPoint);
             }
         }
     }

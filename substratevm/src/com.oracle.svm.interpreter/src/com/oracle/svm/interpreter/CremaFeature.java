@@ -33,6 +33,7 @@ import static com.oracle.svm.util.GuestAnnotationAccess.newAnnotationValue;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -48,6 +49,7 @@ import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
+import com.oracle.graal.pointsto.reports.ReportUtils;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
@@ -62,6 +64,7 @@ import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.classloading.RuntimeClassLoadingFeature;
 import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
 import com.oracle.svm.hosted.code.CEntryPointData;
@@ -106,6 +109,7 @@ public class CremaFeature implements InternalFeature {
 
     /** Constructors registered as roots by {@link #keepInlinedSuperConstructorsCompiled}. */
     private final Set<AnalysisMethod> rootedSuperConstructors = new HashSet<>();
+    private Set<AnalysisMethod> retainedSuperConstructors;
 
     @Override
     public boolean isInConfiguration(IsInConfigurationAccess access) {
@@ -267,10 +271,16 @@ public class CremaFeature implements InternalFeature {
      * Compile the super constructor candidates the analysis linked on their own, see
      * {@link #keepInlinedSuperConstructorsCompiled}.
      */
-    private static void keepSuperConstructorsCompiled(AnalysisUniverse aUniverse, BuildTimeInterpreterUniverse btiUniverse) {
+    private void keepSuperConstructorsCompiled(AnalysisUniverse aUniverse, BuildTimeInterpreterUniverse btiUniverse) {
+        if (NativeImageOptions.PrintMethodHistogram.getValue()) {
+            retainedSuperConstructors = new HashSet<>();
+        }
         for (AnalysisMethod method : aUniverse.getMethods()) {
             if (isSuperConstructorCandidate(method) && method.isSimplyImplementationInvoked() && btiUniverse.getMethod(method) != null) {
                 SubstrateCompilationDirectives.singleton().registerForcedCompilation(method);
+                if (retainedSuperConstructors != null) {
+                    retainedSuperConstructors.add(method);
+                }
             }
         }
     }
@@ -360,9 +370,29 @@ public class CremaFeature implements InternalFeature {
                         MethodRefSupport.createMethodPointer(hUniverse.lookup(enterInterpreterJNIUpcallVaListNonVirtualWrapper)));
     }
 
+    /**
+     * Record the actual retention decisions independently of the number of compiled callers.
+     * Forced compilation can overlap with ordinary calls, so these sizes are not savings estimates.
+     */
+    private void reportSuperConstructors(FeatureImpl.AfterCompilationAccessImpl access) {
+        ReportUtils.report("Crema super constructors", SubstrateOptions.reportsPath(), "crema_super_constructors", "txt", out -> {
+            out.println("Code Size; Retention; Exported API; Abstract Holder; Method");
+            access.getCompilationTasks().stream().filter(task -> !task.method.isDeoptTarget() && retainedSuperConstructors.contains(task.method.getWrapped()))
+                            .sorted(Comparator.comparing(task -> task.method.format("%H.%n(%P)"))).forEach(task -> {
+                                AnalysisMethod method = task.method.getWrapped();
+                                String retention = rootedSuperConstructors.contains(method) ? "inlined-root" : "linked";
+                                out.format("%8d; %s; %b; %b; %s%n", task.result.getTargetCodeSize(), retention, isExportedApi(method), method.getDeclaringClass().isAbstract(),
+                                                task.method.format("%H.%n(%P)"));
+                            });
+        });
+    }
+
     @Override
     public void afterCompilation(AfterCompilationAccess access) {
         FeatureImpl.AfterCompilationAccessImpl accessImpl = (FeatureImpl.AfterCompilationAccessImpl) access;
+        if (retainedSuperConstructors != null) {
+            reportSuperConstructors(accessImpl);
+        }
         BuildTimeInterpreterUniverse iUniverse = BuildTimeInterpreterUniverse.singleton();
 
         for (HostedType type : accessImpl.getUniverse().getTypes()) {

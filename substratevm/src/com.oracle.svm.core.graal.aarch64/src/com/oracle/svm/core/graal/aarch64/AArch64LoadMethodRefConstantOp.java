@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2025, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,9 +29,12 @@ import static jdk.graal.compiler.lir.LIRInstruction.OperandFlag.REG;
 import static jdk.vm.ci.code.ValueUtil.asRegister;
 
 import com.oracle.svm.core.ReservedRegisters;
-import com.oracle.svm.core.graal.code.MethodRefPLTStubReference;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
-import com.oracle.svm.core.meta.SubstrateMethodRefConstant;
+import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
+import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.asm.aarch64.AArch64MacroAssembler;
 import jdk.graal.compiler.lir.LIRInstructionClass;
@@ -40,37 +43,46 @@ import jdk.graal.compiler.lir.aarch64.AArch64LIRInstruction;
 import jdk.graal.compiler.lir.asm.CompilationResultBuilder;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.meta.AllocatableValue;
+import jdk.vm.ci.meta.Constant;
 
 public final class AArch64LoadMethodRefConstantOp extends AArch64LIRInstruction implements StandardOp.LoadConstantOp {
     public static final LIRInstructionClass<AArch64LoadMethodRefConstantOp> TYPE = LIRInstructionClass.create(AArch64LoadMethodRefConstantOp.class);
-    private final SubstrateMethodRefConstant constant;
-    private final boolean loadPLTStub;
-    private final boolean asCodeBaseOffset;
+    private final Constant constant;
     @Def({REG, HINT}) private AllocatableValue result;
 
-    AArch64LoadMethodRefConstantOp(AllocatableValue result, SubstrateMethodRefConstant constant, boolean loadPLTStub) {
+    AArch64LoadMethodRefConstantOp(AllocatableValue result, SubstrateMethodPointerConstant constant) {
+        this(result, (Constant) constant);
+    }
+
+    AArch64LoadMethodRefConstantOp(AllocatableValue result, SubstrateMethodOffsetConstant constant) {
+        this(result, (Constant) constant);
+    }
+
+    private AArch64LoadMethodRefConstantOp(AllocatableValue result, Constant constant) {
         super(TYPE);
         this.constant = constant;
         this.result = result;
-        this.loadPLTStub = loadPLTStub;
-        this.asCodeBaseOffset = constant instanceof SubstrateMethodOffsetConstant;
     }
 
     @Override
     protected void emitCode(CompilationResultBuilder crb, AArch64MacroAssembler masm) {
-        Register resultReg = asRegister(result);
-        if (loadPLTStub) {
-            masm.movWithReferenceAnnotation(resultReg, 0, new MethodRefPLTStubReference(constant.getMethodRef()));
-            if (!asCodeBaseOffset) {
-                masm.add(64, resultReg, resultReg, ReservedRegisters.singleton().getCodeBaseRegister());
-            }
-        } else {
-            crb.recordInlineDataInCode(constant.toMethodPointerConstant());
-            masm.adrpAdd(resultReg);
-            if (asCodeBaseOffset) {
-                masm.sub(64, resultReg, resultReg, ReservedRegisters.singleton().getCodeBaseRegister());
-            }
+        if (!SubstrateUtil.HOSTED) {
+            throw VMError.shouldNotReachHere("Method reference constants must not be emitted at runtime.");
         }
+        Register resultReg = asRegister(result);
+        crb.recordInlineDataInCode(asMethodPointerConstant(constant));
+        masm.adrpAdd(resultReg);
+        if (constant instanceof SubstrateMethodOffsetConstant) {
+            masm.sub(64, resultReg, resultReg, ReservedRegisters.singleton().getCodeBaseRegister());
+        }
+    }
+
+    private static SubstrateMethodPointerConstant asMethodPointerConstant(Constant constant) {
+        if (constant instanceof SubstrateMethodOffsetConstant offsetConstant) {
+            MethodOffset offset = offsetConstant.offset();
+            return new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(MethodRefSupport.getMethod(offset), offset.permitsRewriteToPLT()));
+        }
+        return (SubstrateMethodPointerConstant) constant;
     }
 
     @Override
@@ -79,7 +91,7 @@ public final class AArch64LoadMethodRefConstantOp extends AArch64LIRInstruction 
     }
 
     @Override
-    public SubstrateMethodRefConstant getConstant() {
+    public Constant getConstant() {
         return constant;
     }
 

@@ -111,7 +111,9 @@ Finished generating 'helloworld' in 25.5s.
 In this stage, the Native Image build process is set up and [`Features`](https://www.graalvm.org/sdk/javadoc/org/graalvm/nativeimage/hosted/Feature.html) are initialized.
 
 #### <a name="glossary-imagekind"></a>Native Image Kind
-By default, Native Image generates *executables* but it can also generate [*native shared libraries*](InteropWithNativeCode.md) and [*static executables*](guides/build-static-and-mostly-static-executable.md).
+By default, Native Image generates *executables* but it can also generate [*native shared libraries*](InteropWithNativeCode.md), [*static libraries*](guides/build-native-shared-library.md#build-a-static-library), and [*static executables*](guides/build-static-and-mostly-static-executable.md).
+When you [build both libraries](guides/build-native-shared-library.md#build-both-libraries-in-one-invocation) with `--shared --static-lib`, the size breakdown describes the shared library.
+The list of generated artifacts includes both files.
 
 #### <a name="glossary-java-info"></a>Java Version Info
 The Java and vendor version of the Native Image process.
@@ -191,6 +193,11 @@ If less than 8GiB of memory are available, the build process falls back to the d
 Therefore, consider freeing up memory if your machine is slow during a build, for example, by closing applications that you do not need.
 It is possible to override the default behavior and set relative or absolute memory limits, for example with `-J-XX:MaxRAMPercentage=60.0` or `-J-Xmx16g`.
 `Xms` (for example, `-J-Xms9g`) can also be used to ensure a minimum for the limit, if you know the image needs at least that much memory to build.
+
+On HotSpot with tiered compilation, the builder reserves 1 GiB of virtual address space for its JIT code cache by default.
+HotSpot commits memory as needed.
+This reservation reduces full garbage collections during large builds and applies only to the builder JVM.
+You can override it with `-J-XX:ReservedCodeCacheSize`, for example `-J-XX:ReservedCodeCacheSize=512m`.
 
 By default, the build process uses all available processors to maximize speed, but not more than 32 threads.
 Use the `--parallelism` option to set the number of threads explicitly (for example, `--parallelism=4`).
@@ -302,6 +309,10 @@ To record a profile, build the executable with `-H:+HeapBlobProfiling` and run i
 The executable writes the blobs, chunks, and resources that the run read to the file when it exits.
 Then build again with `-H:HeapBlobProfile=<file>`, which also implies `-H:+HeapBlobProfiling`.
 Chunk entries only match chunks with the same contents, so record the profile with an executable built from the same sources and options.
+For compact stack frames, the profiler also samples the sequence of declaring classes, method names, and source lines.
+The builder uses matching sequences to locate the current chunks, including shared frames, even when method numbers or offsets change.
+These samples guide compression only. The builder always generates the frame data from the current build.
+Native Image can also read version 1 profiles. Older builders cannot read the new `frame` entries.
 The builder warns about entries that match nothing in the image.
 With `-H:+PrintHeapBlobCompression`, the build output also lists the blobs and chunks stored uncompressed because of the profile, and the blobs below the size limit.
 

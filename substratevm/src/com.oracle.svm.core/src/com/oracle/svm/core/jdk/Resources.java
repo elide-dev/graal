@@ -46,9 +46,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
 import org.graalvm.collections.EconomicMap;
@@ -149,6 +152,14 @@ public final class Resources {
      * com.oracle.svm.hosted.ModuleLayerFeature}.
      */
     private final EconomicMap<ModuleResourceKey, ConditionalRuntimeValue<ResourceStorageEntryBase>> resources = ImageHeapMap.createNonLayeredMap();
+    /* Guarded by resources; indexes all loader variants until resource registration is sealed. */
+    @Platforms(Platform.HOSTED_ONLY.class) //
+    private Map<ResourceMetadataKey, List<ModuleResourceKey>> resourceMetadataIndex = new HashMap<>();
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private record ResourceMetadataKey(String moduleName, String resourceName) {
+    }
+
     /** Regexp patterns used to match names of resources to be included in the image. */
     private final EconomicMap<RequestedPattern, RuntimeDynamicAccessMetadata> requestedPatterns = ImageHeapMap.createNonLayeredMap();
 
@@ -385,13 +396,30 @@ public final class Resources {
     @Platforms(Platform.HOSTED_ONLY.class)
     public void addResourceMetadata(Module module, String resourceName, RuntimeDynamicAccessMetadata dynamicAccessMetadata) {
         synchronized (resources) {
-            MapCursor<ModuleResourceKey, ConditionalRuntimeValue<ResourceStorageEntryBase>> cursor = resources.getEntries();
-            while (cursor.advance()) {
-                ModuleResourceKey key = cursor.getKey();
-                if (resourceName.equals(key.resource()) && Objects.equals(moduleName(module), key.getModuleName())) {
-                    cursor.setValue(mergeResourceMetadata(cursor.getValue(), dynamicAccessMetadata));
+            VMError.guarantee(resourceMetadataIndex != null, "Trying to update resource metadata after resource registration was sealed.");
+            List<ModuleResourceKey> keys = resourceMetadataIndex.get(new ResourceMetadataKey(moduleName(module), resourceName));
+            if (keys != null) {
+                for (ModuleResourceKey key : keys) {
+                    mergeResourceMetadata(key, resources.get(key), dynamicAccessMetadata);
                 }
             }
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void releaseResourceMetadataIndex() {
+        synchronized (resources) {
+            resourceMetadataIndex = null;
+        }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    private void putResource(ModuleResourceKey key, ConditionalRuntimeValue<ResourceStorageEntryBase> entry) {
+        assert Thread.holdsLock(resources) : "Resource storage and metadata index must be updated under the same lock";
+        VMError.guarantee(resourceMetadataIndex != null, "Trying to write a resource entry after resource registration was sealed.");
+        if (resources.put(key, entry) == null) {
+            ResourceMetadataKey metadataKey = new ResourceMetadataKey(key.getModuleName(), key.resource());
+            resourceMetadataIndex.computeIfAbsent(metadataKey, _ -> new ArrayList<>(1)).add(key);
         }
     }
 
@@ -480,7 +508,7 @@ public final class Resources {
         Boolean previousLayerData = ImageLayerBuildingSupport.buildingImageLayer() ? previousLayerResources.get(key.toString()) : null;
         /* GR-66387: The runtime condition should be combined across layers. */
         if (previousLayerData == null || (!previousLayerData && entry.getValueUnconditionally() != NEGATIVE_QUERY_MARKER)) {
-            resources.put(key, entry);
+            putResource(key, entry);
         }
     }
 
@@ -502,7 +530,7 @@ public final class Resources {
                 if (entry == null) {
                     addResource(key, new ConditionalRuntimeValue<>(dynamicAccessMetadata, NEGATIVE_QUERY_MARKER));
                 } else {
-                    resources.put(key, mergeResourceMetadata(entry, dynamicAccessMetadata));
+                    mergeResourceMetadata(key, entry, dynamicAccessMetadata);
                 }
                 return;
             }
@@ -538,7 +566,7 @@ public final class Resources {
              * variants. Keep the first storage entry, but merge dynamic access metadata so duplicate
              * conditional registrations remain available when any of their conditions is satisfied.
              */
-            resources.put(key, mergeResourceMetadata(entry, dynamicAccessMetadata));
+            mergeResourceMetadata(key, entry, dynamicAccessMetadata);
             return;
         }
         resourceEntry.addData(data, rootId);
@@ -565,12 +593,15 @@ public final class Resources {
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    private static ConditionalRuntimeValue<ResourceStorageEntryBase> mergeResourceMetadata(ConditionalRuntimeValue<ResourceStorageEntryBase> current,
+    private void mergeResourceMetadata(ModuleResourceKey key, ConditionalRuntimeValue<ResourceStorageEntryBase> current,
                     RuntimeDynamicAccessMetadata dynamicAccessMetadata) {
         RuntimeDynamicAccessMetadata currentMetadata = current.getDynamicAccessMetadata();
         RuntimeDynamicAccessMetadata newMetadata = RuntimeDynamicAccessMetadata.merge(currentMetadata, dynamicAccessMetadata)
                         .withPreserved(currentMetadata.isPreserved() || dynamicAccessMetadata.isPreserved());
-        return new ConditionalRuntimeValue<>(newMetadata, current.getValueUnconditionally());
+        /* A map write marks the image heap map for copying and rescanning. */
+        if (newMetadata != currentMetadata) {
+            putResource(key, new ConditionalRuntimeValue<>(newMetadata, current.getValueUnconditionally()));
+        }
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -872,8 +903,19 @@ public final class Resources {
     }
 
     private static ResourceStorageEntryBase getAtRuntimeImpl(String loaderKey, Module module, String resourceName, boolean probe) {
+        return getAtRuntimeImpl(loaderKey, module, resourceName, NativeImageResourcePathRepresentation.toCanonicalForm(resourceName), probe);
+    }
+
+    /**
+     * Same as {@link #getAtRuntime(Module, String, boolean)}, for callers that look up one resource
+     * name in many modules and canonicalize it only once.
+     */
+    private static ResourceStorageEntryBase getAtRuntime(Module module, String resourceName, String canonicalResourceName, boolean probe) {
+        return getAtRuntimeImpl(null, module, resourceName, canonicalResourceName, probe);
+    }
+
+    private static ResourceStorageEntryBase getAtRuntimeImpl(String loaderKey, Module module, String resourceName, String canonicalResourceName, boolean probe) {
         VMError.guarantee(ImageInfo.inImageRuntimeCode(), "This function should be used only at runtime.");
-        String canonicalResourceName = NativeImageResourcePathRepresentation.toCanonicalForm(resourceName);
         String moduleName = moduleName(module);
         ConditionalRuntimeValue<ResourceStorageEntryBase> entry = loaderKey == null ? getEntry(module, canonicalResourceName) : getEntry(loaderKey, module, canonicalResourceName);
         if (entry == null) {
@@ -981,7 +1023,7 @@ public final class Resources {
      */
     private static boolean missingResourceMatchesIncludePattern(String resourceName, String moduleName) {
         VMError.guarantee(MissingRegistrationUtils.throwMissingRegistrationErrors(), "include patterns are only stored in the image with exact reachability metadata");
-        String glob = GlobUtils.transformToTriePath(resourceName, moduleName);
+        String glob = null;
         for (var r : layeredSingletons()) {
             MapCursor<RequestedPattern, RuntimeDynamicAccessMetadata> cursor = r.requestedPatterns.getEntries();
             while (cursor.advance()) {
@@ -991,8 +1033,18 @@ public final class Resources {
                 }
             }
 
-            if (CompressedGlobTrie.match(r.getResourcesTrieRoot(), glob)) {
-                return true;
+            /*
+             * Most missing-resource lookups come from createURLs, which asks every boot module. Skip
+             * the full glob match (and building its path) for modules no glob is registered for.
+             */
+            GlobTrieNode<ConditionWithOrigin> root = r.getResourcesTrieRoot();
+            if (CompressedGlobTrie.mayMatchModule(root, moduleName)) {
+                if (glob == null) {
+                    glob = GlobUtils.transformToTriePath(resourceName, moduleName);
+                }
+                if (CompressedGlobTrie.match(root, glob)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -1115,8 +1167,9 @@ public final class Resources {
              * If module is not specified or is an unnamed module and entry was not found as
              * classpath-resource we have to search for the resource in all modules in the image.
              */
+            String canonicalResourceName = NativeImageResourcePathRepresentation.toCanonicalForm(resourceName);
             for (Module m : ModuleLayer.boot().modules()) {
-                ResourceStorageEntryBase entry = getAtRuntime(m, resourceName, true);
+                ResourceStorageEntryBase entry = getAtRuntime(m, resourceName, canonicalResourceName, true);
                 if (entry != MISSING_METADATA_MARKER) {
                     if (entry != null) {
                         // resource found
@@ -1144,7 +1197,8 @@ public final class Resources {
         boolean missingMetadata = true;
 
         List<URL> resourcesURLs = new ArrayList<>();
-        String canonicalResourceName = NativeImageResourcePathRepresentation.toCanonicalForm(resourceName);
+        String lookupName = NativeImageResourcePathRepresentation.toCanonicalForm(resourceName);
+        String canonicalResourceName = lookupName;
         if (hasTrailingSlash(resourceName)) {
             canonicalResourceName += "/";
         }
@@ -1152,14 +1206,14 @@ public final class Resources {
         /* If moduleName was unspecified we have to consider all modules in the image */
         if (moduleName(module) == null) {
             for (Module m : ModuleLayer.boot().modules()) {
-                ResourceStorageEntryBase entry = getAtRuntime(m, resourceName, true);
+                ResourceStorageEntryBase entry = getAtRuntime(m, resourceName, lookupName, true);
                 if (entry != MISSING_METADATA_MARKER) {
                     missingMetadata = false;
                     addURLEntries(resourcesURLs, (ResourceStorageEntry) entry, m, canonicalResourceName);
                 }
             }
         }
-        ResourceStorageEntryBase explicitEntry = getAtRuntime(module, resourceName, true);
+        ResourceStorageEntryBase explicitEntry = getAtRuntime(module, resourceName, lookupName, true);
         if (explicitEntry != MISSING_METADATA_MARKER) {
             missingMetadata = false;
             addURLEntries(resourcesURLs, (ResourceStorageEntry) explicitEntry, module, canonicalResourceName);
@@ -1320,6 +1374,8 @@ public final class Resources {
 final class ResourcesFeature implements InternalFeature {
     /** Upper bound on the resource bytes sampled for dictionary training. */
     private static final long MAX_DICTIONARY_SAMPLE_BYTES = 64L * 1024 * 1024;
+    /** Limit concurrent native compression workspaces, even on large build hosts. */
+    private static final int MAX_COMPRESSION_WORKERS = 8;
 
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
@@ -1350,10 +1406,8 @@ final class ResourcesFeature implements InternalFeature {
          * Resources are mostly small files of similar kinds, so one dictionary trained over all of
          * them lets each resource be compressed on its own and inflated on first access.
          */
-        HeapBlobCompression compression = null;
-        ZstdDictionary dictionary = null;
         if (HeapBlobCompression.isAvailable() && HeapBlobCompression.singleton().shouldCompress(Long.MAX_VALUE, HeapBlobProfile.EMBEDDED_RESOURCES)) {
-            compression = HeapBlobCompression.singleton();
+            HeapBlobCompression compression = HeapBlobCompression.singleton();
             List<byte[]> samples = new ArrayList<>();
             long sampleBytes = 0;
             for (ResourceStorageEntry storageEntry : entries) {
@@ -1364,16 +1418,27 @@ final class ResourcesFeature implements InternalFeature {
                     }
                 }
             }
-            dictionary = compression.trainDictionary(samples, "embedded resources");
+            ZstdDictionary dictionary = compression.trainDictionary(samples, "embedded resources");
             if (dictionary != null) {
                 dictionary.registerAsImmutable(access::registerAsImmutable);
             }
+
+            /*
+             * Each key owns its storage entry. Compress independent files in the builder pool,
+             * sharing the read-only dictionary. Claim work dynamically because file sizes vary.
+             * Keep both dictionary sampling and immutable registration in resource order.
+             */
+            int workers = Math.min(entries.size(), Math.min(MAX_COMPRESSION_WORKERS, ForkJoinPool.getCommonPoolParallelism()));
+            AtomicInteger next = new AtomicInteger();
+            IntStream.range(0, workers).parallel().forEach(_ -> {
+                for (int i = next.getAndIncrement(); i < entries.size(); i = next.getAndIncrement()) {
+                    Resources.ModuleResourceKey key = keys.get(i);
+                    boolean hot = compression.isHotResource(key.getModuleName(), key.resource());
+                    entries.get(i).compressForImage(compression, dictionary, hot);
+                }
+            });
         }
-        for (int i = 0; i < entries.size(); i++) {
-            ResourceStorageEntry storageEntry = entries.get(i);
-            /* Resources that a profiled run read are stored raw (-H:HeapBlobProfile). */
-            boolean hot = compression != null && compression.isHotResource(keys.get(i).getModuleName(), keys.get(i).resource());
-            storageEntry.compressForImage(compression, dictionary, hot);
+        for (ResourceStorageEntry storageEntry : entries) {
             storageEntry.registerAsImmutable(access::registerAsImmutable);
         }
     }

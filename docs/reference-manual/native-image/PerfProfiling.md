@@ -79,8 +79,29 @@ This allows `perf` to reliably unwind stack frames and reconstruct the call hier
 
 ### Profiling of Runtime-Compiled Methods
 
-Native Image can generate detailed runtime compilation metadata for perf in the [jitdump](https://github.com/torvalds/linux/blob/46a51f4f5edade43ba66b3c151f0e25ec8b69cb6/tools/perf/Documentation/jitdump-specification.txt) format.
-This enables perf profiling of runtime compiled methods, for example for Truffle compilations.
+On Linux, you can profile methods compiled at run time, including Truffle call targets, in a native executable that supports runtime compilation.
+Choose a perf map for live symbols or [jitdump](https://github.com/torvalds/linux/blob/46a51f4f5edade43ba66b3c151f0e25ec8b69cb6/tools/perf/Documentation/jitdump-specification.txt) for timestamped code and debug records.
+Both formats work without `-g`.
+You still need `-g` for the default `objfile` format, including when you combine it with other formats.
+
+#### Perf Maps
+
+Build with `-H:+RuntimeDebugInfo -H:RuntimeDebugInfoFormat=perfmap` and pass `-XX:+PerfMap` when you launch the executable.
+To include both profilers and leave them off by default, build with `-H:+RuntimeDebugInfo -H:RuntimeDebugInfoFormat=perfmap,jitdump -R:-RuntimeJitdump`.
+
+```bash
+perf record -o perf.data ./your-application -XX:+PerfMap
+perf report -i perf.data
+```
+
+The first isolate creates _/tmp/perf-&lt;pid&gt;.map_ and appends a hexadecimal address, a hexadecimal code size, and a symbol name for each compilation.
+You can also use `perf top` while the process runs.
+Keep the map until you finish analyzing the recording, then remove it.
+If the path already exists, Native Image issues a warning and leaves the file untouched.
+
+A perf map has no timestamps or unload records.
+If the runtime reuses a code address, a sample may show an obsolete symbol.
+Use jitdump when you need to distinguish successive compilations at the same address.
 
 #### jitdump
 
@@ -90,7 +111,7 @@ This requires post-processing of the perf data to inject the runtime compilation
 1. Build with jitdump support:
 
    ```bash
-   native-image -g -H:+PreserveFramePointer -H:+RuntimeDebugInfo -H:RuntimeDebugInfoFormat=jitdump ...
+   native-image -H:+PreserveFramePointer -H:+RuntimeDebugInfo -H:RuntimeDebugInfoFormat=jitdump ...
    ```
 
    This includes jitdump support in the image and enables writing by default.

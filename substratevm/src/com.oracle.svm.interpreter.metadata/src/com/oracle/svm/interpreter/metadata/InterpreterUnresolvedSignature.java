@@ -24,31 +24,41 @@
  */
 package com.oracle.svm.interpreter.metadata;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.SubstrateMetadata;
+import com.oracle.svm.core.hub.registry.SymbolsSupport;
+import com.oracle.svm.espresso.classfile.descriptors.ByteSequence;
+import com.oracle.svm.espresso.classfile.descriptors.Signature;
+import com.oracle.svm.espresso.classfile.descriptors.Symbol;
 import com.oracle.svm.interpreter.metadata.serialization.VisibleForSerialization;
+import com.oracle.svm.shared.Uninterruptible;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.ResolvedJavaType;
-import jdk.vm.ci.meta.Signature;
 import jdk.vm.ci.meta.UnresolvedJavaType;
 
 /**
  * Unresolved signature that doesn't contain any resolved type references, except for primitive
  * types. Primitive types are always and can only be resolved types.
  */
-public final class InterpreterUnresolvedSignature implements Signature, SubstrateMetadata {
+public final class InterpreterUnresolvedSignature implements jdk.vm.ci.meta.Signature, SubstrateMetadata {
 
+    private final Symbol<Signature> symbol;
     private final JavaType returnType;
     private final JavaType[] parameterTypes;
     private final JavaKind returnKind;
     private final JavaKind[] parameterKinds;
     private final int parameterSlotCount;
 
-    @Platforms(Platform.HOSTED_ONLY.class) private Signature originalSignature;
+    @Platforms(Platform.HOSTED_ONLY.class) private jdk.vm.ci.meta.Signature originalSignature;
 
     private static boolean primitiveOrUnresolved(JavaType... types) {
         for (JavaType type : types) {
@@ -59,36 +69,61 @@ public final class InterpreterUnresolvedSignature implements Signature, Substrat
         return true;
     }
 
-    private InterpreterUnresolvedSignature(JavaType returnType, JavaType[] parameterTypes) {
+    private InterpreterUnresolvedSignature(Symbol<Signature> symbol, JavaType returnType, JavaType[] parameterTypes, JavaKind[] parameterKinds) {
         assert primitiveOrUnresolved(returnType);
         assert parameterTypes.getClass() == JavaType[].class;
         assert primitiveOrUnresolved(parameterTypes);
+        this.symbol = MetadataUtil.requireNonNull(symbol);
         this.returnType = returnType;
         this.parameterTypes = parameterTypes;
         this.returnKind = returnType.getJavaKind();
-        this.parameterKinds = computeParameterKinds(parameterTypes);
+        this.parameterKinds = parameterKinds;
         this.parameterSlotCount = computeParameterSlotCount(parameterKinds);
     }
 
+    /**
+     * Distinct descriptors often use the same sequence of argument kinds. Share those immutable
+     * arrays within one image build. Runtime-loaded signatures have no dependency on this cache.
+     */
     @Platforms(Platform.HOSTED_ONLY.class)
-    private InterpreterUnresolvedSignature(Signature originalSignature, JavaType returnType, JavaType[] parameterTypes) {
-        this(returnType, parameterTypes);
-        this.originalSignature = originalSignature;
-    }
+    public static final class Builder {
+        private final ConcurrentHashMap<List<JavaKind>, JavaKind[]> kinds = new ConcurrentHashMap<>();
 
-    @Platforms(Platform.HOSTED_ONLY.class)
-    @VisibleForSerialization
-    public static InterpreterUnresolvedSignature create(Signature originalSignature, JavaType returnType, JavaType[] parameterTypes) {
-        return new InterpreterUnresolvedSignature(originalSignature, returnType, parameterTypes);
+        public InterpreterUnresolvedSignature create(jdk.vm.ci.meta.Signature originalSignature, JavaType returnType, JavaType[] parameterTypes) {
+            JavaKind[] computed = computeParameterKinds(parameterTypes);
+            JavaKind[] shared = kinds.computeIfAbsent(Arrays.asList(computed), _ -> computed);
+            InterpreterUnresolvedSignature result = new InterpreterUnresolvedSignature(toSymbol(returnType, parameterTypes), returnType, parameterTypes, shared);
+            result.originalSignature = originalSignature;
+            return result;
+        }
     }
 
     @VisibleForSerialization
     public static InterpreterUnresolvedSignature create(JavaType returnType, JavaType[] parameterTypes) {
-        return new InterpreterUnresolvedSignature(returnType, parameterTypes);
+        return create(toSymbol(returnType, parameterTypes), returnType, parameterTypes);
+    }
+
+    static InterpreterUnresolvedSignature create(Symbol<Signature> symbol, JavaType returnType, JavaType[] parameterTypes) {
+        return new InterpreterUnresolvedSignature(symbol, returnType, parameterTypes, computeParameterKinds(parameterTypes));
+    }
+
+    @Uninterruptible(reason = Uninterruptible.CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    Symbol<Signature> getSymbol() {
+        return symbol;
+    }
+
+    private static Symbol<Signature> toSymbol(JavaType returnType, JavaType[] parameterTypes) {
+        // Normalize hidden classes and SVM stable proxy names once per descriptor.
+        StringBuilder descriptor = new StringBuilder("(");
+        for (JavaType parameterType : parameterTypes) {
+            descriptor.append(JVMCIReflectionUtil.getTypeDescriptor(parameterType).replace('.', '+'));
+        }
+        descriptor.append(')').append(JVMCIReflectionUtil.getTypeDescriptor(returnType).replace('.', '+'));
+        return SymbolsSupport.getSignatures().getOrCreateValidSignature(ByteSequence.create(descriptor.toString()));
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
-    public Signature getOriginalSignature() {
+    public jdk.vm.ci.meta.Signature getOriginalSignature() {
         return originalSignature;
     }
 

@@ -47,6 +47,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeFalse;
@@ -304,6 +305,28 @@ public class PolyglotIsolateTest {
     }
 
     @Test
+    public void testSLHostCallWithoutStackHeadRoom() {
+        assumeTrue("The Panama stack probe is specific to Windows", OSUtils.isWindows());
+        assumeFalse("StackHeadRoom in not used in process isolation", TruffleTestAssumptions.isExternalIsolate());
+        try (Context context = Context.newBuilder("sl").allowHostAccess(HostAccess.ALL).allowExperimentalOptions(true).option("engine.SpawnIsolate", "true").option("engine.IsolateUsePanama",
+                        "true").option("engine.HostCallStackHeadRoom", "0B").build()) {
+            context.eval("sl", """
+                            function rec(obj, n) {
+                                result = obj.callback(5);
+                                if (n == 0) { return result; }
+                                return rec(obj, n - 1);
+                            }
+                            """);
+            Value rec = context.getBindings("sl").getMember("rec");
+            ObjectWithCallback receiver = new ObjectWithCallback();
+            assertEquals("5", rec.execute(receiver, 1).asString());
+            PolyglotException overflow = assertThrows(PolyglotException.class, () -> rec.execute(receiver, 100_000));
+            assertTrue(overflow.toString(), overflow.isResourceExhausted());
+            assertEquals("5", rec.execute(receiver, 1).asString());
+        }
+    }
+
+    @Test
     public void testValueCleaner() throws IOException, InterruptedException {
         // Truffle isolate specific test
         Assume.assumeTrue(GCUtils.isSupported());
@@ -496,6 +519,26 @@ public class PolyglotIsolateTest {
         context = Context.newBuilder().engine(engine).build();
         context.close(true);
         engine.close(true);
+    }
+
+    @Test
+    public void testEngineCloseWithoutCompilerIsolate() throws IOException, InterruptedException {
+        assumeFalse(ImageInfo.inImageRuntimeCode());
+        assumeFalse(TruffleTestAssumptions.isExternalIsolate());
+        // Isolate a potential native teardown hang so the subprocess timeout can stop it.
+        SubprocessTestUtils.newBuilder(PolyglotIsolateTest.class, () -> {
+            try (Engine engine = Engine.newBuilder("sl").allowExperimentalOptions(true).//
+                            option("engine.SpawnIsolate", "true").//
+                            option("engine.IsolateOption.CompileInIsolates", "false").//
+                            option("engine.CompilerIdleDelay", "0").//
+                            option("engine.CompileImmediately", "true").//
+                            option("engine.BackgroundCompilation", "false").build()) {
+                try (Context context = Context.newBuilder("sl").engine(engine).build()) {
+                    // Synchronous compilation ensures the compiler pool has started before close.
+                    assertEquals(42, context.eval("sl", "function main() { return 42; }").asInt());
+                }
+            }
+        }).run();
     }
 
     @Test

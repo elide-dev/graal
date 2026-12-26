@@ -66,6 +66,12 @@ public abstract class AbstractImage {
                 return getSharedLibraryFilenameSuffix();
             }
         },
+        STATIC_LIBRARY(false) {
+            @Override
+            protected String getFilenameSuffix() {
+                return ObjectFile.getNativeFormat() == ObjectFile.Format.PECOFF ? ".lib" : ".a";
+            }
+        },
         EXECUTABLE(true),
         STATIC_EXECUTABLE(true);
 
@@ -84,6 +90,9 @@ public abstract class AbstractImage {
         }
 
         public final String getOutputFilename(String imageName) {
+            if (this == STATIC_LIBRARY && !imageName.startsWith("lib")) {
+                imageName = "lib" + imageName;
+            }
             // avoid adding suffix when it is already there.
             return imageName.toLowerCase(Locale.ROOT).endsWith(getFilenameSuffix().toLowerCase(Locale.ROOT)) ? imageName : imageName + getFilenameSuffix();
         }
@@ -150,8 +159,8 @@ public abstract class AbstractImage {
     public static AbstractImage create(NativeImageKind k, HostedUniverse universe, HostedMetaAccess metaAccess, NativeLibraries nativeLibs, NativeImageHeap heap,
                     ImageHeapLayoutInfo heapLayout, NativeImageCodeCache codeCache, List<HostedMethod> entryPoints, ClassLoader classLoader) {
         return switch (k) {
-            case SHARED_LIBRARY ->
-                new SharedLibraryImageViaCC(universe, metaAccess, nativeLibs, heap, heapLayout, codeCache, entryPoints, classLoader);
+            case SHARED_LIBRARY, STATIC_LIBRARY ->
+                new SharedLibraryImageViaCC(k, universe, metaAccess, nativeLibs, heap, heapLayout, codeCache, entryPoints, classLoader);
             case IMAGE_LAYER ->
                 new ImageLayerViaCC(universe, metaAccess, nativeLibs, heap, heapLayout, codeCache, entryPoints, classLoader);
             case EXECUTABLE, STATIC_EXECUTABLE ->

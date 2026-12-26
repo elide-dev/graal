@@ -27,6 +27,7 @@ package com.oracle.svm.hosted;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Modifier;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -39,8 +40,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicSet;
@@ -71,11 +74,14 @@ import com.oracle.svm.core.MissingRegistrationSupport;
 import com.oracle.svm.core.NeverInlineTrivial;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateOptions.OptimizationLevel;
+import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.annotate.Delete;
 import com.oracle.svm.core.annotate.InjectAccessors;
 import com.oracle.svm.core.annotate.TargetClass;
+import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.code.FactoryMethodMarker;
 import com.oracle.svm.core.encoder.SymbolEncoder;
+import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallLinkage;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.stackvalue.StackValueNode;
@@ -83,6 +89,7 @@ import com.oracle.svm.core.heap.Target_java_lang_ref_Reference;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
 import com.oracle.svm.core.hub.PredefinedClassesSupport;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.DynamicImageLayerInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
@@ -223,6 +230,7 @@ public class SVMHost extends HostVM {
      * need to keep the whole graphs alive.
      */
     private final ConcurrentMap<AnalysisMethod, Boolean> containsStackValueNode = new ConcurrentHashMap<>();
+    private final Map<BiConsumer<AnalysisMethod, StructuredGraph>, Consumer<AnalysisMethod>> replayListeners = new ConcurrentHashMap<>();
     private final ConcurrentMap<AnalysisMethod, Boolean> analysisTrivialMethods = new ConcurrentHashMap<>();
 
     private final Set<AnalysisField> finalFieldsInitializedOutsideOfConstructor = ConcurrentHashMap.newKeySet();
@@ -357,6 +365,33 @@ public class SVMHost extends HostVM {
             return false;
         }
         return !GuestAnnotationAccess.isAnnotationPresent(originalType, FactoryMethodMarker.class);
+    }
+
+    @Override
+    public List<Path> graphCacheDependencies() {
+        var paths = new ArrayList<>(loader.applicationClassPath());
+        paths.addAll(loader.applicationModulePath());
+        // A module path entry can be a directory of modular JARs. Use the module finder's
+        // selected locations without treating unrelated JARs in class path directories as inputs.
+        for (var reference : loader.classLoaderSupport.getModulePathsFinder().findAll()) {
+            reference.location().filter(uri -> "file".equals(uri.getScheme())).map(Path::of).ifPresent(paths::add);
+        }
+        return paths;
+    }
+
+    @Override
+    public String platformGraphProfile(boolean retainLocals) {
+        // The first method to reach analysis can vary between builds. Select the archive by
+        // image configuration, then check each method's actual parser settings independently.
+        return compilationProfile();
+    }
+
+    public static String compilationProfile() {
+        if (SubstrateOptions.useRistretto()) {
+            return "-jit";
+        }
+        String locals = RuntimeClassLoading.isSupported() ? "-locals" : "";
+        return RuntimeCompilation.isEnabled() ? "-truffle" + locals : locals;
     }
 
     @Override
@@ -831,6 +866,49 @@ public class SVMHost extends HostVM {
         return method.getMethodVariantKey() != SubstrateCompilationDirectives.RUNTIME_COMPILED_METHOD;
     }
 
+    /**
+     * The replay action is valid only for original methods with no class initialization or
+     * static field writes. An ordinary listener without an action prevents direct reuse.
+     */
+    public void addReplayableParsingListener(BiConsumer<AnalysisMethod, StructuredGraph> listener, Consumer<AnalysisMethod> replay) {
+        replayListeners.put(listener, replay);
+        addMethodAfterParsingListener(listener);
+    }
+
+    public String encodedGraphConfiguration(BigBang bb, AnalysisMethod method) {
+        if (buildingImageLayer() || (parsingSupport != null && !parsingSupport.canReuseEncodedGraph(method)) || !deoptsForbidden(method) ||
+                        SubstrateCompilationDirectives.isDeoptTarget(method) || UninterruptibleAnnotationUtils.isUninterruptible(method) ||
+                        !replayListeners.keySet().containsAll(methodAfterParsingListeners)) {
+            return null;
+        }
+        if (trackDynamicAccess && DynamicAccessMethodLookupSupport.instance().lookupDynamicAccessMethod(method) != null) {
+            return null;
+        }
+        return getClass().getName() + compilationProfile() + "/" + bb.escapeAnalysisBeforeAnalysis() + "/" + StaticFinalFieldFoldingPhase.isEnabled() +
+                        "/" + allowAnalysisSpecialization(method) + "/" + shouldIntrinsifyStringFormat(method) + "/" + SBOutliningFeature.outlineSBSequences() +
+                        "/" + trivialInliningConfiguration(bb.getOptions());
+    }
+
+    static String trivialInliningConfiguration(OptionValues options) {
+        // Replaying the optimized graph also restores the decision made by InliningUtilities.isTrivialMethod.
+        return SubstrateOptions.MaxNodesInTrivialLeafMethod.getValue(options) + "/" + SubstrateOptions.MaxInvokesInTrivialMethod.getValue(options) +
+                        "/" + SubstrateOptions.MaxNodesInTrivialMethod.getValue(options);
+    }
+
+    public static boolean canReplayGraph(StructuredGraph graph) {
+        return graph.getNodes().filter(EnsureClassInitializedNode.class).isEmpty() &&
+                        graph.getNodes().filter(StoreFieldNode.class).stream().noneMatch(store -> store.field().isStatic());
+    }
+
+    public void replayEncodedGraph(AnalysisMethod method, boolean trivial) {
+        if (trivial) {
+            analysisTrivialMethods.put(method, true);
+        }
+        for (var listener : methodAfterParsingListeners) {
+            replayListeners.get(listener).accept(method);
+        }
+    }
+
     @Override
     public void methodAfterParsingHook(BigBang bb, AnalysisMethod method, StructuredGraph graph, GraphMetadata.Builder metadata) {
         if (graph != null) {
@@ -872,6 +950,7 @@ public class SVMHost extends HostVM {
             }
             UninterruptibleAnnotationChecker.checkAfterParsing(method, graph, bb.getConstantReflectionProvider());
 
+            metadata.captureGraphInputs(graph);
             optimizeAfterParsing(bb, method, graph);
             /*
              * Do a complete Canonicalizer run once before graph encoding, to clean up any leftover

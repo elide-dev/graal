@@ -64,6 +64,10 @@ final class EnumSwitchSupport {
     void onMethodParsed(AnalysisMethod method, StructuredGraph graph) {
         boolean methodSafeForExecution = graph.getNodes().filter(node -> node instanceof EnsureClassInitializedNode).isEmpty();
 
+        recordSafety(method, methodSafeForExecution);
+    }
+
+    void recordSafety(AnalysisMethod method, boolean methodSafeForExecution) {
         Boolean existingValue = methodsSafeForExecution.put(new AnalysisMethodKey(method.getId(), method.getMethodVariantKey().toString()), methodSafeForExecution);
         assert existingValue == null || SubstrateCompilationDirectives.isDeoptTarget(method) ||
                         (method.isInSharedLayer() && existingValue == methodSafeForExecution) : "Method parsed twice: " + method.format("%H.%n(%p)");

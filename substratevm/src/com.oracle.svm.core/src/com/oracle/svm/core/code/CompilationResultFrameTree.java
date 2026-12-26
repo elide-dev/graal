@@ -31,6 +31,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.function.Consumer;
 
+import org.graalvm.nativeimage.ImageInfo;
+
+import com.oracle.svm.core.debug.SubstrateDebugInfoInstaller;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.code.CompilationResult;
@@ -255,6 +258,14 @@ public final class CompilationResultFrameTree {
         }
     }
 
+    public static LocalVariableTable lookupLocalVariableTable(ResolvedJavaMethod method) {
+        // Perf only consumes line ranges. Crema hydrates interpreter locals after analysis.
+        if (ImageInfo.inImageRuntimeCode() && !SubstrateDebugInfoInstaller.Options.hasRuntimeDebugInfoFormatSupport(SubstrateDebugInfoInstaller.DEBUG_INFO_OBJFILE_NAME)) {
+            return null;
+        }
+        return method.getLocalVariableTable();
+    }
+
     public static class FrameNode {
 
         public final BytecodePosition frame;
@@ -342,7 +353,7 @@ public final class CompilationResultFrameTree {
         }
 
         private static Local[] getLocalsBySlot(ResolvedJavaMethod method) {
-            LocalVariableTable lvt = method.getLocalVariableTable();
+            LocalVariableTable lvt = lookupLocalVariableTable(method);
             Local[] nonEmptySortedLocals = null;
             if (lvt != null) {
                 Local[] locals = lvt.getLocals();

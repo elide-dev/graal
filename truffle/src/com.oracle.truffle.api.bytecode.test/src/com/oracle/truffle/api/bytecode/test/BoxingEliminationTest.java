@@ -42,8 +42,12 @@ package com.oracle.truffle.api.bytecode.test;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 
 import org.junit.Test;
@@ -134,10 +138,8 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
         }
     }
 
-    @Test
-    public void testArgumentAbs() {
-        // return - (arg0)
-        BoxingEliminationTestRootNode node = (BoxingEliminationTestRootNode) parse(b -> {
+    private static BoxingEliminationTestRootNode parseArgumentAbs() {
+        return parse(b -> {
             b.beginRoot();
 
             b.beginReturn();
@@ -146,7 +148,12 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
             b.endAbs();
             b.endReturn();
             b.endRoot();
-        }).getRootNode();
+        });
+    }
+
+    @Test
+    public void testArgumentAbs() {
+        BoxingEliminationTestRootNode node = parseArgumentAbs();
 
         assertInstructions(node,
                         "load.argument",
@@ -578,6 +585,33 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
 
         // Force a reparse to trigger validation and ensure the quickened bytecodes validate.
         node.getRootNodes().ensureSourceInformation();
+    }
+
+    @Test
+    public void testReturnQuickeningLookup() throws Throwable {
+        var root = BoxingEliminationTestRootNodeGen.class;
+        var lookup = MethodHandles.privateLookupIn(root, MethodHandles.lookup());
+        var mapping = MethodType.methodType(short.class, short.class);
+        var apply = lookup.findStatic(root, "applyQuickeningLong", mapping);
+        var isLong = lookup.findStatic(root, "isQuickeningLong", MethodType.methodType(boolean.class, short.class));
+        var undo = lookup.findStatic(root, "undoQuickening", mapping);
+
+        short base = findInstructionOpcode("LOAD_ARGUMENT");
+        short specialized = findInstructionOpcode("LOAD_ARGUMENT$LONG");
+        assertEquals(specialized, (short) apply.invokeExact(base));
+        assertEquals(specialized, (short) apply.invokeExact(specialized));
+        assertFalse((boolean) isLong.invokeExact(base));
+        assertTrue((boolean) isLong.invokeExact(specialized));
+        assertEquals(base, (short) undo.invokeExact(specialized));
+        assertEquals(base, (short) undo.invokeExact(base));
+
+        // The operand can be missing (-1). Unknown opcodes and unquickenable instructions
+        // must keep the same fallbacks as the default cases in the generated switches.
+        for (short opcode : new short[]{Short.MIN_VALUE, -1, 0, Short.MAX_VALUE, findInstructionOpcode("RETURN")}) {
+            assertEquals(-1, (short) apply.invokeExact(opcode));
+            assertFalse((boolean) isLong.invokeExact(opcode));
+            assertEquals(opcode, (short) undo.invokeExact(opcode));
+        }
     }
 
     private static short findInstructionOpcode(String instruction) {
@@ -2428,13 +2462,19 @@ public class BoxingEliminationTest extends AbstractInstructionTest {
 
     @GenerateBytecode(version = BytecodeVersion.LATEST, languageClass = BytecodeDSLTestLanguage.class, //
                     enableYield = true, enableSerialization = true, //
-                    enableQuickening = true, //
+                    enableQuickening = true, variadicStackLimit = "computeStackLimit()", //
                     boxingEliminationTypes = {long.class, int.class, boolean.class})
     @ShortCircuitOperation(name = "And", operator = Operator.AND_RETURN_CONVERTED, booleanConverter = ToBoolean.class)
     @ShortCircuitOperation(name = "Or", operator = Operator.OR_RETURN_CONVERTED, booleanConverter = ToBoolean.class)
     @ShortCircuitOperation(name = "AndReturn", operator = Operator.AND_RETURN_VALUE, booleanConverter = ToBoolean.class)
     @ShortCircuitOperation(name = "OrReturn", operator = Operator.OR_RETURN_VALUE, booleanConverter = ToBoolean.class)
     public abstract static class BoxingEliminationTestRootNode extends DebugBytecodeRootNode implements BytecodeRootNode {
+
+        // Reenter the interpreter from the generated class initializer. Quickening must already
+        // work when a language computes its stack limit by executing guest code.
+        static int computeStackLimit() {
+            return Math.toIntExact((long) parseArgumentAbs().getCallTarget().call(-32L));
+        }
 
         protected BoxingEliminationTestRootNode(BytecodeDSLTestLanguage language,
                         FrameDescriptor.Builder frameDescriptor) {

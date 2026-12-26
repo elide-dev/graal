@@ -656,7 +656,7 @@ final class BuildTimeConstantPool {
                  * interpreter-method creation. In particular, distinct aliased constant
                  * pool targets can resolve to the same interpreter method.
                  */
-                if (iMethod.getNativeEntryPointHolderConstant() == null) {
+                if (!iMethod.hasNativeEntryPoint()) {
                     iMethod.setNativeEntryPoint(MethodRefUtils.create(iMethod.getOriginalMethod()));
                 }
                 InterpreterUtil.log("[hydrate] setting method ref for %s", interpreterMethod);

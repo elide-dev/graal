@@ -24,8 +24,6 @@
  */
 package com.oracle.svm.guest.staging.meta;
 
-import org.graalvm.nativeimage.Platform;
-import org.graalvm.nativeimage.Platforms;
 import org.graalvm.word.WordBase;
 
 /**
@@ -38,6 +36,4 @@ import org.graalvm.word.WordBase;
  * {@code com.oracle.svm.core.meta.MethodRefSupport} at image build time.
  */
 public interface MethodRef extends WordBase {
-    @Platforms(Platform.HOSTED_ONLY.class)
-    boolean permitsRewriteToPLT();
 }

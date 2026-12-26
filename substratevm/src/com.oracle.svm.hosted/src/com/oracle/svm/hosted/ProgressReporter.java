@@ -63,6 +63,7 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
 import com.oracle.graal.pointsto.reports.ReportUtils;
 import com.oracle.graal.pointsto.util.Timer;
 import com.oracle.graal.pointsto.util.TimerCollection;
@@ -620,6 +621,13 @@ public class ProgressReporter {
         Timer writeTimer = getTimer(TimerCollection.Registry.WRITE);
         Timer archiveTimer = getTimer(TimerCollection.Registry.ARCHIVE_LAYER);
         stagePrinter.end(imageTimer.getTotalTime() + writeTimer.getTotalTime() + archiveTimer.getTotalTime());
+        if (AnalysisReportsOptions.PrintMethodFlowProfile.getValue(HostedOptionValues.singleton().get())) {
+            StringBuilder stages = new StringBuilder("Native Image stage_ms");
+            for (var stage : TimerCollection.Registry.values()) {
+                stages.append(' ').append(stage.name()).append('=').append(Math.round(getTimer(stage).getTotalTime()));
+            }
+            System.out.println(stages);
+        }
         creationStageEndCompleted = true;
         String format = BYTES_TO_HUMAN_FORMAT + " (%5.2f%%) for ";
         l().a(format, ByteFormattingUtil.bytesToHuman(codeSize), ProgressReporterUtils.toPercentage(codeSize, imageFileSize)).doclink("code area", "#glossary-code-area").a(":%,10d compilation units",

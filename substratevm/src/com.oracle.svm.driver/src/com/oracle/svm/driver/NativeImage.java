@@ -104,6 +104,7 @@ import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.NativeImageSystemClassLoader;
 import com.oracle.svm.hosted.imagelayer.LayerArchiveSupport;
 import com.oracle.svm.hosted.util.JDKArgsUtils;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.option.BundleMember;
 import com.oracle.svm.shared.option.CommonOptionNames;
 import com.oracle.svm.shared.option.OptionOrigin;
@@ -292,6 +293,7 @@ public class NativeImage {
     final String oHOptimize = oH + "Optimize=";
     final String oHUseLibC = oH(SubstrateOptions.UseLibC);
     final String oHEnableStaticExecutable = oHEnabled(SubstrateOptions.StaticExecutable);
+    final String oHEnableStaticLibraryFlagPrefix = oHEnabled + SubstrateOptions.StaticLibrary.getName();
     final String oHEnableSharedLibraryFlagPrefix = oHEnabled + SubstrateOptions.SharedLibrary.getName();
     final String oHEnableImageLayerFlagPrefix = oH + LayeredImageOptions.LayerCreate.getName();
     final String oHColor = oH(SubstrateOptions.Color);
@@ -357,7 +359,8 @@ public class NativeImage {
                     boolean hasExitOnOutOfMemoryError,
                     boolean hasMaximumHeapSizePercent,
                     boolean hasUseParallelGC,
-                    boolean hasUseCompressedOops) {
+                    boolean hasUseCompressedOops,
+                    boolean hasReservedCodeCacheSize) {
 
         public List<String> defaultMemoryFlags() {
             List<String> flags = new ArrayList<>();
@@ -537,6 +540,7 @@ public class NativeImage {
             boolean hasExitOnOutOfMemoryError = false;
             boolean hasUseParallelGC = false;
             boolean hasUseCompressedOops = false;
+            boolean hasReservedCodeCacheSize = false;
 
             ProcessBuilder pb = new ProcessBuilder();
             sanitizeJVMEnvironment(pb.environment(), Map.of());
@@ -569,6 +573,8 @@ public class NativeImage {
                             hasUseParallelGC = true;
                         } else if (line.contains(" UseCompressedOops ")) {
                             hasUseCompressedOops = true;
+                        } else if (line.contains(" ReservedCodeCacheSize ")) {
+                            hasReservedCodeCacheSize = true;
                         }
                     }
                 }
@@ -589,7 +595,8 @@ public class NativeImage {
                             hasExitOnOutOfMemoryError,
                             hasMaximumHeapSizePercent,
                             hasUseParallelGC,
-                            hasUseCompressedOops);
+                            hasUseCompressedOops,
+                            hasReservedCodeCacheSize);
         }
 
         /**
@@ -1234,8 +1241,9 @@ public class NativeImage {
 
         Optional<ArgumentEntry> lastMainClass = getHostedOptionArgument(imageBuilderArgs, oHClass);
         mainClass = lastMainClass.map(ArgumentEntry::value).orElse(null);
-        buildExecutable = imageBuilderArgs.stream().noneMatch(arg -> arg.startsWith(oHEnableSharedLibraryFlagPrefix) || arg.startsWith(oHEnableImageLayerFlagPrefix));
-        boolean staticExecutable = imageBuilderArgs.stream().anyMatch(arg -> arg.contains(oHEnableStaticExecutable));
+        buildExecutable = imageBuilderArgs.stream().noneMatch(arg -> arg.startsWith(oHEnableSharedLibraryFlagPrefix) ||
+                        arg.startsWith(oHEnableStaticLibraryFlagPrefix) || arg.startsWith(oHEnableImageLayerFlagPrefix));
+        boolean staticExecutable = CosmoLibC.NAME.equals(targetLibC) || imageBuilderArgs.stream().anyMatch(arg -> arg.contains(oHEnableStaticExecutable));
         if (useBundle() && bundleSupport.useContainer && staticExecutable) {
             showMessage(BundleSupport.BUNDLE_INFO_MESSAGE_PREFIX + "Skipping containerized build, not supported for --static.");
             bundleSupport.useContainer = false;
@@ -1410,6 +1418,9 @@ public class NativeImage {
         config.addBuilderJavaArgs(args);
         disableJarGraalJIT(args, hostFlags, imageBuilderJavaArgs);
         args.addAll(imageBuilderJavaArgs);
+        if (hostFlags.hasReservedCodeCacheSize()) {
+            configureBuilderCodeCache(args, imageBuilderEnvironment);
+        }
         List<String> finalImageBuilderJavaArgs = Collections.unmodifiableList(args);
 
         try {
@@ -1463,6 +1474,33 @@ public class NativeImage {
         } catch (IOException e) {
             throw showError("Unable to read class identity hash codes from Native Image layer " + layerFile, e);
         }
+    }
+
+    /**
+     * The builder JIT compiles different sets of methods during analysis, compilation and image
+     * writing. Repeated code cache threshold collections with Parallel GC compact the entire
+     * analysis heap. Reserve address space for the successive phases. HotSpot commits the code
+     * heaps on demand. Leave explicit cache layouts, VM option files and custom compilation
+     * modes alone.
+     */
+    static void configureBuilderCodeCache(List<String> args, Map<String, String> environment) {
+        for (var entry : environment.entrySet()) {
+            EnvironmentVariable variable = EnvironmentVariable.of(entry);
+            if (variable.keyEquals("JAVA_TOOL_OPTIONS") || variable.keyEquals("JDK_JAVA_OPTIONS") || variable.keyEquals("_JAVA_OPTIONS")) {
+                return;
+            }
+        }
+        for (String arg : args) {
+            if (arg.equals("-Xint") || arg.equals("-XX:-UseCompiler") || arg.equals("-XX:-TieredCompilation") || arg.startsWith("-XX:TieredStopAtLevel=") ||
+                            arg.startsWith("-XX:CompilationMode=") || arg.startsWith("-XX:CompileThresholdScaling=") ||
+                            arg.startsWith("-XX:VMOptionsFile=") || arg.startsWith("-XX:Flags=") ||
+                            arg.startsWith("-XX:ReservedCodeCacheSize=") || arg.startsWith("-XX:InitialCodeCacheSize=") ||
+                            arg.startsWith("-XX:NonNMethodCodeHeapSize=") || arg.startsWith("-XX:ProfiledCodeHeapSize=") || arg.startsWith("-XX:NonProfiledCodeHeapSize=") ||
+                            arg.equals("-XX:+SegmentedCodeCache") || arg.equals("-XX:-SegmentedCodeCache")) {
+                return;
+            }
+        }
+        args.add("-XX:ReservedCodeCacheSize=1g");
     }
 
     /**

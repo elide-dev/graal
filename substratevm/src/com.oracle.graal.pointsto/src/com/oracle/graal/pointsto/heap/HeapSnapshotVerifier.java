@@ -74,7 +74,6 @@ public class HeapSnapshotVerifier {
         this.bb = bb;
         this.scanner = scanner;
         this.imageHeap = imageHeap;
-        scannedObjects = new ReusableSet();
         verbosity = Options.HeapVerifierVerbosity.getValue(bb.getOptions());
     }
 
@@ -115,7 +114,11 @@ public class HeapSnapshotVerifier {
         heapPatched = false;
         int reachableTypesBefore = bb.getUniverse().getReachableTypes();
         iterations++;
-        scannedObjects.reset();
+        if (scannedObjects == null) {
+            scannedObjects = new ReusableSet();
+        } else {
+            scannedObjects.reset();
+        }
         ObjectScanner objectScanner = installObjectScanner(metaAccess, executor, skipReachableCheck);
         executor.start();
         scanTypes(objectScanner);
@@ -159,6 +162,12 @@ public class HeapSnapshotVerifier {
     }
 
     public void cleanupAfterAnalysis() {
+        releaseScannedObjects();
+    }
+
+    /** Detaches the visited-object map when the current batch of verification passes is done. */
+    public final void releaseScannedObjects() {
+        scannedObjects = null;
     }
 
     protected final class ScanningObserver implements ObjectScanningObserver {
@@ -426,8 +435,9 @@ public class HeapSnapshotVerifier {
         }
 
         @Override
-        public void forScannedConstant(JavaConstant value, ScanReason reason) {
-            if (bb.getMetaAccess().isInstanceOf(value, Class.class)) {
+        public void forScannedConstant(JavaConstant value, AnalysisType knownType, ScanReason reason) {
+            AnalysisType valueType = knownType == null ? bb.getMetaAccess().lookupJavaType(value) : knownType;
+            if (bb.getMetaAccess().lookupJavaType(Class.class).isAssignableFrom(valueType)) {
                 /* Ensure that java.lang.Class constants are scanned. */
                 AnalysisType type = (AnalysisType) bb.getConstantReflectionProvider().asJavaType(value);
                 ensureTypeScanned(value, type, reason);
@@ -438,8 +448,7 @@ public class HeapSnapshotVerifier {
                  * example com.oracle.svm.hosted.annotation.AnnotationObjectReplacer creates
                  * annotation proxy types on the fly for constant annotation objects.
                  */
-                AnalysisType type = bb.getMetaAccess().lookupJavaType(value);
-                ensureTypeScanned(value, bb.getConstantReflectionProvider().asJavaClass(type), type, reason);
+                ensureTypeScanned(value, bb.getConstantReflectionProvider().asJavaClass(valueType), valueType, reason);
             }
         }
 

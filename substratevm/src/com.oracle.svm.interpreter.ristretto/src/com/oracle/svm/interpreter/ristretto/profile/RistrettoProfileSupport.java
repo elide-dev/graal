@@ -32,17 +32,20 @@ import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.graal.meta.SubstrateInstalledCodeImpl;
+import com.oracle.svm.guest.staging.core.classinitialization.RuntimeClassProfileSupport;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.interpreter.metadata.CremaResolvedJavaMethodImpl;
+import com.oracle.svm.interpreter.metadata.CremaResolvedObjectType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.profile.MethodProfile;
 import com.oracle.svm.interpreter.ristretto.RistrettoConstants;
 import com.oracle.svm.interpreter.ristretto.RistrettoFeature;
 import com.oracle.svm.interpreter.ristretto.RistrettoOptions;
+import com.oracle.svm.interpreter.ristretto.RistrettoWarmProfile;
 import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
 
 import jdk.graal.compiler.api.replacements.Fold;
@@ -235,6 +238,38 @@ public class RistrettoProfileSupport {
             }
             oldState = COMPILATION_STATE_UPDATER.get(rMethod);
         } while (true);
+    }
+
+    /**
+     * Offers a prepared invocation profile from the successful linking thread. Other callers may
+     * already be executing the method. Never wait for them, start workers here, or bypass the
+     * normal queue's handling of cancellation and publication.
+     *
+     * @return true if this caller claimed the method and offered its request to the manager
+     */
+    public static boolean submitEarly(InterpreterResolvedJavaMethod method, RistrettoWarmProfile profile) {
+        if (!RuntimeClassProfileSupport.isEnabled() || RistrettoOptions.useBlockingCompilation() || profile == null ||
+                        !(method instanceof CremaResolvedJavaMethodImpl) || !method.hasBytecodes() || method.isInternal() ||
+                        !(method.getDeclaringClass() instanceof CremaResolvedObjectType type) || type.getClassFileDigest() == null ||
+                        !type.isLinked() || type.getHub().getClassInitializationInfo().isInErrorState() || !isInvocationEntryCompilationAllowed(method)) {
+            return false;
+        }
+        RistrettoCompilationManager manager = RistrettoCompilationManager.getIfInitialized();
+        if (manager == null) {
+            return false;
+        }
+
+        // Finish potentially failing preparation before the claim. Once submitted, only this
+        // request may reopen the method for profiling or publish its compiled entry point.
+        RistrettoMethod rMethod = RistrettoMethod.getOrCreate(method);
+        RistrettoCompilationRequest request = new RistrettoCompilationRequest(rMethod, RistrettoCompilationRequest.DEFAULT_TOP_TIER_COMPILATION_PRIORITY);
+        request.setWarmProfile(profile);
+        if (!rMethod.claimEarlyCompilation()) {
+            return false;
+        }
+        rMethod.setInvocationCompilationRequest(request);
+        manager.submitCompilationRequest(request);
+        return true;
     }
 
     @AlwaysInline("Inline the counter update, not the compilation submission path")

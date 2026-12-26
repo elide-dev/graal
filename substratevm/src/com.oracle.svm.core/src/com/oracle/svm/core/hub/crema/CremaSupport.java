@@ -96,7 +96,7 @@ public interface CremaSupport {
     Object getStaticStorage(ResolvedJavaField resolved);
 
     DynamicHub createHub(ParserKlass parsed, ClassDefinitionInfo info, int typeID, String externalName, Module module, ClassLoader classLoader, Class<?> superClass,
-                    Class<?>[] superInterfaces);
+                    Class<?>[] superInterfaces, String classFileDigest);
 
     DynamicHub getOrCreateArrayHub(DynamicHub dynamicHub);
 

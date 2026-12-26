@@ -273,7 +273,7 @@ public class RistrettoUtils {
     public static CompilationResult compile(DebugContext debug, RistrettoMethod method, RistrettoProfileReplay profiles) {
         GraalError.guarantee(profiles != null, "Prepared Ristretto profiles must not be null");
         return doCompile(debug, RuntimeCompilationSupport.getRuntimeConfig(), RuntimeCompilationSupport.getLIRSuites(), method, INVOCATION_ENTRY_BCI,
-                        method.getSubstrateSpeculationLog(), StructuredGraph.AllowAssumptions.YES, profiles);
+                        method.getSubstrateSpeculationLog(), StructuredGraph.AllowAssumptions.YES, profiles, null);
     }
 
     /**
@@ -339,23 +339,30 @@ public class RistrettoUtils {
 
     /** Uses the caller's debug context so it remains open through publication. */
     public static SubstrateInstalledCodeImpl compileAndInstall(RistrettoMethod rMethod, int entryBCI, DebugContext debug, Predicate<SubstrateInstalledCodeImpl> publish) {
-        return compileAndInstall(rMethod, entryBCI, debug, null, publish);
+        return compileAndInstall(rMethod, entryBCI, debug, null, null, publish);
     }
 
     /** Compiles with prepared profiles and publishes under the runtime-assumption lock. */
     public static SubstrateInstalledCodeImpl compileAndInstallWithProfiles(RistrettoMethod rMethod, int entryBCI, DebugContext debug, RistrettoProfileReplay profiles,
                     Predicate<SubstrateInstalledCodeImpl> publish) {
         GraalError.guarantee(profiles != null, "Prepared Ristretto profiles must not be null");
-        return compileAndInstall(rMethod, entryBCI, debug, profiles, publish);
+        return compileAndInstall(rMethod, entryBCI, debug, profiles, null, publish);
+    }
+
+    /** Compiles an early invocation using the root snapshot and the regular publication checks. */
+    public static SubstrateInstalledCodeImpl compileAndInstallWithWarmProfile(RistrettoMethod rMethod, int entryBCI, DebugContext debug, RistrettoWarmProfile profile,
+                    Predicate<SubstrateInstalledCodeImpl> publish) {
+        Objects.requireNonNull(profile, "profile").checkRoot(rMethod, entryBCI);
+        return compileAndInstall(rMethod, entryBCI, debug, null, profile, publish);
     }
 
     private static SubstrateInstalledCodeImpl compileAndInstall(RistrettoMethod rMethod, int entryBCI, DebugContext debug, RistrettoProfileReplay profiles,
-                    Predicate<SubstrateInstalledCodeImpl> publish) {
+                    RistrettoWarmProfile warmProfile, Predicate<SubstrateInstalledCodeImpl> publish) {
         Objects.requireNonNull(publish, "publish");
         if (RistrettoOptions.JITTraceCompilation.getValue()) {
             Log.log().string("[Ristretto Compiler] Starting compilation of ").string(rMethod.format("%H.%n(%p)")).newline();
         }
-        return compileAndInstallIfSpeculationsStillValid(rMethod, RuntimeCompilationSupport.getRuntimeConfig(), debug, entryBCI, profiles, publish);
+        return compileAndInstallIfSpeculationsStillValid(rMethod, RuntimeCompilationSupport.getRuntimeConfig(), debug, entryBCI, profiles, warmProfile, publish);
     }
 
     /**
@@ -367,16 +374,16 @@ public class RistrettoUtils {
      * the caller publishes the code through {@link RistrettoMethod#onCompilationSuccess}.
      */
     private static SubstrateInstalledCodeImpl compileAndInstallIfSpeculationsStillValid(RistrettoMethod rMethod, RuntimeConfiguration runtimeConfiguration, DebugContext debug, int entryBCI,
-                    RistrettoProfileReplay profiles, Predicate<SubstrateInstalledCodeImpl> publish) {
+                    RistrettoProfileReplay profiles, RistrettoWarmProfile warmProfile, Predicate<SubstrateInstalledCodeImpl> publish) {
         RistrettoSpeculationLog methodSpeculationLog = rMethod.getSubstrateSpeculationLog();
         CompilationSpeculationLog compilationSpeculationLog = methodSpeculationLog.createCompilationLog();
         boolean useDeoptimization = RistrettoOptions.useDeoptimization();
         CompilationResult compilationResult = doCompile(debug, runtimeConfiguration, RuntimeCompilationSupport.getLIRSuites(), rMethod, entryBCI, compilationSpeculationLog,
-                        useDeoptimization ? StructuredGraph.AllowAssumptions.YES : StructuredGraph.AllowAssumptions.NO, profiles);
+                        useDeoptimization ? StructuredGraph.AllowAssumptions.YES : StructuredGraph.AllowAssumptions.NO, profiles, warmProfile);
         if (useDeoptimization && hasUnsupportedRuntimeAssumption(compilationResult)) {
             compilationSpeculationLog = methodSpeculationLog.createCompilationLog();
             compilationResult = doCompile(debug, runtimeConfiguration, RuntimeCompilationSupport.getLIRSuites(), rMethod, entryBCI, compilationSpeculationLog,
-                            StructuredGraph.AllowAssumptions.NO, profiles);
+                            StructuredGraph.AllowAssumptions.NO, profiles, warmProfile);
         }
         SnippetReflectionProvider snippetReflection = runtimeConfiguration.getProviders().getSnippetReflection();
         Assumption[] runtimeAssumptions = useDeoptimization ? copyRuntimeAssumptions(compilationResult, snippetReflection) : new Assumption[0];
@@ -654,11 +661,11 @@ public class RistrettoUtils {
 
     private static CompilationResult doCompile(DebugContext initialDebug, RuntimeConfiguration runtimeConfig, LIRSuites lirSuites, SubstrateMethod method, int entryBCI,
                     SpeculationLog speculationLog, StructuredGraph.AllowAssumptions allowAssumptions) {
-        return doCompile(initialDebug, runtimeConfig, lirSuites, method, entryBCI, speculationLog, allowAssumptions, null);
+        return doCompile(initialDebug, runtimeConfig, lirSuites, method, entryBCI, speculationLog, allowAssumptions, null, null);
     }
 
     private static CompilationResult doCompile(DebugContext initialDebug, RuntimeConfiguration runtimeConfig, LIRSuites lirSuites, SubstrateMethod method, int entryBCI,
-                    SpeculationLog speculationLog, StructuredGraph.AllowAssumptions allowAssumptions, RistrettoProfileReplay profiles) {
+                    SpeculationLog speculationLog, StructuredGraph.AllowAssumptions allowAssumptions, RistrettoProfileReplay profiles, RistrettoWarmProfile warmProfile) {
         GraalError.guarantee(method instanceof RistrettoMethod, "Ristretto runtime compilation requires a Ristretto method: %s", method);
         RistrettoMethod ristrettoMethod = (RistrettoMethod) method;
         SubstrateGraalUtils.updateGraalArchitectureWithHostCPUFeatures(runtimeConfig.lookupBackend(method));
@@ -701,15 +708,27 @@ public class RistrettoUtils {
                      * concurrent deoptimization and compilation.
                      */
                     speculationLog.collectFailedSpeculations();
-                    final StableProfileProvider profileProvider = RistrettoProfileReplaySupport.createProfileProvider(options, ristrettoMethod, entryBCI, profiles);
-                    ProfileReplaySupport profileReplay = RistrettoProfileReplaySupport.startCapture(debug, entryBCI, ristrettoMethod, profileProvider);
+                    final StableProfileProvider profileProvider;
+                    final ProfileReplaySupport profileReplay;
+                    if (RistrettoOptions.profileReplayEnabled() && warmProfile != null) {
+                        profileProvider = warmProfile.newProvider(ristrettoMethod);
+                        profileReplay = null;
+                    } else if (RistrettoOptions.profileReplayEnabled()) {
+                        profileProvider = RistrettoProfileReplaySupport.createProfileProvider(options, ristrettoMethod, entryBCI, profiles);
+                        profileReplay = RistrettoProfileReplaySupport.startCapture(debug, entryBCI, ristrettoMethod, profileProvider);
+                    } else {
+                        RistrettoOptions.checkProfileReplayOptions(options);
+                        GraalError.guarantee(profiles == null && warmProfile == null, "Prepared profiles require an image built with -H:+JITProfileReplay");
+                        profileProvider = new StableProfileProvider();
+                        profileReplay = null;
+                    }
                     graph = new StructuredGraph.Builder(options, debug, allowAssumptions).method(method).speculationLog(speculationLog)
                                     .profileProvider(profileProvider).compilationId(compilationId).entryBCI(entryBCI).build();
                     if (!RistrettoOptions.useDeoptimization()) {
                         graph.getGraphState().configureExplicitExceptionsNoDeopt();
                     }
                     assert graph != null;
-                    boolean replay = profiles != null;
+                    boolean replay = RistrettoOptions.profileReplayEnabled() && (profiles != null || warmProfile != null);
                     GraphBuilderConfiguration configuration = RistrettoCompilationManager.getGraphBuilderConfiguration(options);
                     PhaseSuite<HighTierContext> graphBuilderSuite = ristrettoGraphBuilderSuite(entryBCI, replay, configuration);
                     suites = preparePrivateSuitesForRistretto(RuntimeCompilationSupport.getMatchingSuitesForGraph(graph), options);

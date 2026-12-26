@@ -45,7 +45,8 @@ public class SubstrateTruffleGraphBuilderPlugins {
         r.register(new RequiredInvocationPlugin("get", InvocationPlugin.Receiver.class) {
             @Override
             public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver) {
-                if (!canDelayIntrinsification && receiver.get(false).asConstant() instanceof JavaConstant reference && reference.isNonNull()) {
+                if (!canDelayIntrinsification && receiver.get(false).asConstant() instanceof JavaConstant reference && reference.isNonNull() &&
+                                (types.weakReference.isInstance(reference) || types.softReference.isInstance(reference))) {
                     JavaConstant referent = b.getConstantReflection().readFieldValue(types.Reference_referent, reference);
                     b.addPush(JavaKind.Object, ConstantNode.forConstant(referent, b.getMetaAccess()));
                     return true;

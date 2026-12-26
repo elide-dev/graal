@@ -62,8 +62,10 @@ import org.graalvm.nativeimage.Platform.HOSTED_ONLY;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.MuslLibC;
+import com.oracle.svm.core.debug.SubstrateDebugInfoInstaller;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.heap.ReferenceHandler;
 import com.oracle.svm.core.hub.DynamicHubUtils;
@@ -146,13 +148,13 @@ public class SubstrateOptions {
     @Option(help = "Image Build ID is a 128-bit UUID string generated randomly, once per bundle or digest of input args when bundles are not used.")//
     public static final HostedOptionKey<String> ImageBuildID = new HostedOptionKey<>("");
 
-    @Option(help = "Module containing the class that contains the main entry point. Optional if --shared is used.", type = OptionType.User)//
+    @Option(help = "Module containing the class that contains the main entry point. Optional for library builds.", type = OptionType.User)//
     public static final HostedOptionKey<String> Module = new HostedOptionKey<>("");
 
-    @Option(help = "Class containing the default entry point method. Optional if --shared is used.", type = OptionType.User, stability = OptionStability.STABLE)//
+    @Option(help = "Class containing the default entry point method. Optional for library builds.", type = OptionType.User, stability = OptionStability.STABLE)//
     public static final HostedOptionKey<String> Class = new HostedOptionKey<>("");
 
-    @Option(help = "Name of the main entry point method. Optional if --shared is used.")//
+    @Option(help = "Name of the main entry point method. Optional for library builds.")//
     public static final HostedOptionKey<String> Method = new HostedOptionKey<>("main");
 
     @APIOption(name = "-o", valueSeparator = APIOption.WHITESPACE_SEPARATOR)//
@@ -162,6 +164,15 @@ public class SubstrateOptions {
     @APIOption(name = "shared")//
     @Option(help = "Build shared library")//
     public static final HostedOptionKey<Boolean> SharedLibrary = new HostedOptionKey<>(false);
+
+    /** The driver needs the explicit target before platform singletons are registered. */
+    public static boolean useCosmoLibC(OptionValues values) {
+        return UseLibC.hasBeenSet(values) && CosmoLibC.NAME.equals(UseLibC.getValue(values));
+    }
+
+    @APIOption(name = "static-lib")//
+    @Option(help = "Build a static library with C entry points")//
+    public static final HostedOptionKey<Boolean> StaticLibrary = new HostedOptionKey<>(false);
 
     @APIOption(name = "static")//
     @Option(help = "Build statically linked executable (requires static libc and zlib)")//
@@ -174,14 +185,23 @@ public class SubstrateOptions {
             throw UserError.invalidOptionValue(key, key.getValue(),
                             "Building static executable images is currently only supported on Linux. Remove the '--static' option or build on a Linux machine");
         }
-        if (!LibCBase.targetLibCIs(MuslLibC.class)) {
+        if (!LibCBase.targetLibCIs(MuslLibC.class) && !LibCBase.targetLibCIs(CosmoLibC.class)) {
             throw UserError.invalidOptionValue(key, key.getValue(),
-                            "Building static executable images is only supported with musl libc. Remove the '--static' option or add the '--libc=musl' option.");
+                            "Building static executable images is only supported with '--libc=musl' or '--libc=cosmo'.");
         }
-    });
+    }) {
+        @Override
+        public Boolean getValue(OptionValues values) {
+            // Cosmopolitan only provides static executables. Respect explicit option conflicts.
+            if (!hasBeenSet(values) && useCosmoLibC(values)) {
+                return true;
+            }
+            return super.getValue(values);
+        }
+    };
 
     @APIOption(name = "libc")//
-    @Option(help = "Selects the libc implementation to use. Available implementations: glibc, musl, bionic")//
+    @Option(help = "Selects the libc implementation to use. Available implementations: glibc, musl, bionic, cosmo")//
     public static final HostedOptionKey<String> UseLibC = new HostedOptionKey<>(null) {
         @Override
         public String getValue(OptionValues values) {
@@ -191,6 +211,16 @@ public class SubstrateOptions {
                                 : System.getProperty("substratevm.HostLibC", "glibc");
             }
             return super.getValue(values);
+        }
+
+        @Override
+        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
+            if (CosmoLibC.NAME.equals(newValue)) {
+                PreserveFramePointer.update(values, true);
+                StripDebugInfo.update(values, false);
+                DeleteLocalSymbols.update(values, false);
+            }
+            super.onValueUpdate(values, oldValue, newValue);
         }
     };
 
@@ -585,8 +615,8 @@ public class SubstrateOptions {
 
     private static void validateRuntimeDebugInfo(HostedOptionKey<Boolean> optionKey) {
         if (optionKey.getValue()) {
-            if (!useDebugInfoGeneration()) {
-                throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The option can only be enabled if debug info generation is enabled ('-g')");
+            if (!useDebugInfoGeneration() && SubstrateDebugInfoInstaller.Options.hasRuntimeDebugInfoFormatSupport(SubstrateDebugInfoInstaller.DEBUG_INFO_OBJFILE_NAME)) {
+                throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The 'objfile' runtime debug info format requires debug info generation ('-g')");
             } else if (!OS.LINUX.isCurrent()) {
                 throw UserError.invalidOptionValue(optionKey, optionKey.getValue(), "The option is only supported on Linux.");
             } else if (!RuntimeCompilation.isEnabled()) {
@@ -1165,25 +1195,27 @@ public class SubstrateOptions {
 
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
     @Option(help = "Backend used by the compiler", type = OptionType.User)//
-    public static final HostedOptionKey<String> CompilerBackend = new HostedOptionKey<>("lir") {
-        @Override
-        protected void onValueUpdate(EconomicMap<OptionKey<?>, Object> values, String oldValue, String newValue) {
-            if (isLLVMCodegenBackend(newValue)) {
-                /* See GR-14405, https://github.com/oracle/graal/issues/1056 */
-                GraalOptions.EmitStringSubstitutions.update(values, false);
-                /*
-                 * The code information is filled before linking, which means that stripping dead
-                 * functions makes it incoherent with the executable.
-                 */
-                RemoveUnusedSymbols.update(values, false);
-                InternalSymbolsAreGlobal.update(values, true);
-                /*
-                 * The LLVM backend doesn't support speculative execution attack mitigation
-                 */
-                SpectrePHTBarriers.update(values, None);
-            }
+    public static final HostedOptionKey<String> CompilerBackend = new HostedOptionKey<>("lir");
+
+    /**
+     * Apply defaults only after all options have been parsed. The bitcode tool can precede or
+     * follow RuntimeClassLoading, which selects an LIR image and needs normal string snippets.
+     */
+    public static void applyCompilerBackendDefaults(EconomicMap<OptionKey<?>, Object> values) {
+        Object backend = values.get(CompilerBackend);
+        if ("llvm".equals(backend) || "bitcode".equals(backend) && !Boolean.TRUE.equals(values.get(RuntimeClassLoading.Options.RuntimeClassLoading))) {
+            /* See GR-14405, https://github.com/oracle/graal/issues/1056 */
+            GraalOptions.EmitStringSubstitutions.putIfAbsent(values, false);
+            /*
+             * The code information is filled before linking, which means that stripping dead
+             * functions makes it incoherent with the executable.
+             */
+            RemoveUnusedSymbols.putIfAbsent(values, false);
+            InternalSymbolsAreGlobal.putIfAbsent(values, true);
+            /* The LLVM backend does not support speculative execution attack mitigation. */
+            SpectrePHTBarriers.putIfAbsent(values, None);
         }
-    };
+    }
 
     /**
      * Backends that compile through LLVM bitcode: the original LLVM backend and the bitcode backend,
@@ -1206,17 +1238,25 @@ public class SubstrateOptions {
     }
 
     /**
-     * True when the image's code is compiled through LLVM bitcode, by either LLVM backend. Checks
-     * of what LLVM code generation supports should use this rather than a specific backend.
+     * Crema requires the LIR frame protocol for interpreter trampolines, deoptimization and JIT
+     * calls. LLVM may still supply independent arithmetic inside the hosted LIR methods.
+     */
+    @Fold
+    public static boolean useBitcodeWithLIR() {
+        return useBitcodeBackend() && RuntimeClassLoading.isSupported();
+    }
+
+    /**
+     * True when LLVM owns the image's frames, code cache and calling convention.
      */
     @Fold
     public static boolean useLLVMCodegen() {
-        return isLLVMCodegenBackend(CompilerBackend.getValue());
+        return isLLVMCodegenBackend(CompilerBackend.getValue()) && !useBitcodeWithLIR();
     }
 
     @Fold
     public static boolean useLIRBackend() {
-        return "lir".equals(CompilerBackend.getValue());
+        return "lir".equals(CompilerBackend.getValue()) || useBitcodeWithLIR();
     }
 
     @LayerVerifiedOption(kind = Kind.Changed, severity = Severity.Error)//
@@ -1790,6 +1830,9 @@ public class SubstrateOptions {
     public static int getPageSize() {
         int value = ConcealedOptions.PageSize.getValue();
         if (value == 0) {
+            if (CosmoLibC.NAME.equals(UseLibC.getValue())) {
+                return 4096;
+            }
             /*
              * Assume at least a 64k page size if none was specified. This maximizes compatibility
              * because images can be executed as long as run-time page size <= build-time page size.
@@ -1950,6 +1993,11 @@ public class SubstrateOptions {
         if (SubstrateOptions.SharedArenaSupport.hasBeenSet()) {
             return true;
         }
+        return supportsSharedArenasByDefault();
+    }
+
+    @Fold
+    public static boolean supportsSharedArenasByDefault() {
         return Platform.includedIn(PLATFORM_JNI.class) && Platform.includedIn(NATIVE_ONLY.class);
     }
 

@@ -97,6 +97,14 @@ public interface ObjectScanningObserver {
     }
 
     /**
+     * The scanner has already resolved the type of the value unless it unwrapped an image heap
+     * constant. In that case the type of its hosted backing object may differ and is unknown.
+     */
+    default void forScannedConstant(JavaConstant scannedValue, AnalysisType knownType, ScanReason reason) {
+        forScannedConstant(scannedValue, reason);
+    }
+
+    /**
      * Hook for scanned constant.
      */
     default void forScannedConstant(JavaConstant scannedValue, ScanReason reason) {

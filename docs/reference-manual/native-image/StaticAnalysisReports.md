@@ -8,7 +8,7 @@ redirect_from: /reference-manual/native-image/Reports/
 
 # Points-to Analysis Reports
 
-The points-to analysis produces two kinds of reports: an analysis call tree and an object tree. 
+The points-to analysis can report the analysis call tree, object tree, and cost of building method flows.
 This information is produced by an intermediate step in the building process and represents the static analysis view of the call graph and heap object graph. 
 These graphs are further transformed in the building process before they are compiled ahead-of-time into the binary and written into the binary heap, respectively.
 
@@ -223,6 +223,106 @@ at virtual method com.oracle.svm.core.jdk.NativeLibrarySupport.loadLibraryRelati
             org.graalvm.nativeimage.ImageSingletons.lookup(ImageSingletons.java)
             at static method org.graalvm.nativeimage.ImageSingletons.lookup(Class), intrinsified
 ```
+
+## Method Flow Profile
+
+Use `-H:+UnlockExperimentalVMOptions -H:+PrintMethodFlowProfile -H:-UnlockExperimentalVMOptions` to measure the work of constructing method flows during points-to analysis.
+The option is disabled by default.
+The builder writes `method_flow_profile_<binary_name>_<date_time>.csv` in the reports directory.
+Each row groups work by the declaring class's named module or, for unnamed modules, its code source URL.
+The report uses `<unknown>` when no code source is available.
+Check the report for local file paths before sharing it.
+
+The counters record full flow construction attempts, completed builds, stored analyzed graphs, requests for forced reparsing, and actual entries into the graph parser.
+An origin with parsing work alone can have zero flow construction attempts.
+A method can contribute more than once.
+Methods that need only stubs or flows from a previous image layer bypass these measurements.
+
+| Column prefix | Work measured |
+| --- | --- |
+| `graph` | Retrieve the encoded graph, excluding time in the parser |
+| `parse` | Parse a method or use a host-provided graph, including initial optimization and encoding |
+| `decode` | Decode and inline before analysis |
+| `optimize` | Optimize and validate the decoded graph |
+| `register` | Register used elements after graph optimization |
+| `flows` | Run the host hook and construct type flows |
+| `encode` | Encode and store the analyzed graph for later phases |
+
+The suffix `_cpu_ns` indicates thread CPU time in nanoseconds.
+If the builder lacks that counter, `_worker_ns` reports elapsed nanoseconds per worker, including waits.
+The suffix `_bytes` indicates thread allocation in bytes, with `-1` for unavailable measurements.
+A nested method flow build suspends the enclosing measurement on that worker.
+When decoding triggers parsing of a callee, the profiler charges that parsing work to the callee's origin.
+Only parsing within a full method flow build contributes to the report.
+Workers can run concurrently, so their totals can exceed elapsed analysis time.
+Use a separate build with profiling disabled to measure end-to-end performance.
+
+### Compilation Costs by Origin
+
+A full Native Image build with `-H:+PrintMethodFlowProfile` also writes _method_compilation_profile_ followed by the image name, timestamp, and _.csv_ extension.
+The compilation report groups tasks by declaring module or code source, source location, phase, and outcome.
+The phases are `hosted_parse`, `inline`, and `compile`.
+The `tasks` column counts completed measurements.
+The `cpu_ns` column reports worker CPU time, or `worker_ns` reports elapsed worker time when the CPU counter is unavailable.
+The `compile` rows also show where the worker spent that time.
+Columns starting with `lookup_` cover preparing a cache key, checking the archive, and restoring a match.
+Columns starting with `prefix_` cover the compiler phases run to reach the inlining checkpoint.
+Columns starting with `compiler_` cover Graal compilation after a miss, including code generation.
+Columns starting with `capture_` cover encoding the result and comparing it with a recorded compilation during verification.
+These columns use the same `_cpu_ns` or `_worker_ns` suffix as the total.
+The total already includes these costs.
+
+The `code_reused` outcome identifies a hit before high-tier optimization.
+The outcomes `code_deopt_record`, `code_deopt_verify`, and `code_deopt_reused` identify deoptimization targets separately from ordinary compilations.
+For explicit archives, `code_post_inline_record`, `code_post_inline_verify`, and `code_post_inline_reused` identify recordings, verification matches, and reuse after hosted inlining.
+When the Truffle host inliner loads a callee graph, the corresponding outcomes are `code_post_host_inline_record`, `code_post_host_inline_verify`, and `code_post_host_inline_reused`.
+These outcomes indicate that the inliner examined a callee, even if it eventually retained the call.
+A hit at this stage includes time spent running the inliners and binding the entry.
+
+Add `-J-Dsvm.roteCode.explain=true` during recording to group graph rejections by their first cause.
+For example, `code_post_host_inline_ineligible/indirect-call` measures compilations that still contain an indirect call after the Truffle host inliner examined a callee.
+The time in that row includes the work to finish those compilations.
+It does not estimate how much of the time a cache hit could save.
+A read-only build skips fingerprinting when the archive lacks an entry, so that build usually reports `code_no_entry` instead.
+
+With `-J-Dsvm.graphCache.trace=true`, the `Rote restored bindings` line counts reused compilations by feature.
+The `method_load` count covers dispatch table lookups and `method_reference` covers method addresses that the linker must resolve.
+The `arraycopy`, `copy_of`, and `sdk_root` counts cover array copies, copies that create a new array, and SDK constants reached through static fields.
+A method can contribute to more than one count.
+
+Use the same JARs, compiler settings, and application revision when comparing the CPU time of those tasks with a build that has code reuse disabled.
+A hit does not tell you what a fresh compilation would have cost.
+
+From a source checkout, use the following command to combine the two reports from the same build.
+Replace the example paths with your own files.
+
+```shell
+python3 ci/elide/profile-rote-cost.py --flow reports/flow.csv --compile reports/compile.csv \
+    --trace build.log --top 20
+```
+
+The optional `--trace` input reads the log of a build with `-J-Dsvm.graphCache.trace=true`.
+Use `--json` for machine-readable output.
+Compare the same input JARs, target, and compiler settings with and without reuse.
+Method CPU time excludes other work such as global propagation, image layout, and linking.
+
+For an elapsed-time comparison, run the small Truffle benchmark from a source checkout on Linux.
+It requires a staged SDK with Rote data and locally built Truffle and SDK JARs.
+Pass `--truffle-classpath` to specify the JARs explicitly.
+
+```shell
+python3 ci/elide/check-rote-inlining.py "$JAVA_HOME" --truffle --phase-benchmark \
+    --work-dir ./measurements --roots 16 --pairs 2
+```
+
+The benchmark records and verifies a code archive, edits the application, and compares three builds of the edited application.
+The first disables Rote, the second enables graph and analysis reuse, and the third also reuses compiled code.
+The benchmark reverses the order on alternate repetitions and keeps bitcode linkage disabled in all three modes.
+Each timed build writes _phases.json_ under the work directory.
+The `stage_ms` values measure elapsed milliseconds.
+For example, `classlist` measures class discovery, `analysis` includes global propagation, and `link` measures the native linker invocation.
+The `write` time includes linking.
+Do not add nested stage times or worker CPU times to the elapsed build time.
 
 ## Report Files
 

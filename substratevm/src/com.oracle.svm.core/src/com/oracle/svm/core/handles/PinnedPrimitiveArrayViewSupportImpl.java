@@ -93,7 +93,9 @@ final class PinnedPrimitiveArrayViewFeature implements InternalFeature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
         if (!ImageSingletons.contains(PrimitiveArrayViewSupport.class)) {
-            ImageSingletons.add(PrimitiveArrayViewSupport.class, new PinnedPrimitiveArrayViewSupportImpl());
+            // EA.03 registers its copying implementation under the original key.
+            Class<com.oracle.svm.core.handles.PrimitiveArrayViewSupport> legacy = com.oracle.svm.core.handles.PrimitiveArrayViewSupport.class;
+            ImageSingletons.add(PrimitiveArrayViewSupport.class, ImageSingletons.contains(legacy) ? ImageSingletons.lookup(legacy) : new PinnedPrimitiveArrayViewSupportImpl());
         }
     }
 }

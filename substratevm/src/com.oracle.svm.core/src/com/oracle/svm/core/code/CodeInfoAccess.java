@@ -35,17 +35,19 @@ import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.compress.CompressedBlob;
+import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.compress.HeapBlobMemory;
 import com.oracle.svm.core.compress.HeapBlobProfile;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.shared.config.ObjectLayout;
-import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
 import com.oracle.svm.shared.NeverInline;
 import com.oracle.svm.core.AssertionsSupport;
 import com.oracle.svm.guest.staging.core.c.NonmovableArray;
 import com.oracle.svm.core.c.NonmovableArrays;
 import com.oracle.svm.guest.staging.core.c.NonmovableObjectArray;
+import com.oracle.svm.core.code.FrameInfoDecoder.ConstantAccess;
 import com.oracle.svm.core.deopt.SubstrateInstalledCode;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
 import com.oracle.svm.guest.staging.core.heap.Heap;
@@ -55,7 +57,6 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.UnsignedUtils;
 import com.oracle.svm.shared.util.VMError;
-import com.oracle.svm.core.code.FrameInfoDecoder.ConstantAccess;
 
 import jdk.graal.compiler.api.replacements.Fold;
 import jdk.graal.compiler.nodes.PauseNode;
@@ -476,19 +477,34 @@ public final class CodeInfoAccess {
      */
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public static void ensureFrameInfoAvailable(CodeInfo info, long index) {
+        ensureFrameInfoAvailable(info, index, true);
+    }
+
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    static void ensureFrameInfoAvailable(CodeInfo info, long index, boolean sliceStart) {
+        /*
+         * A shared layer may serve an application layer with different compression settings.
+         * In a standalone image the builder never creates compressed or outlined frame chunks
+         * when compression is disabled. Fold this before analysis reaches the native decoder.
+         */
+        if (!CompressedBlobOptions.isEnabled() && !ImageLayerBuildingSupport.buildingImageLayer()) {
+            return;
+        }
         CodeInfoImpl impl = cast(info);
         NonmovableArray<Integer> states = impl.getFrameInfoChunkStates();
         if (states.isNull()) {
             return;
         }
-        CompressedBlob blob = ImageCodeInfo.getFrameInfoBlob(info);
+        ImageCodeInfo image = ImageCodeInfo.forCodeInfo(info);
+        CompressedBlob blob = image.frameInfoBlob;
         int length = blob.getUncompressedLength();
         if (index < 0 || index >= length) {
             return;
         }
         int first = blob.getChunkIndex((int) index);
         ensureFrameInfoChunk(impl, blob, states, first);
-        long windowEnd = index + blob.getChunkLength(0);
+        /* Only a slice near a chunk boundary can require a second inflation. */
+        long windowEnd = index + image.frameInfoMaxSliceBytes;
         if (windowEnd > length) {
             windowEnd = length;
         }
@@ -497,7 +513,7 @@ public final class CodeInfoAccess {
              * Slices read by ordinary stack walks end before the deoptimization-entry frames, so
              * their window must not reach into outlined chunks, whose role may not be mapped.
              */
-            int deoptStart = ImageCodeInfo.getFrameInfoDeoptStart(info);
+            int deoptStart = image.frameInfoDeoptStart;
             if (index < deoptStart && windowEnd > deoptStart) {
                 windowEnd = deoptStart;
             }
@@ -507,20 +523,55 @@ public final class CodeInfoAccess {
         if (last != first) {
             ensureFrameInfoChunk(impl, blob, states, last);
         }
+        if (HeapBlobProfile.isSupported() && sliceStart && image.frameSamples != null && index < image.frameInfoDeoptStart) {
+            /* Racing readers may select either valid slice. Decode the sample only at shutdown. */
+            int slot = (int) index >>> ImageCodeInfo.SAMPLE_SHIFT;
+            if (image.frameSamples[slot] == 0) {
+                image.frameSamples[slot] = (int) index + 1;
+            }
+        }
     }
 
     /**
-     * Reports the chunks of compressed frame information that were inflated so far, with the hash of
-     * their contents, for heap-blob profiles.
+     * Reports sampled source slices and falls back to exact content hashes for other chunks.
      */
-    static void recordInflatedFrameInfoChunks(CodeInfo info, CompressedBlob blob, HeapBlobProfile.Recorder recorder) {
+    static void recordInflatedFrameInfoChunks(CodeInfo info, ImageCodeInfo image, HeapBlobProfile.Recorder recorder) {
+        CompressedBlob blob = image.frameInfoBlob;
         CodeInfoImpl impl = cast(info);
         NonmovableArray<Integer> states = impl.getFrameInfoChunkStates();
         if (states.isNull()) {
             return;
         }
+        boolean[] sampled = new boolean[blob.getChunkCount()];
+        if (image.frameSamples != null) {
+            for (int sample : image.frameSamples) {
+                if (sample == 0) {
+                    continue;
+                }
+                int index = sample - 1;
+                int chunk = blob.getChunkIndex(index);
+                if (NonmovableArrays.getInt(states, chunk) != FRAME_INFO_CHUNK_READY) {
+                    continue;
+                }
+                /* Recheck the complete read window before accessing the raw array. */
+                ensureFrameInfoAvailable(info, index, false);
+                ReusableTypeReader reader = new ReusableTypeReader(impl.getFrameInfoEncodings(), index);
+                if (reader.getSVInt() == FrameInfoDecoder.UNCOMPRESSED_FRAME_SLICE_MARKER) {
+                    continue;
+                }
+                reader.setByteIndex(index);
+                FrameInfoQueryResult frame = FrameInfoDecoder.decodeFrameInfo(false, reader, info, FrameInfoDecoder.SubstrateConstantAccess);
+                long hash = 0;
+                for (; frame != null; frame = frame.getCaller()) {
+                    hash = HeapBlobProfile.appendFrame(hash, frame.getSourceClass(), frame.getSourceMethodName(), frame.getSourceLineNumber());
+                }
+                recorder.frame(hash);
+                sampled[chunk] = true;
+            }
+        }
+        /* Keep exact chunk matching for reads without a sampled source slice. */
         for (int chunk = 0; chunk < blob.getChunkCount(); chunk++) {
-            if (NonmovableArrays.getInt(states, chunk) == FRAME_INFO_CHUNK_READY) {
+            if (!sampled[chunk] && NonmovableArrays.getInt(states, chunk) == FRAME_INFO_CHUNK_READY) {
                 Pointer data = NonmovableArrays.addressOf(impl.getFrameInfoEncodings(), blob.getChunkStart(chunk));
                 recorder.chunk(HeapBlobProfile.FRAME_INFORMATION, chunk, HeapBlobProfile.hash(data, blob.getChunkLength(chunk)));
             }

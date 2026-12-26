@@ -34,6 +34,7 @@ import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.CallTarget;
 import com.oracle.truffle.api.frame.VirtualFrame;
+import com.oracle.truffle.api.nodes.DirectCallNode;
 import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 
@@ -110,7 +111,44 @@ public class TruffleCodeRootsProbe {
                 context.leave();
             }
         }
+        checkTypedAdapter();
         System.out.println("Truffle code roots probe passed");
+    }
+
+    private static void checkTypedAdapter() {
+        // Keep the call out of line so the compiled caller must use the C2I adapter.
+        try (Context context = Context.newBuilder("gc-probe").allowExperimentalOptions(true)
+                        .option("compiler.Inlining", "false").option("engine.BackgroundCompilation", "false").option("engine.CompilationFailureAction", "Throw").build()) {
+            context.eval("gc-probe", "initialize");
+            context.enter();
+            try {
+                CallTarget callee = new RootNode(language) {
+                    @Override
+                    public Object execute(VirtualFrame frame) {
+                        Object[] arguments = frame.getArguments();
+                        return (int) arguments[0] + (int) arguments[1];
+                    }
+                }.getCallTarget();
+                OptimizedCallTarget caller = (OptimizedCallTarget) new RootNode(language) {
+                    @Child private DirectCallNode call = DirectCallNode.create(callee);
+
+                    @Override
+                    public Object execute(VirtualFrame frame) {
+                        return call.call(1000, frame.getArguments()[0]);
+                    }
+                }.getCallTarget();
+
+                // Profile two integer parameters. The second boxing follows the first array store.
+                caller.call(2000);
+                caller.compile(true);
+                caller.waitForCompilation();
+                if (!caller.isValid() || (int) caller.call(3000) != 4000 || !caller.isValid()) {
+                    throw new AssertionError("Compiled caller failed to pass boxed arguments to the interpreter");
+                }
+            } finally {
+                context.leave();
+            }
+        }
     }
 
     private static void checkCodeRoots() {

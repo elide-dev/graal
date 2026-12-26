@@ -45,6 +45,7 @@ import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.constraints.UnsupportedFeatures;
 import com.oracle.graal.pointsto.flow.AlwaysEnabledPredicateFlow;
 import com.oracle.graal.pointsto.flow.AnyPrimitiveSourceTypeFlow;
+import com.oracle.graal.pointsto.flow.EncodedGraphProbe;
 import com.oracle.graal.pointsto.flow.FormalParamTypeFlow;
 import com.oracle.graal.pointsto.flow.InvokeTypeFlow;
 import com.oracle.graal.pointsto.flow.MethodFlowsGraph;
@@ -52,6 +53,7 @@ import com.oracle.graal.pointsto.flow.MethodFlowsGraphInfo;
 import com.oracle.graal.pointsto.flow.MethodTypeFlowBuilder;
 import com.oracle.graal.pointsto.flow.OffsetLoadTypeFlow.UnsafeLoadTypeFlow;
 import com.oracle.graal.pointsto.flow.OffsetStoreTypeFlow.UnsafeStoreTypeFlow;
+import com.oracle.graal.pointsto.flow.PlatformGraphCache;
 import com.oracle.graal.pointsto.flow.PreSaturatedTypeFlow;
 import com.oracle.graal.pointsto.flow.TypeFlow;
 import com.oracle.graal.pointsto.meta.AnalysisField;
@@ -61,6 +63,8 @@ import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisField;
 import com.oracle.graal.pointsto.meta.PointsToAnalysisMethod;
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
+import com.oracle.graal.pointsto.reports.MethodFlowProfile;
 import com.oracle.graal.pointsto.reports.StatisticsPrinter;
 import com.oracle.graal.pointsto.typestate.AnyPrimitiveTypeState;
 import com.oracle.graal.pointsto.typestate.PointsToStats;
@@ -114,6 +118,10 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
     private PreSaturatedTypeFlow preSaturatedSourceTypeFlow;
 
     protected final boolean trackTypeFlowInputs;
+    private final MethodFlowProfile methodFlowProfile;
+    private PlatformGraphCache platformGraphCache;
+    private volatile boolean graphCacheInitialized;
+    private final EncodedGraphProbe graphProbe = EncodedGraphProbe.open();
     protected final boolean reportAnalysisStatistics;
     protected final boolean reportTypeStateMemoryFootprint;
 
@@ -160,6 +168,7 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         objectType.getTypeFlow(this, true);
 
         trackTypeFlowInputs = PointstoOptions.TrackInputFlows.getValue(options);
+        methodFlowProfile = AnalysisReportsOptions.PrintMethodFlowProfile.getValue(options) ? new MethodFlowProfile() : null;
         reportAnalysisStatistics = PointstoOptions.PrintPointsToStatistics.getValue(options);
         reportTypeStateMemoryFootprint = PointstoOptions.PrintTypeStateMemoryFootprint.getValue(options);
         if (reportAnalysisStatistics || reportTypeStateMemoryFootprint) {
@@ -252,6 +261,41 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
         return trackTypeFlowInputs;
     }
 
+    /** Exact SDK and binary JAR binding for explicit compilation archives. */
+    public String roteArtifact(AnalysisType owner) {
+        return graphCacheInitialized && platformGraphCache != null ? platformGraphCache.artifact(owner) : null;
+    }
+
+    public PlatformGraphCache flowCache() {
+        return graphCacheInitialized ? platformGraphCache : null;
+    }
+
+    public PlatformGraphCache methodSummary(AnalysisMethod method) {
+        return graphCacheInitialized && platformGraphCache != null && platformGraphCache.hasSummary(method) ? platformGraphCache : null;
+    }
+
+    public PlatformGraphCache getPlatformGraphCache(boolean retainLocals) {
+        if (!graphCacheInitialized) {
+            initializeGraphCache(retainLocals);
+        }
+        return platformGraphCache;
+    }
+
+    private synchronized void initializeGraphCache(boolean retainLocals) {
+        if (!graphCacheInitialized) {
+            platformGraphCache = PlatformGraphCache.open(retainLocals, getHostVM());
+            graphCacheInitialized = true;
+        }
+    }
+
+    public EncodedGraphProbe getGraphProbe() {
+        return graphProbe;
+    }
+
+    public MethodFlowProfile getMethodFlowProfile() {
+        return methodFlowProfile;
+    }
+
     public boolean reportAnalysisStatistics() {
         return reportAnalysisStatistics;
     }
@@ -332,6 +376,13 @@ public abstract class PointsToAnalysis extends AbstractAnalysisEngine {
 
     @Override
     public void cleanupAfterAnalysis() {
+        if (platformGraphCache != null) {
+            platformGraphCache.finish();
+        }
+        if (graphProbe != null) {
+            universe.releaseGraphSymbols();
+            graphProbe.finish();
+        }
         super.cleanupAfterAnalysis();
         anyPrimitiveSourceTypeFlow = null;
         alwaysEnabledPredicateFlow = null;

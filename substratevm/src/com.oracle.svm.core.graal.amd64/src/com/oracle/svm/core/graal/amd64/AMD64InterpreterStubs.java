@@ -743,12 +743,6 @@ public class AMD64InterpreterStubs {
         long getAbiGpRet();
 
         @RawField
-        void setAbiFpRet(long val);
-
-        @RawField
-        long getAbiFpRet();
-
-        @RawField
         long getAbiGp0();
 
         @RawField
@@ -864,11 +858,6 @@ public class AMD64InterpreterStubs {
     @Fold
     public static int offsetAbiGpRet() {
         return OffsetOf.get(InterpreterDataAMD64.class, "AbiGpRet");
-    }
-
-    @Fold
-    public static int offsetAbiFpRet() {
-        return OffsetOf.get(InterpreterDataAMD64.class, "AbiFpRet");
     }
 
     @SingletonTraits(access = RuntimeAccessOnly.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = DisallowLayered.class)
@@ -1082,18 +1071,6 @@ public class AMD64InterpreterStubs {
         @Uninterruptible(reason = REASON_RAW_POINTER, callerMustBe = true)
         public void setGpReturn(Pointer data, long gpReturn) {
             ((InterpreterDataAMD64) data).setAbiGpRet(gpReturn);
-        }
-
-        @Override
-        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public long getFpReturn(Pointer data) {
-            return ((InterpreterDataAMD64) data).getAbiFpRet();
-        }
-
-        @Override
-        @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
-        public void setFpReturn(Pointer data, long fpReturn) {
-            ((InterpreterDataAMD64) data).setAbiFpRet(fpReturn);
         }
 
         @Override

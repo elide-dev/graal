@@ -32,6 +32,7 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.lang.constant.DirectMethodHandleDesc.Kind;
+import java.lang.foreign.AddressLayout;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
@@ -45,6 +46,7 @@ import java.lang.reflect.Executable;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Deque;
@@ -81,7 +83,6 @@ import com.oracle.graal.pointsto.meta.AnalysisMetaAccess;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.meta.AnalysisUniverse;
-import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.configure.ConfigurationParser;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.ForeignSupport;
@@ -1239,6 +1240,14 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                         "jdk.internal.foreign.HeapMemorySegmentImpl$OfDouble")) {
             Class<?> concreteHeapSegmentImpl = ReflectionUtil.lookupClass(heapSegmentImpl);
             registerSafeArenaAccessorMethod(metaAccess, ReflectionUtil.lookupMethod(concreteHeapSegmentImpl, "unsafeGetBase"));
+            for (Method method : concreteHeapSegmentImpl.getDeclaredMethods()) {
+                if (method.isBridge() && method.isSynthetic() && method.getParameterCount() == 0 &&
+                                ((method.getName().equals("unsafeGetBase") && method.getReturnType() == Object.class) ||
+                                                (method.getName().equals("unsafeGetOffset") && method.getReturnType() == long.class))) {
+                    // The covariant bridge forwards to an accessor checked below, but may not be inlined.
+                    registerSafeArenaAccessorMethod(metaAccess, method);
+                }
+            }
         }
 
         /*
@@ -1279,7 +1288,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
     private void verifySegmentAccessorImplementations(MetaAccessProvider metaAccess, Class<?> klass) {
         VMError.guarantee(klass.isSealed() || Modifier.isFinal(klass.getModifiers()), "Memory segment implementation %s must be sealed or final", klass.getName());
         for (Method method : klass.getDeclaredMethods()) {
-            if ((method.getName().equals("unsafeGetBase") || method.getName().equals("unsafeGetOffset")) && !Modifier.isAbstract(method.getModifiers()) && !method.isBridge()) {
+            if ((method.getName().equals("unsafeGetBase") || method.getName().equals("unsafeGetOffset")) && !Modifier.isAbstract(method.getModifiers())) {
                 VMError.guarantee(neverAccessesSharedArenaMethods.contains(metaAccess.lookupJavaMethod(method)), "%s must be registered as safe arena accessor", method);
             }
         }
@@ -1332,13 +1341,10 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         ResolvedJavaMethod checkValidState = providers.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(MemorySessionImpl.class, "checkValidStateRaw"));
         ResolvedJavaMethod checkValidStateRawInRuntimeCompiledCode = providers.getMetaAccess().lookupJavaMethod(
                         ReflectionUtil.lookupMethod(SubstrateForeignUtil.class, "checkValidStateRawInRuntimeCompiledCode", MemorySessionImpl.class));
-        plugins.appendNodePlugin(new NodePlugin() {
+        plugins.appendNodePlugin(new ForeignHostedSupport.RuntimeInvokePlugin(new NodePlugin() {
             @Override
             public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod method, ValueNode[] args) {
                 if (!checkValidState.equals(method)) {
-                    return false;
-                }
-                if (MethodVariant.isOriginalMethod(b.getMethod())) { // not for hosted compilation
                     return false;
                 }
                 if (!GuestAnnotationAccess.isAnnotationPresent(b.getMethod(), SharedArenaSupport.SCOPED_ANNOTATION)) {
@@ -1348,7 +1354,7 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
                 b.handleReplacedInvoke(mt, b.getInvokeReturnType().getJavaKind());
                 return true;
             }
-        });
+        }));
     }
 
     /**
@@ -1386,6 +1392,48 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         }
     }
 
+    /*
+     * Value layouts are value-based. Canonicalize equal layouts across parsing passes so a static
+     * final store in a run-time initialized class sees the same constant each time. The existing
+     * varHandle plugin then specializes the access without changing the segment checks.
+     */
+    private final ConcurrentMap<ValueLayout, ValueLayout> foldedLayouts = new ConcurrentHashMap<>();
+
+    private final class FoldValueLayoutPlugin extends RequiredInvocationPlugin {
+        FoldValueLayoutPlugin(String name, Class<?> argumentType) {
+            super(name, Receiver.class, argumentType);
+        }
+
+        @Override
+        public boolean apply(GraphBuilderContext b, ResolvedJavaMethod targetMethod, Receiver receiver, ValueNode argument) {
+            ValueNode value = receiver.get(false);
+            if (!value.isJavaConstant() || value.isNullConstant() || !argument.isJavaConstant() || argument.isNullConstant()) {
+                return false;
+            }
+            if (!(b.getSnippetReflection().asObject(Object.class, value.asJavaConstant()) instanceof ValueLayout layout) || layout instanceof AddressLayout) {
+                return false;
+            }
+            ValueLayout result;
+            if (argument.getStackKind() == JavaKind.Long) {
+                try {
+                    result = layout.withByteAlignment(argument.asJavaConstant().asLong());
+                } catch (IllegalArgumentException e) {
+                    /* Let the original call throw at run time. */
+                    return false;
+                }
+            } else {
+                ByteOrder order = b.getSnippetReflection().asObject(ByteOrder.class, argument.asJavaConstant());
+                if (order == null) {
+                    return false;
+                }
+                result = layout.withOrder(order);
+            }
+            ValueLayout canonical = foldedLayouts.computeIfAbsent(result, Function.identity());
+            b.addPush(JavaKind.Object, ConstantNode.forConstant(b.getSnippetReflection().forObject(canonical), b.getMetaAccess(), b.getGraph()));
+            return true;
+        }
+    }
+
     @Override
     public void registerInvocationPlugins(Providers providers, Plugins plugins, ParsingReason reason) {
         InvocationPlugins.Registration valueLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), ValueLayout.class);
@@ -1394,6 +1442,9 @@ public class ForeignFunctionsFeature implements InternalFeature, ForeignHostedSu
         Class<?> abstractValueLayout = ReflectionUtil.lookupClass("jdk.internal.foreign.layout.ValueLayouts$AbstractValueLayout");
         Method varHandle = ReflectionUtil.lookupMethod(abstractValueLayout, "varHandle");
         InvocationPlugins.Registration abstractValueLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), abstractValueLayout);
+        abstractValueLayoutRegistration.register(new FoldValueLayoutPlugin("withOrder", ByteOrder.class));
+        InvocationPlugins.Registration abstractLayoutRegistration = new InvocationPlugins.Registration(plugins.getInvocationPlugins(), abstractValueLayout.getSuperclass());
+        abstractLayoutRegistration.register(new FoldValueLayoutPlugin("withByteAlignment", long.class));
         abstractValueLayoutRegistration.register(new FoldValueLayoutVarHandlePlugin(abstractValueLayout, rcv -> ReflectionUtil.invokeMethod(varHandle, rcv)));
     }
 

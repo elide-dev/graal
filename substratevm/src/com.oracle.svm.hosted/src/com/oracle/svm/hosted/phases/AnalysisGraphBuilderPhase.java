@@ -31,16 +31,33 @@ import java.lang.invoke.WrongMethodTypeException;
 import java.lang.reflect.Member;
 import java.util.List;
 
+import com.oracle.graal.pointsto.PointsToAnalysis;
+import com.oracle.graal.pointsto.flow.PlatformGraphCache;
+import com.oracle.graal.pointsto.flow.RoteFlowRecipe;
+import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
+import com.oracle.svm.core.annotate.Delete;
+import com.oracle.svm.core.annotate.InjectAccessors;
+import com.oracle.svm.core.graal.word.SubstrateWordOperationPlugins;
+import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
+import com.oracle.svm.hosted.BytecodeHandlerInvokePlugin;
+import com.oracle.svm.hosted.ForeignHostedSupport;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.bootstrap.BootstrapMethodConfiguration;
+import com.oracle.svm.hosted.code.RoteBitcode;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.dynamicaccessinference.ConstantExpressionRegistry;
 import com.oracle.svm.hosted.lambda.LambdaParser;
+import com.oracle.svm.hosted.substitute.DeletedFieldsPlugin;
+import com.oracle.svm.hosted.substitute.DynamicHubPlugin;
 import com.oracle.svm.shared.util.ModuleSupport;
+import com.oracle.svm.util.GuestAnnotationAccess;
 
+import jdk.graal.compiler.bytecode.Bytecodes;
+import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.core.common.type.TypeReference;
+import jdk.graal.compiler.graph.NodeClass;
 import jdk.graal.compiler.java.BciBlockMapping;
 import jdk.graal.compiler.java.BytecodeParser;
 import jdk.graal.compiler.java.FrameStateBuilder;
@@ -74,6 +91,7 @@ import jdk.graal.compiler.nodes.java.NewArrayNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.graal.compiler.phases.OptimisticOptimizations;
+import jdk.graal.compiler.phases.util.BytecodeInterpreterAnnotations;
 import jdk.vm.ci.meta.ConstantPool.BootstrapMethodInvocation;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
@@ -82,16 +100,82 @@ import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.UnresolvedJavaType;
+import jdk.vm.ci.runtime.JVMCI;
 
-public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase {
+public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implements PlatformGraphCache.FinalGraphSupport {
     private static final String DIRECT_METHOD_HANDLE_STATIC_ACCESSOR_NAME = "java.lang.invoke.DirectMethodHandle$StaticAccessor";
 
     protected final SVMHost hostVM;
+    private final boolean ordinaryParse;
 
     public AnalysisGraphBuilderPhase(CoreProviders providers,
                     GraphBuilderConfiguration graphBuilderConfig, OptimisticOptimizations optimisticOpts, IntrinsicContext initialIntrinsicContext, SVMHost hostVM) {
         super(providers, graphBuilderConfig, optimisticOpts, initialIntrinsicContext);
         this.hostVM = hostVM;
+        ordinaryParse = initialIntrinsicContext == null && optimisticOpts == OptimisticOptimizations.NONE;
+    }
+
+    @Override
+    protected void run(StructuredGraph graph) {
+        if (ordinaryParse && getClass() == AnalysisGraphBuilderPhase.class && graph.method() instanceof AnalysisMethod method &&
+                        method.getUniverse().getBigbang() instanceof PointsToAnalysis analysis && !hostVM.buildingImageLayer()) {
+            var cache = analysis.getPlatformGraphCache(graphBuilderConfig.retainLocalVariables());
+            if (cache != null && !cache.isFinalGraphCache()) {
+                cache.parse(analysis, method, graph, graphBuilderConfig, () -> super.run(graph), () -> inferExpressions(method));
+                return;
+            }
+        }
+        super.run(graph);
+    }
+
+    @Override
+    public void registerBitcode(AnalysisMethod method, PlatformGraphCache.Bitcode module, String symbol) {
+        RoteBitcode.register(method, module, symbol);
+    }
+
+    private void inferExpressions(AnalysisMethod method) {
+        var registry = hostVM.getConstantExpressionRegistry();
+        if (registry != null) {
+            registry.inferConstantExpressions(new ResolvedJavaMethodBytecode(method));
+        }
+    }
+
+    @Override
+    public String configuration(PointsToAnalysis analysis, AnalysisMethod method) {
+        if (!ordinaryParse || getClass() != AnalysisGraphBuilderPhase.class || BytecodeInterpreterAnnotations.hasBytecodeInterpreterHandlerConfig(method)) {
+            return null;
+        }
+        return hostVM.encodedGraphConfiguration(analysis, method);
+    }
+
+    @Override
+    public boolean isInactiveNodePlugin(NodePlugin plugin) {
+        // Truffle and Crema install this plugin. Both handler dispatch and switch extensions
+        // require a handler config on the enclosing method. Such methods are excluded above,
+        // so handleInvoke registers neither stubs nor graph-local exception dispatch metadata.
+        // The foreign invoke wrapper only runs on non-original variants, also excluded.
+        return plugin instanceof BytecodeHandlerInvokePlugin || plugin instanceof ForeignHostedSupport.RuntimeInvokePlugin;
+    }
+
+    @Override
+    public NodeClass<?> callTargetClass() {
+        return SubstrateMethodCallTargetNode.TYPE;
+    }
+
+    @Override
+    public boolean canReplay(StructuredGraph graph) {
+        return SVMHost.canReplayGraph(graph);
+    }
+
+    @Override
+    public boolean isTrivial(AnalysisMethod method) {
+        return hostVM.isAnalysisTrivialMethod(method);
+    }
+
+    @Override
+    public void replay(AnalysisMethod method, boolean trivial) {
+        inferExpressions(method);
+        hostVM.replayEncodedGraph(method, trivial);
     }
 
     @Override
@@ -102,6 +186,8 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase {
     public static class AnalysisBytecodeParser extends SharedBytecodeParser {
 
         private final SVMHost hostVM;
+        private RoteFlowRecipe.Node[] flow;
+        private int nextFlowNode;
 
         @SuppressWarnings("this-escape")
         protected AnalysisBytecodeParser(GraphBuilderPhase.Instance graphBuilderInstance, StructuredGraph graph, BytecodeParser parent, ResolvedJavaMethod method, int entryBCI,
@@ -117,6 +203,150 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase {
                 constantExpressionRegistry.inferConstantExpressions(getCode());
             }
             super.build(startInstruction, startFrameState);
+        }
+
+        @Override
+        protected boolean restoreAnalysisGraph(FrameStateBuilder startFrameState) {
+            if (getParent() == null && !parsingIntrinsic() && !graph.isOSR() && method instanceof AnalysisMethod original && original.equals(graph.method()) &&
+                            getGraphBuilderInstance() instanceof AnalysisGraphBuilderPhase phase && original.getUniverse().getBigbang() instanceof PointsToAnalysis analysis &&
+                            analysis.getGraphProbe() == null && !hostVM.buildingImageLayer()) {
+                var cache = analysis.getPlatformGraphCache(graphBuilderConfig.retainLocalVariables());
+                if (cache != null) {
+                    if (cache.restoreMethodGraph(analysis, original, graph, graphBuilderConfig, phase, startFrameState, this::restoreAccess)) {
+                        return true;
+                    }
+                    var bound = cache.boundFlow(original);
+                    if (bound != null) {
+                        flow = bound.nodes();
+                        nextFlowNode = original.getSignature().getParameterCount(!original.isStatic());
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static JavaKind stackKind(char kind) {
+            return kind == 'L' ? JavaKind.Object : JavaKind.fromPrimitiveOrVoidTypeChar(kind);
+        }
+
+        /*
+         * Replay the checked straight-line definition order. Keep the host block map so invokes
+         * can split at exceptional exits, and use the live parser for all plugin-sensitive nodes.
+         * In particular, a symbolic target is never treated as proof of a unique dispatch target.
+         */
+        @Override
+        @SuppressWarnings("try")
+        protected void iterateBytecodesForBlock(BciBlockMapping.BciBlock block) {
+            if (flow == null || nextFlowNode >= flow.length || flow[nextFlowNode].bci() != block.getStartBci() || isMethodDeoptTarget()) {
+                super.iterateBytecodesForBlock(block);
+                return;
+            }
+            while (nextFlowNode < flow.length) {
+                var node = flow[nextFlowNode++];
+                stream.setBCI(node.bci());
+                try (var context = graph.trackNodeSourcePosition() ? graph.withNodeSourcePosition(createBytecodePosition()) : null) {
+                    int op = node.opcode();
+                    if (op >= Bytecodes.ILOAD && op <= Bytecodes.ALOAD_3) {
+                        loadLocal(node.operand(), stackKind(node.kind()));
+                    } else if (op >= Bytecodes.ISTORE && op <= Bytecodes.ASTORE_3) {
+                        var input = flow[node.inputs()[0]];
+                        storeLocal(stackKind(input.kind()), node.operand());
+                    } else {
+                        switch (op) {
+                            case Bytecodes.NEW -> genNewInstance(stream.readCPI());
+                            case Bytecodes.GETSTATIC -> genGetStatic(stream.readCPI(), op);
+                            case Bytecodes.PUTSTATIC -> genPutStatic(stream.readCPI(), op);
+                            case Bytecodes.GETFIELD -> genGetField(stream.readCPI(), op);
+                            case Bytecodes.PUTFIELD -> genPutField(stream.readCPI(), op);
+                            case Bytecodes.INVOKEVIRTUAL -> genInvokeVirtual(stream.readCPI(), op);
+                            case Bytecodes.INVOKESPECIAL -> genInvokeSpecial(stream.readCPI(), op);
+                            case Bytecodes.INVOKESTATIC -> genInvokeStatic(stream.readCPI(), op);
+                            case Bytecodes.INVOKEINTERFACE -> genInvokeInterface(stream.readCPI(), op);
+                            default -> processBytecode(node.bci(), op);
+                        }
+                    }
+                }
+                if (lastInstr == null || lastInstr.next() != null) {
+                    return;
+                }
+                assert checkLastInstruction();
+                if (node.bci() == block.getEndBci() && nextFlowNode < flow.length) {
+                    stream.next();
+                    appendGoto(block.getSuccessor(0));
+                    return;
+                }
+            }
+        }
+
+        /*
+         * A replacement invocation or a throwing plugin needs the full parser's block map.
+         * Only use field handlers known to preserve this single block for an unmodified field
+         * on the non-null receiver. Still invoke those handlers through genGetField/genPutField.
+         */
+        private static final ClassValue<Boolean> ACCESS_PLUGINS = new ClassValue<>() {
+            @Override
+            protected Boolean computeValue(Class<?> type) {
+                if (type == ConstantFoldLoadFieldPlugin.class || type == SubstrateWordOperationPlugins.class || type == DeletedFieldsPlugin.class ||
+                                type == InjectedAccessorsPlugin.class || type == DynamicHubPlugin.class) {
+                    return true;
+                }
+                try {
+                    // Plugins live in the builder JVM. Resolve the two default methods there,
+                    // without introducing their implementation classes into the guest universe.
+                    var meta = JVMCI.getRuntime().getHostJVMCIBackend().getMetaAccess();
+                    var plugin = meta.lookupJavaType(type);
+                    var defaults = meta.lookupJavaType(NodePlugin.class);
+                    for (var member : defaults.getDeclaredMethods()) {
+                        if ((member.getName().equals("handleLoadField") || member.getName().equals("handleStoreField")) &&
+                                        !member.equals(plugin.resolveConcreteMethod(member, defaults))) {
+                            return false;
+                        }
+                    }
+                    return true;
+                } catch (LinkageError | SecurityException unavailable) {
+                    return false;
+                }
+            }
+        };
+
+        @SuppressWarnings("try")
+        private boolean restoreAccess(FrameStateBuilder startFrame, AnalysisField field, int fieldBCI, int index, ValueNode value, ValueNode result, boolean verify) {
+            if (field != null) {
+                if (GuestAnnotationAccess.isAnnotationPresent(field, Delete.class) || GuestAnnotationAccess.isAnnotationPresent(field, InjectAccessors.class)) {
+                    return false;
+                }
+                for (var plugin : graphBuilderConfig.getPlugins().getNodePlugins()) {
+                    if (!ACCESS_PLUGINS.get(plugin.getClass())) {
+                        return false;
+                    }
+                }
+            }
+            if (verify) {
+                return true;
+            }
+
+            frameState = startFrame;
+            lastInstr = graph.start();
+            stream.setBCI(0);
+            graph.start().setStateAfter(frameState.create(0, graph.start()));
+            if (field != null) {
+                stream.setBCI(fieldBCI);
+                try (var scope = graph.withNodeSourcePosition(createBytecodePosition())) {
+                    frameState.push(JavaKind.Object, frameState.loadLocal(0, JavaKind.Object));
+                    if (value == null) {
+                        genGetField(index, Bytecodes.GETFIELD);
+                        result = frameState.pop(field.getJavaKind());
+                    } else {
+                        frameState.push(field.getJavaKind(), value);
+                        genPutField(index, Bytecodes.PUTFIELD);
+                    }
+                }
+            }
+            stream.setBCI(method.getCodeSize() - 1);
+            try (var scope = graph.withNodeSourcePosition(createBytecodePosition())) {
+                genReturn(result, method.getSignature().getReturnKind().getStackKind());
+            }
+            return true;
         }
 
         @Override

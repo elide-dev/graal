@@ -35,11 +35,13 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.OutlinedDataProvider;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.os.VirtualMemoryProvider;
 import com.oracle.svm.core.os.VirtualMemoryProvider.Access;
 import com.oracle.svm.guest.staging.core.memory.UntrackedNullableNativeMemory;
 import com.oracle.svm.guest.staging.core.posix.PosixStat;
 import com.oracle.svm.guest.staging.core.posix.headers.Unistd;
+import com.oracle.svm.core.posix.cosmo.CosmoLibCSupplier;
 import com.oracle.svm.core.util.PointerUtils;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
@@ -206,7 +208,9 @@ public final class LinuxOutlinedDataProvider implements OutlinedDataProvider {
 class LinuxOutlinedDataProviderFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
-        if (!ImageSingletons.contains(OutlinedDataProvider.class)) {
+        // Layered images keep all blobs in the primary image and never use a mapping provider.
+        // The APE linker leaves outlined ELF sections in the separate debug file. Keep JIT and deoptimization data in the image.
+        if (!ImageLayerBuildingSupport.buildingImageLayer() && !CosmoLibCSupplier.isSelected() && !ImageSingletons.contains(OutlinedDataProvider.class)) {
             ImageSingletons.add(OutlinedDataProvider.class, new LinuxOutlinedDataProvider());
         }
     }

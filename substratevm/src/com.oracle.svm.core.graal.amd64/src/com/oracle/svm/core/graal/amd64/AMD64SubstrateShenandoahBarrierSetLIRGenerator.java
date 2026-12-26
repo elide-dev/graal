@@ -29,6 +29,7 @@ import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.code.ImageCodeInfoProvider;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahConstants;
 import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahBarrierSupport;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
@@ -39,7 +40,11 @@ import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
+import jdk.graal.compiler.asm.Label;
 import jdk.graal.compiler.asm.amd64.AMD64Address;
+import jdk.graal.compiler.asm.amd64.AMD64Assembler.AMD64MIOp;
+import jdk.graal.compiler.asm.amd64.AMD64Assembler.ConditionFlag;
+import jdk.graal.compiler.asm.amd64.AMD64BaseAssembler.OperandSize;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
 import jdk.graal.compiler.core.amd64.AMD64LIRGenerator;
 import jdk.graal.compiler.core.amd64.AMD64ReadBarrierSetLIRGenerator;
@@ -129,11 +134,37 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
             if (!indirect) {
                 AMD64Call.directCall(crb, masm, target, null, false, null);
             } else {
+                assert !scratch.equals(Register.None);
                 masm.movq(scratch, new AMD64Address(ReservedRegisters.singleton().getHeapBaseRegister(), codeStartDisplacement));
                 masm.addq(scratch, codeOffset);
                 AMD64Call.indirectCall(crb, masm, scratch, target, null);
             }
         }
+    }
+
+    /**
+     * Ordinary Java methods read the stack boundary through the thread register on entry, either
+     * in the prologue or in the stack overflow check snippet. Runtime compilations (including
+     * Truffle and Ristretto) use the snippet inserted by InsertStackOverflowCheckPhase. Only
+     * apply this reasoning to the ordinary runtime frame, excluding specialized frame contexts
+     * such as interpreter and deoptimization stubs. Retain the guard on entry points and code
+     * that can run before attachment or after detachment, including uninterruptible helpers.
+     */
+    static void skipIfUnattached(CompilationResultBuilder crb, AMD64MacroAssembler masm, Register thread, Label done) {
+        if (crb.frameContext instanceof SubstrateAMD64Backend.SubstrateAMD64FrameContext frame &&
+                        (SubstrateUtil.HOSTED || frame.getClass() == SubstrateAMD64Backend.SubstrateAMD64FrameContext.class)) {
+            SharedMethod method = frame.method;
+            if (method.needStackOverflowCheck() && !method.isEntryPoint() && !method.isForeignCallTarget() && !method.isSnippet()) {
+                return;
+            }
+        }
+        masm.testq(thread, thread);
+        masm.jcc(ConditionFlag.Zero, done);
+    }
+
+    /** Test the state byte in memory without a partial-register write or a scratch register. */
+    static void testGCState(AMD64MacroAssembler masm, Register thread, int mask) {
+        AMD64MIOp.TESTB.emit(masm, OperandSize.BYTE, new AMD64Address(thread, ShenandoahConstants.gcStateOffset()), mask);
     }
 
     @Override
@@ -151,13 +182,16 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
             case PHANTOM -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_PHANTOM;
         };
         ForeignCallLinkage linkage = tool.getForeignCalls().lookupForeignCall(descriptor);
-        Variable result = tool.newVariable(obj.getValueKind());
+        // Both paths define the stub's return register. Give the move out of it to the
+        // allocator so it can coalesce with subsequent uses and avoid a move after every call.
+        RegisterValue result = ((RegisterValue) linkage.getOutgoingCallingConvention().getReturn()).getRegister().asValue(obj.getValueKind());
         AMD64AddressValue loadAddress = ((AMD64LIRGenerator) tool).asAddressValue(address);
-        AllocatableValue tmp = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
-        AllocatableValue tmp2 = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
         tool.getResult().getFrameMapBuilder().callsMethod(linkage.getOutgoingCallingConvention());
-        tool.append(new AMD64SubstrateShenandoahLoadRefBarrierOp(result, tool.asAllocatable(obj), loadAddress, tmp, tmp2, linkage, StubCall.create(linkage), strength, notNull));
-        return result;
+        // A narrow reference can also be a full-width relative pointer. Only 32-bit offsets
+        // decoded against the heap base give the load barrier an unsigned lower bound.
+        boolean unsignedOffset = narrow && ObjectLayout.singleton().getReferenceSize() == Integer.BYTES && ImageSingletons.lookup(CompressEncoding.class).hasBase();
+        tool.append(new AMD64SubstrateShenandoahLoadRefBarrierOp(result, tool.asAllocatable(obj), loadAddress, linkage, StubCall.create(linkage), strength, notNull, unsignedOffset));
+        return tool.emitMove(result);
     }
 
     @Override
@@ -178,9 +212,7 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
         ForeignCallLinkage linkage = tool.getForeignCalls().lookupForeignCall(
                         useNarrow ? ShenandoahBarrierSupport.PRE_WRITE_BARRIER_NARROW : ShenandoahBarrierSupport.PRE_WRITE_BARRIER_WIDE);
         AMD64AddressValue addr = ((AMD64LIRGenerator) tool).asAddressValue(address);
-        AllocatableValue tmp = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
-        AllocatableValue preval = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
-        AllocatableValue buf = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
+        StubCall stubCall = StubCall.create(linkage);
         AllocatableValue preValue = valuePassed ? expectedObject : Value.ILLEGAL;
         // A wide (uncompressed) reference is always a full machine word. A narrow (compressed)
         // reference occupies 'referenceSize' bytes: 8 with isolates but without size-reducing
@@ -192,8 +224,11 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
         // Compression shift, so the barrier can decode a narrow reference (oop = heapBase + value <<
         // shift) inline when enqueuing it into the SATB buffer. It is 0 on Graal CE.
         int narrowShift = ImageSingletons.lookup(CompressEncoding.class).getShift();
+        boolean inlineEnqueue = !useNarrow || narrowShift == 0;
+        AllocatableValue tmp = inlineEnqueue || stubCall.indirect ? tool.newVariable(LIRKind.value(AMD64Kind.QWORD)) : Value.ILLEGAL;
+        AllocatableValue buf = inlineEnqueue ? tool.newVariable(LIRKind.value(AMD64Kind.QWORD)) : Value.ILLEGAL;
         tool.getResult().getFrameMapBuilder().callsMethod(linkage.getOutgoingCallingConvention());
-        tool.append(new AMD64SubstrateShenandoahSATBBarrierOp(addr, tmp, preval, buf, preValue, linkage, StubCall.create(linkage), loadWordSized, useNarrow, narrowShift, nonNull));
+        tool.append(new AMD64SubstrateShenandoahSATBBarrierOp(addr, tmp, buf, preValue, linkage, stubCall, loadWordSized, useNarrow, nonNull));
     }
 
     @Override
@@ -257,11 +292,9 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
         boolean canInlineCsetCheck = oopEncoding.hasBase();
         boolean loadWordSized = ObjectLayout.singleton().getReferenceSize() == 8;
         AllocatableValue tmp = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
-        AllocatableValue tmp2 = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
-        AllocatableValue tmp3 = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
-        AllocatableValue tmp4 = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
+        AllocatableValue obj = canInlineCsetCheck ? tool.newVariable(LIRKind.value(AMD64Kind.QWORD)) : Value.ILLEGAL;
         tool.getResult().getFrameMapBuilder().callsMethod(healLinkage.getOutgoingCallingConvention());
-        tool.append(new AMD64SubstrateShenandoahCASHealOp(address, tmp, tmp2, tmp3, tmp4, healLinkage, StubCall.create(healLinkage), loadWordSized, narrowShift, canInlineCsetCheck));
+        tool.append(new AMD64SubstrateShenandoahCASHealOp(address, tmp, obj, healLinkage, StubCall.create(healLinkage), loadWordSized, narrowShift));
     }
 
     @Override

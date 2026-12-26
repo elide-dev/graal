@@ -320,6 +320,15 @@ public final class RistrettoMethod extends SubstrateMethod {
 
     /// Atomically claims the right to submit an Xcomp invocation-entry compilation.
     public boolean claimXCompCompilation() {
+        return claimFirstCompilation(true);
+    }
+
+    /// Compete with ordinary profiling for the first attempt only, without waiting for a racing claimant.
+    public boolean claimEarlyCompilation() {
+        return claimFirstCompilation(false);
+    }
+
+    private boolean claimFirstCompilation(boolean xComp) {
         int state = RistrettoProfileSupport.COMPILATION_STATE_UPDATER.get(this);
         if (state != RistrettoConstants.COMPILE_STATE_INIT_VAL && state != RistrettoConstants.COMPILE_STATE_INTERPRETED) {
             return false;
@@ -327,7 +336,9 @@ public final class RistrettoMethod extends SubstrateMethod {
         if (compilationAttempts != 0) {
             return false;
         }
-        TestingBackdoor.runBeforeXCompCompilationClaim();
+        if (xComp) {
+            TestingBackdoor.runBeforeXCompCompilationClaim();
+        }
         return claimInvocationEntryCompilation(state, true);
     }
 
@@ -346,12 +357,12 @@ public final class RistrettoMethod extends SubstrateMethod {
              * The state transition gives this caller exclusive claim ownership. Revalidate the
              * first-attempt condition here to close an ABA window: another caller may have claimed,
              * failed, and reopened INTERPRETED after this caller's initial check. No request has
-             * been published yet, so a stale Xcomp claimant can safely restore the state without
+             * been published yet, so a stale first-attempt claimant can restore the state without
              * consuming another attempt.
              */
             if (firstAttemptOnly && compilationAttempts != 0) {
                 VMError.guarantee(RistrettoProfileSupport.COMPILATION_STATE_UPDATER.compareAndSet(this, RistrettoConstants.COMPILE_STATE_SUBMITTED, expectedState),
-                                "Only the Xcomp claim owner can reopen an unpublished compilation state");
+                                "Only the first-attempt claim owner can reopen an unpublished compilation state");
                 return false;
             }
             COMPILATION_ATTEMPTS_UPDATER.incrementAndGet(this);

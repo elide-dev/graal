@@ -51,6 +51,7 @@ import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.hub.RuntimeClassLoading;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
 import com.oracle.svm.core.util.ArchiveSupport;
@@ -306,6 +307,10 @@ public final class HostedImageLayerBuildingSupport extends ImageLayerBuildingSup
     public static void processLayerOptions(EconomicMap<OptionKey<?>, Object> values, NativeImageClassLoaderSupport classLoaderSupport) {
         OptionValues hostedOptions = new OptionValues(values);
         Path digestIgnorePath = null;
+
+        if (isLayeredImageBuild(hostedOptions) && RuntimeClassLoading.Options.RuntimeClassLoading.getValue(hostedOptions)) {
+            throw UserError.abort("Runtime class loading requires an unlayered image. Remove -H:LayerCreate or -H:LayerUse to build a Crema image.");
+        }
 
         if (isLayerCreateOptionEnabled(hostedOptions)) {
             ValueWithOrigin<String> valueWithOrigin = getLayerCreateValueWithOrigin(hostedOptions);

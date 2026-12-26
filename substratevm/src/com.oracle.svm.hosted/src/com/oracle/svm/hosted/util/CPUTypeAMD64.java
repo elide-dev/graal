@@ -35,11 +35,14 @@ import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512CD;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512DQ;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512F;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512VL;
+import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512_BITALG;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512_IFMA;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512_VAES;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512_VBMI;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512_VBMI2;
+import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512_VNNI;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512_VPCLMULQDQ;
+import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX512_VPOPCNTDQ;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.AVX_IFMA;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.BMI1;
 import static jdk.vm.ci.amd64.AMD64.CPUFeature.BMI2;
@@ -114,6 +117,7 @@ public enum CPUTypeAMD64 implements CPUType {
     // AMD selection
     ZNVER3("znver3", X86_64_V3, AES, CLMUL, ADX, SSE4A, SHA, RDPID, FLUSHOPT, CLWB),
     ZNVER4("znver4", ZNVER3, AVX512F, AVX512BW, AVX512CD, AVX512DQ, AVX512VL, GFNI, AVX512_VPCLMULQDQ, AVX512_VAES, AVX512_VBMI, AVX512_VBMI2, AVX512_IFMA),
+    ZNVER5("znver5", ZNVER4, AVX512_VNNI, AVX512_BITALG, AVX512_VPOPCNTDQ),
 
     // Special symbols
     COMPATIBILITY(NativeImageOptions.MICRO_ARCHITECTURE_COMPATIBILITY, X86_64),

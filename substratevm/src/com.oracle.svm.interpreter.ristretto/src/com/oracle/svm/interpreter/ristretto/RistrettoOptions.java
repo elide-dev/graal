@@ -35,11 +35,14 @@ import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValues;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
 import com.oracle.svm.shared.option.HostedOptionKey;
 
 import jdk.graal.compiler.api.replacements.Fold;
+import jdk.graal.compiler.core.ProfileReplaySupport;
 import jdk.graal.compiler.options.Option;
+import jdk.graal.compiler.options.OptionValues;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 public class RistrettoOptions {
@@ -71,6 +74,30 @@ public class RistrettoOptions {
                     "Early wildcard exclusions are unaffected; exact preservation requests still fail if their bodies cannot be kept. This option does not " +
                     "control final-analysis safety rejection of newly resolved unsupported field, invocation, or constant semantics, which always fails.")//
     public static final HostedOptionKey<Boolean> JITPreserveBytecodesFailOnLateRejection = new HostedOptionKey<>(false);
+
+    @Option(help = "Include Ristretto runtime compiler profile capture and replay. This does not affect Native Image profile-guided optimization.")//
+    public static final HostedOptionKey<Boolean> JITProfileReplay = new HostedOptionKey<>(true);
+
+    @Fold
+    public static boolean profileReplayEnabled() {
+        return JITProfileReplay.getValue();
+    }
+
+    static void checkProfileReplayOptions(OptionValues options) {
+        if (!profileReplayEnabled() && (ProfileReplaySupport.Options.SaveProfiles.getValue(options) || ProfileReplaySupport.Options.LoadProfiles.getValue(options) != null ||
+                        ProfileReplaySupport.Options.SaveProfilesPath.getValue(options) != null)) {
+            throw new IllegalArgumentException("SaveProfiles, SaveProfilesPath and LoadProfiles require an image built with -H:+JITProfileReplay");
+        }
+    }
+
+    @Option(help = "Directory for scalar profiles of runtime-loaded methods. Capture on submission and save on successful installation.")//
+    public static final RuntimeOptionKey<String> JITProfileCaptureDir = new RuntimeOptionKey<>("", Immutable);
+
+    @Option(help = "Directory of saved method profiles for early compilation when runtime classes link.")//
+    public static final RuntimeOptionKey<String> JITProfileReplayDir = new RuntimeOptionKey<>("", Immutable);
+
+    @Option(help = "Report warm profile counters at isolate teardown.")//
+    public static final RuntimeOptionKey<Boolean> JITTraceWarmProfiles = new RuntimeOptionKey<>(false, Immutable);
 
     @Option(help = "Use the Graal JIT compiler at runtime to compile bytecodes. Can only be configured during startup.")//
     public static final RuntimeOptionKey<Boolean> JITEnableCompilation = new RuntimeOptionKey<>(true, Immutable);
@@ -254,6 +281,22 @@ public class RistrettoOptions {
 final class RistrettoOptionsStartupHook implements RuntimeSupport.Hook {
     @Override
     public void execute(boolean isFirstIsolate) {
+        if (!RistrettoOptions.profileReplayEnabled()) {
+            RistrettoOptions.checkProfileReplayOptions(RuntimeOptionValues.singleton().get());
+        }
         RistrettoOptions.initializeRuntimeOptionCache();
+        if (!RistrettoOptions.JITProfileCaptureDir.getValue().isEmpty() || !RistrettoOptions.JITProfileReplayDir.getValue().isEmpty()) {
+            if (!RistrettoOptions.profileReplayEnabled()) {
+                throw new IllegalArgumentException("JITProfileCaptureDir and JITProfileReplayDir require an image built with -H:+JITProfileReplay");
+            }
+            OptionValues options = RuntimeOptionValues.singleton().get();
+            if (ProfileReplaySupport.Options.SaveProfiles.getValue(options) || ProfileReplaySupport.Options.LoadProfiles.getValue(options) != null ||
+                            ProfileReplaySupport.Options.SaveProfilesPath.getValue(options) != null) {
+                throw new IllegalArgumentException("Use separate runs for warm profiles and SaveProfiles or LoadProfiles");
+            }
+            if (RistrettoOptions.isCompilationEnabled()) {
+                RistrettoWarmStart.initialize();
+            }
+        }
     }
 }

@@ -96,7 +96,7 @@ public final class PLTGOTNonSnippetLowerings {
                 } else {
                     heapBaseNode = graph.addOrUnique(heapBaseNode);
                 }
-                int targetGOTEntry = gotEntryAllocator.getOrAddMethodGOTEntry(callee);
+                int targetGOTEntry = gotEntryAllocator.getMethodGOTEntry(callee);
                 ValueNode offsetNode = ConstantNode.forIntegerKind(SubstrateTarget.getWordKind(), GOTAccess.getGOTEntryOffsetFromHeapRegister(targetGOTEntry), graph);
                 OffsetAddressNode offsetAddressNode = graph.unique(new OffsetAddressNode(heapBaseNode, offsetNode));
                 ReadNode methodAddress = graph
@@ -114,18 +114,19 @@ public final class PLTGOTNonSnippetLowerings {
         @Override
         protected IndirectCallTargetNode createIndirectCall(StructuredGraph graph, MethodCallTargetNode callTarget, NodeInputList<ValueNode> parameters, SharedMethod callee, JavaType[] signature,
                         CallingConvention.Type callType, CallTargetNode.InvokeKind invokeKind, ValueNode entry) {
+            SharedMethod caller = (SharedMethod) graph.method();
             /*
-             * We don't change how virtual methods are called and instead make sure that the
-             * vtable slot for the callee redirects to an appropriate PLT stub.
-             * The PLT stub is responsible for loading the appropriate GOT entry value for the specific implementation.
-             * This forces implementations of a callee method through the PLT/GOT mechanism, even when called
-             * in compilations which don't need it.
-             * Rewriting vtables in run-time is not possible since they reside in the read-only part of the image heap.
+             * We don't change how virtual methods are called; instead we make sure that the
+             * relocation to an appropriate PLT stub will be emitted in a vtable slot for the
+             * callee.
+             *
+             * This will force all the implementations of a callee method to be resolved via PLT/GOT
+             * mechanism. In the future, when we introduce the concept of hot and cold calls we
+             * could use a dispatch stub instead to reduce the number of GOT entries.
              */
-            SharedMethod compilationRoot = (SharedMethod) graph.method();
-            for (SharedMethod implementation : callee.getImplementations()) {
-                if (methodAddressResolutionSupport.shouldCallViaPLTGOT(compilationRoot, implementation)) {
-                    gotEntryAllocator.getOrAddMethodGOTEntry(implementation);
+            if (methodAddressResolutionSupport.shouldCallViaPLTGOT(caller, callee)) {
+                for (SharedMethod implementation : callee.getImplementations()) {
+                    gotEntryAllocator.reserveMethodGOTEntry(implementation);
                 }
             }
             return super.createIndirectCall(graph, callTarget, parameters, callee, signature, callType, invokeKind, entry);

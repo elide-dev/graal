@@ -152,6 +152,11 @@ public class DefaultLoopPolicies implements LoopPolicies {
 
     @Override
     public boolean shouldPeel(Loop loop, ControlFlowGraph cfg, CoreProviders providers, int peelingIteration, IntSupplier graphSize) {
+        return shouldPeel(loop, cfg, providers, peelingIteration);
+    }
+
+    /** Dispatch through the method overridden by EA.03 enterprise policies. */
+    public boolean shouldPeel(Loop loop, ControlFlowGraph cfg, CoreProviders providers, int peelingIteration) {
         if (peelingIteration > 0) {
             // Do not do iterative peeling by default.
             return false;

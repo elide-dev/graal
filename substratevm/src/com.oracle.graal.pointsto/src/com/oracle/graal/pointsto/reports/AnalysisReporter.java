@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import com.oracle.graal.pointsto.BigBang;
+import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.meta.AnalysisType;
 import com.oracle.graal.pointsto.typestate.PointsToStats;
@@ -41,6 +42,10 @@ public class AnalysisReporter {
     public static void printAnalysisReports(String imageName, OptionValues options, String reportsPath, BigBang bb) {
         if (bb != null) {
             String baseImageName = ReportUtils.extractImageName(imageName);
+
+            if (bb instanceof PointsToAnalysis analysis && analysis.getMethodFlowProfile() != null) {
+                analysis.getMethodFlowProfile().print(reportsPath, baseImageName);
+            }
 
             if (AnalysisReportsOptions.PrintAnalysisStatistics.getValue(options)) {
                 StatisticsPrinter.print(bb, reportsPath, baseImageName);

@@ -723,10 +723,12 @@ void determineCPUFeatures(CPUFeatures* features) {
  * The corresponding HotSpot code can be found in vm_version_aarch64 and
  * vm_version_linux_aarch64.
  */
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__COSMOPOLITAN__)
 
 #include <sys/auxv.h>
+#if !defined(__COSMOPOLITAN__)
 #include <asm/hwcap.h>
+#endif
 #include "aarch64cpufeatures.h"
 
 #ifndef HWCAP_FP
@@ -825,6 +827,7 @@ void determineCPUFeatures(CPUFeatures* features) {
   int _variant = -1;
   int _cpu_lines = 0;
 
+#if !defined(__COSMOPOLITAN__)
   FILE *f = fopen("/proc/cpuinfo", "r");
   if (f) {
     // need a large buffer as the flags line may include lots of text
@@ -848,6 +851,7 @@ void determineCPUFeatures(CPUFeatures* features) {
   } else {
     return;
   }
+#endif
 
   if (_cpu == CPU_ARM && _cpu_lines == 1 && _model == 0xd07)
     features->fA53MAC = 1;
@@ -922,6 +926,22 @@ void determineCPUFeatures(void* features) {
 
 #endif
 
+#if defined(__x86_64__) || defined(_WIN64)
+static NO_INLINE void reportMissingCPUFeatures(const uint8_t *mask, const uint8_t *host) {
+#define CPU_FEATURE_NAME(name) #name,
+  static const char *const names[] = { AMD64_CPU_FEATURES(CPU_FEATURE_NAME) };
+#undef CPU_FEATURE_NAME
+  fputs("Missing required CPU features:", stderr);
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    if ((mask[i] | host[i]) != UINT8_MAX) {
+      fputc(' ', stderr);
+      fputs(names[i], stderr);
+    }
+  }
+  fputc('\n', stderr);
+}
+#endif
+
 int checkCPUFeatures(uint8_t *buildtimeFeaturesPtr)
 {
   // tri-state: -1=unchecked, 0=check ok, 1=check failed
@@ -953,6 +973,9 @@ int checkCPUFeatures(uint8_t *buildtimeFeaturesPtr)
     memmove(&host, hostFeaturesPtr + i, sizeof(uint64_t));
     if ((mask | host) != -1)
     {
+#if defined(__x86_64__) || defined(_WIN64)
+      reportMissingCPUFeatures(buildtimeFeaturesPtr, hostFeaturesPtr);
+#endif
       checked = 1;
       return checked;
     }

@@ -35,10 +35,11 @@ import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.guest.staging.core.posix.PosixUtils;
 import com.oracle.svm.guest.staging.core.posix.headers.Time;
 import com.oracle.svm.guest.staging.core.posix.headers.linux.LinuxTime;
+import com.oracle.svm.shared.c.libc.CosmoLibC;
 import com.oracle.svm.shared.util.TimeUtils;
 import com.oracle.svm.shared.Uninterruptible;
 
-@TargetClass(java.lang.System.class)
+@TargetClass(value = java.lang.System.class, onlyWith = CosmoLibC.NotSelected.class)
 final class Target_java_lang_System_Linux {
 
     @Substitute

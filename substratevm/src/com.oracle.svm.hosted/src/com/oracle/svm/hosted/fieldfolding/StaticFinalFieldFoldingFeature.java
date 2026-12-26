@@ -178,7 +178,7 @@ public final class StaticFinalFieldFoldingFeature implements InternalFeature {
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
 
         access.getHostVM().addMethodAfterBytecodeParsedListener(this::methodAfterBytecodeParsedListener);
-        access.getHostVM().addMethodAfterParsingListener(this::methodAfterParsingListener);
+        access.getHostVM().addReplayableParsingListener(this::methodAfterParsingListener, analyzedMethods::add);
     }
 
     @Override

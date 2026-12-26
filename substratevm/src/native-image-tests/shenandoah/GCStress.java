@@ -23,6 +23,7 @@
  * questions.
  */
 
+import java.lang.ref.PhantomReference;
 import java.lang.ref.Reference;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.CountDownLatch;
@@ -114,6 +115,9 @@ public class GCStress {
                         } while (!shared.compareAndSet(expected, node));
                         Node replaced = shared.getAndSet(node);
                         replaced.verify();
+                        if ((i & 4095) == 0) {
+                            verifyNonStrongReferences(replaced);
+                        }
                     }
                     for (Node node : roots) {
                         node.verify();
@@ -141,6 +145,22 @@ public class GCStress {
         shared.set(null);
         verifyWeakReference();
         System.out.println("Concurrent GCStress passed: " + WORKERS + " workers");
+    }
+
+    // Read live and cleared weak and phantom references while other threads
+    // allocate, replace references atomically, and request collections.
+    private static void verifyNonStrongReferences(Object referent) {
+        WeakReference<Object> weak = new WeakReference<>(referent);
+        PhantomReference<Object> phantom = new PhantomReference<>(referent, null);
+        if (weak.get() != referent || !phantom.refersTo(referent)) {
+            throw new AssertionError("Lost a live referent");
+        }
+        weak.clear();
+        phantom.clear();
+        if (weak.get() != null || !phantom.refersTo(null)) {
+            throw new AssertionError("Read a cleared referent");
+        }
+        Reference.reachabilityFence(referent);
     }
 
     private static void verifyWeakReference() throws InterruptedException {

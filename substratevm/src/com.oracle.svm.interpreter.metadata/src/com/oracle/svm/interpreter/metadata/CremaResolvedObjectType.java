@@ -86,6 +86,7 @@ public final class CremaResolvedObjectType extends InterpreterResolvedObjectType
     );
 
     private final Attribute[] attributes;
+    private final String classFileDigest;
 
     private final byte[] primitiveStatics;
     private final Object[] referenceStatics;
@@ -96,12 +97,18 @@ public final class CremaResolvedObjectType extends InterpreterResolvedObjectType
     public CremaResolvedObjectType(ParserKlass parserKlass, InterpreterResolvedJavaType componentType, InterpreterResolvedObjectType superclass,
                     InterpreterResolvedObjectType[] interfaces,
                     InterpreterConstantPool constantPool, Class<?> javaClass, boolean isWordType,
-                    int staticReferenceFields, int staticPrimitiveFieldsSize) {
+                    int staticReferenceFields, int staticPrimitiveFieldsSize, String classFileDigest) {
         super(parserKlass.getType(), parserKlass.getFlags() & Constants.JVM_RECOGNIZED_CLASS_MODIFIERS, componentType, superclass, interfaces, constantPool, javaClass, isWordType,
                         permittedSubclassNames(parserKlass));
         this.primitiveStatics = new byte[staticPrimitiveFieldsSize];
         this.referenceStatics = new Object[staticReferenceFields];
         this.attributes = filterAttributes(parserKlass.getAttributes());
+        this.classFileDigest = classFileDigest;
+    }
+
+    /** Digest of the class file supplied to the parser, or null if profiling was disabled or the class is hidden. */
+    public String getClassFileDigest() {
+        return classFileDigest;
     }
 
     @Override

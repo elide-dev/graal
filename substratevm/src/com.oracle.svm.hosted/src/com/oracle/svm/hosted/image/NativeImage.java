@@ -156,7 +156,7 @@ public abstract class NativeImage extends AbstractImage {
     private final SubstrateTarget targetDescription;
     private final int wordSize;
     private final Set<HostedMethod> uniqueEntryPoints = new HashSet<>(); // noEconomicSet(streaming)
-    private final MethodRefTargetProvider methodRefTargetProvider;
+    private final MethodPointerRelocationProvider relocationProvider;
     private final long textSectionSize;
 
     // The sections of the native image.
@@ -180,7 +180,7 @@ public abstract class NativeImage extends AbstractImage {
         }
 
         uniqueEntryPoints.addAll(entryPoints);
-        methodRefTargetProvider = MethodRefTargetProvider.singleton();
+        relocationProvider = MethodPointerRelocationProvider.singleton();
 
         int pageSize = SubstrateOptions.getPageSize();
         targetDescription = SubstrateTarget.singleton();
@@ -728,7 +728,7 @@ public abstract class NativeImage extends AbstractImage {
         ResolvedJavaMethod method = MethodRefSupport.getMethod((MethodRef) targetObject);
         HostedMethod hMethod = (method instanceof HostedMethod) ? (HostedMethod) method : heap.hUniverse.lookup(method);
         boolean injectedNotCompiled = isInjectedNotCompiled(hMethod);
-        HostedMethod target = replaceMethodRefTargetIfNotCompiled(metaAccess, hMethod);
+        HostedMethod target = getMethodRefTargetMethod(metaAccess, hMethod);
 
         if (pecoffForwardRefs != null) {
             if (PECOFFLayerForwardReferenceSupport.shouldRecordMethodForwardReference(info.getRelocationKind())) {
@@ -741,9 +741,9 @@ public abstract class NativeImage extends AbstractImage {
         assert checkCodeRelocationKind(info);
         if (targetObject instanceof MethodOffset methodOffset) {
             VMError.guarantee(injectedNotCompiled || needsPriorCodeSectionRelocation(hMethod), "unexpected method offset relocation");
-            methodRefTargetProvider.markMethodOffsetRelocation(sectionImpl, offset, info.getRelocationKind(), target, info.getAddend(), methodOffset, injectedNotCompiled);
+            relocationProvider.markMethodOffsetRelocation(sectionImpl, offset, info.getRelocationKind(), target, info.getAddend(), methodOffset, injectedNotCompiled);
         } else {
-            methodRefTargetProvider.markMethodPointerRelocation(sectionImpl, offset, info.getRelocationKind(), target, info.getAddend(), (MethodPointer) targetObject, injectedNotCompiled);
+            relocationProvider.markMethodPointerRelocation(sectionImpl, offset, info.getRelocationKind(), target, info.getAddend(), (MethodPointer) targetObject, injectedNotCompiled);
         }
     }
 
@@ -759,7 +759,7 @@ public abstract class NativeImage extends AbstractImage {
         return target.isCompiledInPriorLayer() && HostedDynamicLayerInfo.singleton().getPriorMethodLayer(target) > 0;
     }
 
-    public static HostedMethod replaceMethodRefTargetIfNotCompiled(HostedMetaAccess metaAccess, HostedMethod method) {
+    public static HostedMethod getMethodRefTargetMethod(HostedMetaAccess metaAccess, HostedMethod method) {
         if (isInjectedNotCompiled(method)) {
             return metaAccess.lookupJavaMethod(InvalidMethodPointerHandler.METHOD_POINTER_NOT_COMPILED_HANDLER_METHOD);
         }

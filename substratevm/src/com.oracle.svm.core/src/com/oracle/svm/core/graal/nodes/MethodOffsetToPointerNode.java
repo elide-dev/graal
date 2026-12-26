@@ -28,6 +28,7 @@ import static jdk.graal.compiler.nodeinfo.NodeCycles.CYCLES_2;
 import static jdk.graal.compiler.nodeinfo.NodeSize.SIZE_2;
 
 import com.oracle.svm.core.ReservedRegisters;
+import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
@@ -82,7 +83,8 @@ public final class MethodOffsetToPointerNode extends UnaryNode implements Conver
     @Override
     public Constant convert(Constant c, ConstantReflectionProvider constantReflection) {
         if (SubstrateUtil.HOSTED && c instanceof SubstrateMethodOffsetConstant offsetConstant) {
-            return offsetConstant.toMethodPointerConstant();
+            MethodOffset offset = offsetConstant.offset();
+            return new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(MethodRefSupport.getMethod(offset), offset.permitsRewriteToPLT()));
         }
         return null;
     }
@@ -90,7 +92,7 @@ public final class MethodOffsetToPointerNode extends UnaryNode implements Conver
     @Override
     public Constant reverse(Constant c, ConstantReflectionProvider constantReflection) {
         if (SubstrateUtil.HOSTED && c instanceof SubstrateMethodPointerConstant pointerConstant) {
-            MethodPointer pointer = pointerConstant.getMethodRef();
+            MethodPointer pointer = pointerConstant.pointer();
             return new SubstrateMethodOffsetConstant(MethodRefSupport.createMethodOffset(pointerConstant.getMethod(), pointer.permitsRewriteToPLT()));
         }
         return null;

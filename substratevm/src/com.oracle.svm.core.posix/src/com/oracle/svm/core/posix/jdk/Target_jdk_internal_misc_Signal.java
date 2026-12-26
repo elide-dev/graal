@@ -28,8 +28,9 @@ import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.posix.PosixSignalHandlerSupport;
 import com.oracle.svm.guest.staging.core.posix.headers.Signal;
+import com.oracle.svm.core.posix.cosmo.NotCosmoLibCSupplier;
 
-@TargetClass(className = "jdk.internal.misc.Signal")
+@TargetClass(className = "jdk.internal.misc.Signal", onlyWith = NotCosmoLibCSupplier.class)
 final class Target_jdk_internal_misc_Signal {
     @Substitute
     private static int findSignal0(String signalName) {

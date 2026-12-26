@@ -30,7 +30,6 @@ import static jdk.graal.compiler.debug.GraalError.unimplemented;
 import static jdk.graal.compiler.debug.GraalError.unimplementedOverride;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -131,6 +130,7 @@ import jdk.vm.ci.code.site.InfopointReason;
 import jdk.vm.ci.meta.Assumptions;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.JavaType;
 import jdk.vm.ci.meta.PlatformKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.Value;
@@ -222,8 +222,8 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         if (block == graph.getLastSchedule().getCFG().getStartBlock()) {
             assert block.getPredecessorCount() == 0;
 
-            long startPatchpointID = BitcodeGenerator.nextPatchpointId.getAndIncrement();
-            builder.buildStackmap(builder.constantLong(startPatchpointID));
+            long startPatchpointID = gen.patchpoints.next();
+            builder.buildStackmap(builder.constantLong(gen.patchpoints.encodedId(startPatchpointID)));
             gen.getCompilationResult().recordInfopoint(NumUtil.safeToInt(startPatchpointID), null, InfopointReason.METHOD_START);
 
             if (gen.isEntryPoint()) {
@@ -528,7 +528,7 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         LLVMValueRef callee;
         boolean isVoid;
         LLVMValueRef[] args = getCallArguments(arguments);
-        long patchpointId = BitcodeGenerator.nextPatchpointId.getAndIncrement();
+        long patchpointId = gen.patchpoints.next();
         if (callTarget instanceof DirectCallTargetNode) {
             callee = gen.getFunction(targetMethod);
             isVoid = gen.isVoidReturnType(gen.getLLVMFunctionReturnType(targetMethod, false));
@@ -621,8 +621,7 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         } else {
             LLVMTypeRef returnType = getUnknownCallReturnType(callTarget);
             isVoid = gen.isVoidReturnType(returnType);
-            LLVMTypeRef[] argTypes = getUnknownCallArgumentTypes(callTarget);
-            assert args.length == argTypes.length;
+            LLVMTypeRef[] argTypes = getUnknownCallArgumentTypes(callTarget, args);
             functionType = builder.functionPointerType(returnType, argTypes);
         }
 
@@ -671,7 +670,7 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         anchor = builder.buildIntToPtr(anchor, builder.rawPointerType());
 
         if (!nativeABI) {
-            int anchorPatchpointId = NumUtil.safeToInt(BitcodeGenerator.nextPatchpointId.getAndIncrement());
+            int anchorPatchpointId = gen.patchpoints.next();
             gen.getCompilationResult().recordCall(anchorPatchpointId, 0, null, debugInfo, false);
             gen.recordJavaFrameAnchorReferenceMapSource(anchorPatchpointId, NumUtil.safeToInt(patchpointId));
 
@@ -737,8 +736,27 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         return BitcodeIRBuilder.isObjectType(returnType) ? builder.objectType(false) : returnType;
     }
 
-    private LLVMTypeRef[] getUnknownCallArgumentTypes(LoweredCallTargetNode callTarget) {
-        return Arrays.stream(callTarget.signature()).map(argType -> gen.getLLVMStackType(argType.resolve(null), false)).toArray(LLVMTypeRef[]::new);
+    private LLVMTypeRef[] getUnknownCallArgumentTypes(LoweredCallTargetNode callTarget, LLVMValueRef[] args) {
+        JavaType[] signature = callTarget.signature();
+        assert args.length == signature.length;
+        LLVMTypeRef[] types = new LLVMTypeRef[signature.length];
+        boolean darwinNative = Platform.includedIn(Platform.DARWIN_AARCH64.class) && ((SubstrateCallingConventionType) callTarget.callType()).nativeABI();
+        int integerRegisters = 8;
+        for (int i = 0; i < signature.length; i++) {
+            JavaKind kind = signature[i].getJavaKind();
+            if (darwinNative && !kind.isNumericFloat() && integerRegisters-- <= 0 && kind != kind.getStackKind()) {
+                /*
+                 * Darwin extends subword arguments in x0-x7, but packs them at native width on
+                 * the stack. Widening consecutive bools would shift subsequent callback pointers
+                 * in svm_gc_create. Floating-point arguments use a separate register bank.
+                 */
+                args[i] = gen.buildIntegerResize(args[i], kind.getByteCount() * Byte.SIZE);
+                types[i] = BitcodeIRBuilder.typeOf(args[i]);
+            } else {
+                types[i] = gen.getLLVMStackType(signature[i].resolve(null), false);
+            }
+        }
+        return types;
     }
 
     /* Other nodes */
@@ -748,7 +766,7 @@ public class NodeBitcodeBuilder implements NodeLIRBuilderTool, SubstrateNodeLIRB
         LLVMValueRef retrieveExceptionFunction = gen.getFunction(LLVMExceptionUnwind.getRetrieveExceptionMethod(gen.getMetaAccess()));
         LLVMValueRef[] args = new LLVMValueRef[0];
         SubstrateCallingConventionKind.Java.toType(true);
-        LLVMValueRef exception = gen.buildStatepointCall(retrieveExceptionFunction, false, BitcodeGenerator.nextPatchpointId.getAndIncrement(), args);
+        LLVMValueRef exception = gen.buildStatepointCall(retrieveExceptionFunction, false, gen.patchpoints.next(), args);
         setResult(node, exception);
     }
 
