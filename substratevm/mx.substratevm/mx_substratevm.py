@@ -723,7 +723,9 @@ def svm_gate_body(args, tasks):
                 native_unittest(['com.oracle.svm.test.junit.nativeimage.continuations.VirtualThreadMountListenerTest', '--build-args'] + args.extra_image_builder_arguments)
                 # Deoptimization that materializes several target frames, in default mode and
                 # without return address patching (deoptimization return trampoline, elide-dev/graal#337).
-                native_unittest(['com.oracle.svm.test.junit.nativeimage.DeoptMaterializationTest', '--build-args'] + args.extra_image_builder_arguments)
+                # Exercise outlined deopt frames without relying on graph inflation to map them.
+                native_unittest(['com.oracle.svm.test.junit.nativeimage.DeoptMaterializationTest', '--build-args'] + svm_experimental_options([
+                    '-H:-CompressGraphEncodings', '-H:HeapBlobChunkSize=16384']) + args.extra_image_builder_arguments)
                 native_unittest(['com.oracle.svm.test.junit.nativeimage.DeoptMaterializationTest', '--build-args'] + svm_experimental_options([
                     '-H:-DeoptPatchReturnAddresses']) + args.extra_image_builder_arguments)
                 # Intrinsic stubs with AVX-512 fast paths behind run-time CPU feature checks. The default
