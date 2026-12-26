@@ -736,7 +736,11 @@ jobs:
           cd graal/vm
           mx_args=(--java-home "${JAVA_HOME}" --env ni-ce --dynamicimports "${LANGUAGE_IMPORTS}")
           if [ "${MAVEN}" = true ]; then
-            "${MX}" "${mx_args[@]}" build
+            # Use the bundled glibc 2.34 sysroot for GraalPy's C extensions, including libm.
+            CC="${ELIDE_TOOLCHAIN_HOME}/bin/x86_64-unknown-linux-gnu-clang" \
+            CXX="${ELIDE_TOOLCHAIN_HOME}/bin/x86_64-unknown-linux-gnu-clang++" \
+              "${MX}" "${mx_args[@]}" build --build-logs=silent --dependencies GRAALPYTHON_NATIVE_RESOURCES
+            "${MX}" "${mx_args[@]}" build --build-logs=silent
           else
             "${MX}" "${mx_args[@]}" build --dependencies "${NATIVES_DISTS}"
           fi
@@ -768,7 +772,8 @@ jobs:
         if: matrix.maven
         working-directory: graalpython
         run: |
-          "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies GRAALPYTHON_UNIT_TESTS
+          "${MX}" --java-home "${JAVA_HOME}" build --build-logs=silent --dependencies GRAALPYTHON_UNIT_TESTS,GRAALPYTHON_INTEGRATION_UNIT_TESTS
+          "${MX}" --java-home "${JAVA_HOME}" unittest com.oracle.graal.python.test.integration.advanced.ResourcesTest
           "${MX}" --java-home "${JAVA_HOME}" unittest VariableAccessTests LexicalScopeTests PythonDebugTest \
             ElidePosixBackendTest ElidePosixSupportTest ElidePosixThreadsTest ElidePythonSessionTest PythonClockTest
 
@@ -783,6 +788,16 @@ jobs:
             jars+=("${spec%%=*}=$("${MX}" "${mx_args[@]}" paths "${spec#*=}" | tail -1)")
           done
           python3 ../ci/elide/natives.py collect "${PLATFORM}" "${WS}/out/natives" "${jars[@]}"
+      - name: Check glibc floor of the language natives (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          ./graal/ci/elide/check-glibc.sh "${GLIBC_FLOOR}" "${WS}/out/natives"
+          if [[ "$PLATFORM" == linux-amd64 ]]; then
+            py="${WS}/out/natives/python-resources"
+            test -n "$(find "$py" -name libpython-native.so -type f -print -quit)"
+            test -n "$(find "$py" -name 'termios*.so' -type f -print -quit)"
+            ./graal/ci/elide/check-glibc.sh 2.34 "$py"
+          fi
       - name: Check macOS floor of the natives (macOS)
         if: runner.os == 'macOS'
         run: python3 ./graal/ci/elide/check-macos-minos.py "${MACOS_FLOOR}" "${WS}/out/natives"
