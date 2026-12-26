@@ -383,6 +383,17 @@ The builder still has to prepare the compilation graph and apply the current ima
 Profile-guided optimization and other unsupported configurations can prevent code reuse.
 Recording and verification have an upfront cost, so measure them separately from subsequent builds.
 
+### Reuse Code That Depends on the Object Layout
+
+The builder can reuse selected `instanceof` checks, casts, class literals, `getClass()` calls, virtual objects, and virtual or interface calls.
+It checks each method against the types and layout of the current application.
+For example, adding an implementation of an interface can invalidate a cached caller even if the JAR containing the caller is unchanged.
+An independent method in the same JAR can still match.
+The builder resolves class references in the new image and compiles methods with unsupported references normally.
+
+Regenerate experimental code archives after updating the SDK.
+An archive from an incompatible format cannot supply code to the new builder.
+
 ### Reuse Code After Inlining
 
 An explicit compilation archive can also reuse a caller that the compiler optimizes by inlining other methods.

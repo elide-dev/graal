@@ -36,11 +36,14 @@ import org.junit.Test;
 
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
 import com.oracle.svm.core.meta.CompressedNullConstant;
+import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.core.common.LIRKind;
 import jdk.vm.ci.code.Architecture;
+import jdk.vm.ci.code.BytecodeFrame;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.code.StackSlot;
+import jdk.vm.ci.code.VirtualObject;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.JavaValue;
@@ -94,6 +97,27 @@ public class RoteFrameValuesTest {
         check(new JavaKind[]{JavaKind.Illegal, JavaKind.Long, JavaKind.Illegal, JavaKind.Object, JavaKind.Object, JavaKind.Double, JavaKind.Illegal, JavaKind.Int},
                         Value.ILLEGAL, JavaConstant.forLong(Long.MIN_VALUE), Value.ILLEGAL, JavaConstant.NULL_POINTER, CompressedNullConstant.COMPRESSED_NULL,
                         JavaConstant.forDouble(-0.0), Value.ILLEGAL, JavaConstant.forInt(-111));
+    }
+
+    @Test
+    public void checksRelativeOffsetsInCallersAndVirtualValues() throws IOException, NoSuchMethodException {
+        var method = GuestAccess.get().getProviders().getMetaAccess().lookupJavaMethod(Object.class.getMethod("hashCode"));
+        var kind = LIRKind.value(ARCH.getPlatformKind(JavaKind.Int));
+        var kinds = new JavaKind[]{JavaKind.Int};
+        var caller = new BytecodeFrame(null, method, 0, false, false, new JavaValue[]{StackSlot.get(kind, -32, true)}, kinds, 1, 0, 0);
+        var frame = new BytecodeFrame(caller, method, 0, false, false, new JavaValue[]{StackSlot.get(kind, 8, true)}, kinds, 1, 0, 0);
+        RoteFrameValues.validateOffsets(frame, null, 32);
+        Assert.assertThrows(IOException.class, () -> RoteFrameValues.validateOffsets(frame, null, 16));
+
+        var object = VirtualObject.get(null, 0);
+        var objects = new VirtualObject[]{object};
+        object.setValues(new JavaValue[]{StackSlot.get(kind, -48, true)}, kinds);
+        Assert.assertThrows(IOException.class, () -> RoteFrameValues.validateOffsets(frame, objects, 32));
+        RoteFrameValues.validateOffsets(frame, objects, 48);
+        object.setValues(new JavaValue[]{StackSlot.get(kind, 8, true)}, kinds);
+        Assert.assertThrows(IOException.class, () -> RoteFrameValues.validateOffsets(null, objects, 0));
+        object.setValues(new JavaValue[]{StackSlot.get(kind, 8, false)}, kinds);
+        RoteFrameValues.validateOffsets(null, objects, 0);
     }
 
     @Test

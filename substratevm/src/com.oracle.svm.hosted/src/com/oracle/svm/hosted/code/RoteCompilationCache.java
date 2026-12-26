@@ -68,6 +68,7 @@ import com.oracle.svm.core.thread.ContinuationShadowStack;
 import com.oracle.svm.core.thread.RecurringCallbackSupport;
 import com.oracle.svm.core.thread.SafepointCheckCounter;
 import com.oracle.svm.core.threadlocal.VMThreadLocalOffsetProvider;
+import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.hosted.FeatureHandler;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.SecurityServicesFeature;
@@ -86,6 +87,7 @@ import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.serviceprovider.GraalServices;
 import jdk.graal.compiler.util.Digest;
+import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
@@ -96,7 +98,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * image writer. No pointer to the SDK or a JAR survives the build.
  */
 final class RoteCompilationCache {
-    private static final String FORMAT = "svm.rote.code.6";
+    private static final String FORMAT = "svm.rote.code.7";
     private static final String PROPERTY = "svm.roteCode";
     static final boolean DEPENDENCIES = Boolean.parseBoolean(GraalServices.getSavedProperty("svm.graphCache")) &&
                     (GraalServices.getSavedProperty(PROPERTY + ".write") != null || GraalServices.getSavedProperty(PROPERTY + ".read") != null);
@@ -263,6 +265,7 @@ final class RoteCompilationCache {
         var layout = ObjectLayout.singleton();
         var registers = ReservedRegisters.singleton();
         var compression = ImageSingletons.lookup(CompressEncoding.class);
+        var header = Heap.getHeap().getObjectHeader();
         var arrayBases = new StringBuilder();
         for (JavaKind kind : JavaKind.values()) {
             if (kind != JavaKind.Void && kind != JavaKind.Illegal) {
@@ -272,7 +275,7 @@ final class RoteCompilationCache {
         // The backend emits these displacements after graph encoding.
         var threadData = new TreeMap<String, String>();
         for (var info : ImageSingletons.lookup(VMThreadLocalCollector.class).getSortedThreadLocalInfos()) {
-            if (info.name.startsWith("ShenandoahHeap.") || info.name.startsWith("G1Heap.") ||
+            if (info.name.startsWith("ThreadLocalAllocation.") || info.name.startsWith("ShenandoahHeap.") || info.name.startsWith("G1Heap.") ||
                             info.name.startsWith("ContinuationShadowStack.") || info.name.startsWith("DeoptReturnStack.")) {
                 threadData.put(info.name, info.offset + ":" + info.sizeInBytes);
             }
@@ -287,6 +290,8 @@ final class RoteCompilationCache {
                         // changing the method options. This changes the safepoint poll instruction.
                         "/" + VMThreadLocalOffsetProvider.getOffset(StackOverflowCheckImpl.stackBoundaryTL) + "/" + SafepointCheckCounter.getThreadLocalOffset() +
                         "/" + RecurringCallbackSupport.isEnabled() +
+                        // Hub reads and materialized virtual allocations embed these values.
+                        "/" + header.getReservedHubBitsMask() + "/" + header.constantHeaderSize() +
                         "/" + compression.getBase() + "/" + compression.getShift() + "/" + target.isMP + "/" + layout.getHubOffset() + "/" + layout.getHubSize() + arrayBases +
                         "/" + registers.getFrameRegister() + "/" + registers.getHeapBaseRegister() + "/" + registers.getCodeBaseRegister() + "/" + registers.getThreadRegister() +
                         "/" + SubstrateOptions.useClosedTypeWorldHubLayout() + "/" + ContinuationShadowStack.enabled() + "/" + SubstrateControlFlowIntegrity.enabled() +
@@ -426,9 +431,11 @@ final class RoteCompilationCache {
         private final boolean dependency;
         private final CompilationProfile.Sample sample;
         private final Stage stage;
+        private final CompilationGraphFingerprint.Bindings bindings;
         private boolean decoded;
 
-        Request(HostedMethod method, String key, String input, Entry previous, boolean dependency, CompilationProfile.Sample sample, Stage stage) {
+        Request(HostedMethod method, String key, String input, Entry previous, boolean dependency, CompilationProfile.Sample sample, Stage stage,
+                        CompilationGraphFingerprint.Bindings bindings) {
             this.method = method;
             this.key = key;
             this.input = input;
@@ -436,6 +443,7 @@ final class RoteCompilationCache {
             this.dependency = dependency;
             this.sample = sample;
             this.stage = stage;
+            this.bindings = bindings;
         }
 
         boolean restore(CompilationResult result) {
@@ -447,7 +455,7 @@ final class RoteCompilationCache {
                 return false;
             }
             try {
-                RoteCompilationResult.decode(method, shared, previous.data, symbols);
+                RoteCompilationResult.decode(method, shared, previous.data, symbols, bindings);
                 decoded = true;
                 if (verify) {
                     // Discard this result. The queue now compiles the graph independently.
@@ -475,7 +483,7 @@ final class RoteCompilationCache {
                 return;
             }
             try {
-                byte[] bytes = RoteCompilationResult.encode(method, result);
+                byte[] bytes = RoteCompilationResult.encode(method, result, bindings);
                 if (previous != null) {
                     if (!Arrays.equals(previous.data, bytes)) {
                         // Configuration and graph misses can precede verification. Keep
@@ -521,7 +529,7 @@ final class RoteCompilationCache {
         return values == null || values.length() > 16000 ? null : (reduceExceptions.test(method) ? "+" : "-") + values;
     }
 
-    Request prepare(HostedMethod method, StructuredGraph graph, CompilationProfile.Sample sample, RoteInliningContext inlining) {
+    Request prepare(HostedMethod method, StructuredGraph graph, CompilationProfile.Sample sample, RoteInliningContext inlining, ConstantReflectionProvider reflection) {
         String key = null;
         Entry prior = null;
         if (!recording) {
@@ -578,7 +586,8 @@ final class RoteCompilationCache {
                 }
             }
         }
-        var fingerprint = CompilationGraphFingerprint.compute(method, graph, callees);
+        var bindings = new CompilationGraphFingerprint.Bindings(reflection);
+        var fingerprint = CompilationGraphFingerprint.compute(method, graph, callees, bindings);
         if (fingerprint.bytes() == null) {
             if (sample != null) {
                 sample.outcome(fingerprint.rejection() == null ? stage.ineligible : stage.ineligible + "/" + fingerprint.rejection());
@@ -601,7 +610,7 @@ final class RoteCompilationCache {
                 outcome(sample, "code_options");
                 return null;
             }
-            return new Request(method, key, HexFormat.of().formatHex(fingerprint.bytes()) + suffix, null, dependency, sample, stage);
+            return new Request(method, key, HexFormat.of().formatHex(fingerprint.bytes()) + suffix, null, dependency, sample, stage, bindings);
         }
         String digest = HexFormat.of().formatHex(fingerprint.bytes());
         if (digest.length() != FINGERPRINT_CHARS || !prior.input.startsWith(digest)) {
@@ -612,7 +621,7 @@ final class RoteCompilationCache {
             rejected.increment();
             return null;
         }
-        return new Request(method, key, prior.input, prior, dependency, sample, stage);
+        return new Request(method, key, prior.input, prior, dependency, sample, stage, bindings);
     }
 
     private void load(Path archive) throws IOException {

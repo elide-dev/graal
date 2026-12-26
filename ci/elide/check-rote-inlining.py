@@ -169,8 +169,16 @@ class Fixture:
         if self.truffle:
             total = sum(truffle_cpu.values())
             print(f"{work.name} Truffle API and runtime compilation CPU {total / 1e6:.2f} ms, tasks {dict(truffle)}", flush=True)
+            # A graph's first rejection can hide other unsupported nodes. Count only
+            # complete results at each stage, independently of the synthetic roots.
+            for stage in ("record", "verify", "reused"):
+                keys = [prefix + stage for prefix in ("code_", "code_post_inline_", "code_post_host_inline_")]
+                count = sum(truffle[key] for key in keys)
+                if count:
+                    cost = sum(truffle_cpu[key] for key in keys)
+                    print(f"  {stage} {count}/{sum(truffle.values())} tasks, {cost / 1e6:.2f} ms ({cost / max(total, 1):.2%} of Truffle compilation CPU)", flush=True)
             for reason, ns in truffle_cpu.most_common(5):
-                print(f"  {reason} {ns / 1e6:.2f} ms ({ns / total:.1%})", flush=True)
+                print(f"  {reason} {ns / 1e6:.2f} ms ({ns / max(total, 1):.1%})", flush=True)
         print(f"{work.name} caller.jar compilation CPU {cpu / 1e6:.2f} ms, tasks {dict(outcomes)}, helper tasks {helper_tasks}", flush=True)
         # At -O3 the helper bodies must actually disappear. A hit after an inliner that
         # kept every call would exercise the checkpoint without testing folded callees.

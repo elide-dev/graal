@@ -703,10 +703,40 @@ The builder selects only the methods required by the current image.
    A failed binding discards the partial result and invokes the compiler on the current graph.
 
 The codec handles selected AMD64 and AArch64 instructions and frame values.
-Examples of exclusions include unindexed application methods, indirect calls, calls that can still undergo priority inlining, image heap constants, unsupported relocations, and deoptimization targets.
+Examples of exclusions include unindexed application methods, arbitrary object constants, unsupported relocations, and deoptimization targets.
 Layered builds and builds with active BOLT layout feedback bypass this code cache.
 Runtime compilation and dynamically loaded bytecode remain outside the AOT archive.
 This format adds no files to the deployed application.
+
+### Bind Object Layout and Dispatch
+
+The version 7 code archive records four kinds of dependencies that can survive hosted inlining.
+Recreate older archives to use this format.
+
+* For `instanceof` and checked casts, check exact types, profile hints, and the type-check slots or interface lookup that lowering uses.
+  A change in slot assignment can cause a miss even when the JAR stays the same.
+* For virtual instances and arrays, bind the hosted field order, layout, and array element representation.
+  [RoteVirtualObjects](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteVirtualObjects.java) reconstructs the debug objects before filling their values so aliases and cycles preserve identity.
+  Locked objects and unsupported materializations fall back to the compiler.
+* For virtual and interface calls with multiple implementations, [RoteDispatch](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteDispatch.java) checks the target, implementations, dispatch slot, and lookup layout.
+  The instruction still loads the address from the current receiver.
+  The builder follows the original call target when scheduling callees.
+* For `getClass()` and class literals, check the object header layout and bind class references to types in the live graph.
+  [RoteHubPatches](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteHubPatches.java) checks the instruction and recreates the relocation for the current image.
+  The image writer assigns the address and constructs allocation headers for the selected collector.
+
+Null receivers and failed casts can introduce exception calls during lowering.
+The builder checks the method signature and calling convention of the registered foreign call on the SDK's `ImplicitExceptions` class.
+It also checks whether the calling method can allocate an exception.
+
+Run the [object and dispatch test](../../../ci/elide/check-rote-object-code.py) on a staged Linux SDK.
+The test compares native results with the JVM, verifies the archive against a fresh compilation, edits the application, adds a receiver, and repacks the model JAR.
+It checks hits and misses per method.
+
+```shell
+python3 ci/elide/check-rote-object-code.py "$JAVA_HOME" --parallelism 10 --heap 7g
+python3 ci/elide/check-rote-object-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --open-hubs
+```
 
 ### Check the Graph After Priority Inlining
 
@@ -726,7 +756,7 @@ It also covers calls that disappear after constant folding during this phase.
 A target that disappeared earlier during analysis or trivial inlining may leave no independent provenance record.
 The builder reconstructs those earlier stages and checks their effects in the live graph.
 The fingerprint identifies the compilation stage and includes these method bindings as well as the resulting graph.
-It still rejects unresolved or ambiguous method identities, indirect calls in the resulting graph, unsupported nodes, and unsupported machine code.
+It still rejects unresolved or ambiguous method identities, unsupported dispatch, unsupported nodes, and unsupported machine code.
 A miss or a verification build runs only the remaining phases on that graph.
 A hit retains the usual processing of relocations, reachability, and image layout.
 
@@ -746,6 +776,9 @@ Use `--truffle --nested` to exercise host inlining with the optimizing Truffle r
 The test stages indexed copies of the Truffle API and runtime JARs, marks the probe methods with `@InliningRoot`, and disables priority inlining for the helpers.
 It requires the host inliner to load the callee graphs and checks that no helper needs a standalone compilation at `-O3`.
 Each Truffle binary also runs a guest call target through compilation, deoptimization, and recompilation.
+The profile reports the task count and compiler CPU for recorded, verified, or reused methods in the two Truffle libraries separately from the probe roots.
+A verified method still incurs compilation costs in that build.
+The CPU share of verified methods measures coverage and does not predict elapsed time savings.
 Add `--no-priority` to test the host inliner with priority inlining disabled.
 The test uses the local `mx` build outputs by default.
 Pass `--truffle-classpath` to supply compatible Truffle and SDK JARs.

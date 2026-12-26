@@ -171,6 +171,7 @@ public class RoteCompilationResultTest {
                 out.writeInt(i + 1);
             }
             out.writeInt(0);
+            out.writeInt(0);
         }
         return bytes.toByteArray();
     }

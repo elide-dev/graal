@@ -32,8 +32,11 @@ import java.io.UncheckedIOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -43,6 +46,7 @@ import org.graalvm.word.LocationIdentity;
 
 import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
+import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SkipEpilogueSafepointCheck;
 import com.oracle.svm.core.SubstrateOptions;
@@ -52,12 +56,16 @@ import com.oracle.svm.core.graal.meta.KnownOffsets;
 import com.oracle.svm.core.graal.nodes.LoweredDeadEndNode;
 import com.oracle.svm.core.graal.nodes.ReadReservedRegisterFloatingNode;
 import com.oracle.svm.core.graal.nodes.SubstrateFieldLocationIdentity;
+import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
 import com.oracle.svm.core.graal.thread.LoadVMThreadLocalNode;
 import com.oracle.svm.core.graal.thread.StoreVMThreadLocalNode;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
+import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
+import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
+import com.oracle.svm.hosted.meta.HostedArrayClass;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedInstanceClass;
 import com.oracle.svm.hosted.meta.HostedMethod;
@@ -74,6 +82,7 @@ import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecode;
 import jdk.graal.compiler.bytecode.ResolvedJavaMethodBytecodeProvider;
+import jdk.graal.compiler.core.common.type.CompressibleConstant;
 import jdk.graal.compiler.core.common.type.FloatStamp;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.common.type.ObjectStamp;
@@ -98,10 +107,19 @@ import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
 import jdk.graal.compiler.nodes.java.InstanceOfNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
+import jdk.graal.compiler.nodes.virtual.CommitAllocationNode;
+import jdk.graal.compiler.nodes.virtual.VirtualArrayNode;
+import jdk.graal.compiler.nodes.virtual.VirtualInstanceNode;
+import jdk.graal.compiler.nodes.virtual.VirtualObjectNode;
+import jdk.graal.compiler.nodes.virtual.VirtualObjectState;
 import jdk.vm.ci.code.Register;
+import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.JavaMethodProfile;
+import jdk.vm.ci.meta.JavaTypeProfile;
 import jdk.vm.ci.meta.PrimitiveConstant;
+import jdk.vm.ci.meta.ResolvedJavaField;
 
 /**
  * Fingerprint of a hosted graph immediately before Graal compilation. The caller must separately
@@ -114,6 +132,19 @@ final class CompilationGraphFingerprint {
     private static final ConcurrentHashMap<String, LongAdder> REASONS = EXPLAIN ? new ConcurrentHashMap<>() : null;
 
     private CompilationGraphFingerprint() {
+    }
+
+    /** Image-specific inputs consulted by lowering after the compilation checkpoint. */
+    static final class Bindings {
+        final ConstantReflectionProvider reflection;
+        final List<HostedType> hubs = new ArrayList<>();
+        final Set<HostedMethod> dispatches = new LinkedHashSet<>();
+        final List<InstanceOfNode> typeChecks = new ArrayList<>();
+        final List<RoteVirtualObjects.Layout> virtualLayouts = new ArrayList<>();
+
+        Bindings(ConstantReflectionProvider reflection) {
+            this.reflection = reflection;
+        }
     }
 
     record Result(byte[] bytes, String rejection) {
@@ -137,37 +168,50 @@ final class CompilationGraphFingerprint {
         }
     }
 
-    static Result compute(HostedMethod method, StructuredGraph graph, List<HostedMethod> callees) {
+    static Result compute(HostedMethod method, StructuredGraph graph, List<HostedMethod> callees, Bindings bindings) {
         if (!method.equals(graph.method()) || graph.isOSR() || graph.isSubstitution() || graph.getSpeculationLog() != null ||
                         graph.getAssumptions() != null || graph.getCallerContext() != null || method.compilationInfo.specializedArguments != null) {
             return reject("graph-context", null);
         }
-        List<HostedType> typeChecks = null;
         for (Node node : graph.getNodes()) {
             if (!SUPPORTED_NODES.get(node.getClass()) || node instanceof StoreIndexedNode store && store.elementKind() == JavaKind.Object) {
                 return reject("node", node);
             }
+            if (node instanceof VirtualObjectNode object) {
+                if (!(object.type() instanceof HostedType type) || !supportsVirtualObject(object, type)) {
+                    return reject("virtual-layout", node);
+                }
+                bindings.virtualLayouts.add(new RoteVirtualObjects.Layout(type, object.entryCount()));
+                bindings.hubs.add(type);
+            } else if (node instanceof VirtualObjectState state && state.values().size() != state.object().entryCount()) {
+                return reject("virtual-state", node);
+            } else if (node instanceof CommitAllocationNode commit && !supportsCommit(commit)) {
+                return reject("virtual-commit", node);
+            }
             if (node instanceof InstanceOfNode test) {
-                // Exact checks and profile hints compare heap hub constants. Open-world
-                // interfaces require additional hashing/itable and array-marker assumptions.
                 var checked = test.type();
-                if (test.profile() != null || checked == null || checked.isExact() || !(checked.getType() instanceof HostedType type) ||
-                                !SubstrateOptions.useClosedTypeWorldHubLayout() && type.getTypeIDDepth() < 0) {
+                if (checked == null || !(checked.getType() instanceof HostedType type)) {
                     return reject("type-test", null);
                 }
-                if (typeChecks == null) {
-                    typeChecks = new ArrayList<>();
+                if (checked.isExact()) {
+                    bindings.hubs.add(type);
                 }
-                typeChecks.add(type);
+                bindings.typeChecks.add(test);
             }
             if (node instanceof Invoke invoke) {
                 // Trivial inlining has already happened. If the high tier could still inline a
                 // callee, the caller's graph does not cover the inputs that produced its body.
-                if (!(invoke.callTarget() instanceof MethodCallTargetNode call) || !call.invokeKind().isDirect() ||
-                                !(call.targetMethod() instanceof HostedMethod target) || target.forceIndirectCall()) {
+                if (!(invoke.callTarget() instanceof MethodCallTargetNode call) || !(call.targetMethod() instanceof HostedMethod target) || target.forceIndirectCall()) {
                     return reject("indirect-call", null);
                 }
-                if (callees == null && invoke.useForInlining() && target.canBeInlined() && (SubstrateOptions.AOTPriorityInline.getValue() || RuntimeCompilation.isEnabled())) {
+                if (call.invokeKind().isIndirect()) {
+                    if (!RoteCompilationCache.DEPENDENCIES || !RoteDispatch.supported(target)) {
+                        return reject("indirect-call", null);
+                    }
+                    bindings.dispatches.add(target);
+                }
+                if (callees == null && (call.invokeKind().isIndirect() || target.canBeInlined()) &&
+                                (SubstrateOptions.AOTPriorityInline.getValue() || RuntimeCompilation.isEnabled())) {
                     return reject("inlineable-call", null);
                 }
             }
@@ -180,13 +224,13 @@ final class CompilationGraphFingerprint {
         encoder.finishPrepare();
         int offset = encoder.encode(graph);
         var encoded = new EncodedGraph(encoder.getEncoding(), offset, encoder.getObjects(), encoder.getNodeClasses(), graph);
-        return digest(method, graph.getGraphState(), encoded, typeChecks, callees);
+        return digest(method, graph.getGraphState(), encoded, bindings, callees);
     }
 
     /*
-     * Keep this a positive list. In particular, allocation, dynamic type tests, array store
-     * checks, raw accesses, indirect dispatch and custom feature nodes can embed
-     * image-specific data that is absent from an encoded graph.
+     * Keep this a positive list. Lowering can embed image-specific data that is absent
+     * from the encoded graph. Only accept type tests, virtual allocations and dispatch
+     * when we can bind their additional inputs in this image.
      */
     private static final ClassValue<Boolean> SUPPORTED_NODES = new ClassValue<>() {
         @Override
@@ -197,7 +241,7 @@ final class CompilationGraphFingerprint {
 
     private static boolean supportedNode(Class<?> node) {
         if (node == SubstrateMethodCallTargetNode.class || node == LoweredDeadEndNode.class || node == ReadReservedRegisterFloatingNode.class ||
-                        node == LoadVMThreadLocalNode.class || node == StoreVMThreadLocalNode.class) {
+                        node == ThrowBytecodeExceptionNode.class || node == LoadVMThreadLocalNode.class || node == StoreVMThreadLocalNode.class) {
             return true;
         }
         if (!HostModuleUtil.sameHostedModule(node, Node.class)) {
@@ -226,7 +270,11 @@ final class CompilationGraphFingerprint {
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.extended" -> switch (ClassUtil.getUnqualifiedName(node)) {
-                case "BytecodeExceptionNode", "IntegerSwitchNode", "ValueAnchorNode", "FixedValueAnchorNode", "StateSplitProxyNode", "MembarNode" -> true;
+                case "GetClassNode", "BytecodeExceptionNode", "IntegerSwitchNode", "ValueAnchorNode", "FixedValueAnchorNode", "StateSplitProxyNode", "MembarNode" -> true;
+                default -> false;
+            };
+            case "jdk.graal.compiler.nodes.virtual" -> switch (ClassUtil.getUnqualifiedName(node)) {
+                case "VirtualInstanceNode", "VirtualArrayNode", "VirtualObjectState", "MaterializedObjectState", "AllocatedObjectNode", "CommitAllocationNode" -> true;
                 default -> false;
             };
             case "jdk.graal.compiler.replacements.nodes" -> switch (ClassUtil.getUnqualifiedName(node)) {
@@ -243,7 +291,7 @@ final class CompilationGraphFingerprint {
         return digest(method, state, graph, null, null).bytes();
     }
 
-    private static Result digest(HostedMethod method, GraphState state, EncodedGraph graph, List<HostedType> typeChecks, List<HostedMethod> callees) {
+    private static Result digest(HostedMethod method, GraphState state, EncodedGraph graph, Bindings bindings, List<HostedMethod> callees) {
         if (graph.getAssumptions() != null || graph.hasUnsafeAccess()) {
             return reject("assumptions-or-unsafe", null);
         }
@@ -292,12 +340,34 @@ final class CompilationGraphFingerprint {
             }
             out.writeInt(graph.getNumObjects());
             for (Object value : graph.getObjects()) {
-                if (!writeObject(out, value)) {
+                if ((value instanceof ImageHeapConstant || value instanceof SubstrateObjectConstant) && bindings != null) {
+                    // Only a class literal has a symbolic identity we can reconstruct from
+                    // this graph. Never import arbitrary objects from the producing heap.
+                    JavaConstant constant = (JavaConstant) value;
+                    if (constant instanceof ImageHeapConstant image && image.getHostedObject() == null ||
+                                    !(bindings.reflection.asJavaType(CompressibleConstant.uncompress(constant)) instanceof HostedType type)) {
+                        return reject("binding", value);
+                    }
+                    out.writeUTF(value.getClass().getName());
+                    out.writeBoolean(CompressibleConstant.isCompressed(constant));
+                    if (!writeType(out, type)) {
+                        return reject("class-literal", null);
+                    }
+                    bindings.hubs.add(type);
+                } else if (!writeObject(out, value)) {
                     return reject("binding", value);
                 }
             }
-            if (typeChecks != null) {
-                writeTypeChecks(out, typeChecks);
+            if (bindings != null) {
+                if (!writeVirtualLayouts(out, bindings.virtualLayouts)) {
+                    return reject("virtual-type", null);
+                }
+                if (!RoteDispatch.write(out, bindings.dispatches)) {
+                    return reject("dispatch-binding", null);
+                }
+                if (!writeTypeChecks(out, bindings)) {
+                    return reject("type-test", null);
+                }
             }
             if (EXPLAIN) {
                 REASONS.computeIfAbsent("eligible", _ -> new LongAdder()).increment();
@@ -316,34 +386,66 @@ final class CompilationGraphFingerprint {
      * Bind only the type checks that can lower to embedded constants. Other type references
      * (e.g. parameter stamps) remain portable across images with different type numbering.
      */
-    private static void writeTypeChecks(DataOutputStream out, List<HostedType> checks) throws IOException {
+    private static boolean writeTypeChecks(DataOutputStream out, Bindings bindings) throws IOException {
         boolean closed = SubstrateOptions.useClosedTypeWorldHubLayout();
         out.writeBoolean(closed);
-        out.writeInt(checks.size());
-        if (closed) {
-            // TypeSnippets.InstanceOfLowering
-            out.writeInt(KnownOffsets.singleton().getTypeIDSlotsOffset());
-            for (var type : checks) {
-                out.writeUTF(JVMCIReflectionUtil.getTypeDescriptor(type));
+        out.writeInt(bindings.typeChecks.size());
+        for (var test : bindings.typeChecks) {
+            var type = (HostedType) test.type().getType();
+            if (!writeType(out, type)) {
+                return false;
+            }
+            out.writeBoolean(test.allowsNull());
+            out.writeBoolean(test.type().isExact());
+            if (test.type().isExact()) {
+                // TypeSnippets.typeEquality compares the current hub by identity.
+                continue;
+            }
+            // Profile hints can embed both positive and negative results in the snippet.
+            var profile = test.profile();
+            out.writeBoolean(profile != null);
+            if (profile != null) {
+                if (!RoteDispatch.writeProfile(out, profile)) {
+                    return false;
+                }
+                for (var hint : profile.getTypes()) {
+                    var receiver = (HostedType) hint.getType();
+                    out.writeBoolean(type.isAssignableFrom(receiver));
+                    bindings.hubs.add(receiver);
+                }
+            }
+            if (closed) {
+                out.writeInt(KnownOffsets.singleton().getTypeIDSlotsOffset());
                 out.writeShort(type.getTypeCheckStart());
                 out.writeShort(type.getTypeCheckRange());
                 out.writeShort(type.getTypeCheckSlot());
-            }
-        } else {
-            // OpenTypeWorldSnippets.classTypeCheck
-            var offsets = DynamicHubOffsets.singleton();
-            out.writeInt(offsets.getNumClassTypesOffset());
-            out.writeInt(offsets.getOpenTypeWorldTypeCheckSlotsOffset());
-            for (var type : checks) {
-                out.writeUTF(JVMCIReflectionUtil.getTypeDescriptor(type));
-                out.writeInt(type.getTypeID());
-                out.writeInt(type.getTypeIDDepth());
-                out.writeLong(ObjectLayoutCompilerSupport.getArrayElementOffset(ObjectLayout.singleton(), JavaKind.Int, type.getTypeIDDepth()));
+            } else {
+                // OpenTypeWorldSnippets uses a different lookup for interfaces.
+                int depth = type.getTypeIDDepth();
+                out.writeInt(depth);
+                if (depth >= 0) {
+                    var offsets = DynamicHubOffsets.singleton();
+                    out.writeInt(offsets.getNumClassTypesOffset());
+                    out.writeInt(offsets.getOpenTypeWorldTypeCheckSlotsOffset());
+                    out.writeInt(type.getTypeID());
+                    out.writeLong(ObjectLayoutCompilerSupport.getArrayElementOffset(ObjectLayout.singleton(), JavaKind.Int, depth));
+                } else if (!type.isInterface() || !RoteDispatch.writeInterfaceLayout(out, type)) {
+                    // Interface arrays also depend on marker IDs and the elemental hub.
+                    return false;
+                }
             }
         }
+        // The archive can only refer to a hub by its index in this graph's dictionary.
+        out.writeInt(bindings.hubs.size());
+        for (var hub : bindings.hubs) {
+            if (!writeType(out, hub)) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    private static boolean writeMethod(DataOutputStream out, HostedMethod method) throws IOException {
+    static boolean writeMethod(DataOutputStream out, HostedMethod method) throws IOException {
         if (!method.isOriginalMethod() || method.isEntryPoint() || method.canDeoptimize() || method.forceIndirectCall() ||
                         method.getCallingConventionKind() != SubstrateCallingConventionKind.Java || method.isBytecodeHandlerStub() || method.getDeoptStubType() != DeoptStub.StubType.NoDeoptStub ||
                         !writeType(out, method.getDeclaringClass())) {
@@ -352,7 +454,7 @@ final class CompilationGraphFingerprint {
         out.writeUTF(method.getName());
         out.writeUTF(method.getSignature().toMethodDescriptor());
         out.writeInt(method.getModifiers());
-        // The stack-overflow slow path chooses a cached exception when any transitive caller
+        // Stack overflow and implicit exception slow paths choose a cached exception when any transitive caller
         // forbids allocation. That decision is made during lowering, after graph encoding.
         out.writeBoolean(ImageSingletons.lookup(RestrictHeapAccessCallees.class).mustNotAllocate(method));
         out.writeBoolean(method.needStackOverflowCheck());
@@ -371,7 +473,7 @@ final class CompilationGraphFingerprint {
         return true;
     }
 
-    private static boolean writeType(DataOutputStream out, HostedType type) throws IOException {
+    static boolean writeType(DataOutputStream out, HostedType type) throws IOException {
         if (!writeName(out, type)) {
             return false;
         }
@@ -439,6 +541,73 @@ final class CompilationGraphFingerprint {
         return null;
     }
 
+    /*
+     * AnalysisToHostedGraphTransplanter reorders fields and drops unreachable ones. The graph
+     * encoder stores virtual state values by index, so check and bind the actual hosted order.
+     * The encoded node already includes its identity flag, object id and (for arrays) length.
+     */
+    private static boolean supportsVirtualObject(VirtualObjectNode object, HostedType type) {
+        int layout = type.getHub().getLayoutEncoding();
+        if (object instanceof VirtualInstanceNode instance) {
+            return type instanceof HostedInstanceClass && LayoutEncoding.isPureInstance(layout) && Arrays.equals(instance.getFields(), type.getInstanceFields(true));
+        }
+        return object instanceof VirtualArrayNode array && type instanceof HostedArrayClass && LayoutEncoding.isArray(layout) &&
+                        type.getComponentType().equals(array.componentType()) && array.entryCount() >= 0;
+    }
+
+    private static boolean supportsCommit(CommitAllocationNode commit) {
+        if (!commit.getLocks().isEmpty() || commit.getVirtualObjects().size() != commit.getEnsureVirtual().size()) {
+            return false;
+        }
+        long entries = 0;
+        for (var object : commit.getVirtualObjects()) {
+            entries += object.entryCount();
+        }
+        return entries == commit.getValues().size();
+    }
+
+    private static boolean writeVirtualLayouts(DataOutputStream out, List<RoteVirtualObjects.Layout> layouts) throws IOException {
+        out.writeInt(layouts.size());
+        for (var layout : layouts) {
+            out.writeInt(layout.entries());
+            var type = layout.type();
+            if (!writeType(out, type)) {
+                return false;
+            }
+            var hub = type.getHub();
+            out.writeInt(hub.getLayoutEncoding());
+            out.writeInt(hub.getMonitorOffset());
+            out.writeInt(hub.getIdentityHashOffsetOrZero());
+            if (type instanceof HostedArrayClass array) {
+                var kind = array.getComponentType().getStorageKind();
+                out.writeUTF(kind.name());
+                out.writeInt(ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), kind));
+                out.writeInt(ObjectLayoutCompilerSupport.getArrayIndexScale(ObjectLayout.singleton(), kind));
+            }
+        }
+        return true;
+    }
+
+    /*
+     * CommitAllocationNode stores lock indexes and ensure-virtual flags as separate data fields.
+     * Accept only lock-free commits without a pending virtualization assertion. Keep the kinds
+     * distinct even when all entries are zero.
+     */
+    private static boolean writeCommitData(DataOutputStream out, List<?> entries) throws IOException {
+        if (entries.isEmpty()) {
+            return false;
+        }
+        boolean indexes = entries.getFirst() instanceof Integer;
+        for (Object entry : entries) {
+            if (indexes ? !Integer.valueOf(0).equals(entry) : !Boolean.FALSE.equals(entry)) {
+                return false;
+            }
+        }
+        out.writeBoolean(indexes);
+        out.writeInt(entries.size());
+        return true;
+    }
+
     private static boolean writeField(DataOutputStream out, HostedField field) throws IOException {
         if (field.isStatic() || !field.hasLocation() || !writeType(out, field.getDeclaringClass()) || !writeName(out, field.getType())) {
             return false;
@@ -463,8 +632,21 @@ final class CompilationGraphFingerprint {
             return writeType(out, type);
         } else if (value instanceof HostedMethod method) {
             return writeMethod(out, method);
+        } else if (value instanceof JavaTypeProfile profile) {
+            return RoteDispatch.writeProfile(out, profile);
+        } else if (value instanceof JavaMethodProfile profile) {
+            return RoteDispatch.writeProfile(out, profile);
         } else if (value instanceof HostedField field) {
             return writeField(out, field);
+        } else if (value instanceof ResolvedJavaField[] fields) {
+            out.writeInt(fields.length);
+            for (var entry : fields) {
+                if (!(entry instanceof HostedField field) || !writeField(out, field)) {
+                    return false;
+                }
+            }
+        } else if (kind == ArrayList.class) {
+            return writeCommitData(out, (ArrayList<?>) value);
         } else if (kind == FieldLocationIdentity.class || kind == SubstrateFieldLocationIdentity.class) {
             var location = (FieldLocationIdentity) value;
             out.writeBoolean(location.isImmutable());

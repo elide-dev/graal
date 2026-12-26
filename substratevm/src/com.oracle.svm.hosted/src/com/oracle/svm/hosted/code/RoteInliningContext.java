@@ -145,9 +145,11 @@ public final class RoteInliningContext extends HighTierContext {
 
     private void collectTargets(StructuredGraph graph) {
         // Canonicalization can erase a call before exploration. Some policies also decline
-        // a call without fetching its graph. Bind all original direct candidates as well.
+        // a call without fetching its graph. Include virtual calls even when the declared
+        // target is abstract, since a profiled implementation can still be inlined.
+        // Truffle host inlining can inspect targets independently of useForInlining().
         for (var invoke : graph.getInvokes()) {
-            if (invoke.useForInlining() && invoke.getInvokeKind().isDirect() && invoke.getTargetMethod() instanceof HostedMethod target && target.canBeInlined()) {
+            if (invoke.getTargetMethod() instanceof HostedMethod target && (invoke.getInvokeKind().isIndirect() || target.canBeInlined())) {
                 if (callees == null) {
                     callees = new LinkedHashSet<>();
                 }

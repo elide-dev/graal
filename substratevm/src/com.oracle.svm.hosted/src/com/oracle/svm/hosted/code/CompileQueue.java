@@ -1864,7 +1864,7 @@ public class CompileQueue {
                     RoteCompilationCache.Request request = null;
                     if (useArchive) {
                         var inlining = checkAfterInlining ? new RoteInliningContext(providers, optimisticOpts, suites) : null;
-                        request = roteCode.prepare(method, graph, sample, inlining);
+                        request = roteCode.prepare(method, graph, sample, inlining, providers.getConstantReflection());
                         if (inlining != null) {
                             suites = inlining.remaining();
                         }
