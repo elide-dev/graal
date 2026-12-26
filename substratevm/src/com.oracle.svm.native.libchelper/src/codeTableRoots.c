@@ -24,7 +24,7 @@
  * questions.
  */
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__COSMOPOLITAN__)
 #include <stdbool.h>
 #include <stddef.h>
 
