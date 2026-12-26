@@ -46,7 +46,7 @@ def trace_counters(path):
                 stages.update({k.lower(): int(v) for k, v in re.findall(r"([A-Z_]+)=(\d+)", line) if k != "TOTAL"})
             elif line.startswith("Native Image link_ms="):
                 stages["link"] = number(line.partition("=")[2])
-            summary = re.match(r"(Rote machine code|Rote dependency code|Rote post-inlining|Rote bitcode|Platform graph cache) (\w+=\d+.*)", line)
+            summary = re.match(r"(Rote machine code|Rote restored bindings|Rote dependency code|Rote post-inlining|Rote bitcode|Platform graph cache) (\w+=\d+.*)", line)
             if summary:
                 archive_counts[summary[1]] = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", summary[2])}
                 continue

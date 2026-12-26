@@ -51,6 +51,9 @@ import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.java.BytecodeParserOptions;
 import jdk.graal.compiler.nodes.BeginNode;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
+import jdk.graal.compiler.nodes.IfNode;
+import jdk.graal.compiler.nodes.LogicConstantNode;
+import jdk.graal.compiler.nodes.ProfileData.BranchProbabilityData;
 import jdk.graal.compiler.nodes.ReturnNode;
 import jdk.graal.compiler.nodes.StartNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
@@ -60,6 +63,23 @@ import jdk.graal.compiler.options.OptionValues;
 
 public class PlatformGraphCacheTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void localBranchRequiresBothArmsAndKeepsTheOptimizer() {
+        var options = new OptionValues(OptionValues.newOptionMap());
+        var graph = new StructuredGraph.Builder(options, DebugContext.disabled(options)).build();
+        var taken = graph.add(new BeginNode());
+        var skipped = graph.add(new BeginNode());
+        graph.start().setNext(graph.add(new IfNode(LogicConstantNode.tautology(graph), taken, skipped, BranchProbabilityData.unknown())));
+        taken.setNext(graph.add(new ReturnNode(null)));
+        Assert.assertEquals(0, RoteAnalysisSummary.describe(graph));
+        skipped.setNext(graph.add(new ReturnNode(null)));
+        long effects = RoteAnalysisSummary.describe(graph);
+        Assert.assertNotEquals(0, effects);
+        Assert.assertFalse(RoteAnalysisSummary.straightLine(effects));
+        graph.addBeforeFixed(taken.next(), graph.add(new FinalFieldBarrierNode(null)));
+        Assert.assertNotEquals(effects, RoteAnalysisSummary.describe(graph));
+    }
 
     @Test
     public void localAnalysisRequiresACompleteBoundedChain() {

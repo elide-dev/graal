@@ -35,6 +35,38 @@ import jdk.vm.ci.meta.JavaKind;
 
 public class RoteHeapPatchesTest {
     @Test
+    public void methodPointersRequireRelativeAddressPlaceholders() {
+        var code = HexFormat.of().parseHex("4c8d1500000000");
+        Assert.assertTrue(RoteMethodPointers.validInstruction(true, code, code.length, 0));
+        Assert.assertFalse(RoteMethodPointers.validInstruction(true, code, code.length - 1, 0));
+        Assert.assertFalse(RoteMethodPointers.validInstruction(true, code, code.length, -1));
+        Assert.assertFalse(RoteMethodPointers.validInstruction(true, code, code.length, Integer.MAX_VALUE));
+        code[3] = 1;
+        Assert.assertFalse(RoteMethodPointers.validInstruction(true, code, code.length, 0));
+        code[3] = 0;
+        code[2] = 0x14;
+        Assert.assertFalse(RoteMethodPointers.validInstruction(true, code, code.length, 0));
+        code[2] = 0x15;
+        code[1] = (byte) 0x8b;
+        Assert.assertFalse(RoteMethodPointers.validInstruction(true, code, code.length, 0));
+    }
+
+    @Test
+    public void aarch64MethodPointersRequireMatchingAdrpAddRegisters() {
+        var code = HexFormat.of().parseHex("0200009042000091");
+        Assert.assertTrue(RoteMethodPointers.validInstruction(false, code, code.length, 0));
+        Assert.assertFalse(RoteMethodPointers.validInstruction(false, code, code.length + 1, 0));
+        Assert.assertFalse(RoteMethodPointers.validInstruction(false, code, code.length - 1, 0));
+        code[4] = 0x43;
+        Assert.assertFalse(RoteMethodPointers.validInstruction(false, code, code.length, 0));
+        code[4] = 0x42;
+        code[5] = 4;
+        Assert.assertFalse(RoteMethodPointers.validInstruction(false, code, code.length, 0));
+        var sp = HexFormat.of().parseHex("1f000090ff030091");
+        Assert.assertFalse(RoteMethodPointers.validInstruction(false, sp, sp.length, 0));
+    }
+
+    @Test
     public void requiresHeapBaseAndEmptyDisplacement() {
         byte[] code = HexFormat.of().parseHex("498d8e00000000");
         Assert.assertTrue(RoteHeapPatches.validHeapLoad(code, code.length, 0, 14));

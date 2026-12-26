@@ -285,6 +285,11 @@ The time in that row includes the work to finish those compilations.
 It does not estimate how much of the time a cache hit could save.
 A read-only build skips fingerprinting when the archive lacks an entry, so that build usually reports `code_no_entry` instead.
 
+With `-J-Dsvm.graphCache.trace=true`, the `Rote restored bindings` line counts reused compilations by feature.
+The `method_load` count covers dispatch table lookups and `method_reference` covers method addresses that the linker must resolve.
+The `arraycopy`, `copy_of`, and `sdk_root` counts cover array copies, copies that create a new array, and SDK constants reached through static fields.
+A method can contribute to more than one count.
+
 Use the same JARs, compiler settings, and application revision when comparing the CPU time of those tasks with a build that has code reuse disabled.
 A hit does not tell you what a fresh compilation would have cost.
 

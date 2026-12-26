@@ -32,6 +32,22 @@ import org.junit.Test;
 
 public class RoteHeapPathsTest {
     @Test
+    public void sdkRootsRequireTheExpectedOwnerFieldAndType() {
+        String node = "Ljdk/graal/compiler/nodes/ReturnNode;";
+        String type = "Ljdk/graal/compiler/graph/NodeClass;";
+        Assert.assertEquals(type, RoteHeapPaths.constantType(node, "TYPE", type));
+        Assert.assertNull(RoteHeapPaths.constantType(node, "OTHER", type));
+        Assert.assertNull(RoteHeapPaths.constantType("Lapp/MyNode;", "TYPE", type));
+        String register = "Ljdk/vm/ci/code/Register;";
+        Assert.assertEquals(register, RoteHeapPaths.constantType("Ljdk/vm/ci/aarch64/AArch64;", "r5", register));
+        Assert.assertNull(RoteHeapPaths.constantType(node, "TYPE", register));
+        String optional = "Ljava/util/Optional;";
+        Assert.assertEquals(optional, RoteHeapPaths.constantType(optional, "EMPTY", optional));
+        Assert.assertNull(RoteHeapPaths.constantType(optional, "OTHER", optional));
+        Assert.assertFalse(RoteHeapPaths.sdkConstant("Ljava/lang/ThreadLocal;"));
+    }
+
+    @Test
     public void onlyMatchPrivateFinalFactoryFields() {
         int member = Modifier.PRIVATE | Modifier.FINAL;
         int root = member | Modifier.STATIC;

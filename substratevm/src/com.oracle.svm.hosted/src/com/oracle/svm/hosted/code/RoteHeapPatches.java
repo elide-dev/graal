@@ -37,6 +37,7 @@ import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.code.PatchConsumerFactory.HostedPatchConsumerFactory;
 import com.oracle.svm.core.graal.nodes.TLABObjectHeaderConstant;
+import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.hosted.code.CompilationGraphFingerprint.Bindings;
 import com.oracle.svm.hosted.image.RelocatableBuffer;
@@ -63,6 +64,7 @@ final class RoteHeapPatches {
     private static final int HEADER = 2;
     private static final int HEAP_DISPLACEMENT = 4;
     private static final int STATIC_FIELD = 8;
+    private static final int METHOD_POINTER = 16;
 
     private RoteHeapPatches() {
     }
@@ -113,7 +115,17 @@ final class RoteHeapPatches {
             }
         }
         for (var data : result.getDataPatches()) {
-            if (data.note != null || !(data.reference instanceof ConstantReference ref) || !(ref.getConstant() instanceof JavaConstant constant)) {
+            if (data.note != null || !(data.reference instanceof ConstantReference ref)) {
+                return false;
+            }
+            if (ref.getConstant() instanceof SubstrateMethodPointerConstant pointer) {
+                if (!RoteMethodPointers.write(out, bindings.methodPointers, pointer, result, patches.remove(data.pcOffset), data.pcOffset, amd64)) {
+                    return false;
+                }
+                out.writeByte(METHOD_POINTER);
+                continue;
+            }
+            if (!(ref.getConstant() instanceof JavaConstant constant)) {
                 return false;
             }
             boolean header = constant instanceof TLABObjectHeaderConstant;
@@ -208,6 +220,11 @@ final class RoteHeapPatches {
             int pc = in.readInt();
             int offset = in.readUnsignedByte();
             int flags = in.readUnsignedByte();
+            if (flags == METHOD_POINTER) {
+                RoteMethodPointers.read(bindings.methodPointers, result, patched, slot, pc, offset, amd64);
+                bindings.methodRelocation = true;
+                continue;
+            }
             if (flags == STATIC_FIELD) {
                 var heap = ReservedRegisters.singleton().getHeapBaseRegister();
                 if (!amd64 || heap == null || bindings.staticFields == null) {

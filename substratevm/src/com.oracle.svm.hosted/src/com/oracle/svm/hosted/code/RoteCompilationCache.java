@@ -125,6 +125,11 @@ final class RoteCompilationCache {
     private final LongAdder changed = new LongAdder();
     private final LongAdder rejected = new LongAdder();
     private final LongAdder installedBytes = new LongAdder();
+    private final LongAdder slotLoads = new LongAdder();
+    private final LongAdder methodReferences = new LongAdder();
+    private final LongAdder arrayCopies = new LongAdder();
+    private final LongAdder arrayCreations = new LongAdder();
+    private final LongAdder sdkRoots = new LongAdder();
     private final LongAdder postCandidates = new LongAdder();
     private final LongAdder postEligible = new LongAdder();
     private final LongAdder postVerified = new LongAdder();
@@ -489,6 +494,24 @@ final class RoteCompilationCache {
                 }
                 outcome(sample, method.isDeoptTarget() ? "code_deopt_reused" : stage.reused);
                 restored.increment();
+                if (trace) {
+                    // Count restored methods. A single result can exercise several bindings.
+                    if (!bindings.methodLoads.isEmpty()) {
+                        slotLoads.increment();
+                    }
+                    if (bindings.methodRelocation) {
+                        methodReferences.increment();
+                    }
+                    if (bindings.copies != null) {
+                        arrayCopies.increment();
+                    }
+                    if (bindings.copyOf) {
+                        arrayCreations.increment();
+                    }
+                    if (bindings.heapObjects.hasSDKRoot()) {
+                        sdkRoots.increment();
+                    }
+                }
                 if (dependency) {
                     dependencyRestores.increment();
                 }
@@ -785,6 +808,10 @@ final class RoteCompilationCache {
             System.out.printf("Rote machine code entries=%d eligible=%d captured=%d verified=%d reused=%d bytes=%d rejected=%d changed=%d%n",
                             entries.size(), eligible.sum(), published.size(), matched.sum(), restored.sum(), installedBytes.sum(), rejected.sum(), changed.sum());
             if (DEPENDENCIES) {
+                if (trace) {
+                    System.out.printf("Rote restored bindings method_load=%d method_reference=%d arraycopy=%d copy_of=%d sdk_root=%d%n",
+                                    slotLoads.sum(), methodReferences.sum(), arrayCopies.sum(), arrayCreations.sum(), sdkRoots.sum());
+                }
                 long postCaptured = published.values().stream().filter(Entry::postInline).count();
                 System.out.printf("Rote post-inlining candidates=%d eligible=%d captured=%d verified=%d reused=%d%n",
                                 postCandidates.sum(), postEligible.sum(), postCaptured, postVerified.sum(), postReused.sum());

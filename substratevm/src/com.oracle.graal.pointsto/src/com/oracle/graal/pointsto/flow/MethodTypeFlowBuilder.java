@@ -242,7 +242,7 @@ public class MethodTypeFlowBuilder {
             methodSummary = bb.methodSummary(method);
             var cache = bb.flowCache();
             var local = cache == null || forceReparse ? null : cache.localAnalysis(method);
-            if (local != null && local.effects() != 0 && local.effects() == RoteAnalysisSummary.describe(graph)) {
+            if (local != null && RoteAnalysisSummary.straightLine(local.effects()) && local.effects() == RoteAnalysisSummary.describe(graph)) {
                 // The cached flow chain contains neither control splits nor allocations.
                 // Still fold live constants, then check again after the host's flow hook.
                 CanonicalizerPhase.create().apply(graph, bb.getProviders(method));
@@ -266,8 +266,14 @@ public class MethodTypeFlowBuilder {
                 profile.enter(MethodFlowProfile.Phase.REGISTER);
             }
             bb.registerUsedElements(graph);
-            if (local != null && local.effects() == 0) {
-                local.record(graph);
+            if (local != null) {
+                if (local.effects() == 0) {
+                    local.record(graph);
+                } else if (localAnalysis == null && local.effects() == RoteAnalysisSummary.describe(graph)) {
+                    // Preserve the general optimizer for calls, guards and branches. Reuse
+                    // their traversal only if the optimized effects still match.
+                    localAnalysis = local;
+                }
             }
 
             return true;
@@ -501,14 +507,7 @@ public class MethodTypeFlowBuilder {
         // Propagate the type flows through the method's graph
         var iterator = new NodeIterator(graph.start(), typeFlows);
         if (localAnalysis != null && localAnalysis.effects() == RoteAnalysisSummary.describe(graph)) {
-            // Use the fixed chain directly, without the general control-flow iterator.
-            iterator.node(graph.start());
-            FixedNode current = graph.start().next();
-            while (current instanceof FixedWithNextNode step) {
-                iterator.node(step);
-                current = step.next();
-            }
-            iterator.node(current);
+            iterator.replayLocal(graph.start());
             localAnalysis.replayed();
         } else if (methodSummary != null && matchesSummary()) {
             // The host may fold an access away. Inspect the final shape before visiting
@@ -1354,6 +1353,38 @@ public class MethodTypeFlowBuilder {
                 }
             }
             plan.replayed();
+        }
+
+        /**
+         * The validated schedule has no joins. Preserve the general iterator's split order,
+         * predicates and subclass callbacks while avoiding its work queue and state map.
+         */
+        private void replayLocal(FixedNode current) {
+            while (true) {
+                node(current);
+                if (current instanceof FixedWithNextNode step) {
+                    current = step.next();
+                } else if (current instanceof InvokeWithExceptionNode split) {
+                    var normal = state;
+                    state = normal.clone();
+                    state.afterSplit(split.exceptionEdge());
+                    node(split.exceptionEdge());
+                    node(split.exceptionEdge().next());
+                    state = normal;
+                    state.afterSplit(split.next());
+                    current = split.next();
+                } else if (current instanceof IfNode split) {
+                    var before = state;
+                    state = before.clone();
+                    state.afterSplit(split.falseSuccessor());
+                    replayLocal(split.falseSuccessor());
+                    state = before.clone();
+                    state.afterSplit(split.trueSuccessor());
+                    current = split.trueSuccessor();
+                } else {
+                    return;
+                }
+            }
         }
 
         @Override

@@ -49,9 +49,13 @@ It can also restore a small family of counted integer loops.
 For straight-line methods, a library can publish the values that each call, allocation, field access, return, or throw consumes and produces.
 Native Image checks those relationships against the current method.
 It uses the application's dispatch targets, class initialization rules, and exception handling.
-The local cache also stores summaries for short sequences of field accesses and returns.
-When a later build restores a graph, Native Image checks the sequence before optimization and again before constructing flows.
-A match lets it skip conditional elimination, escape analysis, and the general control-flow traversal for that method.
+The local cache also stores summaries of up to eight operations, including field accesses, array accesses, calls, and returns.
+A summary can include one branch if both paths terminate independently.
+A call with an exception edge must unwind immediately on that edge.
+Native Image can skip conditional elimination and escape analysis for simple sequences of accesses and returns that match before optimization.
+Calls, guards, and branches still go through the full optimizer.
+Before constructing flows, the builder checks the optimized graph again.
+A match lets it visit the current nodes directly while preserving each path's type information.
 The builder still propagates the current application's types through the live fields, parameters, and return value.
 If inlining or optimization changes the graph, the builder computes the affected flows locally.
 Unsupported methods follow the usual build path.
@@ -407,6 +411,14 @@ For allocations, the builder checks the layout of the allocated type and whether
 For example, a method that returns a new `Object[]` can match when its elements come from the caller.
 The builder compiles the method normally if a store requires an additional type check that the archive cannot represent.
 
+For `System.arraycopy`, Native Image checks the element kind and whether the compiler can use a specialized copy.
+For `Arrays.copyOf` and `Arrays.copyOfRange`, the builder also checks the layout of the new array.
+If the result type is unknown at build time, the builder compiles the method normally.
+
+A guarded call can load a method from a dispatch table and compare it with an expected method.
+Native Image checks the table slot and current implementations.
+It resolves the expected method from the current graph and lets the image linker supply its address.
+
 On AMD64, the builder can also reuse selected loads and stores of `static volatile` fields of type `boolean`, `int`, or `long`.
 The builder resolves each reference to the field in the new image, even if adding another field moved it.
 The archive does not store the field's value.
@@ -417,6 +429,11 @@ It also checks the contents of supported constants, including strings and primit
 For example, a system property can change the contents of an array during build-time initialization even when the JAR stays the same.
 The builder recompiles a method that depends on the changed array.
 It can still reuse unrelated methods.
+
+Native Image can rebind selected SDK constants through unique static final fields.
+These include compiler node types, registers, and the empty `Optional` instance.
+The current image supplies the object.
+If compilation folds a field of that object after the cache check, the builder excludes the compilation from the archive.
 
 Generated Truffle dispatch code can refer to a library factory, one of its caches, or a message used by a proxy.
 Different messages can have the same implementation class.

@@ -63,6 +63,8 @@ import com.oracle.svm.core.graal.thread.StoreVMThreadLocalNode;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
 import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
 import com.oracle.svm.core.identityhashcode.SubstrateIdentityHashCodeNode;
+import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
+import com.oracle.svm.core.meta.SubstrateMethodRefStamp;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
@@ -107,10 +109,14 @@ import jdk.graal.compiler.nodes.ProfileData.BranchProbabilityData;
 import jdk.graal.compiler.nodes.ProfileData.LoopFrequencyData;
 import jdk.graal.compiler.nodes.ProfileData.SwitchProbabilityData;
 import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.nodes.UnreachableBeginNode;
+import jdk.graal.compiler.nodes.UnreachableControlSinkNode;
 import jdk.graal.compiler.nodes.calc.IntegerBelowNode.BelowOp;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
+import jdk.graal.compiler.nodes.calc.PointerEqualsNode;
 import jdk.graal.compiler.nodes.extended.ClassIsArrayNode;
 import jdk.graal.compiler.nodes.extended.LoadArrayComponentHubNode;
+import jdk.graal.compiler.nodes.extended.LoadMethodNode;
 import jdk.graal.compiler.nodes.extended.ObjectIsArrayNode;
 import jdk.graal.compiler.nodes.extended.RawLoadNode;
 import jdk.graal.compiler.nodes.java.AccessFieldNode;
@@ -128,6 +134,8 @@ import jdk.graal.compiler.nodes.virtual.VirtualInstanceNode;
 import jdk.graal.compiler.nodes.virtual.VirtualObjectNode;
 import jdk.graal.compiler.nodes.virtual.VirtualObjectState;
 import jdk.graal.compiler.phases.util.Providers;
+import jdk.graal.compiler.replacements.arraycopy.ArrayCopyNode;
+import jdk.graal.compiler.vector.replacements.CopyOfNode;
 import jdk.vm.ci.code.Register;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
@@ -162,6 +170,9 @@ final class CompilationGraphFingerprint {
         RoteStaticFields staticFields;
         HostedMethod deoptTarget;
         boolean hasRemainingInliner;
+        List<ArrayCopyNode> copies;
+        boolean copyOf;
+        boolean methodRelocation;
         boolean arrayHubAccess;
         boolean allocation;
         boolean useTLAB;
@@ -169,6 +180,8 @@ final class CompilationGraphFingerprint {
         boolean dynamicSubtype;
         boolean unsafeAccess;
         final List<HostedType> hubs = new ArrayList<>();
+        final List<SubstrateMethodPointerConstant> methodPointers = new ArrayList<>();
+        final Set<HostedMethod> methodLoads = new LinkedHashSet<>();
         final Set<HostedMethod> dispatches = new LinkedHashSet<>();
         final List<InstanceOfNode> typeChecks = new ArrayList<>();
         final List<RoteVirtualObjects.Layout> virtualLayouts = new ArrayList<>();
@@ -187,6 +200,9 @@ final class CompilationGraphFingerprint {
     private static Result reject(String reason, Object detail) {
         if (EXPLAIN) {
             String key = detail == null ? reason : reason + "." + detail.getClass().getName();
+            if (detail instanceof ImageHeapConstant heap) {
+                key += "." + JVMCIReflectionUtil.getTypeDescriptor(heap.getType());
+            }
             REASONS.computeIfAbsent(key, _ -> new LongAdder()).increment();
             return new Result(null, key);
         }
@@ -215,6 +231,28 @@ final class CompilationGraphFingerprint {
         for (Node node : graph.getNodes()) {
             if (!SUPPORTED_NODES.get(node.getClass()) && !(bindings.deoptTarget != null && RoteDeoptTargets.supportedNode(node))) {
                 return reject("node", node);
+            }
+            if (node instanceof LoadMethodNode load) {
+                if (!RoteCompilationCache.DEPENDENCIES || !(load.getMethod() instanceof HostedMethod target) || !RoteDispatch.supported(target)) {
+                    return reject("load-method", null);
+                }
+                // A slot read alone does not authorize an indirect call in the result.
+                bindings.methodLoads.add(target);
+            }
+            if (node instanceof ArrayCopyNode copy) {
+                if (!RoteCompilationCache.DEPENDENCIES) {
+                    return reject("array-copy", null);
+                }
+                if (bindings.copies == null) {
+                    bindings.copies = new ArrayList<>();
+                }
+                bindings.copies.add(copy);
+            }
+            if (node instanceof CopyOfNode copy) {
+                if (!RoteCompilationCache.DEPENDENCIES || !bindCopyOf(graph, bindings, copy)) {
+                    return reject("copy-of", null);
+                }
+                bindings.copyOf = true;
             }
             if (node instanceof ObjectIsArrayNode || node instanceof ClassIsArrayNode || node instanceof LoadArrayComponentHubNode) {
                 bindings.arrayHubAccess = true;
@@ -331,7 +369,9 @@ final class CompilationGraphFingerprint {
     };
 
     private static boolean supportedNode(Class<?> node) {
-        if (node == SubstrateMethodCallTargetNode.class || node == LoweredDeadEndNode.class || node == ReadReservedRegisterFloatingNode.class ||
+        if (node == UnreachableBeginNode.class || node == UnreachableControlSinkNode.class || node == LoadMethodNode.class || node == PointerEqualsNode.class ||
+                        node == ArrayCopyNode.class || node == CopyOfNode.CopyOf.class || node == CopyOfNode.CopyOfRange.class ||
+                        node == SubstrateMethodCallTargetNode.class || node == LoweredDeadEndNode.class || node == ReadReservedRegisterFloatingNode.class ||
                         node == ThrowBytecodeExceptionNode.class || node == SubstrateIdentityHashCodeNode.class || node == LoadVMThreadLocalNode.class || node == StoreVMThreadLocalNode.class) {
             return true;
         }
@@ -473,6 +513,22 @@ final class CompilationGraphFingerprint {
                 }
                 if (!RoteDispatch.write(out, bindings.dispatches)) {
                     return reject("dispatch-binding", null);
+                }
+                if (!bindings.methodLoads.isEmpty() && !RoteDispatch.write(out, bindings.methodLoads)) {
+                    return reject("method-slot", null);
+                }
+                if (bindings.copies != null) {
+                    out.writeInt(bindings.copies.size());
+                    for (var copy : bindings.copies) {
+                        // AMD64ArrayCopyLowering chooses the specialized path using isExact().
+                        out.writeBoolean(copy.isExact());
+                        JavaKind kind = copy.getElementKind();
+                        out.writeUTF(kind == null ? "" : kind.name());
+                        if (kind != null) {
+                            out.writeInt(ObjectLayoutCompilerSupport.getArrayBaseOffset(ObjectLayout.singleton(), kind));
+                            out.writeInt(ObjectLayoutCompilerSupport.getArrayIndexScale(ObjectLayout.singleton(), kind));
+                        }
+                    }
                 }
                 if (!writeTypeChecks(out, bindings)) {
                     return reject("type-test", null);
@@ -690,6 +746,25 @@ final class CompilationGraphFingerprint {
     }
 
     /* Allocation lowering reads the same layout as materialization of a virtual object. */
+    private static boolean bindCopyOf(StructuredGraph graph, Bindings bindings, CopyOfNode copy) {
+        // CopyOf can allocate during lowering. Only accept a statically known result array.
+        HostedType type;
+        JavaKind kind = copy.getElementKind();
+        if (kind == JavaKind.Object) {
+            var newType = copy.getNewObjectArrayType();
+            if (newType == null || !newType.isJavaConstant() || newType.asJavaConstant().isNull() || !(bindings.reflection.asJavaType(newType.asJavaConstant()) instanceof HostedArrayClass array) ||
+                            array.getComponentType().getStorageKind() != JavaKind.Object) {
+                return false;
+            }
+            type = array;
+        } else if (kind != null && kind.isPrimitive() && bindings.providers.getMetaAccess().lookupJavaType(kind.toJavaClass()) instanceof HostedType element) {
+            type = element.getArrayClass();
+        } else {
+            return false;
+        }
+        return addAllocation(graph, bindings, type);
+    }
+
     private static boolean addAllocation(StructuredGraph graph, Bindings bindings, HostedType type) {
         if (type == null || !type.isInstantiated() || AllocationSite.Options.AllocationProfiling.getValue()) {
             return false;
@@ -796,6 +871,17 @@ final class CompilationGraphFingerprint {
             return writeType(out, type);
         } else if (value instanceof HostedMethod method) {
             return writeMethod(out, method, bindings);
+        } else if (value instanceof SubstrateMethodPointerConstant pointer) {
+            if (bindings == null || !RoteCompilationCache.DEPENDENCIES || !(pointer.getMethod() instanceof HostedMethod target) || target.isAbstract() ||
+                            target.isCompiledInPriorLayer() || !writeMethod(out, target)) {
+                return false;
+            }
+            out.writeBoolean(pointer.pointer().permitsRewriteToPLT());
+            bindings.methodPointers.add(pointer);
+        } else if (value instanceof SubstrateMethodRefStamp stamp) {
+            out.writeBoolean(stamp.isOffset());
+            out.writeBoolean(stamp.nonNull());
+            out.writeBoolean(stamp.alwaysNull());
         } else if (value instanceof JavaTypeProfile profile) {
             return RoteDispatch.writeProfile(out, profile);
         } else if (value instanceof JavaMethodProfile profile) {

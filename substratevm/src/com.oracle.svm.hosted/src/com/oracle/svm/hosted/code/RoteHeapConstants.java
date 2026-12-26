@@ -56,7 +56,12 @@ final class RoteHeapConstants {
     private int remaining = MAX_ELEMENTS;
     private List<ImageHeapInstance> symbolic;
     private boolean readSymbolicField;
+    private boolean sdkRoot;
     private List<FieldLoad> fieldLoads;
+
+    boolean hasSDKRoot() {
+        return sdkRoot;
+    }
 
     record FieldLoad(ImageHeapInstance receiver, JavaKind kind, int offset) {
     }
@@ -163,10 +168,11 @@ final class RoteHeapConstants {
         boolean emptyList = descriptor.equals("Ljava/util/Collections$EmptyList;");
         boolean plain = descriptor.equals("Ljava/lang/Object;");
         boolean simpleEnum = type.isEnum() && type.getSuperclass() != null && JVMCIReflectionUtil.getTypeDescriptor(type.getSuperclass()).equals("Ljava/lang/Enum;");
-        if (!string && !bitSet && !emptyList && !plain && !simpleEnum) {
+        if (!string && !bitSet && !emptyList && !plain && (!simpleEnum || RoteCompilationCache.DEPENDENCIES && RoteHeapPaths.sdkConstant(descriptor))) {
             if (!bindings.paths.write(out, instance, type, bindings.reflection)) {
                 return false;
             }
+            sdkRoot |= RoteHeapPaths.sdkConstant(descriptor) || descriptor.equals("Ljdk/graal/compiler/nodes/NodeView$Default;");
             trackSymbolicInstance(instance);
             if (descriptor.equals("Ljava/util/concurrent/ConcurrentHashMap;")) {
                 // A generated dispatcher can load the table directly through a heap-relative

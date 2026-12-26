@@ -55,6 +55,10 @@ final class RoteHeapPaths {
     private static final String MESSAGE = "Lcom/oracle/truffle/api/library/Message;";
     private static final String MESSAGE_IMPL = "Lcom/oracle/truffle/api/interop/InteropLibraryGen$MessageImpl;";
     private static final String UNSAFE = "Lsun/misc/Unsafe;";
+    private static final String NODE_CLASS = "Ljdk/graal/compiler/graph/NodeClass;";
+    private static final String VIEW = "Ljdk/graal/compiler/nodes/NodeView;";
+    private static final String DEFAULT_VIEW = "Ljdk/graal/compiler/nodes/NodeView$Default;";
+    private static final String REGISTER = "Ljdk/vm/ci/code/Register;";
     private static final String MAP = "Ljava/util/concurrent/ConcurrentHashMap;";
 
     private final HostedUniverse universe;
@@ -66,9 +70,9 @@ final class RoteHeapPaths {
 
     private record Path(HostedField root, HostedField member) {
         boolean write(DataOutputStream out) throws IOException {
-            out.writeUTF("svm.heap.path.2");
-            if (!CompilationGraphFingerprint.writeType(out, root.getDeclaringClass()) ||
-                            !CompilationGraphFingerprint.writeType(out, root.getDeclaringClass().getSuperclass())) {
+            var parent = root.getDeclaringClass().getSuperclass();
+            out.writeUTF(parent == null ? "svm.heap.interface.1" : "svm.heap.path.2");
+            if (!CompilationGraphFingerprint.writeType(out, root.getDeclaringClass()) || parent != null && !CompilationGraphFingerprint.writeType(out, parent)) {
                 return false;
             }
             // A folded field can have no storage slot. The owner and declared types were
@@ -90,7 +94,8 @@ final class RoteHeapPaths {
     boolean write(DataOutputStream out, ImageHeapInstance object, HostedType type, ConstantReflectionProvider reflection) throws IOException {
         String descriptor = JVMCIReflectionUtil.getTypeDescriptor(type);
         if (reflection.getClass() != HostedConstantReflectionProvider.class ||
-                        !(isFactory(type) || MAP.equals(descriptor) || UNCACHED_DISPATCH.equals(descriptor) || MESSAGE_IMPL.equals(descriptor) || UNSAFE.equals(descriptor))) {
+                        !(isFactory(type) || MAP.equals(descriptor) || UNCACHED_DISPATCH.equals(descriptor) || MESSAGE_IMPL.equals(descriptor) || UNSAFE.equals(descriptor) ||
+                                        RoteCompilationCache.DEPENDENCIES && (DEFAULT_VIEW.equals(descriptor) || sdkConstant(descriptor)))) {
             return false;
         }
         Map<JavaConstant, Path> index = paths;
@@ -109,9 +114,13 @@ final class RoteHeapPaths {
         var members = new ArrayList<HostedField>();
         Map<String, HostedField> constants = new HashMap<>();
         // Hosted layouts can omit folded fields. Use the universe, including fields without
-        // locations. Only inspect reachable fields on already initialized factories.
+        // locations. Only inspect reachable fields on already initialized classes.
         for (var field : universe.getFields()) {
-            if (!field.isReachable() || !candidate(field.getName(), field.getModifiers())) {
+            if (!field.isReachable() || !Modifier.isFinal(field.getModifiers())) {
+                continue;
+            }
+            boolean sdk = RoteCompilationCache.DEPENDENCIES && field.isStatic() && sdkConstant(JVMCIReflectionUtil.getTypeDescriptor(field.getType()));
+            if (!sdk && !candidate(field.getName(), field.getModifiers())) {
                 continue;
             }
             var owner = field.getDeclaringClass();
@@ -181,7 +190,29 @@ final class RoteHeapPaths {
         return field.getName().equals("dispatchLibrary");
     }
 
+    static boolean sdkConstant(String type) {
+        return switch (type) {
+            case NODE_CLASS, VIEW, REGISTER, "Ljdk/graal/compiler/core/common/type/VoidStamp;", "Ljava/nio/charset/CodingErrorAction;",
+                            "Ljdk/vm/ci/meta/JavaKind;", "Ljdk/vm/ci/amd64/AMD64Kind;", "Ljdk/vm/ci/aarch64/AArch64Kind;",
+                            "Ljdk/graal/compiler/core/common/type/ArithmeticOpTable;", "Ljava/nio/charset/CoderResult;", "Ljava/util/Optional;" -> true;
+            default -> false;
+        };
+    }
+
     static String constantType(String owner, String name, String declaredType) {
+        if (sdkConstant(declaredType)) {
+            return switch (declaredType) {
+                case NODE_CLASS -> owner.startsWith("Ljdk/graal/compiler/") && name.equals("TYPE") ? NODE_CLASS : null;
+                case VIEW -> VIEW.equals(owner) && name.equals("DEFAULT") ? DEFAULT_VIEW : null;
+                case REGISTER -> owner.equals("Ljdk/vm/ci/amd64/AMD64;") || owner.equals("Ljdk/vm/ci/aarch64/AArch64;") ? REGISTER : null;
+                case "Ljdk/graal/compiler/core/common/type/ArithmeticOpTable;" -> owner.startsWith("Ljdk/graal/compiler/core/common/type/") && name.equals("OPS") ? declaredType : null;
+                case "Ljdk/graal/compiler/core/common/type/VoidStamp;" -> owner.equals(declaredType) && name.equals("instance") ? declaredType : null;
+                case "Ljava/nio/charset/CodingErrorAction;" -> owner.equals(declaredType) && (name.equals("REPORT") || name.equals("IGNORE") || name.equals("REPLACE")) ? declaredType : null;
+                case "Ljava/util/Optional;" -> owner.equals(declaredType) && name.equals("EMPTY") ? declaredType : null;
+                case "Ljava/nio/charset/CoderResult;" -> owner.equals(declaredType) && (name.equals("UNDERFLOW") || name.equals("OVERFLOW")) ? declaredType : null;
+                default -> owner.equals(declaredType) ? declaredType : null;
+            };
+        }
         if (UNSAFE.equals(owner) && UNSAFE.equals(declaredType) && name.equals("theUnsafe")) {
             return UNSAFE;
         }
