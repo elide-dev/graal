@@ -97,28 +97,45 @@ public class ShenandoahLazyWorkersTest {
         Thread[] threads = new Thread[GCTestSupport.threads(8)];
         CountDownLatch ready = new CountDownLatch(threads.length);
         CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch collected = new CountDownLatch(threads.length);
+        CountDownLatch inspected = new CountDownLatch(1);
         AtomicReference<Throwable> failure = new AtomicReference<>();
         for (int i = 0; i < threads.length; i++) {
             threads[i] = new Thread(() -> {
                 ready.countDown();
                 try {
-                    start.await();
-                    System.gc();
+                    try {
+                        start.await();
+                        System.gc();
+                    } finally {
+                        collected.countDown();
+                    }
+                    inspected.await();
                 } catch (Throwable t) {
                     failure.compareAndSet(null, t);
                 }
             });
             threads[i].start();
         }
-        ready.await();
-        start.countDown();
-        for (Thread thread : threads) {
-            thread.join();
+        try {
+            ready.await();
+            start.countDown();
+            collected.await();
+            /*
+             * Thread.join can return before the native thread disappears from /proc/self/task.
+             * Keep the callers alive so the task list stays stable while checking worker names.
+             */
+            assertStarted();
+        } finally {
+            start.countDown();
+            inspected.countDown();
+            for (Thread thread : threads) {
+                thread.join();
+            }
         }
         if (failure.get() != null) {
             throw new AssertionError(failure.get());
         }
-        assertStarted();
     }
 
     private static void assertStarted() throws IOException {
