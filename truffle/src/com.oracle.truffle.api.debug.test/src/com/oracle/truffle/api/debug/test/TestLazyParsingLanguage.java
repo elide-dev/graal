@@ -62,9 +62,11 @@ import com.oracle.truffle.api.test.polyglot.ProxyLanguage;
  */
 public class TestLazyParsingLanguage extends ProxyLanguage {
 
+    int firstLine = 1;
+
     @Override
     protected CallTarget parse(TruffleLanguage.ParsingRequest request) throws Exception {
-        return new LazyRootNode(languageInstance, request.getSource(), 1).getCallTarget();
+        return new LazyRootNode(languageInstance, request.getSource(), firstLine).getCallTarget();
     }
 
     private static class LazyRootNode extends RootNode {

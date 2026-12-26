@@ -50,6 +50,7 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.File;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -60,6 +61,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.junit.Assert;
@@ -81,6 +83,31 @@ import com.oracle.truffle.tck.DebuggerTester;
 import com.oracle.truffle.tck.tests.TruffleTestAssumptions;
 
 public class BreakpointTest extends AbstractDebugTest {
+
+    @Test
+    public void testEqualSourceInFreshContext() {
+        TestLazyParsingLanguage language = new TestLazyParsingLanguage();
+        ProxyLanguage.setDelegate(language);
+        Source source = Source.create(ProxyLanguage.ID, "first\nsecond\n");
+        // Each context parses an equal but distinct source. Only the second has code at line 1.
+        try (Engine engine = Engine.newBuilder().allowExperimentalOptions(true).option("engine.DisableCodeSharing", "true").build()) {
+            Debugger debugger = engine.getInstruments().get("debugger").lookup(Debugger.class);
+            List<SourceSection> hits = new ArrayList<>();
+            try (DebuggerSession session = debugger.startSession(event -> hits.add(event.getSourceSection()))) {
+                session.install(Breakpoint.newBuilder(source.getURI()).lineIs(1).build());
+                for (int firstLine = 2; firstLine > 0; firstLine--) {
+                    language.firstLine = firstLine;
+                    try (Context context = Context.newBuilder().engine(engine).build()) {
+                        context.eval(source);
+                    }
+                }
+                assertEquals(1, hits.size());
+                assertEquals(1, hits.get(0).getStartLine());
+                assertEquals(getSourceImpl(source), hits.get(0).getSource());
+                assertNotSame(getSourceImpl(source), hits.get(0).getSource());
+            }
+        }
+    }
 
     @Test
     public void testBreakpointDefaults() {
