@@ -1126,6 +1126,7 @@ meth public static com.oracle.truffle.api.strings.TruffleStringBuilder create(co
 meth public static com.oracle.truffle.api.strings.TruffleStringBuilder create(com.oracle.truffle.api.strings.TruffleString$Encoding,int)
 meth public static com.oracle.truffle.api.strings.TruffleStringBuilderUTF16 createUTF16()
 meth public static com.oracle.truffle.api.strings.TruffleStringBuilderUTF16 createUTF16(int)
+meth public static com.oracle.truffle.api.strings.TruffleStringBuilderUTF16 createUTF16(int,boolean)
 meth public static com.oracle.truffle.api.strings.TruffleStringBuilderUTF32 createUTF32()
 meth public static com.oracle.truffle.api.strings.TruffleStringBuilderUTF32 createUTF32(int)
 meth public static com.oracle.truffle.api.strings.TruffleStringBuilderUTF8 createUTF8()
