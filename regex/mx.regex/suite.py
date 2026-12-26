@@ -140,6 +140,7 @@ suite = {
         "name" : "com.oracle.truffle.regex",
         "exports": [
             "com.oracle.truffle.regex.chardata",
+            "org.graalvm.regex.re2",
         ],
         "requires" : [
           "java.logging",

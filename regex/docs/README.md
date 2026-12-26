@@ -133,6 +133,64 @@ The boolean options listed above default to `false`.
 ### RE2 Flavor
 
 The `RE2` flavor implements the syntax and the default matching semantics of [RE2](https://github.com/google/re2/wiki/Syntax).
+
+#### Use RE2 from Java
+
+The `org.graalvm.regex:regex` artifact exports `org.graalvm.regex.re2` from the `com.oracle.truffle.regex` module.
+Use the same API on the JVM and in a native executable.
+For guest just-in-time compilation, include the matching `org.graalvm.truffle:truffle-runtime` dependency.
+The `regex` language stays internal.
+The runtime uses the `regex-host` instrument to parse its own expressions.
+Create one runtime per application or environment and share it across Java worker threads.
+
+```java
+import org.graalvm.regex.re2.RE2Match;
+import org.graalvm.regex.re2.RE2Pattern;
+import org.graalvm.regex.re2.RE2Runtime;
+
+try (RE2Runtime runtime = RE2Runtime.create()) {
+    RE2Pattern pattern = runtime.compile("(?i)name=([a-z]+)", 1000);
+    RE2Match match = pattern.find("user name=Ada", 0);
+    if (match != null) {
+        System.out.println(match.start(1)); // 10
+        System.out.println(match.end(1));   // 13
+    }
+}
+```
+
+Each runtime owns one private polyglot context and its engine.
+Compilation and matching enter that context for the duration of the call and restore any previously entered context.
+A pattern holds its runtime and a compiled matcher, so concurrent calls can share compiled code and keep their own results.
+The runtime keeps no pattern cache.
+Bound any application cache of dynamic patterns and drop those references when no longer needed.
+Closing the runtime waits for active calls and releases the context and engine.
+Subsequent compilation and matching throw `IllegalStateException`.
+Already returned matches contain only capture offsets and remain usable.
+
+Pass the expression without delimiters and put flags such as `(?i)` in the expression.
+The optional second argument to `compile` sets the [program size limit](RE2ProgramSize.md).
+Zero or an omitted limit disables this budget.
+Read `programSize()` and `programSizeVersion()` before reusing a cached pattern under a different budget.
+Invalid syntax throws `java.util.regex.PatternSyntaxException` with a UTF-16 index into the original expression.
+Exceeding the limit throws `RE2ResourceException`.
+A valid expression without a linear-time matcher capable of returning captures throws `UnsupportedOperationException`.
+
+Both `matches` and `find` search for a match anywhere at or after the optional `fromIndex`, which defaults to zero.
+Use anchors to require a whole-input match.
+The region is always the whole input, including for anchors and word boundaries.
+Indices are UTF-16 offsets from zero through the input length.
+A search starting inside a surrogate pair advances past that pair.
+`find` returns `null` on failure.
+Group zero is the whole match, and an unmatched group has both offsets set to −1.
+To iterate, continue from `match.end(0)`.
+After an empty match, stop at the end of the input or advance one code point with `input.offsetByCodePoints(match.end(0), 1)`.
+
+A Truffle language can separately compile the same expression and options through `Env.parseInternal` in each guest context.
+Keep those specialized guest objects in their owning context.
+The host API keeps its own matcher private.
+
+#### Use RE2 from a Truffle Language
+
 Select it with the `Flavor=RE2` option, either in the source string or as a Truffle source option (`regex.Flavor`), for example:
 
 ```java
