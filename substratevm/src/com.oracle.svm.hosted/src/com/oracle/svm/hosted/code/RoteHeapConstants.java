@@ -71,12 +71,15 @@ final class RoteHeapConstants {
         return readSymbolicField;
     }
 
-    int symbolicSlot(ImageHeapInstance instance) {
-        return symbolic == null || instance.isCompressed() ? -1 : symbolic.indexOf(instance);
+    int instanceSlot(ImageHeapInstance instance) {
+        return instance.isCompressed() ? -1 : objects.indexOf(instance);
     }
 
-    ImageHeapInstance symbolicObject(int slot) {
-        return symbolic == null || slot < 0 || slot >= symbolic.size() ? null : symbolic.get(slot);
+    ImageHeapInstance instanceAt(int slot) {
+        if (slot >= 0 && slot < objects.size() && objects.get(slot) instanceof ImageHeapInstance instance) {
+            return instance;
+        }
+        return null;
     }
 
     int size() {

@@ -34,7 +34,7 @@ public final class Model {
     public static final Object CACHED = cache(FACTORY, "cachedCache");
     public static final Object EXPORTS = cache(FACTORY, "exportCache");
     public static volatile int calls;
-    public static void opaque() { calls++; }
+    public static boolean opaque() { return ++calls == 1; }
     public static final boolean CHANGE = Boolean.getBoolean("probe.change");
     public static final Object OWNER = CHANGE ? OTHER : FIXED;
     public static final Object FIELD = CHANGE ? CACHED : FIXED;
@@ -43,11 +43,11 @@ public final class Model {
 
 PROBES = {name: f"Object run() {{ return Model.{name.upper()}; }}" for name in ("factory", "fixed", "owner", "field", "exports")}
 
-# Keep a symbolic local live across a call that the fixture excludes from inlining.
+# Keep both a symbolic cache and a string live across a call excluded from inlining.
 PROBES["frame"] = """Object run() {
     Object cache = Model.FIXED;
-    Model.opaque();
-    return cache;
+    String label = "frame label";
+    return Model.opaque() ? cache : label;
 }"""
 
 # Unrolling exposes a constant getMessages receiver after the checkpoint.
@@ -70,7 +70,9 @@ public final class Runner {
                         Model.OTHER == Model.FIXED || Model.CACHED == Model.FIXED || Model.EXPORTS == Model.FIXED) {
             throw new AssertionError("Wrong factory or cache");
         }
-        if (frame.Probe.run() != Model.FIXED || Model.calls != 1) throw new AssertionError("Wrong live cache");
+        if (frame.Probe.run() != Model.FIXED || !"frame label".equals(frame.Probe.run()) || Model.calls != 2) {
+            throw new AssertionError("Wrong frame reference");
+        }
         if (unrolled.Probe.run(Model.FACTORY.getMessages(), Model.SECOND) != 1 ||
                         unrolled.Probe.run(Model.SECOND.getMessages(), Model.SECOND) != 2 ||
                         unrolled.Probe.run(Model.FACTORY.getMessages(), Model.FACTORY) != 3) {

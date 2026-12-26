@@ -63,7 +63,7 @@ final class RoteHeapPaths {
 
     private record Path(HostedField root, HostedField member) {
         boolean write(DataOutputStream out) throws IOException {
-            out.writeUTF("svm.heap.path.1");
+            out.writeUTF("svm.heap.path.2");
             if (!CompilationGraphFingerprint.writeType(out, root.getDeclaringClass()) ||
                             !CompilationGraphFingerprint.writeType(out, root.getDeclaringClass().getSuperclass())) {
                 return false;

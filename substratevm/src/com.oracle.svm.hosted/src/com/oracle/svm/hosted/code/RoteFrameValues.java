@@ -62,7 +62,7 @@ final class RoteFrameValues {
     private static final int STACK = 4;
     private static final int REGISTER = 5;
     private static final int VIRTUAL = 6;
-    private static final int SYMBOLIC = 7;
+    private static final int HEAP_INSTANCE = 7;
     private static final int PLAIN = 0;
     private static final int REFERENCE = 1;
     private static final int COMPRESSED = 2;
@@ -177,11 +177,11 @@ final class RoteFrameValues {
             } else if (value instanceof ImageHeapInstance instance) {
                 // Only live, uncompressed references already identified at the graph checkpoint
                 // may appear in locals or on the operand stack. Locks and virtual fields pass no heap.
-                int index = heap == null ? -1 : heap.symbolicSlot(instance);
+                int index = heap == null ? -1 : heap.instanceSlot(instance);
                 if (!slot.isObject() || index < 0 || index > 255) {
                     return false;
                 }
-                out.writeByte(SYMBOLIC);
+                out.writeByte(HEAP_INSTANCE);
                 out.writeByte(index);
             } else if (value instanceof VirtualObject object) {
                 int id = object.getId();
@@ -328,11 +328,11 @@ final class RoteFrameValues {
                 continue;
             }
             int form = in.readUnsignedByte();
-            if (form == SYMBOLIC) {
+            if (form == HEAP_INSTANCE) {
                 int index = in.readUnsignedByte();
-                var live = heap == null ? null : heap.symbolicObject(index);
+                var live = heap == null ? null : heap.instanceAt(index);
                 if (!slot.isObject() || live == null) {
-                    throw new IOException("Unbound symbolic frame reference");
+                    throw new IOException("Unbound image heap frame reference");
                 }
                 values[i] = live;
             } else if (form == VIRTUAL) {

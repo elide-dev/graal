@@ -769,17 +769,18 @@ This includes folded fields that have no storage location.
 The index matches exact snapshot identities and rejects duplicate factory descriptors and ambiguous paths.
 The fingerprint binds the declaring types, their origins, and the selected fields.
 The existing relocation slots refer to objects in the current graph.
-An inlined frame can also contain an uncompressed reference to one of these objects in a local variable or on the operand stack.
-The frame stores a slot in the graph's list of symbolic references.
+An inlined frame can also contain uncompressed image heap instances in local variables or on the operand stack.
+The frame stores a slot in the graph's heap dictionary for each such reference.
+This preserves the identities of both a factory and a string when the same frame contains both.
 The decoder requires a live binding and an object slot.
-It rejects symbolic references in lock records and virtual object fields.
+It rejects these references in lock records and virtual object fields.
 Older readers reject the additional frame tag and compile the affected method normally.
 The builder neither walks the map entries nor restores state from another build.
 Reading a field of a symbolically bound object after the graph checkpoint can expose a value absent from the fingerprint.
 The builder excludes affected compilations from the archive.
 
 The [heap path test](../../../ci/elide/check-rote-heap-paths.py) changes the cache owner and the field independently without changing the JARs.
-It also keeps a reference live across a call and exposes a field read through loop unrolling.
+It also keeps a string and a cache reference live across a call and exposes a field read through loop unrolling.
 The [inlining probe](../../../ci/elide/check-rote-inlining.py) isolates verified Truffle dispatch methods, edits the application, and exercises cached and uncached dispatch.
 It reports the number reused.
 Add `--min-interop-hits 1` to require at least one hit.
