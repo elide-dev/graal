@@ -24,6 +24,7 @@
  */
 package com.oracle.svm.hosted.code;
 
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -33,6 +34,7 @@ import com.oracle.svm.core.graal.phases.DeadStoreRemovalPhase;
 import com.oracle.svm.core.graal.phases.RemoveUnwindPhase;
 import com.oracle.svm.hosted.SubstrateOutlineBytecodeHandlerPhase;
 import com.oracle.svm.hosted.meta.HostedMethod;
+import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.phases.priorityinline.SubstratePriorityInliningPhase;
 
 import jdk.graal.compiler.debug.DebugContext;
@@ -44,6 +46,7 @@ import jdk.graal.compiler.phases.common.HighTierLoweringPhase;
 import jdk.graal.compiler.phases.tiers.HighTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
+import jdk.vm.ci.meta.JavaMethodProfile;
 
 /**
  * Per-compilation state for explicit code archives. The normal hosted graph need not record
@@ -63,6 +66,18 @@ public final class RoteInliningContext extends HighTierContext {
     RoteInliningContext(Providers providers, OptimisticOptimizations optimisticOpts, Suites suites) {
         super(providers, null, optimisticOpts);
         remaining = suites;
+    }
+
+    /**
+     * Analysis discovers callees concurrently. Order equally likely synthetic targets before
+     * either hosted inliner sees them, so inlining decisions and the archived graph agree.
+     * Preserve the original order for ordinary builds and never reorder measured profiles.
+     */
+    public static Comparator<JavaMethodProfile.ProfiledMethod> syntheticMethodOrder() {
+        if (!RoteCompilationCache.DEPENDENCIES || !RoteCompilationCache.supportsCodeArchives()) {
+            return null;
+        }
+        return (a, b) -> HostedUniverse.METHOD_COMPARATOR.compare((HostedMethod) a.getMethod(), (HostedMethod) b.getMethod());
     }
 
     public void recordCallee(HostedMethod inlinee) {

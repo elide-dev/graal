@@ -104,6 +104,7 @@ final class RoteCompilationCache {
     private static final String FORMAT = "svm.rote.code.8";
     private static final String PROPERTY = "svm.roteCode";
     static final boolean DEPENDENCIES = Boolean.parseBoolean(GraalServices.getSavedProperty("svm.graphCache")) &&
+                    Boolean.parseBoolean(GraalServices.getSavedProperty(PROPERTY, "true")) &&
                     (GraalServices.getSavedProperty(PROPERTY + ".write") != null || GraalServices.getSavedProperty(PROPERTY + ".read") != null);
     private static final int MAX_BYTES = 64 * 1024 * 1024;
     private static final int MAX_METHODS = 250000;
@@ -204,12 +205,15 @@ final class RoteCompilationCache {
         configuration = configuration() + "/" + features;
     }
 
+    static boolean supportsCodeArchives() {
+        return !ImageLayerBuildingSupport.buildingImageLayer() && SubstrateOptions.useLIRBackend() && !SubstrateOptions.useBitcodeBackend() && BOLTLayout.current() == null;
+    }
+
     static RoteCompilationCache open(HostedUniverse universe, FeatureHandler featureHandler) {
         String write = System.getProperty(PROPERTY + ".write");
         String read = System.getProperty(PROPERTY + ".read");
         boolean explicit = write != null || read != null;
-        if (!Boolean.parseBoolean(System.getProperty(PROPERTY, System.getProperty("svm.graphCache", Boolean.toString(explicit)))) ||
-                        ImageLayerBuildingSupport.buildingImageLayer() || !SubstrateOptions.useLIRBackend() || SubstrateOptions.useBitcodeBackend() || BOLTLayout.current() != null) {
+        if (!Boolean.parseBoolean(System.getProperty(PROPERTY, System.getProperty("svm.graphCache", Boolean.toString(explicit)))) || !supportsCodeArchives()) {
             return null;
         }
         Path home = Path.of(System.getProperty("java.home"));

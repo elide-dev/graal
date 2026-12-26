@@ -47,9 +47,11 @@ import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.util.HostedStringDeduplication;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.hosted.analysis.Inflation;
+import com.oracle.svm.hosted.code.RoteInliningContext;
 import com.oracle.svm.hosted.code.SubstrateCompilationDirectives;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
 import com.oracle.svm.hosted.meta.HostedType;
+import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.phases.AnalyzeJavaHomeAccessPhase;
 import com.oracle.svm.hosted.phases.DynamicAccessDetectionPhase;
 import com.oracle.svm.shared.util.SubstrateUtil;
@@ -96,7 +98,7 @@ public class SubstrateStrengthenGraphs extends StrengthenGraphs {
      *            create artificial profiles for {@link InstanceOfNode}s
      */
     public SubstrateStrengthenGraphs(Inflation bb, Universe converter, boolean allowArtificialInstanceOfProfiles) {
-        super(bb, converter);
+        super(bb, converter, converter instanceof HostedUniverse ? RoteInliningContext.syntheticMethodOrder() : null);
         this.trackDynamicAccess = DynamicAccessDetectionSupport.isDynamicAccessTrackingEnabled();
         this.trackJavaHomeAccess = SubstrateOptions.TrackJavaHomeAccess.getValue();
         this.trackJavaHomeAccessDetailed = SubstrateOptions.TrackJavaHomeAccessDetailed.getValue();
