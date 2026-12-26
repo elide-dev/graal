@@ -10,6 +10,47 @@ import tempfile
 from threading import Timer
 
 
+def arraycopy_check(java, work):
+    """Check the descriptors used by Ristretto without relying on a particular guest optimization (#459)."""
+    (work / "CheckArrayCopy.java").write_text("""
+import org.graalvm.nativeimage.hosted.Feature;
+import org.graalvm.word.LocationIdentity;
+
+import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
+import com.oracle.svm.graal.RuntimeCompilationSupport;
+import jdk.graal.compiler.nodes.NamedLocationIdentity;
+import jdk.vm.ci.meta.JavaKind;
+
+public class CheckArrayCopy implements Feature {
+    @Override
+    public void afterAnalysis(AfterAnalysisAccess access) {
+        var providers = RuntimeCompilationSupport.getRuntimeConfig().getProviders();
+        var calls = (SubstrateForeignCallsProvider) providers.getForeignCalls();
+        for (JavaKind kind : JavaKind.values()) {
+            if (!kind.isPrimitive() || kind == JavaKind.Void) continue;
+            for (boolean aligned : new boolean[]{false, true}) {
+                for (boolean disjoint : new boolean[]{false, true}) {
+                    var init = calls.lookupArraycopyDescriptor(kind, aligned, disjoint, false, LocationIdentity.INIT_LOCATION);
+                    var array = calls.lookupArraycopyDescriptor(kind, aligned, disjoint, false, NamedLocationIdentity.getArrayLocation(kind));
+                    if (init == null || init != array) {
+                        throw new AssertionError("Unexpected INIT_LOCATION copy for " + kind + ", aligned=" + aligned + ", disjoint=" + disjoint);
+                    }
+                }
+            }
+        }
+    }
+}
+""")
+    exports = ["jdk.internal.vm.ci/jdk.vm.ci.meta"] + [
+        "jdk.graal.compiler/jdk.graal.compiler." + name
+        for name in ("nodes", "phases.util", "core.common.spi", "replacements.arraycopy")]
+    subprocess.run([java / "javac", "-cp", java.parent / "lib/svm/builder/*", "--add-modules=jdk.graal.compiler,jdk.internal.vm.ci",
+                    *("--add-exports=" + name + "=ALL-UNNAMED" for name in exports),
+                    "-d", "app", "CheckArrayCopy.java"], cwd=work, check=True)
+    exports.extend(["org.graalvm.nativeimage.builder/com.oracle.svm." + name for name in ("core.graal.meta", "graal")])
+    return ["--features=CheckArrayCopy", *("-J--add-exports=" + name + "=ALL-UNNAMED" for name in exports)]
+
+
 def check_runtime_linkage(java, work, *, jit=False, platform=False):
     """Resolve overloaded methods and retry a missing field from a runtime-loaded class."""
     (work / "Probe.java").write_text("""
@@ -120,6 +161,7 @@ public class Payload extends Probe.Base implements Runnable {
     options = ["-H:+RuntimeClassLoading"]
     if jit:
         options.append("-H:+GraalJITCompileAtRuntime")
+        options.extend(arraycopy_check(java, work))
     if platform:
         options.extend(["-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true"])
     command = [builder, "-Ob", "-cp", "app", "--parallelism=4", "-J-XX:ActiveProcessorCount=4",
