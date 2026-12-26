@@ -1605,8 +1605,13 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
                 }
             }
         }
-        CompilerDirectives.transferToInterpreterAndInvalidate();
+        /*
+         * Record the mismatch before transferring. Deoptimization can resume at an earlier
+         * side effect and re-execute the call through an inlined path, which skips argument
+         * profiling. The next compilation would then embed the same failing type check.
+         */
         profileArgumentsSlow(argumentsProfile, args);
+        CompilerDirectives.transferToInterpreterAndInvalidate();
     }
 
     @ExplodeLoop
@@ -1625,6 +1630,7 @@ public abstract class OptimizedCallTarget extends RuntimeCallTarget implements T
         return true;
     }
 
+    @TruffleBoundary
     private void profileArgumentsSlow(ArgumentsProfile profile, Object[] args) {
         if (profile == null) {
             initializeProfiledArgumentTypes(args);
