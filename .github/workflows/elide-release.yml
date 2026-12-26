@@ -1150,7 +1150,7 @@ jobs:
         if: needs.meta.outputs.publish == 'true'
         shell: bash
         run: |
-          for ga in js/js-language python/python-language python/python-resources truffle/truffle-replay tools/dap-tool; do
+          for ga in js/js-language python/python-language python/python-resources truffle/truffle-replay tools/dap-tool tools/chromeinspector-tool; do
             case "${ga%/*}" in
               js | python) repo="graal${ga%/*}" ;;
               truffle | tools) repo=replay ;;

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -52,6 +52,7 @@ import com.oracle.truffle.tools.chromeinspector.domains.ProfilerDomain;
 import com.oracle.truffle.tools.chromeinspector.domains.RuntimeDomain;
 import com.oracle.truffle.tools.chromeinspector.events.Event;
 import com.oracle.truffle.tools.chromeinspector.events.EventHandler;
+import com.oracle.truffle.tools.chromeinspector.replay.ReplayController;
 import com.oracle.truffle.tools.chromeinspector.types.CallArgument;
 import com.oracle.truffle.tools.chromeinspector.types.Location;
 import com.oracle.truffle.tools.utils.java_websocket.exceptions.WebsocketNotConnectedException;
@@ -425,6 +426,12 @@ public final class InspectServerSession implements MessageEndpoint {
                 break;
             case "Debugger.resume":
                 debugger.resume(postProcessor);
+                break;
+            case "Debugger.stepBack":
+                debugger.seek(ReplayController.Command.STEP_BACK, postProcessor);
+                break;
+            case "Debugger.reverseContinue":
+                debugger.seek(ReplayController.Command.REVERSE_CONTINUE, postProcessor);
                 break;
             case "Debugger.stepInto":
                 debugger.stepInto(postProcessor);

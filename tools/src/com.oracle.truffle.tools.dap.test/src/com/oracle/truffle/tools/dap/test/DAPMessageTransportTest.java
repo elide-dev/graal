@@ -201,6 +201,107 @@ public class DAPMessageTransportTest {
         }
     }
 
+    @Test(timeout = 30000)
+    public void debuggerEvaluationDoesNotAdvanceReplay() throws Exception {
+        Source source = Source.newBuilder("sl", """
+                        function main() {
+                            i = 0;
+                            while (i < 3) {
+                                i = i + 1;
+                                previous = i;
+                            }
+                            return i;
+                        }
+                        """, "watch.sl").uri(URI.create("file:///runtime/watch.sl")).build();
+        TestTransport transport = new TestTransport();
+        try (Engine engine = Engine.newBuilder().serverTransport(transport).build()) {
+            ReplayExecution execution = new ReplayExecution(engine, 64);
+            class Controller implements ReplayController {
+                int evaluations;
+                int completed;
+
+                @Override
+                public boolean supportsEvaluation() {
+                    return true;
+                }
+
+                @Override
+                public boolean isSideEffectFree(String expression) {
+                    return List.of("i", "function main() { return 1 == 1; }", "function main() { return 2 * 2; }", "missing()").contains(expression);
+                }
+
+                @Override
+                public void beginEvaluation() {
+                    execution.beginEvaluation();
+                    evaluations++;
+                }
+
+                @Override
+                public void endEvaluation() {
+                    execution.endEvaluation();
+                    completed++;
+                }
+
+                @Override
+                public boolean prepareSeek(Command command, int threadId, SuspendedEvent event) {
+                    return execution.stepBack(event);
+                }
+
+                @Override
+                public boolean shouldStop(SuspendedEvent event, boolean breakpointHit) {
+                    return execution.shouldStop(event, breakpointHit);
+                }
+            }
+            Controller controller = new Controller();
+            engine.getInstruments().get("dap").lookup(ReplayController.Launcher.class).start("127.0.0.1:4711", controller);
+            Client client = transport.next();
+            JSONObject capabilities = client.request("initialize", 1).getJSONObject("body");
+            for (String feature : List.of("ConditionalBreakpoints", "FunctionBreakpoints", "HitConditionalBreakpoints", "LogPoints", "SetVariable")) {
+                assertTrue(feature, capabilities.getBoolean("supports" + feature));
+            }
+            client.request("attach", 2);
+            client.request("configurationDone", 3);
+            CompletableFuture<Void> run = CompletableFuture.runAsync(() -> execution.run(source));
+            try {
+                JSONObject entry = client.event("stopped").getJSONObject("body");
+                JSONObject args = breakpointArguments("/runtime/watch.sl", 5);
+                args.getJSONArray("breakpoints").getJSONObject(0).put("condition", "function main() { return 1 == 1; }").put("hitCondition", "2");
+                args.getJSONArray("breakpoints").put(new JSONObject().put("line", 4).put("logMessage", "i = {i}"));
+                client.request("setBreakpoints", 4, args);
+                client.request("setFunctionBreakpoints", 5, new JSONObject().append("breakpoints", new JSONObject().put("name", "unmatched")));
+                client.request("continue", 6, new JSONObject().put("threadId", entry.getInt("threadId")));
+                JSONObject thread = new JSONObject().put("threadId", client.event("stopped").getJSONObject("body").getInt("threadId"));
+                JSONObject frame = client.request("stackTrace", 7, thread).getJSONObject("body").getJSONArray("stackFrames").getJSONObject(0);
+                assertEquals(5, frame.getInt("line"));
+                long stop = execution.position();
+                JSONObject watch = new JSONObject().put("frameId", frame.getInt("id")).put("expression", "function main() { return 2 * 2; }");
+                assertEquals("4", client.request("evaluate", 8, watch).getJSONObject("body").getString("result"));
+                assertFalse(client.response("evaluate", 9, watch.put("expression", "missing()")).getBoolean("success"));
+                assertEquals(stop, execution.position());
+                client.request("stepBack", 10, thread);
+                checkLocalAndResume(client, 11, 4, "1", "continue");
+
+                // Hit 2 matches again after the replay counted the first iteration while seeking.
+                thread = new JSONObject().put("threadId", client.event("stopped").getJSONObject("body").getInt("threadId"));
+                frame = client.request("stackTrace", 14, thread).getJSONObject("body").getJSONArray("stackFrames").getJSONObject(0);
+                assertEquals(stop, execution.position());
+                JSONObject scopes = client.request("scopes", 15, new JSONObject().put("frameId", frame.getInt("id"))).getJSONObject("body");
+                int scope = scopes.getJSONArray("scopes").getJSONObject(0).getInt("variablesReference");
+                JSONObject write = new JSONObject().put("variablesReference", scope).put("name", "i").put("value", "9");
+                assertEquals("9", client.request("setVariable", 16, write).getJSONObject("body").getString("value"));
+                assertFalse(client.response("stepBack", 17, thread).getBoolean("success"));
+                client.request("continue", 18, thread);
+                run.get(5, TimeUnit.SECONDS);
+                assertEquals(List.of("i = 0", "i = 1"), client.logpoints);
+                assertTrue(controller.evaluations > 4);
+                assertEquals(controller.evaluations, controller.completed);
+            } finally {
+                client.request("disconnect", 19);
+                client.assertClosed();
+            }
+        }
+    }
+
     private static void checkLocalAndResume(Client client, int sequence, int line, String value, String command) throws Exception {
         int threadId = client.event("stopped").getJSONObject("body").getInt("threadId");
         JSONObject thread = new JSONObject().put("threadId", threadId);
@@ -443,6 +544,7 @@ public class DAPMessageTransportTest {
         final BlockingQueue<JSONObject> received = new LinkedBlockingQueue<>();
         private final Deque<JSONObject> skipped = new ArrayDeque<>();
 
+        private final List<String> logpoints = new ArrayList<>();
         private volatile boolean guestOutput;
 
         Client(MessageEndpoint server) {
@@ -454,6 +556,9 @@ public class DAPMessageTransportTest {
             JSONObject message = new JSONObject(text);
             if ("output".equals(message.optString("event"))) {
                 String category = message.getJSONObject("body").optString("category");
+                if ("console".equals(category)) {
+                    logpoints.add(message.getJSONObject("body").getString("output").strip());
+                }
                 if (("stdout".equals(category) || "stderr".equals(category)) && !"Debugger attached.".equals(message.getJSONObject("body").optString("output"))) {
                     guestOutput = true;
                 }
@@ -502,6 +607,12 @@ public class DAPMessageTransportTest {
         }
 
         JSONObject request(String command, int sequence, JSONObject arguments) throws IOException, InterruptedException {
+            JSONObject result = response(command, sequence, arguments);
+            assertTrue(result.toString(), result.getBoolean("success"));
+            return result;
+        }
+
+        JSONObject response(String command, int sequence, JSONObject arguments) throws IOException, InterruptedException {
             send(command, sequence, arguments);
             while (true) {
                 JSONObject message = receive();
@@ -512,7 +623,6 @@ public class DAPMessageTransportTest {
                     assertEquals(message.toString(), "response", message.getString("type"));
                     assertEquals(message.toString(), sequence, message.getInt("request_seq"));
                     assertEquals(command, message.getString("command"));
-                    assertTrue(message.toString(), message.getBoolean("success"));
                     return message;
                 }
             }

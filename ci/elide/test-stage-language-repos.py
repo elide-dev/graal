@@ -15,7 +15,7 @@ VERSION = "25.7.0-test"
 REPOSITORIES = {
     "graaljs": ("js/js-language", "polyglot/js", "polyglot/js-community"),
     "graalpython": ("python/python-language", "python/python-resources", "polyglot/python", "polyglot/python-community"),
-    "replay": ("truffle/truffle-replay", "tools/dap-tool"),
+    "replay": ("truffle/truffle-replay", "tools/dap-tool", "tools/chromeinspector-tool"),
 }
 COMMON = ("polyglot/polyglot", "sdk/collections")
 

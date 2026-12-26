@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2019, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -28,6 +28,7 @@ import java.util.Optional;
 
 import com.oracle.truffle.tools.chromeinspector.commands.Params;
 import com.oracle.truffle.tools.chromeinspector.events.Event;
+import com.oracle.truffle.tools.chromeinspector.replay.ReplayController;
 import com.oracle.truffle.tools.chromeinspector.server.CommandProcessException;
 import com.oracle.truffle.tools.chromeinspector.server.InspectServerSession.CommandPostProcessor;
 import com.oracle.truffle.tools.chromeinspector.types.CallArgument;
@@ -53,6 +54,8 @@ public abstract class DebuggerDomain extends Domain {
     public abstract void pause();
 
     public abstract void resume(CommandPostProcessor postProcessor);
+
+    public abstract void seek(ReplayController.Command command, CommandPostProcessor postProcessor) throws CommandProcessException;
 
     public abstract void stepInto(CommandPostProcessor postProcessor);
 
