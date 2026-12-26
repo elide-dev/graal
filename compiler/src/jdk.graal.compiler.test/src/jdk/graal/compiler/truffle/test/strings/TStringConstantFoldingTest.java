@@ -25,6 +25,7 @@
 package jdk.graal.compiler.truffle.test.strings;
 
 import static com.oracle.truffle.api.strings.TruffleString.Encoding.UTF_16;
+import static com.oracle.truffle.api.strings.TruffleString.Encoding.UTF_32;
 import static com.oracle.truffle.api.strings.TruffleString.Encoding.UTF_8;
 
 import java.lang.reflect.Field;
@@ -129,6 +130,28 @@ public class TStringConstantFoldingTest extends PartialEvaluationTest {
                 return node.execute(aJS, bJS, UTF_16);
             }
         });
+    }
+
+    @Test
+    public void testUnequalHashedConstants() {
+        TruffleString first = TruffleString.fromJavaStringUncached("object_hook", UTF_32);
+        TruffleString second = TruffleString.fromJavaStringUncached("parse_float", UTF_32);
+        Assert.assertNotEquals(first.hashCodeUncached(UTF_32), second.hashCodeUncached(UTF_32));
+        RootNode root = new RootNode(null) {
+            @Child TruffleString.EqualNode node = TruffleString.EqualNode.create();
+
+            @Override
+            public Object execute(VirtualFrame frame) {
+                return node.execute(first, second, UTF_32);
+            }
+        };
+        OptimizedCallTarget target = (OptimizedCallTarget) root.getCallTarget();
+        // Interpreted equality stops at the hash check, leaving the storage profiles empty.
+        Assert.assertEquals(false, target.call());
+        assertConstant(root);
+        Assert.assertEquals(1, lastCompiledGraph.getNodes(ReturnNode.TYPE).count());
+        Assert.assertEquals(false, target.call());
+        Assert.assertTrue(target.isValid());
     }
 
     @Test

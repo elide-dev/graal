@@ -261,6 +261,18 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
         }
 
         if (operation.kind == OperationKind.CUSTOM_INSTRUMENTATION) {
+            if (Boolean.TRUE.equals(ElementUtils.getAnnotationValue(Boolean.class, mirror, "isJumpTarget", false))) {
+                operation.isJumpTarget = true;
+                if (!signature.isVoid() || signature.dynamicOperandCount() != 0) {
+                    customOperation.addError("A jump target must return void and take no dynamic operands.");
+                }
+                if (parent.enableBlockScoping) {
+                    customOperation.addError("A jump target requires enableBlockScoping = false.");
+                }
+                if (parent.interceptJump == null) {
+                    customOperation.addError("A jump target requires the root node to override interceptJump.");
+                }
+            }
             validateInstrumentationSignature(customOperation, signature);
         } else if (ElementUtils.typeEquals(mirror.getAnnotationType(), types.Prolog)) {
             validatePrologSignature(customOperation, signature);
@@ -1094,6 +1106,10 @@ public final class CustomOperationParser extends AbstractParser<CustomOperationM
                 throw new AssertionError("Operand should be a constant operand after, but was " + operand);
             }
             instr.addConstantOperandImmediate(operand, argument.logicalName());
+        }
+
+        if (operation.isJumpTarget) {
+            instr.addImmediate(ImmediateKind.STACK_POINTER, "stack_height");
         }
 
         if (customOperation.isCustomYield()) {

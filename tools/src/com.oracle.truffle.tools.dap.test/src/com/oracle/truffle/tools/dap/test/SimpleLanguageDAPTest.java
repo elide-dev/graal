@@ -253,9 +253,10 @@ public final class SimpleLanguageDAPTest {
         tester.finish();
     }
 
-    @Test
-    public void testPassiveObjectReference() throws Exception {
-        ArrayWithMembersProxy obj = new ArrayWithMembersProxy(new Object[]{10L, 20L}, Map.of("foo", "bar"));
+    private record ArrayReferences(int scope, int child) {
+    }
+
+    private ArrayReferences suspendWithArray(ArrayWithMembersProxy obj, JSONObject thread) throws Exception {
         tester = DAPTester.start(true, context -> context.getPolyglotBindings().putMember("arr", obj),
                         Collections.emptyList(), Map.of("sl.UseBytecode", useBytecode.toString()));
         Source source = Source.newBuilder("sl", CODE_IMPORTED_ARRAY, "SLTest.sl").uri(testURI).build();
@@ -267,7 +268,7 @@ public final class SimpleLanguageDAPTest {
         do {
             event = new JSONObject(tester.getMessage());
         } while (!"stopped".equals(event.optString("event")));
-        JSONObject thread = new JSONObject().put("threadId", event.getJSONObject("body").getInt("threadId"));
+        thread.put("threadId", event.getJSONObject("body").getInt("threadId"));
         request("next", thread);
         awaitStop();
         int frame = request("stackTrace", thread).getJSONObject("body").getJSONArray("stackFrames").getJSONObject(0).getInt("id");
@@ -280,10 +281,47 @@ public final class SimpleLanguageDAPTest {
                 child = full.getJSONObject(i).getInt("variablesReference");
             }
         }
+        Assert.assertTrue(child > 0);
+        return new ArrayReferences(reference, child);
+    }
+
+    @Test
+    public void testThrowingMember() throws Exception {
+        JSONObject thread = new JSONObject();
+        ArrayWithMembersProxy obj = new ArrayWithMembersProxy(new Object[0], Map.of("broken", 1L, "good", 2L));
+        ArrayReferences refs = suspendWithArray(obj, thread);
+        int child = refs.child();
+        JSONObject args = new JSONObject().put("variablesReference", child).put("filter", "named");
+        JSONArray values = request("variables", args).getJSONObject("body").getJSONArray("variables");
+        Assert.assertEquals(values.toString(), 2, values.length());
+        for (int i = 0; i < values.length(); i++) {
+            JSONObject value = values.getJSONObject(i);
+            if ("broken".equals(value.getString("name"))) {
+                Assert.assertTrue(value.toString(), value.getString("value").contains("getter failed"));
+                Assert.assertEquals(0, value.getInt("variablesReference"));
+            } else {
+                Assert.assertEquals("good", value.getString("name"));
+                Assert.assertEquals("2", value.getString("value"));
+            }
+        }
+        continued = false;
+        request("continue", thread);
+        while (!continued) {
+            continued = "continued".equals(new JSONObject(tester.getMessage()).optString("event"));
+        }
+        tester.finish();
+    }
+
+    @Test
+    public void testPassiveObjectReference() throws Exception {
+        ArrayWithMembersProxy obj = new ArrayWithMembersProxy(new Object[]{10L, 20L}, Map.of("foo", "bar"));
+        JSONObject thread = new JSONObject();
+        ArrayReferences refs = suspendWithArray(obj, thread);
+        int child = refs.child();
         // A client can reuse a child reference even though passive scope reads never issue one.
         int fullCalls = obj.keyCalls;
         obj.keyCalls = 0;
-        request("variables", new JSONObject().put("variablesReference", reference).put("allowSideEffects", false));
+        request("variables", new JSONObject().put("variablesReference", refs.scope()).put("allowSideEffects", false));
         JSONObject args = new JSONObject().put("variablesReference", child).put("allowSideEffects", false);
         JSONArray children = request("variables", args).getJSONObject("body").getJSONArray("variables");
         int passiveCalls = obj.keyCalls;
@@ -1606,6 +1644,9 @@ public final class SimpleLanguageDAPTest {
 
         @Override
         public Object getMember(String key) {
+            if ("broken".equals(key)) {
+                throw new IllegalStateException("getter failed");
+            }
             return members.get(key);
         }
 

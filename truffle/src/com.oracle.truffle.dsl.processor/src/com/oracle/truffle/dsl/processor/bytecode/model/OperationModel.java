@@ -170,6 +170,7 @@ public class OperationModel implements PrettyPrintable {
      * Whether this operation forwards its last child's result and bytecode index to its parent.
      */
     public boolean forwardsChildResult;
+    public boolean isJumpTarget;
     public boolean isVoid;
     public boolean isVariadic;
     public int variadicOffset = 0;

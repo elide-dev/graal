@@ -3157,6 +3157,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
                         threadInfo.setContextThreadLocals(DISPOSED_CONTEXT_THREAD_LOCALS);
                     }
                     threads.clear();
+                    singleThreadValue.reset();
                 }
             }
         }

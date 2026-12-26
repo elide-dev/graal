@@ -30,8 +30,10 @@ import org.junit.Test;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.nodes.GraphState.StageFlag;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.calc.FloatingIntegerDivRemNode;
+import jdk.graal.compiler.nodes.calc.IntegerDivRemNode;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.common.OptimizeDivPhase;
 import jdk.graal.compiler.phases.tiers.Suites;
@@ -83,5 +85,39 @@ public class OptimizeDivTest extends GraalCompilerTest {
     @Test
     public void signedDivByNonCanonical1() {
         test(new OptionValues(getInitialOptions(), GraalOptions.FloatingDivNodes, false), "signedDivByNonCanonical1Snippet");
+    }
+
+    public static int lateRemainder(int value, int length) {
+        if (length != 60) {
+            return 0;
+        }
+        return value % GraalDirectives.opaqueUntilAfter(length, StageFlag.LOW_TIER_LOWERING);
+    }
+
+    public static int dynamicRemainder(int value, int length) {
+        return value % length;
+    }
+
+    @Override
+    protected void checkLowTierGraph(StructuredGraph graph) {
+        String method = graph.method().getName();
+        if (method.equals("lateRemainder") || method.equals("dynamicRemainder")) {
+            int count = graph.getNodes(IntegerDivRemNode.TYPE).count() + graph.getNodes().filter(FloatingIntegerDivRemNode.class).count();
+            Assert.assertEquals(method.equals("lateRemainder") ? 0 : 1, count);
+        }
+    }
+
+    @Test
+    public void testLateRemainder() {
+        for (boolean floating : new boolean[]{false, true}) {
+            OptionValues options = new OptionValues(getInitialOptions(), GraalOptions.OptimizeDiv, true, GraalOptions.FloatingDivNodes, floating);
+            for (int value : new int[]{Integer.MIN_VALUE, -61, -60, -1, 0, 1, 61, Integer.MAX_VALUE}) {
+                test(options, "lateRemainder", value, 60);
+                test(options, "lateRemainder", value, 64);
+            }
+            for (int length : new int[]{0, -1, 60, Integer.MIN_VALUE}) {
+                test(options, "dynamicRemainder", Integer.MIN_VALUE, length);
+            }
+        }
     }
 }

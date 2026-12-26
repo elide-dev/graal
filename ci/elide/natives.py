@@ -57,6 +57,15 @@ def rehash(path):
             f.write(hashlib.new(algo, data).hexdigest())
 
 
+def check_python_bytecode(names):
+    # The resource producer validates every staged module. Also check the final Maven artifact,
+    # after native resource replacement, for both the standard library and GraalPy bytecode.
+    for stem in ("libpython/email/__pycache__/__init__", "libgraalpy/modules/__pycache__/graalpy_asyncio"):
+        prefix = f"META-INF/resources/{stem}.graalpy"
+        if not any(name.startswith(prefix) and name.endswith(".pyc") for name in names):
+            sys.exit(f"python-resources: missing packaged bytecode for {stem}")
+
+
 def merge(repo, version, natives_dirs):
     for artifact, (group, base) in ARTIFACTS.items():
         jar = os.path.join(repo, group, artifact, version, f"{artifact}-{version}.jar")
@@ -80,6 +89,8 @@ def merge(repo, version, natives_dirs):
         rehash(jar)
         with zipfile.ZipFile(jar) as z:
             names = z.namelist()
+            if artifact == "python-resources":
+                check_python_bytecode(names)
         counts = {p: sum(1 for x in names if x.startswith(subtree(base, p))) for p in PLATFORMS}
         print(f"{artifact}: " + ", ".join(f"{p}={c}" for p, c in counts.items()))
         missing = [p for p, c in counts.items() if c == 0]

@@ -210,7 +210,7 @@ class LinuxOutlinedDataProviderFeature implements InternalFeature {
     public void afterRegistration(AfterRegistrationAccess access) {
         // Layered images keep all blobs in the primary image and never use a mapping provider.
         // The APE linker leaves outlined ELF sections in the separate debug file. Keep JIT and deoptimization data in the image.
-        if (!ImageLayerBuildingSupport.buildingImageLayer() && !CosmoLibCSupplier.isSelected() && !ImageSingletons.contains(OutlinedDataProvider.class)) {
+        if (!OutlinedData.usesSidecars() && !ImageLayerBuildingSupport.buildingImageLayer() && !CosmoLibCSupplier.isSelected() && !ImageSingletons.contains(OutlinedDataProvider.class)) {
             ImageSingletons.add(OutlinedDataProvider.class, new LinuxOutlinedDataProvider());
         }
     }

@@ -25,6 +25,7 @@
 package com.oracle.svm.graal;
 
 import java.io.PrintStream;
+import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.Map;
@@ -118,10 +119,10 @@ public class RuntimeCompilationSupport {
     @UnknownObjectField(availability = AfterAnalysis.class) private byte[] graphEncoding;
     /**
      * The encoded graphs compressed in method-aligned chunks; when non-null, {@link #graphEncoding}
-     * is null and {@link #inflatedGraphChunks} caches the chunks inflated so far at run time.
+     * is null. Only active decoders need to keep their inflated chunks alive.
      */
     @UnknownObjectField(availability = AfterAnalysis.class, canBeNull = true) private CompressedBlob compressedGraphEncoding;
-    private volatile byte[][] inflatedGraphChunks;
+    private GraphChunk[] inflatedGraphChunks;
     @UnknownObjectField(availability = AfterAnalysis.class) private Object[] graphObjects;
     @UnknownObjectField(availability = AfterAnalysis.class) private NodeClassMap graphNodeTypes;
     @UnknownPrimitiveField(availability = AfterAnalysis.class) private int graphNodeTypesSize;
@@ -306,9 +307,12 @@ public class RuntimeCompilationSupport {
 
     /** Why {@link #isRuntimeCompilationDataAvailable()} returned false. */
     public static String getRuntimeCompilationDataUnavailableReason() {
-        int role = isGraphEncodingAvailable() ? ImageCodeInfo.getDeoptFrameInfoRole() : OutlinedData.ROLE_JIT;
+        return unavailableReason(isGraphEncodingAvailable() ? ImageCodeInfo.getDeoptFrameInfoRole() : OutlinedData.ROLE_JIT);
+    }
+
+    private static String unavailableReason(int role) {
         String what = role == OutlinedData.ROLE_JIT ? "the encoded graphs for runtime compilation" : "the deoptimization entry points of the image code";
-        return what + ", which are stored outside the mapped image in the " + OutlinedData.getSectionName(role) + " section of the image file, are unavailable: " +
+        return what + " (" + OutlinedData.getSectionName(role) + ") are unavailable: " +
                         OutlinedData.getUnavailableReason(role);
     }
 
@@ -391,21 +395,36 @@ public class RuntimeCompilationSupport {
         return new EncodedGraph(chunkBytes, startOffset - blob.getChunkStart(chunk), support.graphObjects, support.graphNodeTypes, null, null, false, trackNodeSourcePosition);
     }
 
+    private static final class GraphChunk extends WeakReference<byte[]> {
+        final long profileHash;
+
+        GraphChunk(byte[] bytes) {
+            super(bytes);
+            // A collection before profile emission must not lose the access record.
+            profileHash = HeapBlobProfile.isSupported() ? HeapBlobProfile.hash(bytes, 0, bytes.length) : 0;
+        }
+    }
+
     /**
-     * Returns the inflated chunk of the graph encoding, inflating it on first use. Inflating a
-     * chunk takes microseconds, so compiler threads simply serialize on the cache.
+     * Returns the inflated chunk of the graph encoding, inflating on a cache miss. Each
+     * EncodedGraph holds a strong reference for the duration of decoding. Other compilers can
+     * share the chunk until the last user releases it and the garbage collector clears it.
      */
     private synchronized byte[] inflatedGraphChunk(int chunk) {
         if (inflatedGraphChunks == null) {
-            inflatedGraphChunks = new byte[compressedGraphEncoding.getChunkCount()][];
+            inflatedGraphChunks = new GraphChunk[compressedGraphEncoding.getChunkCount()];
         }
-        byte[] result = inflatedGraphChunks[chunk];
+        GraphChunk cached = inflatedGraphChunks[chunk];
+        byte[] result = cached == null ? null : cached.get();
         if (result == null) {
-            if (!compressedGraphEncoding.ensureChunkAvailable(chunk) || !ImageCodeInfo.ensureDeoptFrameInfoAvailable()) {
+            if (!compressedGraphEncoding.ensureChunkAvailable(chunk)) {
+                throw new PermanentBailoutException("Runtime compilation is not possible: %s", unavailableReason(OutlinedData.ROLE_JIT));
+            }
+            if (!ImageCodeInfo.ensureDeoptFrameInfoAvailable()) {
                 throw new PermanentBailoutException("Runtime compilation is not possible: %s", getRuntimeCompilationDataUnavailableReason());
             }
             result = compressedGraphEncoding.inflateChunk(chunk);
-            inflatedGraphChunks[chunk] = result;
+            inflatedGraphChunks[chunk] = new GraphChunk(result);
         }
         return result;
     }
@@ -419,10 +438,10 @@ public class RuntimeCompilationSupport {
     }
 
     private synchronized void recordInflatedGraphChunks(HeapBlobProfile.Recorder recorder) {
-        byte[][] chunks = inflatedGraphChunks;
+        GraphChunk[] chunks = inflatedGraphChunks;
         for (int chunk = 0; chunks != null && chunk < chunks.length; chunk++) {
             if (chunks[chunk] != null) {
-                recorder.chunk(HeapBlobProfile.GRAPH_ENCODINGS, chunk, HeapBlobProfile.hash(chunks[chunk], 0, chunks[chunk].length));
+                recorder.chunk(HeapBlobProfile.GRAPH_ENCODINGS, chunk, chunks[chunk].profileHash);
             }
         }
     }

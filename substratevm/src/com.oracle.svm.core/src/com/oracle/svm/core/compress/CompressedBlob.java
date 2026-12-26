@@ -87,6 +87,8 @@ public final class CompressedBlob {
 
     /** The {@link OutlinedData} reference of the stored bytes, or {@link #NOT_OUTLINED}. */
     @UnknownPrimitiveField(availability = AfterCompilation.class) private int outlinedReference;
+    /** One SHA-256 digest per external frame, retained in the executable. */
+    @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) private byte[] sidecarDigests;
     /** The first chunk whose stored bytes are outlined, if {@link #outlinedReference} is set. */
     @UnknownPrimitiveField(availability = AfterCompilation.class) private int firstOutlinedChunk;
 
@@ -190,13 +192,14 @@ public final class CompressedBlob {
      * under the given reference; the bytes of the chunks before stay in the image heap.
      */
     @Platforms(Platform.HOSTED_ONLY.class)
-    public CompressedBlob toOutlined(int reference, int firstChunk) {
+    public CompressedBlob toOutlined(int reference, int firstChunk, byte[] digests) {
         VMError.guarantee(compressed != null && !isOutlinedHosted() && reference >= 0, "Blob is already outlined");
         VMError.guarantee(firstChunk >= 0 && firstChunk < getChunkCount(), "No chunk to outline");
         byte[] kept = firstChunk == 0 ? null : Arrays.copyOf(compressed, getFrameStart(firstChunk));
         CompressedBlob result = new CompressedBlob(kept, chunkStarts, chunkCompressedEnds, dictionary);
         result.outlinedReference = reference;
         result.firstOutlinedChunk = firstChunk;
+        result.sidecarDigests = digests;
         return result;
     }
 
@@ -206,6 +209,9 @@ public final class CompressedBlob {
         if (compressed != null) {
             consumer.accept(compressed);
         }
+        if (sidecarDigests != null) {
+            consumer.accept(sidecarDigests);
+        }
     }
 
     /** Registers the blob and its arrays as immutable, e.g. with {@code access::registerAsImmutable}. */
@@ -214,6 +220,9 @@ public final class CompressedBlob {
         registerAsImmutable.accept(this);
         if (compressed != null) {
             registerAsImmutable.accept(compressed);
+        }
+        if (sidecarDigests != null) {
+            registerAsImmutable.accept(sidecarDigests);
         }
         registerAsImmutable.accept(chunkStarts);
         registerAsImmutable.accept(chunkCompressedEnds);
@@ -261,24 +270,19 @@ public final class CompressedBlob {
         if (!ensureMapped()) {
             return false;
         }
-        for (int chunk = firstOutlinedChunk; isOutlined() && chunk < getChunkCount(); chunk++) {
-            if (!ensureChunkAvailable(chunk)) {
-                return false;
-            }
-        }
-        return true;
+        return !isOutlined() || verifyAllFrames();
     }
 
     /**
-     * Maps an outlined blob without verifying its bytes, e.g. to find out cheaply whether it is
-     * available at all. See {@link #ensureAvailable}.
+     * Maps an outlined blob, verifying payloads only for roles set to eager verification. See {@link #ensureAvailable}.
      */
     public boolean ensureMapped() {
         if (!isOutlined()) {
             return true;
         }
+        boolean eager = OutlinedData.usesSidecars() && CompressedBlobOptions.verifyAtMapping(OutlinedData.getRole(outlinedReference));
         return OutlinedData.ensureBlob(outlinedReference, getCompressedLength() - getFrameStart(firstOutlinedChunk), getUncompressedLength() - getChunkStart(firstOutlinedChunk),
-                        getChunkCount() - firstOutlinedChunk);
+                        getChunkCount() - firstOutlinedChunk, eager ? this : null);
     }
 
     /**
@@ -292,9 +296,22 @@ public final class CompressedBlob {
         if (!ensureMapped()) {
             return false;
         }
+        return verifyFrame(chunk);
+    }
+
+    boolean verifyAllFrames() {
+        for (int chunk = firstOutlinedChunk; chunk < getChunkCount(); chunk++) {
+            if (!verifyFrame(chunk)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean verifyFrame(int chunk) {
         int base = getFrameStart(firstOutlinedChunk);
         int start = getFrameStart(chunk);
-        return OutlinedData.ensureChunk(outlinedReference, chunk - firstOutlinedChunk, start - base, getFrameEnd(chunk) - start);
+        return OutlinedData.ensureChunk(outlinedReference, chunk - firstOutlinedChunk, start - base, getFrameEnd(chunk) - start, sidecarDigests);
     }
 
     /**
@@ -307,7 +324,7 @@ public final class CompressedBlob {
         if (isChunkOutlined(chunk)) {
             int base = getFrameStart(firstOutlinedChunk);
             int start = getFrameStart(chunk);
-            OutlinedData.ensureMappedChunk(outlinedReference, chunk - firstOutlinedChunk, start - base, getFrameEnd(chunk) - start);
+            OutlinedData.ensureMappedChunk(outlinedReference, chunk - firstOutlinedChunk, start - base, getFrameEnd(chunk) - start, sidecarDigests);
         }
     }
 

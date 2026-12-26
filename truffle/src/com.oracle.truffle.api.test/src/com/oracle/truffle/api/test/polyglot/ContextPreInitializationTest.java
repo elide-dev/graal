@@ -220,6 +220,77 @@ public class ContextPreInitializationTest {
     }
 
     @Test
+    public void testClosedInnerContextForgetsPreinitializationThread() throws Exception {
+        AtomicReference<TruffleContext> retained = new AtomicReference<>();
+        BaseLanguage.registerAction(ContextPreInitializationTestFirstLanguage.class, ActionKind.ON_INITIALIZE_CONTEXT, env -> {
+            try (TruffleContext inner = env.newInnerContextBuilder().build()) {
+                Object previous = inner.enter(null);
+                try {
+                    retained.set(inner);
+                } finally {
+                    inner.leave(null, previous);
+                }
+            }
+        });
+        doContextPreinitialize(FIRST);
+        assertNoThreadProfile(ReflectionUtils.getField(retained.get(), "polyglotContext"));
+    }
+
+    @Test
+    public void testClosedCallbackContextForgetsPreinitializationThread() {
+        AtomicReference<Context> retained = new AtomicReference<>();
+        try (Engine.Preinitialized prepared = Engine.newBuilder(SHARED).preinitialize(0, engine -> {
+            try (Context context = Context.newBuilder(SHARED).engine(engine).build()) {
+                context.initialize(SHARED);
+                retained.set(context);
+            }
+        })) {
+            assertNotNull(prepared);
+            assertNoThreadProfile(ReflectionUtils.getField(retained.get(), "receiver"));
+        }
+    }
+
+    private static void assertNoThreadProfile(Object context) {
+        // Check the profile itself, regardless of whether GC has cleared its weak reference.
+        assertTrue(((Map<?, ?>) ReflectionUtils.getField(context, "threads")).isEmpty());
+        assertNull(ReflectionUtils.getField(ReflectionUtils.getField(context, "singleThreadValue"), "profile"));
+    }
+
+    @Test(timeout = 30000)
+    public void testConcurrentFirstContextsAndLanguageLocals() throws Exception {
+        setPatchable(SHARED);
+        doContextPreinitialize(SHARED);
+        CountingContext prepared = findContext(SHARED, emittedContexts);
+        try (Engine engine = Engine.newBuilder().allowExperimentalOptions(true).option("engine.ExplicitEngineUsesPreInitializedContext", "true").build()) {
+            CountDownLatch start = new CountDownLatch(1);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Runnable create = () -> {
+                try {
+                    start.await();
+                    try (Context context = Context.newBuilder().engine(engine).build()) {
+                        assertSame(engine, context.getEngine());
+                    }
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            };
+            Thread first = new Thread(create);
+            Thread second = new Thread(create);
+            first.start();
+            second.start();
+            start.countDown();
+            // Installing FIRST's context thread locals resizes all live contexts.
+            assertNotNull(engine.getLanguages().get(FIRST).getOptions());
+            first.join();
+            second.join();
+            if (failure.get() != null) {
+                throw new AssertionError(failure.get());
+            }
+            assertEquals(1, prepared.patchContextCount);
+        }
+    }
+
+    @Test
     public void testExplicitEnginePreinitializationPoolAndCachedSources() throws Exception {
         setPatchable(SHARED);
         Source cachedSource = Source.newBuilder(SHARED, "cached", "cached-source").cached(true).build();

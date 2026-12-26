@@ -241,6 +241,87 @@ One common use-case is a `java.nio.DirectByteBuffer` that directly references na
 
 * `-XX:MaxDirectMemorySize` - the maximum size of direct buffer allocations.
 
+## Compression of Runtime Compilation Data
+
+When heap blob compression is enabled, the runtime compiler shares inflated graph data between concurrent compilations.
+The garbage collector can reclaim each chunk after the last decoder releases it.
+A later compilation may inflate that chunk again.
+
+Use `-H:-CompressGraphEncodings` or `-H:-CompressFrameInformation` to keep the corresponding data uncompressed in the image.
+This also prevents outlining that data into the `jit` or `deopt` role, respectively.
+You can still compress embedded resources and heap dump metadata.
+
+## Outlined Data Sidecars
+
+On Linux and macOS, you can store selected image heap data in separate files next to a native executable.
+This option excludes Cosmopolitan targets and requires a non-layered executable built with the low-level intermediate representation (LIR) backend and both `-H:+CompressHeapBlobs` and `-H:+OutlineHeapBlobs` enabled.
+
+The following command enables sidecars and heap dumps.
+
+```shell
+native-image -H:+UnlockExperimentalVMOptions -H:+OutlinedDataSidecars -H:-UnlockExperimentalVMOptions --enable-monitoring=heapdump MyApp
+```
+
+Native Image writes a file named `<executable>.svm_outlined.<role>` for each eligible role.
+The `jit` role stores encoded graphs for runtime compilation, `deopt` stores deoptimization-only frames, and `diagnostics` stores heap dump metadata.
+A build without runtime compilation may produce only the diagnostics file.
+The Linux executable links against OpenSSL's `libcrypto` for SHA-256 verification.
+On macOS, verification uses CommonCrypto.
+
+Install the files alongside the executable with the same protection against modification as the executable.
+Keep the filename prefix in sync if you rename the executable.
+Replace files atomically when updating an installation.
+Never overwrite or truncate a mapped file in place.
+
+By default, the runtime maps a role on demand and checks its file length and 32-byte header, including the role and image identifier.
+It verifies each stored chunk against a SHA-256 digest in the executable on first use and caches the result.
+Writing a heap dump consumes the entire diagnostics payload.
+Use `-XX:OutlinedDataVerification=eager,jit=lazy,deopt=lazy` to verify all chunks of other roles when those roles are mapped, while keeping compilation data lazy.
+An unused role stays unmapped in both modes.
+
+The separate option `-XX:OutlinedData=jit=require,deopt=require` makes a detected failure in either role fatal.
+It does not force early verification.
+With the default `optional` policy, a missing file can disable runtime compilation or heap dumps.
+Corruption detected during uninterruptible deoptimization is fatal even with the optional policy.
+
+### Resource and Flight Recording Roles
+
+You can also outline cold resources and Java Flight Recorder (JFR) configurations.
+On Linux, these options work with either embedded sections or sidecars.
+On macOS, enable sidecars.
+
+| Build option | Role | Data |
+| --- | --- | --- |
+| `-H:+OutlineResourceBlobs` | `resources` | Embedded files with at least 512 bytes in each classpath entry |
+| `-H:OutlinedResourcePrefix=lang:languages/` | `lang` | Embedded language data under _languages/_ |
+| `-H:OutlinedResourcePrefix=error:errors/` | `error` | Embedded diagnostic messages under _errors/_ |
+| `-H:+OutlineJfrConfigurations` | `jfr` | Built-in recording configurations such as _default.jfc_ and _profile.jfc_ when JFR is enabled |
+
+The following example moves selected embedded resources and JFR configurations into sidecars.
+
+```shell
+native-image --enable-monitoring=jfr -H:+UnlockExperimentalVMOptions \
+  -H:+OutlinedDataSidecars -H:+OutlineJfrConfigurations \
+  -H:OutlinedResourcePrefix=lang:languages/ -H:OutlinedResourcePrefix=error:errors/ \
+  -H:-UnlockExperimentalVMOptions MyApp
+```
+
+Register resources as usual.
+A prefix selects the storage of an already registered resource.
+Use a resource path without a leading slash and repeat the option for additional prefixes.
+The longest matching prefix wins and overrides the size threshold for nonempty files.
+You can also specify `resources` as the role for a prefix.
+Directories, entries with empty slots, and resources marked hot by a heap blob profile stay in the image.
+Each classpath entry has its own frame.
+Reading a resource inflates its entries and caches the result.
+Reading an unavailable outlined resource throws `IllegalStateException` under the optional policy.
+
+The runtime loads a named JFR preset on first request.
+An unavailable optional preset is omitted from the configuration list.
+Custom recording files remain usable.
+The runtime still generates event descriptors for each recording.
+Ordinary stack walks, exception handling, and crash reporting retain their usual frame information.
+
 ## Printing Garbage Collections
 
 When executing a native image, the following options can be used to print some information on garbage collection.

@@ -7109,6 +7109,11 @@ public final class TruffleString extends AbstractTruffleString {
                         @Cached InlinedConditionProfile nativeProfileB) {
             a.looseCheckEncoding(expectedEncoding, a.codeRange());
             b.looseCheckEncoding(expectedEncoding, b.codeRange());
+            if (!shouldCheckHashCodes(a, b)) {
+                // The interpreter may have returned on unequal hashes without ever reaching the
+                // storage profiles. Avoid deoptimizing on those empty profiles for PE constants.
+                return checkContentEqualsUncached(a, b);
+            }
             return checkContentEquals(node, a, b, managedProfileA, nativeProfileA, managedProfileB, nativeProfileB);
         }
 
@@ -7124,7 +7129,7 @@ public final class TruffleString extends AbstractTruffleString {
             int codeRangeB = b.codeRange();
             int lengthCMP = a.length();
             if (lengthCMP != b.length() || TSCodeRange.isPrecise(codeRangeA, codeRangeB) && codeRangeA != codeRangeB ||
-                            shouldCheckHashCodes(a, b) && a.isHashCodeCalculated() && b.isHashCodeCalculated() && a.getHashCodeUnsafe() != b.getHashCodeUnsafe()) {
+                            a.isHashCodeCalculated() && b.isHashCodeCalculated() && a.getHashCodeUnsafe() != b.getHashCodeUnsafe()) {
                 return false;
             }
             if (lengthCMP == 0) {

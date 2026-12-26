@@ -48,14 +48,16 @@ package com.oracle.truffle.api.strings;
  */
 public final class TruffleStringBuilderUTF16 extends TruffleStringBuilder {
 
-    TruffleStringBuilderUTF16(int initialSize) {
-        super(TruffleString.Encoding.UTF_16, checkInitialSize(initialSize), TSCodeRange.get7Bit());
+    TruffleStringBuilderUTF16(int initialSize, boolean startWide) {
+        super(TruffleString.Encoding.UTF_16, initialByteSize(initialSize, startWide), TSCodeRange.get7Bit());
+        stride = startWide ? 1 : 0;
     }
 
-    private static int checkInitialSize(int initialSize) {
+    private static int initialByteSize(int initialSize, boolean startWide) {
         if (initialSize > TStringConstants.MAX_ARRAY_SIZE_S1) {
             throw InternalErrors.outOfMemory();
         }
-        return initialSize;
+        // Leave negative sizes intact for the array allocation to reject.
+        return startWide && initialSize > 0 ? initialSize << 1 : initialSize;
     }
 }

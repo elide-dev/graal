@@ -112,7 +112,7 @@ public final class VariablesHandler {
         if (countArg == null || countArg <= 0) {
             return start == 0 ? vars : vars.subList(start, vars.size());
         }
-        int end = Math.min(vars.size(), start + countArg);
+        int end = start + Math.min(vars.size() - start, countArg);
         return start == 0 && end == vars.size() ? vars : vars.subList(start, end);
     }
 
@@ -187,19 +187,29 @@ public final class VariablesHandler {
      * formats the rest without running guest code and without expanding them.
      */
     private static void add(List<Variable> vars, ThreadsHandler.SuspendedThreadInfo info, DebugValue val, String defaultName, boolean passive) throws DebugException {
-        if (!passive) {
-            vars.add(createVariable(info, val, defaultName));
-            return;
+        String name = defaultName;
+        try {
+            String member = val.getName();
+            if (member != null) {
+                name = member;
+            }
+            if (!passive) {
+                vars.add(createVariable(info, val, name));
+                return;
+            }
+            if (!val.isReadable() || val.hasReadSideEffects()) {
+                return;
+            }
+            Variable var = Variable.create(name, val.toDisplayString(false), 0);
+            DebugValue metaObject = val.getMetaObject();
+            if (metaObject != null) {
+                var.setType(metaObject.getMetaSimpleName());
+            }
+            vars.add(var);
+        } catch (DebugException ex) {
+            // A failing guest getter must not suppress its siblings or become expandable.
+            vars.add(Variable.create(name, "<" + ex.getMessage() + ">", 0));
         }
-        if (!val.isReadable() || val.hasReadSideEffects()) {
-            return;
-        }
-        Variable var = Variable.create(val.getName() != null ? val.getName() : defaultName, val.toDisplayString(false), 0);
-        DebugValue metaObject = val.getMetaObject();
-        if (metaObject != null) {
-            var.setType(metaObject.getMetaSimpleName());
-        }
-        vars.add(var);
     }
 
     static Variable createVariable(ThreadsHandler.SuspendedThreadInfo info, DebugValue val, String defaultName) throws DebugException {

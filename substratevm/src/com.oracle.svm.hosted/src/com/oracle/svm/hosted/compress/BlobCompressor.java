@@ -41,6 +41,8 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.compress.HeapBlobCompression;
+import com.oracle.svm.core.compress.HeapBlobProfile;
+import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.ZstdDictionary;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.util.UserError;
@@ -115,6 +117,10 @@ public final class BlobCompressor implements HeapBlobCompression {
         if (!isEnabled()) {
             return false;
         }
+        if ((HeapBlobProfile.GRAPH_ENCODINGS.equals(kind) && !CompressedBlobOptions.CompressGraphEncodings.getValue()) ||
+                        (HeapBlobProfile.FRAME_INFORMATION.equals(kind) && !CompressedBlobOptions.CompressFrameInformation.getValue())) {
+            return false;
+        }
         if (length < CompressedBlobOptions.HeapBlobMinimumSize.getValue()) {
             Stats stats = STATS.computeIfAbsent(kind, _ -> new Stats());
             stats.belowFloorBlobs.incrementAndGet();
@@ -132,6 +138,29 @@ public final class BlobCompressor implements HeapBlobCompression {
     @Override
     public CompressedBlob compressWhole(byte[] data, String kind) {
         return compressWholeBlob(data, kind);
+    }
+
+    @Override
+    public CompressedBlob outlineGroup(List<byte[]> values, ZstdDictionary dictionary, int role, int kind) {
+        int[] starts = new int[values.size() + 1];
+        long size = 0;
+        for (int i = 0; i < values.size(); i++) {
+            size += values.get(i).length;
+            UserError.guarantee(size <= Integer.MAX_VALUE - OutlinedData.SIDECAR_HEADER_SIZE, "Outlined role %s exceeds 2 GiB", OutlinedData.getRoleName(role));
+            starts[i + 1] = (int) size;
+        }
+        byte[] data = new byte[(int) size];
+        for (int i = 0; i < values.size(); i++) {
+            byte[] value = values.get(i);
+            System.arraycopy(value, 0, data, starts[i], value.length);
+        }
+        CompressedBlob blob = compress(data, starts, null, dictionary, "outlined " + OutlinedData.getRoleName(role));
+        if (blob == null) {
+            boolean[] raw = new boolean[values.size()];
+            Arrays.fill(raw, true);
+            blob = CompressedBlob.create(data, starts, Arrays.copyOfRange(starts, 1, starts.length), raw, null);
+        }
+        return OutlinedDataFeature.outline(blob, role, kind);
     }
 
     @Override

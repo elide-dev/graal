@@ -584,9 +584,10 @@ public class Breakpoint {
     // This prevents from premature breakpoint resolution to too distant locations.
     private final class LocationsInExecutedSources implements LoadSourceSectionListener, ExecuteSourceListener {
 
-        private final EconomicMap<Source, SourceSection> loadedSections = EconomicMap.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
-        private final EconomicSet<Source> executedSources = EconomicSet.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
-        private final EconomicMap<Source, EventBinding<?>> executeBindings = EconomicMap.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
+        // Match the execution listener, which tracks equal source copies across parses.
+        private final EconomicMap<Source, SourceSection> loadedSections = EconomicMap.create(Equivalence.DEFAULT);
+        private final EconomicSet<Source> executedSources = EconomicSet.create(Equivalence.DEFAULT);
+        private final EconomicMap<Source, EventBinding<?>> executeBindings = EconomicMap.create(Equivalence.DEFAULT);
 
         @Override
         public void onLoad(LoadSourceSectionEvent event) {

@@ -26,14 +26,18 @@ package jdk.graal.compiler.replacements.test;
 
 import org.graalvm.word.Pointer;
 import org.graalvm.word.UnsignedWord;
+import org.graalvm.word.impl.BarrieredAccess;
 import org.graalvm.word.impl.Word;
 import org.graalvm.word.WordBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import jdk.graal.compiler.api.replacements.Snippet;
+import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.StructuredGraph.Builder;
+import jdk.graal.compiler.nodes.extended.JavaWriteNode;
 import jdk.graal.compiler.phases.PhaseSuite;
 import jdk.graal.compiler.phases.tiers.HighTierContext;
 
@@ -48,6 +52,22 @@ public class WordTest extends SnippetsTest {
         DebugContext debug = getDebugContext();
         StructuredGraph originalGraph = installer.makeGraph(debug, bytecodeProvider, builder.getMethod(), null, null, null, false, null);
         return originalGraph.copyWithIdentifier(builder.getCompilationId(), debug);
+    }
+
+    @Snippet
+    public static void barrieredWrites(Object receiver, long offset, int number, Object reference) {
+        BarrieredAccess.writeInt(receiver, Word.unsigned(offset), number);
+        BarrieredAccess.writeObject(receiver, Word.unsigned(offset + 8), reference);
+    }
+
+    @Test
+    public void writeBarriersFollowValueKind() {
+        StructuredGraph graph = parseEager("barrieredWrites", StructuredGraph.AllowAssumptions.NO);
+        var writes = graph.getNodes().filter(JavaWriteNode.class);
+        Assert.assertEquals(2, writes.count());
+        for (JavaWriteNode write : writes) {
+            Assert.assertEquals(write.getWriteKind().isObject() ? BarrierType.UNKNOWN : BarrierType.NONE, write.getBarrierType());
+        }
     }
 
     @Test

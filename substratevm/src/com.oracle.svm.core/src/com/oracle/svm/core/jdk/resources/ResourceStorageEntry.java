@@ -35,8 +35,10 @@ import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.compress.HeapBlobCompression;
 import com.oracle.svm.core.compress.HeapBlobProfile;
+import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.ZstdDictionary;
 import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
+import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.shared.util.SubstrateUtil;
@@ -56,6 +58,8 @@ public final class ResourceStorageEntry extends ResourceStorageEntryBase {
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) private volatile byte[][] data;
     /** Per-slot compressed contents, null for entries stored uncompressed. */
     @UnknownObjectField(availability = AfterCompilation.class, canBeNull = true) private CompressedBlob[] compressedData;
+    /** Outlined entries share a blob per role, with consecutive chunks for this entry's roots. */
+    @UnknownPrimitiveField(availability = AfterCompilation.class) private int firstChunk;
     /** The uncompressed contents, kept for build-time consumers of entries stored compressed. */
     @Platforms(Platform.HOSTED_ONLY.class) private byte[][] hostedData;
     private int[] rootIds;
@@ -93,7 +97,17 @@ public final class ResourceStorageEntry extends ResourceStorageEntryBase {
             /* Threads may race here; they produce identical arrays and either one is fine. */
             result = new byte[compressedData.length][];
             for (int i = 0; i < result.length; i++) {
-                result[i] = compressedData[i].inflateAll();
+                CompressedBlob blob = compressedData[i];
+                if (blob.isOutlined()) {
+                    int chunk = firstChunk + i;
+                    if (!blob.ensureChunkAvailable(chunk)) {
+                        int role = blob.getOutlinedRole();
+                        throw new IllegalStateException("Embedded resource unavailable in " + OutlinedData.getSectionName(role) + ": " + OutlinedData.getUnavailableReason(role));
+                    }
+                    result[i] = blob.inflateChunk(chunk);
+                } else {
+                    result[i] = blob.inflateAll();
+                }
             }
             data = result;
         }
@@ -266,6 +280,14 @@ public final class ResourceStorageEntry extends ResourceStorageEntryBase {
             compressedData = null;
             data = hostedData;
         }
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setOutlinedContents(CompressedBlob group, int start) {
+        firstChunk = start;
+        compressedData = new CompressedBlob[hostedData.length];
+        Arrays.fill(compressedData, group);
+        data = null;
     }
 
     /** The byte arrays this entry stores in the image heap: compressed frames or raw contents. */
