@@ -98,7 +98,7 @@ def elf_sections(obj, label):
     for i in range(shnum):
         name, stype, flags, addr, offset, size, link, info, align, entsize = struct.unpack_from(
             "<IIQQQQIIQQ", obj, shoff + i * shentsize)
-        sections.append({"name_off": name, "type": stype, "offset": offset, "size": size, "link": link,
+        sections.append({"name_off": name, "type": stype, "flags": flags, "offset": offset, "size": size, "link": link,
                          "align": align, "entsize": entsize})
     strtab = sections[shstrndx]
     for s in sections:
