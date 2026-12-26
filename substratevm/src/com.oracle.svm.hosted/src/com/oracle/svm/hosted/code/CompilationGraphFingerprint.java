@@ -60,12 +60,14 @@ import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
 import com.oracle.svm.core.graal.thread.LoadVMThreadLocalNode;
 import com.oracle.svm.core.graal.thread.StoreVMThreadLocalNode;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
+import com.oracle.svm.core.identityhashcode.SubstrateIdentityHashCodeNode;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 import com.oracle.svm.core.threadlocal.VMThreadLocalInfo;
 import com.oracle.svm.guest.staging.core.graal.meta.DynamicHubOffsets;
 import com.oracle.svm.guest.staging.core.hub.LayoutEncoding;
 import com.oracle.svm.hosted.meta.HostedArrayClass;
+import com.oracle.svm.hosted.meta.HostedConstantReflectionProvider;
 import com.oracle.svm.hosted.meta.HostedField;
 import com.oracle.svm.hosted.meta.HostedInstanceClass;
 import com.oracle.svm.hosted.meta.HostedMethod;
@@ -141,6 +143,7 @@ final class CompilationGraphFingerprint {
         final Providers providers;
         final ConstantReflectionProvider reflection;
         final RoteMonitors monitors = new RoteMonitors();
+        final List<SubstrateIdentityHashCodeNode> identityHashes = new ArrayList<>();
         final List<RawLoadNode> rawLoads = new ArrayList<>();
         final RoteHeapConstants heapObjects = new RoteHeapConstants();
         boolean unsafeAccess;
@@ -187,6 +190,12 @@ final class CompilationGraphFingerprint {
             }
             if (!bindings.monitors.accept(node)) {
                 return reject("monitor", node);
+            }
+            if (node instanceof SubstrateIdentityHashCodeNode hash) {
+                if (bindings.reflection.getClass() != HostedConstantReflectionProvider.class || hash.object().isConstant()) {
+                    return reject("identity-input", hash.object());
+                }
+                bindings.identityHashes.add(hash);
             }
             if (node instanceof RawLoadNode load) {
                 bindings.rawLoads.add(load);
@@ -255,7 +264,7 @@ final class CompilationGraphFingerprint {
 
     private static boolean supportedNode(Class<?> node) {
         if (node == SubstrateMethodCallTargetNode.class || node == LoweredDeadEndNode.class || node == ReadReservedRegisterFloatingNode.class ||
-                        node == ThrowBytecodeExceptionNode.class || node == LoadVMThreadLocalNode.class || node == StoreVMThreadLocalNode.class) {
+                        node == ThrowBytecodeExceptionNode.class || node == SubstrateIdentityHashCodeNode.class || node == LoadVMThreadLocalNode.class || node == StoreVMThreadLocalNode.class) {
             return true;
         }
         if (!HostModuleUtil.sameHostedModule(node, Node.class)) {
@@ -394,6 +403,9 @@ final class CompilationGraphFingerprint {
                 }
                 if (!writeTypeChecks(out, bindings)) {
                     return reject("type-test", null);
+                }
+                if (!bindings.identityHashes.isEmpty() && !RoteIdentityHash.write(out, bindings.identityHashes)) {
+                    return reject("identity-layout", null);
                 }
             }
             if (EXPLAIN) {

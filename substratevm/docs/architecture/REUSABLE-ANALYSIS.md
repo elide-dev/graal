@@ -767,6 +767,29 @@ python3 ci/elide/check-rote-memory-code.py "$JAVA_HOME" --parallelism 10 --heap 
 python3 ci/elide/check-rote-memory-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --gc shenandoah
 ```
 
+### Check Identity Hashes
+
+[`RoteIdentityHash`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteIdentityHash.java) binds the inputs that the identity hash snippets read after the compilation checkpoint.
+The graph key covers the storage mode, header offset when present, bit width, shift, and the relevant hub fields.
+For a known receiver type, the key also includes its layout encoding and identity hash offset.
+This covers fixed header fields, type-specific offsets, and optional slots that can follow the last array element.
+The live image supplies the slow path that installs a hash or handles an absent slot.
+
+A Truffle library can choose between a cached receiver class and the result of `getClass()`.
+A later optimization can simplify the choice to a class literal.
+The graph already includes constants folded before the checkpoint.
+After the checkpoint, the builder counts requests for non-null identity hashes on the compiler thread.
+If the count changes, the builder records `code_identity_fold` and excludes the method from the archive because the resulting integer could depend on the build process.
+
+Run the [identity hash test](../../../ci/elide/check-rote-identity-code.py) to check null handling, competing virtual threads, aliases across garbage collection, and invalidation after a dependency changes.
+The test also checks a merged class reference and a loop that exposes class literals during unrolling.
+The Serial GC run checks that an archive for optional hash slots fails the target check with fixed slots.
+
+```shell
+python3 ci/elide/check-rote-identity-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --gc serial
+python3 ci/elide/check-rote-identity-code.py "$JAVA_HOME" --parallelism 10 --heap 7g --gc shenandoah
+```
+
 ### Check the Graph After Priority Inlining
 
 For explicit archives with `-J-Dsvm.graphCache=true`, [RoteInliningContext](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteInliningContext.java) splits the high-tier phase list for a method with an eligible direct call.

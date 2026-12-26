@@ -73,6 +73,7 @@ import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.hosted.FeatureHandler;
 import com.oracle.svm.hosted.SVMHost;
 import com.oracle.svm.hosted.SecurityServicesFeature;
+import com.oracle.svm.hosted.meta.HostedConstantReflectionProvider;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedUniverse;
 import com.oracle.svm.hosted.phases.ReduceImplicitExceptionStackTraceInformationPhase;
@@ -433,6 +434,7 @@ final class RoteCompilationCache {
         private final CompilationProfile.Sample sample;
         private final Stage stage;
         private final CompilationGraphFingerprint.Bindings bindings;
+        private final long identityHashQueries;
         private boolean decoded;
 
         Request(HostedMethod method, String key, String input, Entry previous, boolean dependency, CompilationProfile.Sample sample, Stage stage,
@@ -445,6 +447,7 @@ final class RoteCompilationCache {
             this.sample = sample;
             this.stage = stage;
             this.bindings = bindings;
+            this.identityHashQueries = bindings.identityHashes.isEmpty() ? 0 : HostedConstantReflectionProvider.identityHashQueries();
         }
 
         boolean restore(CompilationResult result) {
@@ -481,6 +484,13 @@ final class RoteCompilationCache {
 
         void capture(CompilationResult result) {
             if (previous != null && (!verify || !decoded)) {
+                return;
+            }
+            // Canonicalization can expose a class literal or an image object through a phi
+            // after the checkpoint. Its identity hash is an unpatchable immediate in the code.
+            if (!bindings.identityHashes.isEmpty() && identityHashQueries != HostedConstantReflectionProvider.identityHashQueries()) {
+                outcome(sample, "code_identity_fold");
+                rejected.increment();
                 return;
             }
             try {

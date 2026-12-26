@@ -398,6 +398,11 @@ For example, a system property can change the contents of an array during build-
 The builder recompiles a method that depends on the changed array.
 It can still reuse unrelated methods.
 
+The builder can also reuse code for `System.identityHashCode` and the default implementation of `Object.hashCode`.
+For example, Truffle dispatch code can hash a receiver's class at run time.
+The builder checks how the current garbage collector stores the hash.
+If the compiler folds a non-null object's hash into the code after the cache lookup, the builder leaves that compilation out of the archive.
+
 Regenerate experimental code archives after updating the SDK.
 An archive from an incompatible format cannot supply code to the new builder.
 

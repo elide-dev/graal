@@ -44,6 +44,10 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 
 @Platforms(Platform.HOSTED_ONLY.class)
 public class HostedConstantReflectionProvider extends AnalysisConstantReflectionProvider {
+    // A hosted compilation runs synchronously on one worker. Count queries across provider
+    // instances so a snippet or a nested phase cannot hide a fold from the enclosing compilation.
+    private static final ThreadLocal<long[]> IDENTITY_HASH_QUERIES = ThreadLocal.withInitial(() -> new long[1]);
+
     private final HostedUniverse hUniverse;
     private final HostedMetaAccess hMetaAccess;
     private final HostedMemoryAccessProvider hMemoryAccess;
@@ -54,6 +58,20 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
         this.hUniverse = hUniverse;
         this.hMetaAccess = hMetaAccess;
         this.hMemoryAccess = new HostedMemoryAccessProvider(hUniverse, hMetaAccess, this);
+    }
+
+    /** Number of non-null identity hashes requested by this compiler thread. */
+    public static long identityHashQueries() {
+        return IDENTITY_HASH_QUERIES.get()[0];
+    }
+
+    @Override
+    public int identityHashCode(JavaConstant constant) {
+        int hash = super.identityHashCode(constant);
+        if (!constant.isNull()) {
+            IDENTITY_HASH_QUERIES.get()[0]++;
+        }
+        return hash;
     }
 
     @Override
