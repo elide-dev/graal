@@ -38,8 +38,10 @@ import org.graalvm.word.impl.Word;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.OutlinedDataProvider;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.os.VirtualMemoryProvider;
 import com.oracle.svm.core.os.VirtualMemoryProvider.Access;
+import com.oracle.svm.core.posix.cosmo.CosmoLibCSupplier;
 import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
@@ -120,7 +122,7 @@ public final class PosixSidecarDataProvider implements OutlinedDataProvider {
 class PosixSidecarDataFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
-        if (OutlinedData.usesSidecars()) {
+        if (OutlinedData.usesSidecars() && !ImageLayerBuildingSupport.buildingImageLayer() && !CosmoLibCSupplier.isSelected()) {
             ImageSingletons.add(OutlinedDataProvider.class, new PosixSidecarDataProvider());
         }
     }
