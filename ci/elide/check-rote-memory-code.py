@@ -164,9 +164,10 @@ class Fixture(objects["Fixture"]):
                 expected = ("code_graph",)
             elif name in self.uncached:
                 expected = ("code_no_entry",)
-            elif name == "choicehash" and action != "record":
-                # A folded hash can change even when the enum itself still matches. Check
-                # its live value in Runner and require that verification filters any miss.
+            elif name in ("choicehash", "isarray") and action != "record":
+                # Require capture. A folded enum hash or the graph for Class.isArray can
+                # differ across images. Only a fingerprint miss may replace a hit. Runner
+                # checks both results and a verification miss must leave no replay entry.
                 expected += ("code_graph",)
                 if action == "verify" and counts["code_graph"]:
                     self.uncached.add(name)
