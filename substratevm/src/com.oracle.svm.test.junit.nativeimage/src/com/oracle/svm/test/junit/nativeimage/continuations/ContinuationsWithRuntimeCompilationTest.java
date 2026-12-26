@@ -25,6 +25,8 @@
 package com.oracle.svm.test.junit.nativeimage.continuations;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.lang.ref.Reference;
@@ -61,7 +63,9 @@ import com.oracle.svm.guest.staging.core.heap.StoredContinuation;
 import com.oracle.svm.core.heap.StoredContinuationAccess;
 import com.oracle.svm.core.stack.JavaStackWalker;
 import com.oracle.svm.core.stack.StackFrameVisitor;
+import com.oracle.svm.core.stack.SubstrateStackIntrospection;
 import com.oracle.svm.core.thread.ContinuationInternals;
+import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.core.thread.Target_jdk_internal_vm_Continuation;
 import com.oracle.svm.graal.SubstrateGraalUtils;
 import com.oracle.svm.graal.hosted.runtimecompilation.RuntimeCompilationFeature;
@@ -104,7 +108,7 @@ public class ContinuationsWithRuntimeCompilationTest {
                             "com.oracle.svm.graal", "com.oracle.svm.graal.hosted.runtimecompilation", "com.oracle.svm.hosted",
                             "com.oracle.svm.core.code", "com.oracle.svm.core.deopt", "com.oracle.svm.core.stack");
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "org.graalvm.nativeimage.guest.staging", "com.oracle.svm.guest.staging.core.graal");
-            ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "jdk.internal.vm.ci", "jdk.vm.ci.code");
+            ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "jdk.internal.vm.ci", "jdk.vm.ci.code", "jdk.vm.ci.code.stack", "jdk.vm.ci.meta");
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.EXPORT, TestFeature.class, false, "org.graalvm.nativeimage.builder", "com.oracle.svm.core.thread", "com.oracle.svm.core.heap");
             ModuleSupport.accessPackagesToClass(ModuleSupport.Access.OPEN, TestFeature.class, false, "java.base", "java.lang");
         }
@@ -413,6 +417,33 @@ public class ContinuationsWithRuntimeCompilationTest {
         System.gc(); // if the stack had been frozen, walking the DeoptimizedFrame in the heap would fail
         resumeAndJoinSuccessfully(run);
         assertEquals(expected(3), run.result.get());
+    }
+
+    @Test
+    public void stackIntrospectionPinsOnlyWhileVisitingFrames() throws Exception {
+        Hooks.beforeYield = () -> {
+            SubstrateStackIntrospection stack = SubstrateStackIntrospection.SINGLETON;
+            assertFalse(JavaThreads.isCurrentThreadVirtualAndPinned());
+            Boolean pinned = stack.iterateFrames(null, null, 0, frame -> JavaThreads.isCurrentThreadVirtualAndPinned());
+            assertEquals(Boolean.TRUE, pinned);
+            assertFalse(JavaThreads.isCurrentThreadVirtualAndPinned());
+
+            RuntimeException expected = new RuntimeException();
+            try {
+                stack.iterateFrames(null, null, 0, frame -> {
+                    assertTrue(JavaThreads.isCurrentThreadVirtualAndPinned());
+                    throw expected;
+                });
+                throw new AssertionError("missing frame visitor exception");
+            } catch (RuntimeException actual) {
+                assertSame(expected, actual);
+            }
+            assertFalse(JavaThreads.isCurrentThreadVirtualAndPinned());
+        };
+        VirtualRun run = startOnVirtualThread(compiled(), 1);
+        awaitParked(run);
+        resumeAndJoinSuccessfully(run);
+        assertEquals(expected(1), run.result.get());
     }
 
     @Test
