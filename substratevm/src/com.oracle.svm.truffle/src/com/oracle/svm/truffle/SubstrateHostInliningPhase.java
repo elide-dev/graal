@@ -31,6 +31,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.hosted.BytecodeHandlerFeature;
 import com.oracle.svm.hosted.SubstrateBytecodeHandlerStub;
+import com.oracle.svm.hosted.code.RoteInliningContext;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.truffle.api.HostCompilerDirectives.BytecodeInterpreterSwitch;
 
@@ -51,7 +52,7 @@ import jdk.vm.ci.meta.ResolvedJavaMethod;
  * {@link BytecodeInterpreterSwitch}.
  */
 @Platforms(Platform.HOSTED_ONLY.class)
-public final class SubstrateHostInliningPhase extends HostInliningPhase {
+public final class SubstrateHostInliningPhase extends HostInliningPhase implements RoteInliningContext.TrackedHostInliner {
 
     private final BytecodeHandlerFeature bytecodeHandlerFeature = ImageSingletons.lookup(BytecodeHandlerFeature.class);
     private final TruffleFeature truffleFeature = ImageSingletons.lookup(TruffleFeature.class);
@@ -63,6 +64,9 @@ public final class SubstrateHostInliningPhase extends HostInliningPhase {
 
     @Override
     protected StructuredGraph parseGraph(HighTierContext context, StructuredGraph graph, ResolvedJavaMethod method, Invoke invoke) {
+        if (context instanceof RoteInliningContext rote) {
+            rote.recordHostCallee((HostedMethod) method);
+        }
         DecodeContext decodeContext = invoke.isInOOMETry() ? DecodeContext.OOME_EXCEPTION_EDGES : DecodeContext.DEFAULT;
         return ((HostedMethod) method).compilationInfo.createGraph(graph.getDebug(), graph.getOptions(), CompilationIdentifier.INVALID_COMPILATION_ID, true, decodeContext);
     }

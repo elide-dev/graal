@@ -383,6 +383,28 @@ The builder still has to prepare the compilation graph and apply the current ima
 Profile-guided optimization and other unsupported configurations can prevent code reuse.
 Recording and verification have an upfront cost, so measure them separately from subsequent builds.
 
+### Reuse Code After Inlining
+
+An explicit compilation archive can also reuse a caller that the compiler optimizes by inlining other methods.
+The builder runs the current application's hosted inliners before looking up the optimized graph.
+For a Truffle application, this can include Truffle host inlining before priority inlining.
+The builder checks the original direct candidates and the callees that either inliner explored, including methods that no longer appear in the graph.
+Earlier optimizations can remove calls before this check.
+In that case the builder checks the effects that remain in the current graph.
+For example, replacing a helper JAR can invalidate its callers even when the helper returns a constant and leaves no call instruction.
+A match skips the remaining optimization passes and machine code generation.
+A miss continues compilation from the current graph.
+
+Use the same archive options at `-O2` and `-O3`.
+This check also works when the Truffle host inliner runs alone.
+The archive covers eligible ahead-of-time compilations only.
+Truffle still compiles guest code at run time, and the builder still compiles deoptimization targets normally.
+Use the same optimization level for recording, verification, and reuse.
+With `-J-Dsvm.graphCache.trace=true`, the `Rote post-inlining` line reports candidates, eligible graphs, captured results, verified results, and reuse hits.
+These counters describe the stage of the cache check.
+The compiler can also decide to keep a call in the graph.
+The counters include both SDK and dependency methods and overlap the overall machine code counts.
+
 ## Produce JAR Declarations
 
 If you install the experimental `javac` launcher separately, it loads a compiler plugin that reads the final class files after successful compilation.

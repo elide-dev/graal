@@ -119,12 +119,18 @@ final class RoteCompilationCache {
     private final LongAdder changed = new LongAdder();
     private final LongAdder rejected = new LongAdder();
     private final LongAdder installedBytes = new LongAdder();
+    private final LongAdder postCandidates = new LongAdder();
+    private final LongAdder postEligible = new LongAdder();
+    private final LongAdder postVerified = new LongAdder();
+    private final LongAdder postReused = new LongAdder();
     private final LongAdder dependencyMatches = new LongAdder();
     private final LongAdder dependencyRestores = new LongAdder();
     private final Predicate<ResolvedJavaMethod> reduceExceptions = ReduceImplicitExceptionStackTraceInformationPhase.reductionPolicy();
     private final String configuration;
 
-    record Entry(String input, byte[] data, boolean dependency) {
+    // The last two flags describe this recording. On read, derive provenance and the
+    // compilation stage from the live graph, never from the archive.
+    record Entry(String input, byte[] data, boolean dependency, boolean postInline) {
     }
 
     private static String owner(String name) {
@@ -394,6 +400,24 @@ final class RoteCompilationCache {
         return values.toString();
     }
 
+    private enum Stage {
+        ORIGINAL("code"),
+        PRIORITY("code_post_inline"),
+        TRUFFLE("code_post_host_inline");
+
+        final String recorded;
+        final String verified;
+        final String reused;
+        final String ineligible;
+
+        Stage(String prefix) {
+            this.recorded = prefix + "_record";
+            this.verified = prefix + "_verify";
+            this.reused = prefix + "_reused";
+            this.ineligible = prefix + "_ineligible";
+        }
+    }
+
     final class Request {
         private final HostedMethod method;
         private final String key;
@@ -401,15 +425,17 @@ final class RoteCompilationCache {
         private final Entry previous;
         private final boolean dependency;
         private final CompilationProfile.Sample sample;
+        private final Stage stage;
         private boolean decoded;
 
-        Request(HostedMethod method, String key, String input, Entry previous, boolean dependency, CompilationProfile.Sample sample) {
+        Request(HostedMethod method, String key, String input, Entry previous, boolean dependency, CompilationProfile.Sample sample, Stage stage) {
             this.method = method;
             this.key = key;
             this.input = input;
             this.previous = previous;
             this.dependency = dependency;
             this.sample = sample;
+            this.stage = stage;
         }
 
         boolean restore(CompilationResult result) {
@@ -427,6 +453,10 @@ final class RoteCompilationCache {
                     // Discard this result. The queue now compiles the graph independently.
                     return false;
                 }
+                if (stage != Stage.ORIGINAL) {
+                    postReused.increment();
+                }
+                outcome(sample, stage.reused);
                 restored.increment();
                 if (dependency) {
                     dependencyRestores.increment();
@@ -464,8 +494,11 @@ final class RoteCompilationCache {
                     }
                 }
                 if (bytes != null) {
-                    accepted.put(key, new Entry(input, bytes, dependency));
-                    outcome(sample, previous == null ? "code_record" : "code_verify");
+                    accepted.put(key, new Entry(input, bytes, dependency, stage != Stage.ORIGINAL));
+                    if (stage != Stage.ORIGINAL && previous != null) {
+                        postVerified.increment();
+                    }
+                    outcome(sample, previous == null ? stage.recorded : stage.verified);
                 } else {
                     outcome(sample, "code_unsupported");
                 }
@@ -488,7 +521,7 @@ final class RoteCompilationCache {
         return values == null || values.length() > 16000 ? null : (reduceExceptions.test(method) ? "+" : "-") + values;
     }
 
-    Request prepare(HostedMethod method, StructuredGraph graph, CompilationProfile.Sample sample) {
+    Request prepare(HostedMethod method, StructuredGraph graph, CompilationProfile.Sample sample, RoteInliningContext inlining) {
         String key = null;
         Entry prior = null;
         if (!recording) {
@@ -526,10 +559,34 @@ final class RoteCompilationCache {
             outcome(sample, "code_symbols");
             return null;
         }
-        byte[] fingerprint = CompilationGraphFingerprint.compute(method, graph);
-        if (fingerprint == null) {
-            outcome(sample, "code_ineligible");
+        var callees = inlining == null ? null : inlining.runPrefix(graph);
+        boolean postInline = callees != null;
+        Stage stage = Stage.ORIGINAL;
+        if (postInline) {
+            stage = inlining.hasHostCallee() ? Stage.TRUFFLE : Stage.PRIORITY;
+            postCandidates.increment();
+            // Only accept known targets, even if an earlier expansion has eliminated the
+            // invocation. Ambiguous class loaders must miss.
+            if (recording && !dependency && !method.equals(symbols.get(RoteCompilationResult.key(method)))) {
+                outcome(sample, "code_post_inline_unbound");
+                return null;
+            }
+            for (HostedMethod target : callees) {
+                if (!target.equals(symbols.get(RoteCompilationResult.key(target)))) {
+                    outcome(sample, "code_post_inline_unbound");
+                    return null;
+                }
+            }
+        }
+        var fingerprint = CompilationGraphFingerprint.compute(method, graph, callees);
+        if (fingerprint.bytes() == null) {
+            if (sample != null) {
+                sample.outcome(fingerprint.rejection() == null ? stage.ineligible : stage.ineligible + "/" + fingerprint.rejection());
+            }
             return null;
+        }
+        if (postInline) {
+            postEligible.increment();
         }
         eligible.increment();
         if (prior == null) {
@@ -544,9 +601,9 @@ final class RoteCompilationCache {
                 outcome(sample, "code_options");
                 return null;
             }
-            return new Request(method, key, HexFormat.of().formatHex(fingerprint) + suffix, null, dependency, sample);
+            return new Request(method, key, HexFormat.of().formatHex(fingerprint.bytes()) + suffix, null, dependency, sample, stage);
         }
-        String digest = HexFormat.of().formatHex(fingerprint);
+        String digest = HexFormat.of().formatHex(fingerprint.bytes());
         if (digest.length() != FINGERPRINT_CHARS || !prior.input.startsWith(digest)) {
             if (trace && shown.compareAndSet(false, true)) {
                 System.out.printf("Rote code miss %s graph=false options=true%n", key);
@@ -555,7 +612,7 @@ final class RoteCompilationCache {
             rejected.increment();
             return null;
         }
-        return new Request(method, key, prior.input, prior, dependency, sample);
+        return new Request(method, key, prior.input, prior, dependency, sample, stage);
     }
 
     private void load(Path archive) throws IOException {
@@ -586,7 +643,7 @@ final class RoteCompilationCache {
                 }
                 byte[] bytes = in.readNBytes(length);
                 // Determine provenance from the live graph, never from an archive flag.
-                if (bytes.length != length || entries.put(key, new Entry(input, bytes, false)) != null) {
+                if (bytes.length != length || entries.put(key, new Entry(input, bytes, false, false)) != null) {
                     throw new IOException("Invalid SDK method");
                 }
                 owners.add(owner(key));
@@ -665,6 +722,9 @@ final class RoteCompilationCache {
             System.out.printf("Rote machine code entries=%d eligible=%d captured=%d verified=%d reused=%d bytes=%d rejected=%d changed=%d%n",
                             entries.size(), eligible.sum(), published.size(), matched.sum(), restored.sum(), installedBytes.sum(), rejected.sum(), changed.sum());
             if (DEPENDENCIES) {
+                long postCaptured = published.values().stream().filter(Entry::postInline).count();
+                System.out.printf("Rote post-inlining candidates=%d eligible=%d captured=%d verified=%d reused=%d%n",
+                                postCandidates.sum(), postEligible.sum(), postCaptured, postVerified.sum(), postReused.sum());
                 long captured = published.values().stream().filter(Entry::dependency).count();
                 System.out.printf("Rote dependency code captured=%d verified=%d reused=%d%n", captured, dependencyMatches.sum(), dependencyRestores.sum());
             }

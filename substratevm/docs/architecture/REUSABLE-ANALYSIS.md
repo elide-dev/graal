@@ -685,7 +685,8 @@ An unavailable or unwritable cache leaves the application build usable.
 
 ## Precompiled Platform Methods
 
-The [compilation queue](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/CompileQueue.java) considers reachable methods after graph preparation and trivial inlining, immediately before the Graal compiler would compile them.
+The [compilation queue](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/CompileQueue.java) considers reachable methods after graph preparation and trivial inlining.
+Explicit code archives can also check graphs after hosted inlining.
 [`RoteCompilationCache`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteCompilationCache.java) uses the ordinary low-level intermediate representation (LIR) backend.
 Installed archives cover SDK methods.
 With `-J-Dsvm.graphCache=true`, an explicit `svm.roteCode.read` or `svm.roteCode.write` archive also supports eligible methods from indexed class path and module path JARs.
@@ -706,6 +707,45 @@ Examples of exclusions include unindexed application methods, indirect calls, ca
 Layered builds and builds with active BOLT layout feedback bypass this code cache.
 Runtime compilation and dynamically loaded bytecode remain outside the AOT archive.
 This format adds no files to the deployed application.
+
+### Check the Graph After Priority Inlining
+
+For explicit archives with `-J-Dsvm.graphCache=true`, [RoteInliningContext](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteInliningContext.java) splits the high-tier phase list for a method with an eligible direct call.
+The builder recognizes the hosted priority inliner and the optional Truffle host inliner that precedes it.
+With priority inlining disabled, it also recognizes the Truffle host inliner alone.
+Dead store removal and unwind removal must immediately follow the last inliner.
+The builder declines the split for an unknown sequence or an untracked inliner.
+The split uses private phase lists so concurrent compilation tasks can share the original suite.
+
+The builder runs the first part of the suite on the live graph.
+It records direct targets before canonicalization and every method graph the Truffle host or priority inliner consults, including nested and cached graphs.
+This is conservative because the inliner can inspect a target without using its body.
+It also covers calls that disappear after constant folding during this phase.
+A target that disappeared earlier during analysis or trivial inlining may leave no independent provenance record.
+The builder reconstructs those earlier stages and checks their effects in the live graph.
+The fingerprint identifies the compilation stage and includes these method bindings as well as the resulting graph.
+It still rejects unresolved or ambiguous method identities, indirect calls in the resulting graph, unsupported nodes, and unsupported machine code.
+A miss or a verification build runs only the remaining phases on that graph.
+A hit retains the usual processing of relocations, reachability, and image layout.
+
+To measure this on a small Linux application, run the [inlining test](../../../ci/elide/check-rote-inlining.py) against a staged SDK.
+
+```shell
+python3 ci/elide/check-rote-inlining.py "$JAVA_HOME" --roots 256 --pairs 3 --parallelism 8
+```
+
+The test keeps the caller methods as independent compilation tasks and compares each executable with the JVM.
+It alternates baseline and reuse builds after an application edit, then repacks a helper JAR and changes its implementation.
+The reported caller CPU time includes the cost of inlining.
+Measure whole-build elapsed time separately.
+
+Use `--nested` to put an unchanged intermediate JAR between the caller and the modified helper.
+Use `--truffle --nested` to exercise host inlining with the optimizing Truffle runtime.
+The test stages indexed copies of the Truffle API and runtime JARs, marks the probe methods with `@InliningRoot`, and disables priority inlining for the helpers.
+It requires the host inliner to load the callee graphs and checks that no helper needs a standalone compilation at `-O3`.
+Each binary also runs a guest call target through compilation, deoptimization, and recompilation.
+The test uses the local `mx` build outputs by default.
+Pass `--truffle-classpath` to supply compatible Truffle and SDK JARs.
 
 ### Bind Compilation Results to Dependency JARs
 
@@ -764,6 +804,9 @@ Run target-specific checks before drawing conclusions about other platforms.
 
 Use `-J-Dsvm.graphCache.trace=true` to see graph and code counts, or `-J-Dsvm.roteCode.trace=true` for code alone.
 The diagnostic property `-J-Dsvm.roteCode.explain=true` counts compilation graph rejection reasons.
+With `-H:+PrintMethodFlowProfile`, the compilation report groups the affected tasks by origin, stage and first rejection.
+The inlining test accepts `--explain` to enable this breakdown.
+Use the recording build to see the full set of attempted fingerprints.
 To compare bound candidates against fresh results, use `-J-Dsvm.graphCache.verify=true -J-Dsvm.roteCode.verify=true`.
 To isolate graph savings, use `-J-Dsvm.roteCode=false -J-Dsvm.roteBitcode=false`.
 For a control build, omit explicit archives and use `-J-Dsvm.graphCache=false -J-Dsvm.roteCode=false`.

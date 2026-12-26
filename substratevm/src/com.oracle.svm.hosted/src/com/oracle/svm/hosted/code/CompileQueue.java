@@ -108,6 +108,7 @@ import jdk.graal.compiler.core.GraalCompiler;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.graal.compiler.core.common.CompilationIdentifier.Verbosity;
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.core.common.util.CompilationAlarm;
 import jdk.graal.compiler.core.phases.EconomyMarkFixReadsPhase;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
@@ -1851,11 +1852,23 @@ public class CompileQueue {
 
                 CompilationResult result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
 
-                try (Indent _ = debug.logAndIndent("compile %s", method)) {
+                boolean useArchive = roteCode != null && !fallback && !method.isDeoptTarget() && !deoptimizeAll && !needsInterpreterOptimizations(method);
+                boolean checkAfterInlining = useArchive && RoteCompilationCache.DEPENDENCIES && RoteInliningContext.mayInline(suites);
+                // GraalCompiler reuses an active alarm. Keep one budget across both parts of a
+                // split compilation, including the fallback from a failed cache lookup.
+                try (Indent _ = debug.logAndIndent("compile %s", method);
+                                var _ = checkAfterInlining ? CompilationAlarm.trackCompilationPeriod(graph.getOptions()) : null) {
                     Providers providers = selectCompilationProviders(method, config);
                     OptimisticOptimizations optimisticOpts = getOptimisticOpts();
                     var factory = new HostedCompilationResultBuilderFactory(method);
-                    var request = roteCode == null || fallback || method.isDeoptTarget() || deoptimizeAll || needsInterpreterOptimizations(method) ? null : roteCode.prepare(method, graph, sample);
+                    RoteCompilationCache.Request request = null;
+                    if (useArchive) {
+                        var inlining = checkAfterInlining ? new RoteInliningContext(providers, optimisticOpts, suites) : null;
+                        request = roteCode.prepare(method, graph, sample, inlining);
+                        if (inlining != null) {
+                            suites = inlining.remaining();
+                        }
+                    }
                     if (request == null || !request.restore(result)) {
                         if (request != null) {
                             // A failed rebind may have partially populated the result.
@@ -1877,8 +1890,6 @@ public class CompileQueue {
                         if (request != null) {
                             request.capture(result);
                         }
-                    } else if (sample != null) {
-                        sample.outcome("code_reused");
                     }
                 }
                 graph.getOptimizationLog().emit();

@@ -106,8 +106,8 @@ final class CompilationProfile {
         var order = Comparator.comparing((Key key) -> key.origin.name).thenComparing(key -> key.origin.source).thenComparing(Key::phase).thenComparing(Key::outcome);
         totals.keySet().stream().sorted(order).forEach(key -> {
             var row = totals.get(key);
-            out.printf(Locale.ROOT, "\"%s\",\"%s\",%s,%s,%d,%d%n", key.origin.name.replace("\"", "\"\""), key.origin.source.replace("\"", "\"\""), key.phase, key.outcome, row.tasks.sum(),
-                            row.nanos.sum());
+            out.printf(Locale.ROOT, "\"%s\",\"%s\",%s,\"%s\",%d,%d%n", key.origin.name.replace("\"", "\"\""), key.origin.source.replace("\"", "\"\""), key.phase,
+                            key.outcome.replace("\"", "\"\""), row.tasks.sum(), row.nanos.sum());
         });
     }
 }

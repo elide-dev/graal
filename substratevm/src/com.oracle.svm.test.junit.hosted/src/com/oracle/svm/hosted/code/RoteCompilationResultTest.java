@@ -54,11 +54,11 @@ public class RoteCompilationResultTest {
     @Test
     public void dependencyArchiveLimitsPreferSortedJarMethodsThenFillWithPlatformCode() throws IOException {
         var methods = new TreeMap<String, Entry>();
-        var jar = new Entry("\0", new byte[1], true);
-        var sdk = new Entry("x", new byte[1], false);
+        var jar = new Entry("\0", new byte[1], true, false);
+        var sdk = new Entry("x", new byte[1], false, false);
         methods.put("d", jar);
         methods.put("c", jar);
-        methods.put("b", new Entry("x", new byte[64], true));
+        methods.put("b", new Entry("x", new byte[64], true, true));
         methods.put("a", sdk);
         methods.put("0".repeat(65536), jar);
         var byCount = new TreeMap<>(methods);
@@ -69,6 +69,8 @@ public class RoteCompilationResultTest {
         var exact = new TreeMap<>(methods);
         RoteCompilationCache.limitEntries(exact, 12, 10);
         Assert.assertEquals(Map.of("c", jar), exact);
+        Assert.assertEquals(1L, byCount.values().stream().filter(Entry::postInline).count());
+        Assert.assertEquals(0L, exact.values().stream().filter(Entry::postInline).count());
         RoteCompilationCache.limitEntries(methods, 23, 10);
         Assert.assertEquals(Map.of("a", sdk, "c", jar), methods);
     }

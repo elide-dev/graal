@@ -116,11 +116,17 @@ final class CompilationGraphFingerprint {
     private CompilationGraphFingerprint() {
     }
 
-    private static void count(String reason, Object detail) {
+    record Result(byte[] bytes, String rejection) {
+        private static final Result INELIGIBLE = new Result(null, null);
+    }
+
+    private static Result reject(String reason, Object detail) {
         if (EXPLAIN) {
             String key = detail == null ? reason : reason + "." + detail.getClass().getName();
             REASONS.computeIfAbsent(key, _ -> new LongAdder()).increment();
+            return new Result(null, key);
         }
+        return Result.INELIGIBLE;
     }
 
     /** Called after all compiler tasks have finished. Each graph contributes to one category. */
@@ -131,17 +137,15 @@ final class CompilationGraphFingerprint {
         }
     }
 
-    public static byte[] compute(HostedMethod method, StructuredGraph graph) {
+    static Result compute(HostedMethod method, StructuredGraph graph, List<HostedMethod> callees) {
         if (!method.equals(graph.method()) || graph.isOSR() || graph.isSubstitution() || graph.getSpeculationLog() != null ||
                         graph.getAssumptions() != null || graph.getCallerContext() != null || method.compilationInfo.specializedArguments != null) {
-            count("graph-context", null);
-            return null;
+            return reject("graph-context", null);
         }
         List<HostedType> typeChecks = null;
         for (Node node : graph.getNodes()) {
             if (!SUPPORTED_NODES.get(node.getClass()) || node instanceof StoreIndexedNode store && store.elementKind() == JavaKind.Object) {
-                count("node", node);
-                return null;
+                return reject("node", node);
             }
             if (node instanceof InstanceOfNode test) {
                 // Exact checks and profile hints compare heap hub constants. Open-world
@@ -149,8 +153,7 @@ final class CompilationGraphFingerprint {
                 var checked = test.type();
                 if (test.profile() != null || checked == null || checked.isExact() || !(checked.getType() instanceof HostedType type) ||
                                 !SubstrateOptions.useClosedTypeWorldHubLayout() && type.getTypeIDDepth() < 0) {
-                    count("type-test", null);
-                    return null;
+                    return reject("type-test", null);
                 }
                 if (typeChecks == null) {
                     typeChecks = new ArrayList<>();
@@ -162,12 +165,10 @@ final class CompilationGraphFingerprint {
                 // callee, the caller's graph does not cover the inputs that produced its body.
                 if (!(invoke.callTarget() instanceof MethodCallTargetNode call) || !call.invokeKind().isDirect() ||
                                 !(call.targetMethod() instanceof HostedMethod target) || target.forceIndirectCall()) {
-                    count("indirect-call", null);
-                    return null;
+                    return reject("indirect-call", null);
                 }
-                if (invoke.useForInlining() && target.canBeInlined() && (SubstrateOptions.AOTPriorityInline.getValue() || RuntimeCompilation.isEnabled())) {
-                    count("inlineable-call", null);
-                    return null;
+                if (callees == null && invoke.useForInlining() && target.canBeInlined() && (SubstrateOptions.AOTPriorityInline.getValue() || RuntimeCompilation.isEnabled())) {
+                    return reject("inlineable-call", null);
                 }
             }
         }
@@ -179,7 +180,7 @@ final class CompilationGraphFingerprint {
         encoder.finishPrepare();
         int offset = encoder.encode(graph);
         var encoded = new EncodedGraph(encoder.getEncoding(), offset, encoder.getObjects(), encoder.getNodeClasses(), graph);
-        return digest(method, graph.getGraphState(), encoded, typeChecks);
+        return digest(method, graph.getGraphState(), encoded, typeChecks, callees);
     }
 
     /*
@@ -239,28 +240,37 @@ final class CompilationGraphFingerprint {
     }
 
     static byte[] digest(HostedMethod method, GraphState state, EncodedGraph graph) {
-        return digest(method, state, graph, null);
+        return digest(method, state, graph, null, null).bytes();
     }
 
-    private static byte[] digest(HostedMethod method, GraphState state, EncodedGraph graph, List<HostedType> typeChecks) {
+    private static Result digest(HostedMethod method, GraphState state, EncodedGraph graph, List<HostedType> typeChecks, List<HostedMethod> callees) {
         if (graph.getAssumptions() != null || graph.hasUnsafeAccess()) {
-            count("assumptions-or-unsafe", null);
-            return null;
+            return reject("assumptions-or-unsafe", null);
         }
         var bytes = new ByteArrayOutputStream();
         try (var out = new DataOutputStream(bytes)) {
-            out.writeUTF("svm.hosted.graph.3");
+            // Distinguish a pre-inlining key even when canonicalization produces the same
+            // nodes. A callee that folded away can no longer be found in the encoded graph.
+            if (callees == null) {
+                out.writeUTF("svm.hosted.graph.3");
+            } else {
+                out.writeUTF("svm.hosted.graph.post-inline.1");
+                out.writeInt(callees.size());
+                for (HostedMethod callee : callees) {
+                    if (!writeMethod(out, callee)) {
+                        return reject("callee-binding", null);
+                    }
+                }
+            }
             if (!writeObject(out, method) || !writeObject(out, state.getFutureRequiredStages()) || !writeObject(out, state.getStageFlags())) {
-                count("method-context", null);
-                return null;
+                return reject("method-context", null);
             }
             out.writeUTF(state.getGuardsStage().name());
             out.writeBoolean(state.isFrameStateVerificationDisabled());
             out.writeUTF(state.getFrameStateVerification().name());
             for (var stage : GraphState.StageFlag.values()) {
                 if (state.isDuringStage(stage)) {
-                    count("phase-in-progress", null);
-                    return null;
+                    return reject("phase-in-progress", null);
                 }
             }
             out.writeBoolean(graph.trackNodeSourcePosition());
@@ -269,8 +279,7 @@ final class CompilationGraphFingerprint {
                 out.writeInt(graph.getInlinedMethods().size());
                 for (var inlined : graph.getInlinedMethods()) {
                     if (!(inlined instanceof HostedMethod target) || !writeMethod(out, target)) {
-                        count("inlined-method", null);
-                        return null;
+                        return reject("inlined-method", null);
                     }
                 }
             }
@@ -284,18 +293,18 @@ final class CompilationGraphFingerprint {
             out.writeInt(graph.getNumObjects());
             for (Object value : graph.getObjects()) {
                 if (!writeObject(out, value)) {
-                    count("binding", value);
-                    return null;
+                    return reject("binding", value);
                 }
             }
             if (typeChecks != null) {
                 writeTypeChecks(out, typeChecks);
             }
-            count("eligible", null);
-            return MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray());
+            if (EXPLAIN) {
+                REASONS.computeIfAbsent("eligible", _ -> new LongAdder()).increment();
+            }
+            return new Result(MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()), null);
         } catch (UTFDataFormatException e) {
-            count("oversize-symbol", null);
-            return null;
+            return reject("oversize-symbol", null);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (NoSuchAlgorithmException e) {

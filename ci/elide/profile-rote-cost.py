@@ -41,7 +41,7 @@ def trace_counters(path):
     diagnostics = []
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
-            summary = re.match(r"(Rote machine code|Rote dependency code|Rote bitcode|Platform graph cache) (\w+=\d+.*)", line)
+            summary = re.match(r"(Rote machine code|Rote dependency code|Rote post-inlining|Rote bitcode|Platform graph cache) (\w+=\d+.*)", line)
             if summary:
                 archive_counts[summary[1]] = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", summary[2])}
                 continue
