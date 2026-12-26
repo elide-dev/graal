@@ -50,6 +50,7 @@ import org.graalvm.nativeimage.ImageSingletons;
 import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
 import com.oracle.graal.pointsto.meta.HostedProviders;
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
 import com.oracle.graal.pointsto.reports.ReportUtils;
 import com.oracle.graal.pointsto.util.CompletionExecutor;
 import com.oracle.graal.pointsto.util.CompletionExecutor.DebugContextRunnable;
@@ -212,6 +213,7 @@ public class CompileQueue {
     protected final List<Policy> policies;
     protected CompletionExecutor executor;
     protected ConcurrentMap<HostedMethod, CompileTask> compilations;
+    private final CompilationProfile profile;
     private RoteCompilationCache roteCode;
     private RoteBitcode bitcode;
     protected final RuntimeConfiguration runtimeConfig;
@@ -399,7 +401,9 @@ public class CompileQueue {
 
         @Override
         public void run(DebugContext debug) {
-            doInlineTrivial(debug, method);
+            try (var _ = profile == null ? null : profile.start(method, "inline")) {
+                doInlineTrivial(debug, method);
+            }
         }
 
         @Override
@@ -422,7 +426,9 @@ public class CompileQueue {
 
         @Override
         public void run(DebugContext debug) {
-            doParse(debug, this);
+            try (var _ = profile == null ? null : profile.start(method, "hosted_parse")) {
+                doParse(debug, this);
+            }
         }
 
         @Override
@@ -450,6 +456,7 @@ public class CompileQueue {
         this.methodOptions = new MethodOptionCache(universe.getBigBang().getOptions());
         this.graphTransplanter = createGraphTransplanter();
         this.defaultParseHooks = new ParseHooks(this);
+        this.profile = AnalysisReportsOptions.PrintMethodFlowProfile.getValue(universe.getBigBang().getOptions()) ? new CompilationProfile() : null;
 
         NativeImageGenerator.prepareHostedSnippetPolicies(debug, featureHandler, runtimeConfig);
         generatedFoldInvocationPluginType = GuestAccess.get().getProviders().getMetaAccess().lookupJavaType(GeneratedFoldInvocationPlugin.class);
@@ -517,6 +524,9 @@ public class CompileQueue {
             metricValues.print(universe.getBigBang().getOptions());
         } catch (InterruptedException ie) {
             throw new InterruptImageBuilding();
+        }
+        if (profile != null) {
+            profile.print(SubstrateOptions.reportsPath(), universe.hostVM().getImageName());
         }
         if (printMethodHistogram) {
             printMethodHistogram();
@@ -1703,18 +1713,27 @@ public class CompileQueue {
     }
 
     protected final CompilationResult doCompile(DebugContext debug, final HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason) {
+        try (var sample = profile == null ? null : profile.start(method, "compile")) {
+            return doCompile(debug, method, compilationIdentifier, reason, sample);
+        }
+    }
+
+    private CompilationResult doCompile(DebugContext debug, HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason, CompilationProfile.Sample sample) {
         CompileFunction customFunction = method.compilationInfo.getCustomCompileFunction();
         if (customFunction != null) {
+            if (sample != null) {
+                sample.outcome("custom");
+            }
             return customFunction.compile(debug, method, compilationIdentifier, reason, runtimeConfig);
         }
         try {
-            return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, false);
+            return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, false, sample);
         } catch (RuntimeException | Error t) {
             if (fallbackCompilation) {
                 // print a warning and fall back
                 LogUtils.warning("Failed to compile %s, retrying in fallback mode due to '%s'. To report the issue please consider disabling the fallback.",
                                 method.format("%r %H.%n(%p)"), SubstrateOptionsParser.commandArgument(SubstrateOptions.EnableFallbackCompilation, "+"));
-                return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, true);
+                return defaultCompileFunction(debug, method, compilationIdentifier, reason, runtimeConfig, true, sample);
             } else {
                 // ensure error is fatal
                 if (canEnableFallbackCompilation) {
@@ -1731,7 +1750,7 @@ public class CompileQueue {
     }
 
     private CompilationResult defaultCompileFunction(DebugContext debug, HostedMethod method, CompilationIdentifier compilationIdentifier, CompileReason reason, RuntimeConfiguration config,
-                    boolean fallback) {
+                    boolean fallback, CompilationProfile.Sample sample) {
 
         if (NativeImageOptions.PrintAOTCompilation.getValue()) {
             TTY.println(String.format("[CompileQueue] Compiling [idHash=%10d] %s Reason: %s", System.identityHashCode(method), method.format("%r %H.%n(%p)"), reason));
@@ -1744,7 +1763,20 @@ public class CompileQueue {
             StructuredGraph graph = method.compilationInfo.createGraph(debug, getCustomizedOptions(method, debug), compilationIdentifier, true);
             customizeGraph(graph, reason);
             if (bitcode != null && roteCode == null && !fallback && !deoptimizeAll && !needsInterpreterOptimizations(method)) {
-                bitcode.lower(method, graph);
+                String outcome = bitcode.lower(method, graph);
+                if (sample != null) {
+                    sample.outcome(outcome);
+                }
+            } else if (sample != null) {
+                if (fallback) {
+                    sample.outcome("fallback");
+                } else if (bitcode == null && roteCode == null) {
+                    sample.outcome("disabled");
+                } else if (method.isDeoptTarget() || deoptimizeAll) {
+                    sample.outcome("deopt");
+                } else if (needsInterpreterOptimizations(method)) {
+                    sample.outcome("interpreter");
+                }
             }
 
             GraalError.guarantee(graph.getGraphState().getGuardsStage().areDeoptsFixed(),
@@ -1823,7 +1855,7 @@ public class CompileQueue {
                     Providers providers = selectCompilationProviders(method, config);
                     OptimisticOptimizations optimisticOpts = getOptimisticOpts();
                     var factory = new HostedCompilationResultBuilderFactory(method);
-                    var request = roteCode == null || fallback || method.isDeoptTarget() || deoptimizeAll || needsInterpreterOptimizations(method) ? null : roteCode.prepare(method, graph);
+                    var request = roteCode == null || fallback || method.isDeoptTarget() || deoptimizeAll || needsInterpreterOptimizations(method) ? null : roteCode.prepare(method, graph, sample);
                     if (request == null || !request.restore(result)) {
                         if (request != null) {
                             // A failed rebind may have partially populated the result.
@@ -1845,6 +1877,8 @@ public class CompileQueue {
                         if (request != null) {
                             request.capture(result);
                         }
+                    } else if (sample != null) {
+                        sample.outcome("code_reused");
                     }
                 }
                 graph.getOptimizationLog().emit();

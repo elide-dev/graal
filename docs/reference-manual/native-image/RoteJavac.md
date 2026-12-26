@@ -46,6 +46,10 @@ On the first build, Native Image can reconstruct eligible high-level Graal graph
 It checks each graph description against the live method.
 It can reuse summaries for scalar expressions, parameter returns, and simple field accesses while computing reachability and type information for your application.
 It can also restore a small family of counted integer loops.
+For straight-line methods, a library can publish the values that each call, allocation, field access, return, or throw consumes and produces.
+Native Image checks those relationships against the current method.
+It uses the application's dispatch targets, class initialization rules, and exception handling.
+If inlining or optimization changes the graph, the builder computes the affected flows locally.
 Unsupported methods follow the usual build path.
 
 The first build also saves other eligible optimized SDK and dependency graphs in a local cache.
@@ -118,6 +122,7 @@ Open _sdk-methods.zip_ or a `rote-methods` classifier as a ZIP archive.
 Under _META-INF/rote/_, _manifest.json_ identifies the input catalog or binary, schema, graph count, LLVM version, and bitcode digests.
 Each line of _methods.jsonl_ describes one class.
 For an eligible method, its `graph` value identifies both a row in _graphs.tsv_ and a function in each LLVM module.
+The _flows.bin_ entry contains symbolic value flows for eligible methods, including constructors.
 The _templates.bin_ entry describes additional graphs for methods such as getters, setters, parameter returns, and counted loops.
 A class or method with no scalar graph still has facts.
 An archive with no scalar graphs omits the bitcode modules.
@@ -255,7 +260,8 @@ If the catalog lists a required archive and the file is missing or damaged, Nati
 On the first build it saves eligible graphs that the ordinary bytecode parser produces.
 Later builds can reuse those graphs across application edits.
 Eligible examples include a static method that performs integer arithmetic and a getter for a primitive field declared in the same class.
-Methods that make calls or access inherited fields require ordinary parsing.
+An indexed method can also reuse a locally optimized graph containing a direct static call within the same class when both signatures and field references meet the cache restrictions.
+Other calls and inherited field accesses require the live parser.
 The builder never imports compiled methods or serialized graphs from dependency declarations.
 Provider JARs can supply the same declarations as other dependencies.
 Native Image always discovers and registers providers for the current application.
@@ -317,6 +323,10 @@ To inspect an executable JAR with a main class, enable reuse and tracing for one
 In the build output, `Rote methods` reports the number of scalar graphs restored from each pack.
 `Rote graph templates` reports restored access and loop graphs.
 `Rote scalar analysis` and `Rote access analysis` count summaries used during flow construction.
+`Rote flows` reports how many method descriptions matched the bytecode as `bound` and how many still matched the optimized graph as `replayed`.
+The `changed` count includes methods that used ordinary flow construction after a graph transformation.
+A bound method can disappear during inlining.
+These counts do not measure saved CPU time.
 `Rote bitcode` reports candidate methods, methods that use native calls as `lowered`, and the number of linked modules.
 These counts can differ because the builder may inline a method before constructing a separate flow graph for it.
 `Platform graph cache` and `Rote dependency` report the number of parses avoided as `skipped`.
@@ -339,6 +349,39 @@ The local SDK and dependency graph cache lives under _graalvm/native-image/rote-
 Use `-J-Dsvm.rote.cacheDir=/absolute/path` to select a different cache root, for example on a continuous integration worker.
 Removing the local cache forces the builder to recreate local entries.
 Shipped graphs and bitcode remain available on the next build.
+
+## Reuse Compiled Dependency Methods
+
+For an experiment with a stable target, you can explicitly record and verify a local compilation archive.
+With `-J-Dsvm.graphCache=true`, the archive can also include eligible methods from indexed JARs on the class path or module path.
+Use a private directory and read only archives you trust.
+The archive contains executable machine code.
+The standard SDK and Maven classifiers do not include these compilation archives.
+
+The following example builds the same application three times from a directory containing _app.jar_ and _library.jar_.
+Use the same SDK, target, and compiler settings for each invocation.
+
+```shell
+mkdir -p build
+ni="$JAVA_HOME/bin/native-image"
+"$ni" -Ob -J-Dsvm.graphCache=true -J-Dsvm.roteCode.write="$PWD/build/raw.bin" \
+    -cp app.jar:library.jar -o build/record example.Main
+"$ni" -Ob -J-Dsvm.graphCache=true -J-Dsvm.roteCode.read="$PWD/build/raw.bin" \
+    -J-Dsvm.roteCode.verify=true -J-Dsvm.roteCode.write="$PWD/build/verified.bin" \
+    -cp app.jar:library.jar -o build/verify example.Main
+"$ni" -Ob -J-Dsvm.graphCache=true -J-Dsvm.graphCache.trace=true \
+    -J-Dsvm.roteCode.read="$PWD/build/verified.bin" \
+    -cp app.jar:library.jar -o build/reuse example.Main
+```
+
+The second build compares candidate methods with fresh compilations.
+The third build reports `Rote dependency code` counts.
+Moving an unchanged JAR preserves its binding.
+Changing the JAR invalidates its methods and any recorded references that depend on it.
+The builder compiles unmatched methods locally.
+The builder still has to prepare the compilation graph and apply the current image layout.
+Profile-guided optimization and other unsupported configurations can prevent code reuse.
+Recording and verification have an upfront cost, so measure them separately from subsequent builds.
 
 ## Produce JAR Declarations
 

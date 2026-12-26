@@ -33,6 +33,7 @@ import java.util.List;
 
 import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.flow.PlatformGraphCache;
+import com.oracle.graal.pointsto.flow.RoteFlowRecipe;
 import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.svm.core.annotate.Delete;
@@ -99,6 +100,7 @@ import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
 import jdk.vm.ci.meta.UnresolvedJavaType;
+import jdk.vm.ci.runtime.JVMCI;
 
 public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implements PlatformGraphCache.FinalGraphSupport {
     private static final String DIRECT_METHOD_HANDLE_STATIC_ACCESSOR_NAME = "java.lang.invoke.DirectMethodHandle$StaticAccessor";
@@ -184,6 +186,8 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
     public static class AnalysisBytecodeParser extends SharedBytecodeParser {
 
         private final SVMHost hostVM;
+        private RoteFlowRecipe.Node[] flow;
+        private int nextFlowNode;
 
         @SuppressWarnings("this-escape")
         protected AnalysisBytecodeParser(GraphBuilderPhase.Instance graphBuilderInstance, StructuredGraph graph, BytecodeParser parent, ResolvedJavaMethod method, int entryBCI,
@@ -207,9 +211,71 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
                             getGraphBuilderInstance() instanceof AnalysisGraphBuilderPhase phase && original.getUniverse().getBigbang() instanceof PointsToAnalysis analysis &&
                             analysis.getGraphProbe() == null && !hostVM.buildingImageLayer()) {
                 var cache = analysis.getPlatformGraphCache(graphBuilderConfig.retainLocalVariables());
-                return cache != null && cache.restoreMethodGraph(analysis, original, graph, graphBuilderConfig, phase, startFrameState, this::restoreAccess);
+                if (cache != null) {
+                    if (cache.restoreMethodGraph(analysis, original, graph, graphBuilderConfig, phase, startFrameState, this::restoreAccess)) {
+                        return true;
+                    }
+                    var bound = cache.boundFlow(original);
+                    if (bound != null) {
+                        flow = bound.nodes();
+                        nextFlowNode = original.getSignature().getParameterCount(!original.isStatic());
+                    }
+                }
             }
             return false;
+        }
+
+        private static JavaKind stackKind(char kind) {
+            return kind == 'L' ? JavaKind.Object : JavaKind.fromPrimitiveOrVoidTypeChar(kind);
+        }
+
+        /*
+         * Replay the checked straight-line definition order. Keep the host block map so invokes
+         * can split at exceptional exits, and use the live parser for all plugin-sensitive nodes.
+         * In particular, a symbolic target is never treated as proof of a unique dispatch target.
+         */
+        @Override
+        @SuppressWarnings("try")
+        protected void iterateBytecodesForBlock(BciBlockMapping.BciBlock block) {
+            if (flow == null || nextFlowNode >= flow.length || flow[nextFlowNode].bci() != block.getStartBci() || isMethodDeoptTarget()) {
+                super.iterateBytecodesForBlock(block);
+                return;
+            }
+            while (nextFlowNode < flow.length) {
+                var node = flow[nextFlowNode++];
+                stream.setBCI(node.bci());
+                try (var context = graph.trackNodeSourcePosition() ? graph.withNodeSourcePosition(createBytecodePosition()) : null) {
+                    int op = node.opcode();
+                    if (op >= Bytecodes.ILOAD && op <= Bytecodes.ALOAD_3) {
+                        loadLocal(node.operand(), stackKind(node.kind()));
+                    } else if (op >= Bytecodes.ISTORE && op <= Bytecodes.ASTORE_3) {
+                        var input = flow[node.inputs()[0]];
+                        storeLocal(stackKind(input.kind()), node.operand());
+                    } else {
+                        switch (op) {
+                            case Bytecodes.NEW -> genNewInstance(stream.readCPI());
+                            case Bytecodes.GETSTATIC -> genGetStatic(stream.readCPI(), op);
+                            case Bytecodes.PUTSTATIC -> genPutStatic(stream.readCPI(), op);
+                            case Bytecodes.GETFIELD -> genGetField(stream.readCPI(), op);
+                            case Bytecodes.PUTFIELD -> genPutField(stream.readCPI(), op);
+                            case Bytecodes.INVOKEVIRTUAL -> genInvokeVirtual(stream.readCPI(), op);
+                            case Bytecodes.INVOKESPECIAL -> genInvokeSpecial(stream.readCPI(), op);
+                            case Bytecodes.INVOKESTATIC -> genInvokeStatic(stream.readCPI(), op);
+                            case Bytecodes.INVOKEINTERFACE -> genInvokeInterface(stream.readCPI(), op);
+                            default -> processBytecode(node.bci(), op);
+                        }
+                    }
+                }
+                if (lastInstr == null || lastInstr.next() != null) {
+                    return;
+                }
+                assert checkLastInstruction();
+                if (node.bci() == block.getEndBci() && nextFlowNode < flow.length) {
+                    stream.next();
+                    appendGoto(block.getSuccessor(0));
+                    return;
+                }
+            }
         }
 
         /*
@@ -225,8 +291,14 @@ public class AnalysisGraphBuilderPhase extends SharedGraphBuilderPhase implement
                     return true;
                 }
                 try {
-                    for (var member : type.getMethods()) {
-                        if (member.getDeclaringClass() != NodePlugin.class && (member.getName().equals("handleLoadField") || member.getName().equals("handleStoreField"))) {
+                    // Plugins live in the builder JVM. Resolve the two default methods there,
+                    // without introducing their implementation classes into the guest universe.
+                    var meta = JVMCI.getRuntime().getHostJVMCIBackend().getMetaAccess();
+                    var plugin = meta.lookupJavaType(type);
+                    var defaults = meta.lookupJavaType(NodePlugin.class);
+                    for (var member : defaults.getDeclaredMethods()) {
+                        if ((member.getName().equals("handleLoadField") || member.getName().equals("handleStoreField")) &&
+                                        !member.equals(plugin.resolveConcreteMethod(member, defaults))) {
                             return false;
                         }
                     }

@@ -57,7 +57,7 @@ public final class RoteAccessGraph {
     }
 
     static boolean restore(PointsToAnalysis analysis, AnalysisMethod method, StructuredGraph graph, FrameStateBuilder frame, String recipe, boolean verify, Access access) {
-        if (method.getUniverse() != analysis.getUniverse() || graph.method() != method || graph.start().next() != null || graph.start().stateAfter() != null ||
+        if (method.getUniverse() != analysis.getUniverse() || !method.equals(graph.method()) || graph.start().next() != null || graph.start().stateAfter() != null ||
                         frame.stackSize() != 0 || method.isConstructor() || method.isClassInitializer() || method.isSynchronized() || method.getExceptionHandlers().length != 0 ||
                         method.getDeclaringClass().isWordType() || method.getSignature().getReturnType().isWordType()) {
             return false;

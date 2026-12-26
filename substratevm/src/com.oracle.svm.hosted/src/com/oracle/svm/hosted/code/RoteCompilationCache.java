@@ -26,9 +26,11 @@ package com.oracle.svm.hosted.code;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.UTFDataFormatException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -51,6 +53,7 @@ import java.util.stream.Collectors;
 import org.graalvm.nativeimage.ImageSingletons;
 
 import com.oracle.graal.pointsto.flow.PlatformGraphCache;
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SubstrateControlFlowIntegrity;
 import com.oracle.svm.core.SubstrateOptions;
@@ -81,18 +84,22 @@ import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.graal.compiler.serviceprovider.GraalServices;
 import jdk.graal.compiler.util.Digest;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
- * SDK-only cache of unpatched AOT compilation results. Dependency declarations do not grant
- * permission to install native code. A hit still goes through the ordinary reachability queue,
- * linker, stack map encoder and image writer. No pointer to the SDK survives the build.
+ * Cache of unpatched AOT compilation results. Only explicit code archives may bind methods
+ * from indexed dependencies. Class path and module path inputs never supply machine code.
+ * A hit still goes through the ordinary reachability queue, linker, stack map encoder and
+ * image writer. No pointer to the SDK or a JAR survives the build.
  */
 final class RoteCompilationCache {
     private static final String FORMAT = "svm.rote.code.6";
     private static final String PROPERTY = "svm.roteCode";
+    static final boolean DEPENDENCIES = Boolean.parseBoolean(GraalServices.getSavedProperty("svm.graphCache")) &&
+                    (GraalServices.getSavedProperty(PROPERTY + ".write") != null || GraalServices.getSavedProperty(PROPERTY + ".read") != null);
     private static final int MAX_BYTES = 64 * 1024 * 1024;
     private static final int MAX_METHODS = 250000;
     private static final int FINGERPRINT_CHARS = 64;
@@ -112,10 +119,12 @@ final class RoteCompilationCache {
     private final LongAdder changed = new LongAdder();
     private final LongAdder rejected = new LongAdder();
     private final LongAdder installedBytes = new LongAdder();
+    private final LongAdder dependencyMatches = new LongAdder();
+    private final LongAdder dependencyRestores = new LongAdder();
     private final Predicate<ResolvedJavaMethod> reduceExceptions = ReduceImplicitExceptionStackTraceInformationPhase.reductionPolicy();
     private final String configuration;
 
-    private record Entry(String input, byte[] data) {
+    record Entry(String input, byte[] data, boolean dependency) {
     }
 
     private static String owner(String name) {
@@ -134,11 +143,18 @@ final class RoteCompilationCache {
         private final Map<String, Map<String, HostedMethod>> resolved = new ConcurrentHashMap<>();
 
         MethodSymbols(HostedUniverse universe) {
+            var ambiguous = new HashSet<String>();
             for (HostedMethod method : universe.getMethods()) {
                 if (method.isOriginalMethod()) {
-                    groups.computeIfAbsent(owner(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass())), _ -> new ArrayList<>(4)).add(method);
+                    String name = owner(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()));
+                    var methods = groups.computeIfAbsent(name, _ -> new ArrayList<>(4));
+                    if (DEPENDENCIES && !methods.isEmpty() && !methods.getFirst().getDeclaringClass().equals(method.getDeclaringClass())) {
+                        ambiguous.add(name);
+                    }
+                    methods.add(method);
                 }
             }
+            ambiguous.forEach(groups::remove);
         }
 
         private Map<String, HostedMethod> resolve(String name) {
@@ -211,6 +227,9 @@ final class RoteCompilationCache {
             String registrationOrder = Digest.digest(String.join("\0", features));
             RoteCompilationCache cache = new RoteCompilationCache(write == null ? null : Path.of(write), write != null && read == null, registrationOrder);
             if (cache.recording) {
+                if (DEPENDENCIES) {
+                    cache.symbols = new MethodSymbols(universe);
+                }
                 return cache;
             }
             if (write != null && !cache.verify) {
@@ -292,6 +311,11 @@ final class RoteCompilationCache {
                 // The effective compiler features are already part of the target key.
                 continue;
             }
+            if (key == AnalysisReportsOptions.PrintMethodFlowProfile) {
+                // This report observes compile tasks, including reuse. It supplies no profile
+                // data to the compiler. Keep rejecting unknown profiles and PGO inputs below.
+                continue;
+            }
             if (key == SubstrateOptions.SharedArenaSupport && Boolean.TRUE.equals(cursor.getValue()) &&
                             SubstrateOptions.SharedArenaSupport.getDefaultValue() && SubstrateOptions.supportsSharedArenasByDefault()) {
                 // GraalPy explicitly enables the native target's default. Keep overrides on
@@ -300,7 +324,7 @@ final class RoteCompilationCache {
             }
             if (key == SecurityServicesFeature.Options.AdditionalSecurityProviders) {
                 // Provider discovery and registration always run for the current application.
-                // Only SDK methods with matching hosted graphs and bindings can be restored.
+                // Only methods with matching hosted graphs and bindings can be restored.
                 continue;
             }
             if (key == SubstrateOptions.VMContinuationsWithRuntimeCompilation) {
@@ -375,17 +399,25 @@ final class RoteCompilationCache {
         private final String key;
         private final String input;
         private final Entry previous;
+        private final boolean dependency;
+        private final CompilationProfile.Sample sample;
         private boolean decoded;
 
-        Request(HostedMethod method, String key, String input, Entry previous) {
+        Request(HostedMethod method, String key, String input, Entry previous, boolean dependency, CompilationProfile.Sample sample) {
             this.method = method;
             this.key = key;
             this.input = input;
             this.previous = previous;
+            this.dependency = dependency;
+            this.sample = sample;
         }
 
         boolean restore(CompilationResult result) {
-            if (previous == null || !(result instanceof SharedCompilationResult shared)) {
+            if (previous == null) {
+                return false;
+            }
+            if (!(result instanceof SharedCompilationResult shared)) {
+                outcome(sample, "code_unsupported");
                 return false;
             }
             try {
@@ -396,9 +428,13 @@ final class RoteCompilationCache {
                     return false;
                 }
                 restored.increment();
+                if (dependency) {
+                    dependencyRestores.increment();
+                }
                 installedBytes.add(result.getTargetCodeSize());
                 return true;
             } catch (IOException | IllegalArgumentException e) {
+                outcome(sample, "code_decode");
                 rejected.increment();
                 return false;
             }
@@ -415,6 +451,7 @@ final class RoteCompilationCache {
                         // Configuration and graph misses can precede verification. Keep
                         // differences in independently generated code visible in the trace.
                         changed.increment();
+                        outcome(sample, "code_changed");
                         if (trace && changed.sum() <= 5) {
                             System.out.println("Rote compilation changed " + key);
                         }
@@ -422,13 +459,26 @@ final class RoteCompilationCache {
                         return;
                     }
                     matched.increment();
+                    if (dependency) {
+                        dependencyMatches.increment();
+                    }
                 }
                 if (bytes != null) {
-                    accepted.put(key, new Entry(input, bytes));
+                    accepted.put(key, new Entry(input, bytes, dependency));
+                    outcome(sample, previous == null ? "code_record" : "code_verify");
+                } else {
+                    outcome(sample, "code_unsupported");
                 }
             } catch (IOException e) {
+                outcome(sample, "code_unsupported");
                 rejected.increment();
             }
+        }
+    }
+
+    private static void outcome(CompilationProfile.Sample sample, String value) {
+        if (sample != null) {
+            sample.outcome(value);
         }
     }
 
@@ -438,16 +488,18 @@ final class RoteCompilationCache {
         return values == null || values.length() > 16000 ? null : (reduceExceptions.test(method) ? "+" : "-") + values;
     }
 
-    Request prepare(HostedMethod method, StructuredGraph graph) {
+    Request prepare(HostedMethod method, StructuredGraph graph, CompilationProfile.Sample sample) {
         String key = null;
         Entry prior = null;
         if (!recording) {
             if (!owners.contains(owner(JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass())))) {
+                outcome(sample, "code_no_entry");
                 return null;
             }
             key = RoteCompilationResult.key(method);
             prior = entries.get(key);
             if (prior == null) {
+                outcome(sample, "code_no_entry");
                 return null;
             }
             // Check the entire suffix before constructing a graph encoder or resolving symbols.
@@ -456,32 +508,54 @@ final class RoteCompilationCache {
                 if (trace && shown.compareAndSet(false, true)) {
                     System.out.printf("Rote code miss %s graph=skipped options=false%n", key);
                 }
+                outcome(sample, "code_options");
                 rejected.increment();
                 return null;
             }
-            if (!method.equals(symbols.get(key))) {
+        }
+        boolean dependency = false;
+        if (DEPENDENCIES) {
+            String origin = CompilationGraphFingerprint.origin(method.getDeclaringClass());
+            if (origin == null) {
+                outcome(sample, "code_missing_artifact");
                 return null;
             }
+            dependency = origin.startsWith("jar/");
+        }
+        if (!recording && !method.equals(symbols.get(key))) {
+            outcome(sample, "code_symbols");
+            return null;
         }
         byte[] fingerprint = CompilationGraphFingerprint.compute(method, graph);
         if (fingerprint == null) {
+            outcome(sample, "code_ineligible");
             return null;
         }
         eligible.increment();
         if (prior == null) {
             assert recording;
+            key = RoteCompilationResult.key(method);
+            if (dependency && !method.equals(symbols.get(key))) {
+                outcome(sample, "code_symbols");
+                return null;
+            }
             String suffix = optionSuffix(method, graph);
-            return suffix == null ? null : new Request(method, RoteCompilationResult.key(method), HexFormat.of().formatHex(fingerprint) + suffix, null);
+            if (suffix == null) {
+                outcome(sample, "code_options");
+                return null;
+            }
+            return new Request(method, key, HexFormat.of().formatHex(fingerprint) + suffix, null, dependency, sample);
         }
         String digest = HexFormat.of().formatHex(fingerprint);
         if (digest.length() != FINGERPRINT_CHARS || !prior.input.startsWith(digest)) {
             if (trace && shown.compareAndSet(false, true)) {
                 System.out.printf("Rote code miss %s graph=false options=true%n", key);
             }
+            outcome(sample, "code_graph");
             rejected.increment();
             return null;
         }
-        return new Request(method, key, prior.input, prior);
+        return new Request(method, key, prior.input, prior, dependency, sample);
     }
 
     private void load(Path archive) throws IOException {
@@ -511,7 +585,8 @@ final class RoteCompilationCache {
                     throw new IOException("Invalid compilation length");
                 }
                 byte[] bytes = in.readNBytes(length);
-                if (bytes.length != length || entries.put(key, new Entry(input, bytes)) != null) {
+                // Determine provenance from the live graph, never from an archive flag.
+                if (bytes.length != length || entries.put(key, new Entry(input, bytes, false)) != null) {
                     throw new IOException("Invalid SDK method");
                 }
                 owners.add(owner(key));
@@ -522,16 +597,64 @@ final class RoteCompilationCache {
         }
     }
 
+    private static void writeEntryHeader(DataOutputStream out, String key, Entry entry) throws IOException {
+        out.writeUTF(key);
+        out.writeUTF(entry.input);
+        out.writeInt(entry.data.length);
+    }
+
+    /**
+     * Fit an explicit dependency recording to the reader's limits. Prefer the requested JARs,
+     * then fill remaining space with SDK methods. Sorted keys make selection independent of
+     * compiler task order. Measure the exact modified UTF size without copying machine code.
+     */
+    static void limitEntries(TreeMap<String, Entry> methods, int bytes, int slots) throws IOException {
+        var metadata = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(metadata)) {
+            for (boolean dependency : new boolean[]{true, false}) {
+                var iterator = methods.entrySet().iterator();
+                while (iterator.hasNext()) {
+                    var item = iterator.next();
+                    var entry = item.getValue();
+                    if (entry.dependency != dependency) {
+                        continue;
+                    }
+                    metadata.reset();
+                    try {
+                        writeEntryHeader(out, item.getKey(), entry);
+                    } catch (UTFDataFormatException oversized) {
+                        iterator.remove();
+                        continue;
+                    }
+                    int length = metadata.size() + entry.data.length;
+                    if (slots == 0 || length > bytes) {
+                        iterator.remove();
+                    } else {
+                        bytes -= length;
+                        slots--;
+                    }
+                }
+            }
+        }
+    }
+
     void finish() {
+        Map<String, Entry> published = accepted;
         if (output != null) {
             try (var out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(output)))) {
                 out.writeUTF(FORMAT);
                 out.writeUTF(configuration);
-                out.writeInt(accepted.size());
-                for (var entry : new TreeMap<>(accepted).entrySet()) {
-                    out.writeUTF(entry.getKey());
-                    out.writeUTF(entry.getValue().input);
-                    out.writeInt(entry.getValue().data.length);
+                var sorted = new TreeMap<>(accepted);
+                if (recording && DEPENDENCIES && sorted.values().stream().anyMatch(Entry::dependency)) {
+                    limitEntries(sorted, MAX_BYTES - out.size() - Integer.BYTES, MAX_METHODS);
+                    if (sorted.size() < accepted.size()) {
+                        System.out.printf("Rote code archive limit omitted %d methods%n", accepted.size() - sorted.size());
+                    }
+                }
+                published = sorted;
+                out.writeInt(sorted.size());
+                for (var entry : sorted.entrySet()) {
+                    writeEntryHeader(out, entry.getKey(), entry.getValue());
                     out.write(entry.getValue().data);
                 }
             } catch (IOException e) {
@@ -540,7 +663,11 @@ final class RoteCompilationCache {
         }
         if (trace || verify || recording) {
             System.out.printf("Rote machine code entries=%d eligible=%d captured=%d verified=%d reused=%d bytes=%d rejected=%d changed=%d%n",
-                            entries.size(), eligible.sum(), accepted.size(), matched.sum(), restored.sum(), installedBytes.sum(), rejected.sum(), changed.sum());
+                            entries.size(), eligible.sum(), published.size(), matched.sum(), restored.sum(), installedBytes.sum(), rejected.sum(), changed.sum());
+            if (DEPENDENCIES) {
+                long captured = published.values().stream().filter(Entry::dependency).count();
+                System.out.printf("Rote dependency code captured=%d verified=%d reused=%d%n", captured, dependencyMatches.sum(), dependencyRestores.sum());
+            }
         }
         CompilationGraphFingerprint.report();
         owners.clear();

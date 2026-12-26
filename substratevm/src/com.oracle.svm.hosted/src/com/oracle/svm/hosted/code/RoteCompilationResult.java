@@ -76,12 +76,12 @@ final class RoteCompilationResult {
             return null;
         }
         var owner = method.getDeclaringClass();
-        String module = CompilationGraphFingerprint.platformModule(owner);
-        if (module == null) {
+        String origin = CompilationGraphFingerprint.origin(owner);
+        if (origin == null) {
             return null;
         }
         var signature = method.getSignature();
-        var result = new StringBuilder(module).append('/').append(method.getCallingConventionKind().name()).append('/').append(method.getModifiers())
+        var result = new StringBuilder(origin).append('/').append(method.getCallingConventionKind().name()).append('/').append(method.getModifiers())
                         .append('/').append(method.hasCalleeSavedRegisters()).append('/').append(method.getCodeSize()).append('/');
         if (!method.isStatic()) {
             result.append(owner.getStorageKind().getTypeChar());

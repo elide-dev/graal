@@ -109,6 +109,21 @@ public final class PlatformGraphCache {
     private Path verifiedOutput;
     private Set<String> verifiedMethods;
     private final Map<String, PlatformGraphCache> dependencies = new HashMap<>();
+    private record Artifact(RoteDependency index, String binding) {
+    }
+
+    private final Map<String, Artifact> artifacts = new HashMap<>();
+    private final Map<AnalysisType, String> boundArtifacts = new ConcurrentHashMap<>();
+    private final Map<AnalysisMethod, FlowBinding> flowBindings = new ConcurrentHashMap<>();
+    private final LongAdder flowBound = new LongAdder();
+    private final LongAdder flowRejected = new LongAdder();
+    private final LongAdder flowVerified = new LongAdder();
+    private final LongAdder flowReplayed = new LongAdder();
+    private final LongAdder flowChanged = new LongAdder();
+    private final LongAdder flowCalls = new LongAdder();
+    private final LongAdder flowAllocations = new LongAdder();
+    private final LongAdder flowFields = new LongAdder();
+    private final LongAdder flowBindTime = new LongAdder();
     private RoteDependency dependency;
     private RoteMethodPack methods;
     private final Set<AnalysisMethod> scalarMethods = ConcurrentHashMap.newKeySet();
@@ -342,6 +357,32 @@ public final class PlatformGraphCache {
             }
         }
         ambiguous.forEach(dependencies::remove);
+        if (platform != null && (GraalServices.getSavedProperty("svm.roteCode.read") != null || GraalServices.getSavedProperty("svm.roteCode.write") != null)) {
+            // Keep only the verified JAR bindings after the graph cache closes. Directories and
+            // owners supplied by multiple inputs cannot participate in native code reuse.
+            String sdk = HexFormat.of().formatHex(RoteDependency.sha256().digest(platform.contents));
+            var bindings = new HashMap<Path, Artifact>();
+            dependencies.forEach((owner, cache) -> {
+                RoteDependency index = cache.dependency;
+                if (index.artifact() != null) {
+                    artifacts.put(owner, bindings.computeIfAbsent(index.binary(), path -> new Artifact(index, sdk + "/" + index.artifact())));
+                }
+            });
+        }
+    }
+
+    public String artifact(AnalysisType owner) {
+        return artifacts.isEmpty() ? null : boundArtifacts.computeIfAbsent(owner, this::bindArtifact);
+    }
+
+    private String bindArtifact(AnalysisType owner) {
+        if (!owner.getWrapped().isHidden()) {
+            var input = artifacts.get(JVMCIReflectionUtil.getTypeDescriptor(owner));
+            if (input != null && input.index.matches(GuestAccess.get().getCodeSourceLocation(owner.getWrapped()))) {
+                return input.binding;
+            }
+        }
+        return null;
     }
 
     private void loadLocal() {
@@ -487,10 +528,14 @@ public final class PlatformGraphCache {
 
     /**
      * A dependency cache is keyed by the owning JAR and SDK, not by the application's other
-     * dependencies. Permit only leaves whose external references can be ruled out. Fixed-width
-     * instructions also let this check reject truncated bytecode without advancing past the end.
+     * dependencies. Permit leaves and indexed static calls subject to the same-class checks in
+     * plainTarget. Fixed-width instructions let this check reject truncated bytecode.
      */
     static boolean supportedDependencyCode(byte[] code) {
+        return supportedDependencyCode(code, false);
+    }
+
+    static boolean supportedDependencyCode(byte[] code, boolean withFlow) {
         if (code.length == 0 || code.length > 65535) {
             return false;
         }
@@ -500,7 +545,7 @@ public final class PlatformGraphCache {
             if (length == 0 || length > code.length - bci ||
                             !(op < Bytecodes.LDC || op > Bytecodes.LDC2_W && op <= Bytecodes.GOTO ||
                                             op >= Bytecodes.IRETURN && op <= Bytecodes.RETURN || op == Bytecodes.GETFIELD || op == Bytecodes.PUTFIELD ||
-                                            op == Bytecodes.IFNULL || op == Bytecodes.IFNONNULL || op == Bytecodes.GOTO_W)) {
+                                            op == Bytecodes.IFNULL || op == Bytecodes.IFNONNULL || op == Bytecodes.GOTO_W || withFlow && op == Bytecodes.INVOKESTATIC)) {
                 return false;
             }
             bci += length;
@@ -508,14 +553,19 @@ public final class PlatformGraphCache {
         return true;
     }
 
-    private static boolean selfContained(PointsToAnalysis bb, AnalysisMethod method) {
+    private boolean indexedFlow(AnalysisMethod method) {
+        return dependency != null && methods != null && methods.flow(GraphSymbols.key(method)) != null;
+    }
+
+    private static boolean selfContained(PointsToAnalysis bb, AnalysisMethod method, boolean allowObject) {
         var type = method.getDeclaringClass();
         var signature = method.getSignature();
-        if (type.isInterface() || !bb.getObjectType().equals(type.getSuperclass()) || type.getInterfaces().length != 0 || signature.getReturnKind().isObject()) {
+        if (type.isInterface() || !bb.getObjectType().equals(type.getSuperclass()) || type.getInterfaces().length != 0 ||
+                        signature.getReturnKind().isObject() && !(allowObject && signature.getReturnType().equals(bb.getObjectType()))) {
             return false;
         }
         for (int i = 0; i < signature.getParameterCount(false); i++) {
-            if (!signature.getParameterKind(i).isPrimitive()) {
+            if (!signature.getParameterKind(i).isPrimitive() && !(allowObject && signature.getParameterType(i).equals(bb.getObjectType()))) {
                 return false;
             }
         }
@@ -523,19 +573,19 @@ public final class PlatformGraphCache {
     }
 
     private boolean eligible(PointsToAnalysis bb, AnalysisMethod method) {
-        return eligible(bb, method, false);
+        return eligible(bb, method, false, false);
     }
 
-    private boolean eligible(PointsToAnalysis bb, AnalysisMethod method, boolean template) {
+    private boolean eligible(PointsToAnalysis bb, AnalysisMethod method, boolean template, boolean flow) {
         // A substitution wrapper must never pass as the original, even if it compares equal.
-        if (!method.isOriginalMethod() || method.isConstructor() || method.isClassInitializer() || method.isSynchronized() ||
+        if (!method.isOriginalMethod() || !flow && method.isConstructor() || method.isClassInitializer() || method.isSynchronized() ||
                         !Equivalence.IDENTITY.equals(method.getWrapped(), OriginalMethodProvider.getOriginalMethod(method)) || method.getExceptionHandlers().length != 0) {
             return false;
         }
         if (dependency != null) {
             var owner = method.getWrapped().getDeclaringClass();
             // Templates validate their own operands, including any field references, before binding.
-            return !owner.isHidden() && (template || selfContained(bb, method)) && dependency.matches(GuestAccess.get().getCodeSourceLocation(owner));
+            return !owner.isHidden() && (template || selfContained(bb, method, indexedFlow(method))) && dependency.matches(GuestAccess.get().getCodeSourceLocation(owner));
         }
         return platformMethod(bb, method);
     }
@@ -612,6 +662,11 @@ public final class PlatformGraphCache {
                         symbols.register(target.getDeclaringClass());
                         target.toParameterList().forEach(symbols::register);
                         symbols.register(target.getSignature().getReturnType());
+                        if (dependency != null) {
+                            // An invoke with an unwind edge also refers to the exception object's
+                            // stamp. A private JAR dictionary never sees the JDK's exception graphs.
+                            symbols.register(bb.getMetaAccess().lookupJavaType(Throwable.class));
+                        }
                     }
                 } else if (op == Bytecodes.LDC || op == Bytecodes.LDC_W || op == Bytecodes.LDC2_W) {
                     if (!(method.getWrapped().getConstantPool().lookupConstant(stream.readCPI(), false) instanceof PrimitiveConstant value)) {
@@ -626,10 +681,14 @@ public final class PlatformGraphCache {
         return settings.length() < 16000 ? settings.toString() : null;
     }
 
-    private static boolean plainTarget(PointsToAnalysis bb, AnalysisMethod caller, AnalysisMethod target, int op, GraphBuilderConfiguration config, StructuredGraph graph) {
+    private boolean plainTarget(PointsToAnalysis bb, AnalysisMethod caller, AnalysisMethod target, int op, GraphBuilderConfiguration config, StructuredGraph graph) {
         // A static call outside the declaring class may require class initialization. Plugins can
         // register effects that are not represented in the graph, even if a call survives.
-        return target.isOriginalMethod() && Equivalence.IDENTITY.equals(target.getWrapped(), OriginalMethodProvider.getOriginalMethod(target)) && platformMethod(bb, target) &&
+        // A dependency call needs no further class path assumption when the callee is a static
+        // member of the same class, with only primitive or java.lang.Object boundary values.
+        boolean local = dependency != null && op == Bytecodes.INVOKESTATIC && indexedFlow(caller) && caller.getDeclaringClass().equals(target.getDeclaringClass()) &&
+                        selfContained(bb, target, true);
+        return target.isOriginalMethod() && Equivalence.IDENTITY.equals(target.getWrapped(), OriginalMethodProvider.getOriginalMethod(target)) && (local || platformMethod(bb, target)) &&
                         (op == Bytecodes.INVOKESTATIC ? caller.getDeclaringClass().equals(target.getDeclaringClass()) && target.isStatic() : !target.isStatic()) &&
                         !JVMCIReflectionUtil.getTypeDescriptor(target.getDeclaringClass()).startsWith("Ljava/lang/invoke/") &&
                         config.getPlugins().getInvocationPlugins().lookupInvocation(target, true, false, graph.getOptions()) == null;
@@ -787,15 +846,23 @@ public final class PlatformGraphCache {
         String key = GraphSymbols.key(method);
         var expression = cache.methods.lookup(key);
         var template = cache.methods.template(key);
-        if ((expression == null) == (template == null) || !cache.eligible(analysis, method, true) || support.configuration(analysis, method) == null) {
+        var flow = cache.methods.flow(key);
+        if ((expression != null ? 1 : 0) + (template != null ? 1 : 0) + (flow != null ? 1 : 0) != 1 ||
+                        !cache.eligible(analysis, method, true, flow != null) || support.configuration(analysis, method) == null) {
             return false;
         }
         if (cache.dependency == null) {
             var owner = method.getWrapped().getDeclaringClass();
-            String source = expression != null ? expression.source() : template.source();
+            String source = expression != null ? expression.source() : template != null ? template.source() : flow.source();
             if (!source.equals(GuestAccess.get().getModule(owner).getName()) && !RoteMethodPack.matchesSDKJar(source, GuestAccess.get().getCodeSourceLocation(owner))) {
                 return false;
             }
+        }
+        if (flow != null) {
+            // Use the normal host block map for calls and exceptional exits. The block builder
+            // and the flow builder consume the same validated def-use edges.
+            bindFlow(cache, flow, method);
+            return false;
         }
         if (template != null) {
             boolean matched = template.loop() ? method.isStatic() && RoteLoopGraph.restore(method, graph, frame, template.recipe(), verify) :
@@ -833,6 +900,71 @@ public final class PlatformGraphCache {
         return true;
     }
 
+    record FlowBinding(PlatformGraphCache origin, RoteFlowRecipe recipe) {
+        void replayed(int calls, int allocations, int fields) {
+            origin.flowReplayed.increment();
+            origin.flowCalls.add(calls);
+            origin.flowAllocations.add(allocations);
+            origin.flowFields.add(fields);
+        }
+
+        void changed() {
+            origin.flowChanged.increment();
+        }
+    }
+
+    FlowBinding flow(AnalysisMethod method) {
+        return flowBindings.get(method);
+    }
+
+    private static String className(String descriptor) {
+        return descriptor.startsWith("L") && descriptor.endsWith(";") ? descriptor.substring(1, descriptor.length() - 1) : descriptor;
+    }
+
+    private static String reference(AnalysisMethod method, BytecodeStream stream, int bci, int op) {
+        // Query the original pool, without creating analysis entities or initializing classes.
+        // The live parser still handles substitutions, dispatch, linkage and exception edges.
+        var original = method.getWrapped();
+        var pool = original.getConstantPool();
+        stream.setBCI(bci);
+        int index = stream.readCPI();
+        if (op == Bytecodes.NEW) {
+            return className(JVMCIReflectionUtil.getTypeDescriptor(pool.lookupType(index, op)));
+        }
+        if (op >= Bytecodes.GETSTATIC && op <= Bytecodes.PUTFIELD) {
+            var field = pool.lookupField(index, original, op);
+            return className(JVMCIReflectionUtil.getTypeDescriptor(field.getDeclaringClass())) + "." + field.getName() + ":" + JVMCIReflectionUtil.getTypeDescriptor(field.getType());
+        }
+        var target = pool.lookupMethod(index, op, original);
+        return className(JVMCIReflectionUtil.getTypeDescriptor(target.getDeclaringClass())) + "." + target.getName() + ":" + target.getSignature().toMethodDescriptor();
+    }
+
+    private void bindFlow(PlatformGraphCache cache, RoteMethodPack.Flow flow, AnalysisMethod method) {
+        long start = cache.cpuTime();
+        try {
+            var recipe = flow.decode();
+            byte[] bytes = method.getCode();
+            var stream = new BytecodeStream(bytes);
+            if (!recipe.matches(bytes, method.getSignature().toMethodDescriptor(), method.isStatic(), (bci, op) -> reference(method, stream, bci, op))) {
+                cache.flowRejected.increment();
+            } else if (verify) {
+                cache.flowVerified.increment();
+            } else {
+                flowBindings.put(method, new FlowBinding(cache, recipe));
+                cache.flowBound.increment();
+            }
+        } catch (IOException | LinkageError | RuntimeException unavailable) {
+            cache.flowRejected.increment();
+        } finally {
+            cache.flowBindTime.add(cache.cpuTime() - start);
+        }
+    }
+
+    public RoteFlowRecipe boundFlow(AnalysisMethod method) {
+        var binding = flowBindings.get(method);
+        return binding == null ? null : binding.recipe;
+    }
+
     public boolean hasSummary(AnalysisMethod method) {
         return scalarMethods.contains(method) || accessMethods.contains(method);
     }
@@ -863,7 +995,7 @@ public final class PlatformGraphCache {
         }
         long start = cpuTime();
         byte[] code = method.getCode();
-        if (code == null || !(dependency == null ? supportedCode(code, true) : supportedDependencyCode(code)) || prior != null && !Arrays.equals(code, prior.code)) {
+        if (code == null || !(dependency == null ? supportedCode(code, true) : supportedDependencyCode(code, indexedFlow(method))) || prior != null && !Arrays.equals(code, prior.code)) {
             return null;
         }
         String host = support.configuration(analysis, method);
@@ -1215,6 +1347,9 @@ public final class PlatformGraphCache {
                             methods.size(), scalarHits.sum(), scalarMisses.sum(), scalarVerified.sum());
             System.out.printf("Rote graph templates %s indexed=%d access=%d loops=%d rejected=%d verified=%d%n", dependency == null ? "SDK" : dependency.binary(),
                             methods.templateCount(), accessHits.sum(), loopHits.sum(), templateMisses.sum(), templateVerified.sum());
+            System.out.printf("Rote flows %s indexed=%d bound=%d rejected=%d verified=%d replayed=%d changed=%d calls=%d allocations=%d fields=%d bind_cpu_ns=%d%n",
+                            dependency == null ? "SDK" : dependency.binary(), methods.flowCount(), flowBound.sum(), flowRejected.sum(), flowVerified.sum(), flowReplayed.sum(),
+                            flowChanged.sum(), flowCalls.sum(), flowAllocations.sum(), flowFields.sum(), flowBindTime.sum());
         }
         if (dependency != null) {
             if (trace) {
@@ -1239,6 +1374,8 @@ public final class PlatformGraphCache {
         if (trace && !accessMethods.isEmpty()) {
             System.out.printf("Rote access analysis summaries=%d%n", accessSummaries.sum());
         }
+        flowBindings.clear();
+        methods = null;
         accessMethods.clear();
         scalarMethods.clear();
         owners.clear();

@@ -30,7 +30,7 @@ def producer_sources():
     # Compile the same bounded graph builders used to check live bytecode.
     flow = HERE.parents[1] / "substratevm/src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow"
     return [HERE / "RoteMethods.java", *(flow / (name + ".java") for name in
-                                        ("RoteValueGraph", "RoteAccessRecipe", "RoteLoopRecipe"))]
+                                        ("RoteValueGraph", "RoteAccessRecipe", "RoteLoopRecipe", "RoteFlowRecipe"))]
 
 
 def add(archive, name, data):
@@ -53,6 +53,7 @@ def finish(pack, binding, ir, llvm):
         graphs = archive.read(PREFIX + "graphs.tsv")
         count = graphs.count(b"\n")
         templates = archive.read(PREFIX + "templates.bin")
+        flows = archive.read(PREFIX + "flows.bin")
         functions = archive.read(PREFIX + "functions.jsonl")
         # More than one SDK source may name the same class. Each unique symbol
         # must resolve to one graph with the same calling convention.
@@ -77,6 +78,7 @@ def finish(pack, binding, ir, llvm):
                     "graphFormat": "graal-scalar-v2", "llvm": llvm_version(llvm),
                     "analysisFormat": "scalar-return-v2", "graphDigest": hashlib.sha256(graphs).hexdigest(),
                     "templates": hashlib.sha256(templates).hexdigest(), "templateFormat": "graal-method-v1",
+                    "flows": hashlib.sha256(flows).hexdigest(), "flowFormat": "graal-flow-v1",
                     "functions": hashlib.sha256(functions).hexdigest(), "thinLTO": list(TARGETS) if count else [],
                     "bitcode": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}
         add(archive, PREFIX + "manifest.json", (json.dumps(manifest, sort_keys=True) + "\n").encode())

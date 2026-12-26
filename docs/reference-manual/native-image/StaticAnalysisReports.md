@@ -257,6 +257,30 @@ Only parsing within a full method flow build contributes to the report.
 Workers can run concurrently, so their totals can exceed elapsed analysis time.
 Use a separate build with profiling disabled to measure end-to-end performance.
 
+### Compilation Costs by Origin
+
+A full Native Image build with `-H:+PrintMethodFlowProfile` also writes _method_compilation_profile_ followed by the image name, timestamp, and _.csv_ extension.
+The compilation report groups tasks by declaring module or code source, source location, phase, and outcome.
+The phases are `hosted_parse`, `inline`, and `compile`.
+The `tasks` column counts completed measurements.
+The `cpu_ns` column reports worker CPU time, or `worker_ns` reports elapsed worker time when the CPU counter is unavailable.
+For example, `code_reused` identifies successful compilation archive reuse.
+Its time includes the cost of binding the entry.
+A hit does not tell you what a fresh compilation would have cost.
+
+From a source checkout, use the following command to combine the two reports from the same build.
+Replace the example paths with your own files.
+
+```shell
+python3 ci/elide/profile-rote-cost.py --flow reports/flow.csv --compile reports/compile.csv \
+    --trace build.log --top 20
+```
+
+The optional `--trace` input reads the log of a build with `-J-Dsvm.graphCache.trace=true`.
+Use `--json` for machine-readable output.
+Compare the same input JARs, target, and compiler settings with and without reuse.
+Method CPU time excludes other work such as global propagation, image layout, and linking.
+
 ## Report Files
 
 The reports are generated in the `reports` subdirectory, relative to the build directory.

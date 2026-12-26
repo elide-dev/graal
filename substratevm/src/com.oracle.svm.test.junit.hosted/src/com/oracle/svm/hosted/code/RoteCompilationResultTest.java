@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Map;
+import java.util.TreeMap;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -38,6 +39,7 @@ import com.oracle.svm.core.FutureDefaultsOptions;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.hosted.SecurityServicesFeature;
+import com.oracle.svm.hosted.code.RoteCompilationCache.Entry;
 import com.oracle.svm.hosted.code.RoteCompilationResult.CallPatch;
 import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue.Strings;
 
@@ -48,6 +50,28 @@ import jdk.graal.compiler.options.OptionValues;
 public class RoteCompilationResultTest {
     private static final String AMD64 = "AMD64";
     private static final String AARCH64 = "AArch64";
+
+    @Test
+    public void dependencyArchiveLimitsPreferSortedJarMethodsThenFillWithPlatformCode() throws IOException {
+        var methods = new TreeMap<String, Entry>();
+        var jar = new Entry("\0", new byte[1], true);
+        var sdk = new Entry("x", new byte[1], false);
+        methods.put("d", jar);
+        methods.put("c", jar);
+        methods.put("b", new Entry("x", new byte[64], true));
+        methods.put("a", sdk);
+        methods.put("0".repeat(65536), jar);
+        var byCount = new TreeMap<>(methods);
+        RoteCompilationCache.limitEntries(byCount, 4096, 2);
+        Assert.assertEquals(Map.of("b", methods.get("b"), "c", jar), byCount);
+        // Each JAR record occupies 12 bytes. Modified UTF writes a NUL as two bytes, plus
+        // one byte for the key, two length prefixes, a four-byte code length and one code byte.
+        var exact = new TreeMap<>(methods);
+        RoteCompilationCache.limitEntries(exact, 12, 10);
+        Assert.assertEquals(Map.of("c", jar), exact);
+        RoteCompilationCache.limitEntries(methods, 23, 10);
+        Assert.assertEquals(Map.of("a", sdk, "c", jar), methods);
+    }
 
     @Test
     public void registrationDoesNotMaskTargetOrInitializationChanges() {

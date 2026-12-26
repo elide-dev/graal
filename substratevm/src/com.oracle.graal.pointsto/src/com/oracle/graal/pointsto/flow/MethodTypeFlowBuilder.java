@@ -58,6 +58,7 @@ import com.oracle.graal.pointsto.util.AnalysisError;
 import com.oracle.svm.common.meta.MethodVariant;
 import com.oracle.svm.util.GuestAnnotationAccess;
 
+import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
 import jdk.graal.compiler.core.common.type.AbstractObjectStamp;
 import jdk.graal.compiler.core.common.type.IntegerStamp;
@@ -397,7 +398,12 @@ public class MethodTypeFlowBuilder {
 
         var typeFlows = bb.usePredicates() ? new TypeFlowsOfNodesWithPredicates() : new TypeFlowsOfNodes();
         typeFlows.setPredicate(alwaysEnabled);
-        for (Node n : graph.getNodes()) {
+        var cache = bb.flowCache();
+        var binding = cache == null ? null : cache.flow(method);
+        // With predicates, boxes and constants are materialized on demand. Only parameter
+        // definitions need a preliminary pass before instantiating the published edges.
+        boolean parametersOnly = (binding != null || methodSummary != null) && typeFlows.usePredicates();
+        for (Node n : parametersOnly ? graph.getNodes(ParameterNode.TYPE) : graph.getNodes()) {
             if (n instanceof ParameterNode) {
                 ParameterNode node = (ParameterNode) n;
                 if (bb.isSupportedJavaKind(node.getStackKind())) {
@@ -438,6 +444,9 @@ public class MethodTypeFlowBuilder {
                 typeFlows.add(node, boxBuilder);
             }
 
+            if (parametersOnly) {
+                continue;
+            }
             for (Node input : n.inputs()) {
                 /*
                  * GR-58474: Change the handling of constants so that the SourceTypeFlow is created
@@ -492,7 +501,12 @@ public class MethodTypeFlowBuilder {
             }
             methodSummary.usedSummary(method);
         } else {
-            iterator.apply();
+            var plan = binding == null ? null : RoteFlowPlan.bind(binding, graph);
+            if (plan != null) {
+                iterator.replay(plan);
+            } else {
+                iterator.apply();
+            }
         }
 
         /* Prune the method graph. Eliminate nodes with no uses. Collect flows that need init. */
@@ -1252,6 +1266,72 @@ public class MethodTypeFlowBuilder {
                 });
                 handleUnaryOpLogicNode(instanceOf, filterBuilder);
             }
+        }
+
+        /*
+         * Install the published edges directly. The live handlers own registration, predicates,
+         * class initialization, dispatch and solver policy. Every ordinary and exceptional exit
+         * has been checked before the first call into those handlers.
+         */
+        private void replay(RoteFlowPlan plan) {
+            node(graph.start());
+            var steps = plan.nodes();
+            for (int i = 0; i < steps.length; i++) {
+                var effect = plan.effect(i);
+                if (effect == null) {
+                    continue;
+                }
+                var step = steps[i];
+                switch (step.opcode()) {
+                    case Bytecodes.GETFIELD, Bytecodes.GETSTATIC, Bytecodes.PUTFIELD, Bytecodes.PUTSTATIC -> {
+                        processedNodes.mark(effect);
+                        if (delegateNodeProcessing(effect, state)) {
+                            continue;
+                        }
+                        boolean instance = step.opcode() == Bytecodes.GETFIELD || step.opcode() == Bytecodes.PUTFIELD;
+                        var receiver = instance ? plan.input(i, 0) : null;
+                        if (effect instanceof LoadFieldNode load) {
+                            processLoadField(load, (PointsToAnalysisField) load.field(), receiver, state);
+                        } else {
+                            var store = (StoreFieldNode) effect;
+                            var value = plan.input(i, instance ? 1 : 0);
+                            processStoreField(store, (PointsToAnalysisField) store.field(), receiver, value, value.getStackKind(), state);
+                        }
+                        if (instance) {
+                            processImplicitNonNull(receiver, state);
+                        }
+                    }
+                    case Bytecodes.NEW -> {
+                        processedNodes.mark(effect);
+                        if (!delegateNodeProcessing(effect, state)) {
+                            processNewInstance((NewInstanceNode) effect, state, true);
+                        }
+                    }
+                    case Bytecodes.INVOKESTATIC, Bytecodes.INVOKEVIRTUAL, Bytecodes.INVOKEINTERFACE, Bytecodes.INVOKESPECIAL -> {
+                        processedNodes.mark(effect);
+                        if (!delegateNodeProcessing(effect, state)) {
+                            var invoke = (Invoke) effect;
+                            var target = (MethodCallTargetNode) invoke.callTarget();
+                            processMethodInvocation(state, invoke, target.invokeKind(), (PointsToAnalysisMethod) target.targetMethod(), target.arguments());
+                            if (target.invokeKind().hasReceiver()) {
+                                processImplicitNonNull(plan.input(i, 0), effect, state);
+                            }
+                        }
+                        if (effect instanceof InvokeWithExceptionNode split) {
+                            var normal = state;
+                            state = normal.clone();
+                            state.afterSplit(split.exceptionEdge());
+                            node(split.exceptionEdge());
+                            node(split.exceptionEdge().next());
+                            state = normal;
+                            state.afterSplit(split.next());
+                            node(split.next());
+                        }
+                    }
+                    default -> node(effect);
+                }
+            }
+            plan.replayed();
         }
 
         @Override

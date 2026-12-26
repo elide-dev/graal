@@ -74,8 +74,10 @@ public final class RoteBitcode {
     private record Function(Bitcode module, String symbol) {
     }
 
-    private record ObjectFile(Path file, Set<String> functions) {
-        private static final ObjectFile UNAVAILABLE = new ObjectFile(null, Set.of());
+    private record ObjectFile(Path file, Set<String> functions, String miss) {
+        static ObjectFile unavailable(String reason) {
+            return new ObjectFile(null, Set.of(), reason);
+        }
     }
 
     private final Map<AnalysisMethod, Function> candidates = new ConcurrentHashMap<>();
@@ -131,11 +133,11 @@ public final class RoteBitcode {
     private ObjectFile compile(Bitcode module) {
         String triple = target();
         if (triple == null || !ImageSingletons.contains(CCompilerInvoker.class)) {
-            return ObjectFile.UNAVAILABLE;
+            return ObjectFile.unavailable("bitcode_unsupported_target");
         }
         var cc = ImageSingletons.lookup(CCompilerInvoker.class);
         if (!"clang".equals(cc.compilerInfo.shortName)) {
-            return ObjectFile.UNAVAILABLE;
+            return ObjectFile.unavailable(cc.compilerInfo.shortName == null ? "bitcode_unchecked_toolchain" : "bitcode_requires_clang");
         }
         try {
             Path clang = cc.compilerInfo.compilerPath;
@@ -170,38 +172,41 @@ public final class RoteBitcode {
             if (!functions.equals(module.symbols())) {
                 throw new IOException("Mismatched Rote object symbols");
             }
-            return new ObjectFile(file, module.symbols());
+            return new ObjectFile(file, module.symbols(), null);
         } catch (IOException e) {
             if (trace) {
                 System.out.printf("Rote bitcode ignored %s (%s)%n", module.pack(), e.getMessage());
             }
-            return ObjectFile.UNAVAILABLE;
+            return ObjectFile.unavailable("bitcode_object_unavailable");
         }
     }
 
     @SuppressWarnings("try")
-    void lower(HostedMethod method, StructuredGraph graph) {
+    String lower(HostedMethod method, StructuredGraph graph) {
         var function = candidates.get(method.getWrapped());
-        if (function == null || !method.isOriginalMethod() || !method.isStatic() || method.isEntryPoint() || method.isDeoptTarget() || method.isUninterruptible() ||
+        if (function == null) {
+            return "bitcode_no_entry";
+        }
+        if (!method.isOriginalMethod() || !method.isStatic() || method.isEntryPoint() || method.isDeoptTarget() || method.isUninterruptible() ||
                         method.compilationInfo.specializedArguments != null || !(graph.start().next() instanceof ReturnNode ret) || graph.start().stateAfter() == null ||
                         NativeImageOptions.ExitAfterRelocatableImageWrite.getValue() || !SubstrateOptions.useLIRBackend() || SubstrateOptions.useBitcodeBackend() || SubstrateControlFlowIntegrity.enabled()) {
-            return;
+            return "bitcode_ineligible";
         }
         var signature = method.getSignature();
         JavaKind kind = signature.getReturnKind();
         if (kind != JavaKind.Int && kind != JavaKind.Long) {
-            return;
+            return "bitcode_return_kind";
         }
         ValueNode[] args = new ValueNode[signature.getParameterCount(false)];
         for (int i = 0; i < args.length; i++) {
             args[i] = graph.getParameter(i);
             if (args[i] == null) {
-                return;
+                return "bitcode_arguments";
             }
         }
         var object = compiled.computeIfAbsent(function.module(), this::compile);
         if (!object.functions().contains(function.symbol())) {
-            return;
+            return object.miss() == null ? "bitcode_missing_symbol" : object.miss();
         }
         inputs.putIfAbsent(function.module().digests().get(target()), object.file());
         var linkage = CFunctionLinkages.singleton().addOrLookupSymbol(function.symbol());
@@ -229,6 +234,7 @@ public final class RoteBitcode {
         if (trace) {
             System.out.printf("Rote bitcode bound %s %s%n", method.format("%H.%n(%p)"), function.symbol());
         }
+        return "bitcode_lowered";
     }
 
     public static void link(LinkerInvocation invocation) {

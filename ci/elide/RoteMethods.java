@@ -43,23 +43,29 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import com.oracle.graal.pointsto.flow.RoteAccessRecipe;
+import com.oracle.graal.pointsto.flow.RoteFlowRecipe;
 import com.oracle.graal.pointsto.flow.RoteLoopRecipe;
 import com.oracle.graal.pointsto.flow.RoteValueGraph;
 
 public final class RoteMethods {
     private static final HexFormat HEX = HexFormat.of();
+    private static final int MAX_FLOW_BYTES = 32 * 1024 * 1024;
     private final MessageDigest sha;
     private final Map<String, String> graphs = new LinkedHashMap<>();
     private final StringBuilder json = new StringBuilder();
     private final StringBuilder functions = new StringBuilder();
     private final ByteArrayOutputStream methods = new ByteArrayOutputStream();
     private final DataOutputStream templates = new DataOutputStream(methods);
+    private final ByteArrayOutputStream flowData = new ByteArrayOutputStream();
+    private final DataOutputStream flows = new DataOutputStream(flowData);
+    private int flowCount;
     private final BufferedWriter out;
 
     private RoteMethods(ZipOutputStream zip) throws NoSuchAlgorithmException {
         sha = MessageDigest.getInstance("SHA-256");
         // The template index is independent of the LLVM C ABI and of the large facts stream.
         methods.write(1);
+        flowData.write(1);
         out = new BufferedWriter(new OutputStreamWriter(zip, StandardCharsets.UTF_8));
     }
 
@@ -194,6 +200,14 @@ public final class RoteMethods {
         json.append(']');
     }
 
+    private static String symbol(PoolEntry entry) {
+        return switch (entry) {
+            case ClassEntry type -> type.asInternalName();
+            case MemberRefEntry member -> member.owner().asInternalName() + "." + member.name().stringValue() + ":" + member.type().stringValue();
+            default -> null;
+        };
+    }
+
     private void emit(String source, byte[] bytes) throws IOException {
         var cls = ClassFile.of().parse(bytes);
         String hash = HEX.formatHex(sha.digest(bytes));
@@ -253,24 +267,38 @@ public final class RoteMethods {
                     functions.append(',');
                     quote(functions, symbol);
                     functions.append("]\n");
-                } else if (!method.methodName().stringValue().startsWith("<") && body.codeLength() <= 256 &&
+                } else if (!method.methodName().equalsString("<clinit>") && body.codeLength() <= 256 &&
                                 !method.flags().has(java.lang.reflect.AccessFlag.SYNCHRONIZED) && body.exceptionHandlers().isEmpty()) {
                     boolean isStatic = method.flags().has(java.lang.reflect.AccessFlag.STATIC);
                     byte[] code = body.codeArray();
-                    String template = RoteAccessRecipe.encode(code, descriptor, isStatic);
+                    boolean constructor = method.methodName().equalsString("<init>");
+                    String template = constructor ? null : RoteAccessRecipe.encode(code, descriptor, isStatic);
                     boolean loop = template == null && isStatic;
                     if (loop) {
                         template = RoteLoopRecipe.encode(code, descriptor);
                     }
-                    if (template != null) {
-                        String key = "L" + cls.thisClass().asInternalName() + ";." + method.methodName().stringValue() + descriptor;
-                        if (key.length() <= 4096 && source.length() <= 4096) {
+                    String key = "L" + cls.thisClass().asInternalName() + ";." + method.methodName().stringValue() + descriptor;
+                    if (key.length() <= 4096 && source.length() <= 4096) {
+                        if (template != null) {
                             templates.writeByte(loop ? 2 : 1);
                             templates.writeUTF(source);
                             templates.writeUTF(key);
                             templates.writeUTF(template);
                             json.append(",\"template\":");
                             quote(template);
+                        } else if (!source.contains("/builder/") && flowCount < 150000 && flowData.size() < MAX_FLOW_BYTES) {
+                            // Reserve the SDK flow budget for application-visible code. Builder
+                            // implementation classes still have their full declaration and site data.
+                            byte[] recipe = RoteFlowRecipe.encode(code, descriptor, isStatic, cp -> symbol(cls.constantPool().entryByIndex(cp)));
+                            // Modified UTF-8 takes at most three bytes per UTF-16 code unit.
+                            if (recipe != null && flowData.size() + 6 + 3 * (source.length() + key.length()) + recipe.length <= MAX_FLOW_BYTES) {
+                                flows.writeUTF(source);
+                                flows.writeUTF(key);
+                                flows.writeShort(recipe.length);
+                                flows.write(recipe);
+                                flowCount++;
+                                json.append(",\"flow\":true");
+                            }
                         }
                     }
                 }
@@ -338,6 +366,8 @@ public final class RoteMethods {
             producer.out.flush();
             entry(zip, "templates.bin");
             producer.methods.writeTo(zip);
+            entry(zip, "flows.bin");
+            producer.flowData.writeTo(zip);
         }
     }
 

@@ -38,6 +38,12 @@ public class Example {
     static int divide(int x) { return 5 / x; }
     static synchronized long monitor(long x) { return x; }
     int stored;
+    Example(int seed) { stored = seed; }
+    static void publish(java.util.function.Consumer<Example> target, int seed) { target.accept(new Example(seed)); }
+    static int call(Example receiver, int v) { return receiver.read() + v; }
+    static int update(Example receiver, int v) { field = receiver.stored + v; return field; }
+    static long forward(long x, int n, long y) { return Long.rotateLeft(y, n); }
+    static void fail(RuntimeException error) { throw error; }
     int read() { return stored; }
     void write(int value) { stored = value; }
     static int sum(int n) {
@@ -88,6 +94,7 @@ def check(sdk, llvm, work):
         if (manifest["graphFormat"], manifest["analysisFormat"]) != ("graal-scalar-v2", "scalar-return-v2"):
             raise AssertionError(manifest)
         check_templates(pack, manifest, methods)
+        check_flows(java, work, pack, manifest, methods)
         recipes = pack.read("META-INF/rote/graphs.tsv")
         if b"\tSelectLT:" not in recipes or b"\tSelectEQ:" not in recipes:
             raise AssertionError("Missing signed comparison or equality")
@@ -170,6 +177,102 @@ def check_templates(pack, manifest, methods):
     if (manifest["templateFormat"] != "graal-method-v1" or manifest["templates"] != hashlib.sha256(actual).hexdigest()
             or expected != actual):
         raise AssertionError("Inconsistent Rote method templates")
+
+
+def check_flows(java, work, pack, manifest, methods):
+    data = pack.read("META-INF/rote/flows.bin")
+    if (manifest["flowFormat"] != "graal-flow-v1" or manifest["flows"] != hashlib.sha256(data).hexdigest()
+            or data[0] != 1):
+        raise AssertionError("Inconsistent Rote flow manifest")
+    index = io.BytesIO(data[1:])
+
+    def read_member():
+        length = int.from_bytes(index.read(2), "big")
+        value = index.read(length)
+        if not length or len(value) != length:
+            raise AssertionError("Invalid Rote flow record")
+        return value
+
+    names = {name for name, method in methods.items() if method.get("flow")}
+    if not {"<init>", "publish", "call", "update", "forward", "fail"} <= names or names & {
+            "guarded", "monitor", "divide", "lambda", "effects", "sum", "read", "write", "inside"}:
+        raise AssertionError(names)
+    for method in methods.values():
+        if method.get("flow"):
+            key = "LExample;." + method["name"] + method["descriptor"]
+            if read_member() != b"jar" or read_member() != key.encode("ascii"):
+                raise AssertionError("Inconsistent Rote flow index")
+            (work / (method["name"].replace("<init>", "constructor") + ".bin")).write_bytes(read_member())
+    if index.read():
+        raise AssertionError("Unexpected Rote flow records")
+
+    source = work / "FlowCheck.java"
+    source.write_text(FLOW_CHECK)
+    subprocess.run([java / "java", "-ea", *PACKAGE["EXPORTS"], "-cp", work, source], cwd=work, check=True)
+
+
+FLOW_CHECK = """
+import com.oracle.graal.pointsto.flow.RoteFlowRecipe;
+import java.io.IOException;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.attribute.CodeAttribute;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import jdk.graal.compiler.bytecode.Bytecodes;
+
+class FlowCheck {
+    static RoteFlowRecipe.Node[] nodes(String file) throws IOException {
+        return RoteFlowRecipe.decode(Files.readAllBytes(Path.of(file + ".bin"))).nodes();
+    }
+    static String symbol(int bci, int opcode) {
+        return switch (bci) {
+            case 1 -> "Example";
+            case 6 -> "Example.<init>:(I)V";
+            case 9 -> "java/util/function/Consumer.accept:(Ljava/lang/Object;)V";
+            default -> throw new AssertionError(bci);
+        };
+    }
+    static void reject(byte[] data) {
+        try {
+            RoteFlowRecipe.decode(data);
+            throw new AssertionError("Accepted malformed flow");
+        } catch (IOException expected) {
+        }
+    }
+    public static void main(String[] args) throws Exception {
+        var cls = ClassFile.of().parse(Path.of("Example.class"));
+        var method = cls.methods().stream().filter(m -> m.methodName().equalsString("publish")).findFirst().orElseThrow();
+        var bytes = ((CodeAttribute) method.code().orElseThrow()).codeArray();
+        var descriptor = method.methodType().stringValue();
+        var data = Files.readAllBytes(Path.of("publish.bin"));
+        var recipe = RoteFlowRecipe.decode(data);
+        assert recipe.matches(bytes, descriptor, true, FlowCheck::symbol);
+        var n = recipe.nodes();
+        assert n[0].opcode() == RoteFlowRecipe.PARAMETER && n[0].kind() == 'L' && n[1].kind() == 'I';
+        assert n[3].opcode() == Bytecodes.NEW && n[3].kind() == 'L';
+        assert n[6].opcode() == Bytecodes.INVOKESPECIAL && Arrays.equals(n[6].inputs(), new int[]{3, 1});
+        assert n[7].opcode() == Bytecodes.INVOKEINTERFACE && Arrays.equals(n[7].inputs(), new int[]{0, 3});
+        // Rewritten live constant pool indices do not affect the symbol check.
+        bytes[7] = bytes[8] = 0;
+        assert recipe.matches(bytes, descriptor, true, FlowCheck::symbol);
+        assert !recipe.matches(bytes, descriptor, true, (bci, op) -> "Other");
+        assert !recipe.matches(bytes, descriptor, false, FlowCheck::symbol);
+        n[7].inputs()[1] = 0;
+        assert !recipe.matches(bytes, descriptor, true, FlowCheck::symbol);
+        reject(Arrays.copyOf(data, data.length - 1));
+        reject(Arrays.copyOf(data, data.length + 1));
+        reject(new byte[RoteFlowRecipe.MAX_BYTES + 1]);
+        assert Arrays.stream(nodes("call")).anyMatch(v -> v.opcode() == Bytecodes.INVOKEVIRTUAL);
+        assert Arrays.stream(nodes("constructor")).anyMatch(v -> v.opcode() == Bytecodes.PUTFIELD);
+        assert Arrays.stream(nodes("update")).anyMatch(v -> v.opcode() == Bytecodes.PUTSTATIC);
+        assert Arrays.stream(nodes("fail")).anyMatch(v -> v.opcode() == Bytecodes.ATHROW);
+        var wide = nodes("forward");
+        assert wide[0].operand() == 0 && wide[1].operand() == 2 && wide[2].operand() == 3;
+        assert wide[5].opcode() == Bytecodes.INVOKESTATIC && Arrays.equals(wide[5].inputs(), new int[]{2, 1});
+    }
+}
+"""
 
 
 def check_coverage(work, binary):

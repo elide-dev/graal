@@ -6,7 +6,8 @@ It can reuse [optimized analysis graphs](#experimental-optimized-graph-cache), [
 All three paths preserve ordinary image packaging and require no runtime companion library.
 See [Rote Build-Time Reuse](../../../docs/reference-manual/native-image/RoteJavac.md) for usage and [verification and diagnostics](#verification-and-diagnostics) for release checks.
 
-General method summaries and incremental propagation remain research proposals.
+The first portable method summaries cover straight-line methods with field accesses, allocations, calls, and explicit throws.
+General control-flow summaries and incremental propagation remain research proposals.
 The [method flow profile](../../../docs/reference-manual/native-image/StaticAnalysisReports.md#method-flow-profile) measures that opportunity.
 The [separate layer experiment](#separate-native-image-layer-experiment) changes deployment and runs only from a source checkout.
 
@@ -353,8 +354,9 @@ They can appear in a pack without any LLVM modules.
 * [RoteLoopGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteLoopGraph.java) restores a counted integer loop with an accumulator and an index that starts at zero and increments by one.
   It reconstructs the two phi nodes, signed bound test, backedge, frame states, and loop exit.
   It leaves optimization and flow traversal to the ordinary analysis.
-* Calls, allocations, and exception handlers remain symbolic observations in _methods.jsonl_.
-  The application still determines their behavior and reachability.
+* The [flow recipe](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteFlowRecipe.java) records parameters, definitions, and use edges for straight-line Java methods with effects.
+  The builder retains the application's exception handling and dispatch decisions.
+  Methods with local exception handlers remain outside this format.
 
 [RoteScalarGraph](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteScalarGraph.java) validates the definition order, operands, constants, locals, and return against the live bytecode before modifying the graph.
 Only the builder selects node classes.
@@ -370,6 +372,42 @@ It keeps these graphs separate from locally cached encodings because the two gra
 For other eligible SDK methods the first application build can populate a local optimized graph cache under the validated SDK catalog.
 Each entry uses the same code, compiler configuration, and binding checks as the optimized archive reader.
 In verification mode the builder checks graph descriptions against live bytecode, uses ordinary parsing, and compares local cache candidates with fresh encodings.
+
+### Bind Published Type Flows
+
+The `graal-flow-v1` entry _flows.bin_ has a version byte and a sequence of records.
+Each record has a source and method key encoded with `DataOutput.writeUTF`, an unsigned 16-bit length, and a graph of at most 8,192 bytes.
+The producer bounds each index at 32 MiB and 150,000 records.
+It skips builder implementation JARs for this entry.
+The reader checks the archive binding, format, size, and digest, then indexes byte ranges.
+It decodes individual graphs only for reached methods.
+
+The first nodes describe parameters by local slot.
+Subsequent nodes carry the bytecode position, operation, stack kind, any literal or symbolic reference, and an ordered list of producer IDs.
+Transport operations such as a load or a duplicate preserve the original producer.
+For instance, a method that calls `callback.apply(value)` records the receiver, the incoming value, and the symbolic interface member.
+It cannot assume which class implements that interface.
+
+The consumer compares the operation stream, types, operands, and use edges with live bytecode.
+It looks up symbols at the recorded bytecode positions because the VM can rewrite constant pool indexes.
+After validation, the analysis parser uses the published order with the live block map and host handlers.
+It still performs linking, initialization checks, instrumentation, and plugin expansion.
+This path incurs validation and parsing costs.
+It does not skip a complete parse.
+
+After optimization, [RoteFlowPlan](../../src/com.oracle.graal.pointsto/src/com/oracle/graal/pointsto/flow/RoteFlowPlan.java) checks all remaining fixed operations and value identities before installing any solver state.
+For a match the builder uses the recorded dependencies with live field, allocation, invocation, and return handlers.
+It can fork the predicate state for a direct exceptional exit.
+For an inlined call, a folded field, a virtualized allocation, or more complex control flow, the ordinary iterator processes the graph.
+Reachability, heap scanning, and propagation to convergence remain local to the application.
+
+Trace output distinguishes bytecode matches (`bound`), verification-only checks (`verified`), bytecode mismatches (`rejected`), direct flow installations (`replayed`), and changed optimized graphs (`changed`).
+An inlined method may never need separate flows.
+Consequently, `bound` can exceed the sum of `replayed` and `changed`.
+`bind_cpu_ns` measures only the work of decoding and checking the flow descriptions on supporting hosts.
+
+Run the [flow integration test](../../../ci/elide/check-rote-flows.py) with a staged SDK and the LLVM tools directory.
+It checks changed call targets, application-provided dispatch, thrown exceptions, reference fields, wide values, and retained allocations against a JVM reference.
 
 ### Compile Surviving Scalar Methods
 
@@ -632,9 +670,11 @@ The builder never imports graph encodings, method implementations, or machine co
 
 On a cold build the ordinary parser produces local cache entries outside the shipped graph subset.
 The builder can save graphs for static and instance methods with primitive parameters and a primitive or `void` return type on classes that directly extend `Object` and implement no interfaces.
+For indexed flow methods it also permits `java.lang.Object` values and static calls confined to the same declaring class.
+The builder checks that each call survives parsing at the expected bytecode position and has a matching target, signature, and plugin configuration.
 An instance field access must resolve to a primitive field declared on that same class.
 The reader checks the method bytecode, field identity and modifiers, parser configuration, and host bindings again.
-Methods that depend on calls, constant pool loads, inherited fields, or unsupported bytecodes use ordinary parsing.
+Methods with other calls, constant pool loads, inherited fields, or unsupported bytecodes use ordinary parsing.
 This restriction lets unrelated dependencies change without requiring a digest of the entire application class path.
 
 The builder writes the local archive atomically under _graalvm/native-image/rote-v2_ in the cache root.
@@ -646,7 +686,9 @@ An unavailable or unwritable cache leaves the application build usable.
 ## Precompiled Platform Methods
 
 The [compilation queue](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/CompileQueue.java) considers reachable methods after graph preparation and trivial inlining, immediately before the Graal compiler would compile them.
-[`RoteCompilationCache`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteCompilationCache.java) restricts reuse to supported SDK methods and the ordinary low-level intermediate representation (LIR) backend.
+[`RoteCompilationCache`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteCompilationCache.java) uses the ordinary low-level intermediate representation (LIR) backend.
+Installed archives cover SDK methods.
+With `-J-Dsvm.graphCache=true`, an explicit `svm.roteCode.read` or `svm.roteCode.write` archive also supports eligible methods from indexed class path and module path JARs.
 The code archive contains individual unpatched compilation results.
 The builder selects only the methods required by the current image.
 
@@ -660,10 +702,30 @@ The builder selects only the methods required by the current image.
    A failed binding discards the partial result and invokes the compiler on the current graph.
 
 The codec handles selected AMD64 and AArch64 instructions and frame values.
-Examples of exclusions include application methods, indirect calls, calls that can still undergo priority inlining, image heap constants, unsupported relocations, and deoptimization targets.
+Examples of exclusions include unindexed application methods, indirect calls, calls that can still undergo priority inlining, image heap constants, unsupported relocations, and deoptimization targets.
 Layered builds and builds with active BOLT layout feedback bypass this code cache.
 Runtime compilation and dynamically loaded bytecode remain outside the AOT archive.
 This format adds no files to the deployed application.
+
+### Bind Compilation Results to Dependency JARs
+
+The compilation queue can reuse a method after an application edit or a move of an unchanged binary.
+Each dependency binding identifies the validated SDK index, the exact binary JAR digest, and the module name when present.
+This applies to the defining class and references in the graph, frame states, and relocation targets.
+An ambiguous owner, a directory projection, or a mismatched code source cannot provide a dependency binding.
+A changed callee JAR can invalidate the caller even if the caller JAR is identical.
+The ordinary compiler handles any failed per-method binding.
+
+The explicit archive writer limits the output to the reader's byte and entry budgets.
+For a dependency recording it selects JAR methods in stable order before filling the remaining space with platform methods.
+Recording and verifying an archive require actual builds for that target.
+These are independent experiments and add no release training builds or machine code classifiers.
+See [Reuse Compiled Dependency Methods](../../../docs/reference-manual/native-image/RoteJavac.md#reuse-compiled-dependency-methods) for the flags.
+
+Run [the compilation archive test](../../../ci/elide/check-rote-dependency-code.py) with a staged SDK to check a class path caller, a module path callee, a relocated application, changed options, repackaged dependencies, and stale classifiers.
+The [cost report](../../../ci/elide/profile-rote-cost.py) aggregates the method flow and compilation reports by declaring module or JAR.
+A compilation outcome describes work performed in the current build.
+Use a baseline with the same reporting options to estimate the cost of a fresh compilation.
 
 ## Verification and Diagnostics
 

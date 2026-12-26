@@ -41,6 +41,7 @@ import org.graalvm.collections.Equivalence;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.word.LocationIdentity;
 
+import com.oracle.graal.pointsto.PointsToAnalysis;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SkipEpilogueSafepointCheck;
@@ -381,7 +382,7 @@ final class CompilationGraphFingerprint {
             out.writeUTF("");
             return true;
         }
-        String name = platformModule(type);
+        String name = origin(type);
         if (name == null) {
             return false;
         }
@@ -401,20 +402,32 @@ final class CompilationGraphFingerprint {
         return true;
     }
 
-    /** Apply the same provenance check to input graphs and targets introduced during lowering. */
-    static String platformModule(HostedType type) {
-        var base = OriginalClassProvider.getOriginalType(type.getBaseType());
+    /**
+     * Apply the same provenance check to input graphs and targets introduced during lowering.
+     * A dependency binding includes the verified SDK and exact JAR digests, and distinguishes
+     * named modules from classes on the class path. Array classes follow their component.
+     */
+    static String origin(HostedType type) {
+        var component = type.getBaseType();
+        var base = OriginalClassProvider.getOriginalType(component);
         if (base.isHidden()) {
             return null;
         }
         var guest = GuestAccess.get();
         var module = guest.getModule(base);
         String name = module.getName();
-        if (name == null || !(((name.startsWith("java.") || name.startsWith("jdk.")) && guest.bootModuleLayer().findModule(name).filter(module::equals).isPresent()) ||
-                        type.getWrapped().getUniverse().getBigbang().getHostVM().isCoreType(base))) {
-            return null;
+        var analysis = component.getWrapped().getUniverse().getBigbang();
+        if (name != null && (((name.startsWith("java.") || name.startsWith("jdk.")) && guest.bootModuleLayer().findModule(name).filter(module::equals).isPresent()) ||
+                        analysis.getHostVM().isCoreType(base))) {
+            return name;
         }
-        return name;
+        if (RoteCompilationCache.DEPENDENCIES && analysis instanceof PointsToAnalysis pointsTo && base.equals(component.getWrapped().getWrapped())) {
+            String artifact = pointsTo.roteArtifact(component.getWrapped());
+            if (artifact != null) {
+                return "jar/" + artifact + "/" + (name == null ? "" : name);
+            }
+        }
+        return null;
     }
 
     private static boolean writeField(DataOutputStream out, HostedField field) throws IOException {

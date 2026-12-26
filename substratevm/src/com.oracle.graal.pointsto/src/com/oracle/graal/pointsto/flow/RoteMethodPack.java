@@ -61,11 +61,19 @@ final class RoteMethodPack {
     record Template(String source, boolean loop, String recipe) {
     }
 
+    record Flow(String source, byte[] data, int offset, int length) {
+        RoteFlowRecipe decode() throws IOException {
+            return RoteFlowRecipe.decode(java.util.Arrays.copyOfRange(data, offset, offset + length));
+        }
+    }
+
+    private final Map<String, Flow> flows;
     private final Map<String, Template> templates;
     private final PlatformGraphCache.Bitcode bitcode;
     private final Map<String, Expression> expressions;
 
-    private RoteMethodPack(Map<String, Expression> expressions, Map<String, Template> templates, PlatformGraphCache.Bitcode bitcode) {
+    private RoteMethodPack(Map<String, Expression> expressions, Map<String, Template> templates, Map<String, Flow> flows, PlatformGraphCache.Bitcode bitcode) {
+        this.flows = flows;
         this.templates = templates;
         this.bitcode = bitcode;
         this.expressions = expressions;
@@ -73,6 +81,14 @@ final class RoteMethodPack {
 
     PlatformGraphCache.Bitcode bitcode() {
         return bitcode;
+    }
+
+    Flow flow(String key) {
+        return flows.get(key);
+    }
+
+    int flowCount() {
+        return flows.size();
     }
 
     Template template(String key) {
@@ -93,6 +109,7 @@ final class RoteMethodPack {
         try (var jar = new ZipFile(binary.toFile())) {
             var keys = new HashSet<>(expressions.keySet());
             keys.addAll(templates.keySet());
+            keys.addAll(flows.keySet());
             for (String key : keys) {
                 int end = key.indexOf(';');
                 if (end > 1 && jar.getEntry(key.substring(1, end) + ".class") != null) {
@@ -121,7 +138,12 @@ final class RoteMethodPack {
     }
 
     private static byte[] checked(ZipFile zip, String name, Object digest, AtomicLong budget) throws IOException {
-        var bytes = RoteDependency.member(zip, PREFIX + name, name.equals("templates.bin") ? 24 * 1024 * 1024 : MEMBER_LIMIT);
+        int limit = switch (name) {
+            case "templates.bin" -> 24 * 1024 * 1024;
+            case "flows.bin" -> 32 * 1024 * 1024;
+            default -> MEMBER_LIMIT;
+        };
+        var bytes = RoteDependency.member(zip, PREFIX + name, limit);
         if (budget.addAndGet(-bytes.length) < 0 || !HexFormat.of().formatHex(RoteDependency.sha256().digest(bytes)).equals(digest)) {
             throw new IOException("Oversized or damaged Rote " + name);
         }
@@ -165,6 +187,33 @@ final class RoteMethodPack {
         return result;
     }
 
+    private static Map<String, Flow> readFlows(byte[] bytes, boolean sdk) throws IOException {
+        // Index by byte range. Decode the typed edges only when a method becomes reachable.
+        var result = new HashMap<String, Flow>();
+        var ambiguous = new HashSet<String>();
+        try (var in = new DataInputStream(new ByteArrayInputStream(bytes))) {
+            if (in.readUnsignedByte() != 1) {
+                throw new IOException("Unknown Rote flow version");
+            }
+            for (int count = 0; in.available() != 0; count++) {
+                String source = in.readUTF();
+                String key = in.readUTF();
+                int length = in.readUnsignedShort();
+                if (count >= 150000 || source.isEmpty() || source.length() > 4096 || !sdk && !"jar".equals(source) ||
+                                !key.startsWith("L") || key.indexOf(";.") < 2 || key.length() > 4096 || length == 0 || length > RoteFlowRecipe.MAX_BYTES) {
+                    throw new IOException("Invalid Rote method flow");
+                }
+                var region = new Flow(source, bytes, bytes.length - in.available(), length);
+                in.skipNBytes(length);
+                if (result.putIfAbsent(key, region) != null) {
+                    ambiguous.add(key);
+                }
+            }
+        }
+        ambiguous.forEach(result::remove);
+        return result;
+    }
+
     static RoteMethodPack read(Path path, String binding, boolean sdk, AtomicLong budget) throws IOException {
         if (binding == null || budget.get() <= 0 || !Files.isRegularFile(path)) {
             return null;
@@ -188,8 +237,12 @@ final class RoteMethodPack {
                 throw new IOException("Stale or incompatible Rote method pack");
             }
             Map<String, Template> templates = legacy ? Map.of() : readTemplates(checked(zip, "templates.bin", info.get("templates"), budget), sdk);
+            Map<String, Flow> flows = Map.of();
+            if (current && "graal-flow-v1".equals(info.get("flowFormat"))) {
+                flows = readFlows(checked(zip, "flows.bin", info.get("flows"), budget), sdk);
+            }
             if (count == 0) {
-                return templates.isEmpty() ? null : new RoteMethodPack(Map.of(), templates, null);
+                return templates.isEmpty() && flows.isEmpty() ? null : new RoteMethodPack(Map.of(), templates, flows, null);
             }
             // Bind the portable module to this pack. Never pass external code to a compiler or
             // linker during analysis. Target-specific modules stay compressed.
@@ -258,7 +311,7 @@ final class RoteMethodPack {
                     }
                 }
             }
-            return new RoteMethodPack(result, templates, new PlatformGraphCache.Bitcode(path, Map.copyOf(modules), Set.copyOf(referenced.keySet())));
+            return new RoteMethodPack(result, templates, flows, new PlatformGraphCache.Bitcode(path, Map.copyOf(modules), Set.copyOf(referenced.keySet())));
         }
     }
 }

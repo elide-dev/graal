@@ -70,7 +70,7 @@ public final class MethodFlowProfile {
         }
     }
 
-    private static String origin(AnalysisMethod method) {
+    public static String origin(AnalysisMethod method) {
         var type = method.getDeclaringClass();
         String module = JVMCIReflectionUtil.getModule(type).getName();
         if (module != null) {
