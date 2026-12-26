@@ -532,6 +532,42 @@ public class OptimizedCallTargetTest extends TestWithSynchronousCompiling {
     }
 
     @Test
+    public void testDirectCallProfilesMismatchBeforeReexecution() {
+        setupContext("engine.ReturnTypeSpeculation", "false", "engine.MultiTier", "false", "compiler.Inlining", "false", "engine.CompilationFailureAction", "Throw");
+        Object[] argument = {"initial"};
+        RootNode callee = new RootNode(null) {
+            @Override
+            public Object execute(VirtualFrame frame) {
+                return frame.getArguments()[0];
+            }
+        };
+        OptimizedCallTarget caller = (OptimizedCallTarget) new RootNode(null) {
+            @Child private DirectCallNode child = DirectCallNode.create(callee.getCallTarget());
+
+            @Override
+            public Object execute(VirtualFrame frame) {
+                // Model re-execution taking an inlined path that skips callDirect's profiling.
+                if (CompilerDirectives.inInterpreter()) {
+                    return argument[0];
+                }
+                return child.call(argument[0]);
+            }
+        }.getCallTarget();
+
+        OptimizedCallTarget target = (OptimizedCallTarget) callee.getCallTarget();
+        assertEquals("initial", target.callDirect(null, -1, argument));
+        caller.compile(true);
+        assertEquals("initial", caller.call());
+        assertCompiled(caller);
+        argument[0] = 42;
+        assertEquals(42, caller.call());
+        assertNotCompiled(caller);
+        caller.compile(true);
+        assertEquals(42, caller.call());
+        assertCompiled(caller);
+    }
+
+    @Test
     public void testNoArgumentTypeSpeculation() {
         setupContext("engine.CompileImmediately", Boolean.TRUE.toString(), "engine.CompilationFailureAction", "Throw",
                         "engine.BackgroundCompilation", Boolean.FALSE.toString(),
