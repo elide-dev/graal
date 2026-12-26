@@ -3,9 +3,8 @@
 # from the svmjdwp-library macro, libsvmjdwp, as users do on first use; then attaches jdb, stops at
 # a breakpoint and lets the image finish. Builds into <work-dir>, leaving the home alone.
 #
-# The breakpoint is in a deeply recursive method, which no inliner can inline entirely. Setting a
-# breakpoint sends only the method itself to the interpreter, not compiled callers that inlined it
-# (upstream's GR-54095), and EE's priority inliner inlines Hello.main into its caller.
+# Check main first. Inlining it into the native entry point used to bypass the breakpoint.
+# Also check that execution can continue from there to a breakpoint in a recursive method.
 #
 # Usage: check-jdwp.sh <graalvm-home> <work-dir>
 set -euo pipefail
@@ -65,7 +64,10 @@ try:
     expect(app, run_log, b"Listening for transport")
     jdb = start(jdb_log, jdb_path, "-attach", address)
     expect(jdb, jdb_log, rb"VM Started:.*main\[1\]")
-    jdb.stdin.write(b"stop in Hello.depth\ncont\n")
+    jdb.stdin.write(b"stop in Hello.main\ncont\n")
+    jdb.stdin.flush()
+    expect(jdb, jdb_log, rb"Breakpoint hit: .*Hello\.main.*main\[1\]")
+    jdb.stdin.write(b"where\nclear Hello.main\nstop in Hello.depth\ncont\n")
     jdb.stdin.flush()
     expect(jdb, jdb_log, rb"Breakpoint hit: .*Hello\.depth.*main\[1\]")
     jdb.stdin.write(b"where\nclear Hello.depth\ncont\n")
@@ -85,6 +87,7 @@ finally:
 PY
 
 grep -q 'hello 100' run.log || { echo "hello-jdwp printed the wrong output"; exit 1; }
+grep -Fq 'Hello.main (Hello.java:3)' jdb.log || { echo "jdb did not stop in Hello.main" >&2; exit 1; }
 grep -q 'Breakpoint hit: .*Hello.depth' jdb.log || { echo "jdb did not stop in Hello.depth"; exit 1; }
 grep -q 'Hello.depth (Hello.java:7)' jdb.log || { echo "jdb printed no stack for Hello.depth"; exit 1; }
 echo "JDWP check passed"
