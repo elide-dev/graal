@@ -56,6 +56,28 @@ final class RoteHeapConstants {
     private int remaining = MAX_ELEMENTS;
     private List<ImageHeapInstance> symbolic;
     private boolean readSymbolicField;
+    private List<FieldLoad> fieldLoads;
+
+    record FieldLoad(ImageHeapInstance receiver, JavaKind kind, int offset) {
+    }
+
+    FieldLoad fieldLoad(JavaConstant receiver) {
+        if (fieldLoads != null) {
+            for (var load : fieldLoads) {
+                if (load.receiver().equals(receiver)) {
+                    return load;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void trackLoad(ImageHeapInstance receiver, JavaKind kind, int offset) {
+        if (fieldLoads == null) {
+            fieldLoads = new ArrayList<>();
+        }
+        fieldLoads.add(new FieldLoad(receiver, kind, offset));
+    }
 
     private void trackSymbolicInstance(ImageHeapInstance instance) {
         if (symbolic == null) {
@@ -146,6 +168,21 @@ final class RoteHeapConstants {
                 return false;
             }
             trackSymbolicInstance(instance);
+            if (descriptor.equals("Ljava/util/concurrent/ConcurrentHashMap;")) {
+                // A generated dispatcher can load the table directly through a heap-relative
+                // address. Bind the field layout, never the table contents.
+                for (var field : type.getInstanceFields(false)) {
+                    if (field.getName().equals("table") && field.getStorageKind() == JavaKind.Object && field.hasLocation() &&
+                                    JVMCIReflectionUtil.getTypeDescriptor(field.getType()).equals("[Ljava/util/concurrent/ConcurrentHashMap$Node;")) {
+                        if (!CompilationGraphFingerprint.writeField(out, field)) {
+                            return false;
+                        }
+                        trackLoad(instance, JavaKind.Object, field.getLocation());
+                        return true;
+                    }
+                }
+                return false;
+            }
             return true;
         }
         var fields = type.getInstanceFields(true);
@@ -156,6 +193,9 @@ final class RoteHeapConstants {
         for (var field : fields) {
             if (!field.isValueAvailable(object) || !CompilationGraphFingerprint.writeField(out, field)) {
                 return false;
+            }
+            if (string && field.getName().equals("coder") && field.getStorageKind() == JavaKind.Byte) {
+                trackLoad(instance, JavaKind.Byte, field.getLocation());
             }
             var value = bindings.reflection.readFieldValue(field, object);
             if (simpleEnum) {

@@ -93,12 +93,14 @@ public class PlatformGraphCacheTest {
         Files.createFile(home.resolve("release"));
         Files.createFile(builder.resolve("svm.jar"));
         Files.createFile(builder.resolve("pointsto.jar"));
+        Files.createFile(Files.createDirectories(home.resolve("lib/truffle/builder")).resolve("truffle-runtime-svm.jar"));
         Files.writeString(directory.resolve("platform.properties"), """
                         platform=%1$s
                         release=%1$s
                         lib/modules=%1$s
                         lib/svm/builder/svm.jar=%1$s
                         lib/svm/builder/pointsto.jar=%1$s
+                        lib/truffle/builder/truffle-runtime-svm.jar=%1$s
                         encoded.bin=%1$s
                         """.formatted(empty));
         return home;
@@ -111,7 +113,7 @@ public class PlatformGraphCacheTest {
         Path modules = home.resolve("lib/modules");
         Path pointsto = home.resolve("lib/svm/builder/pointsto.jar");
         PlatformGraphCache.validateInstalledArchive(home, archive);
-        for (var file : new Path[]{archive, modules, pointsto}) {
+        for (var file : new Path[]{archive, modules, pointsto, home.resolve("lib/truffle/builder/truffle-runtime-svm.jar")}) {
             Files.writeString(file, "changed");
             Assert.assertThrows(IOException.class, () -> PlatformGraphCache.validateInstalledArchive(home, archive));
             Files.writeString(file, "");

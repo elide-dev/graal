@@ -50,6 +50,7 @@ import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.svm.core.ReservedRegisters;
 import com.oracle.svm.core.SkipEpilogueSafepointCheck;
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.allocationprofile.AllocationSite;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.core.graal.RuntimeCompilation;
 import com.oracle.svm.core.graal.meta.KnownOffsets;
@@ -60,6 +61,7 @@ import com.oracle.svm.core.graal.nodes.ThrowBytecodeExceptionNode;
 import com.oracle.svm.core.graal.thread.LoadVMThreadLocalNode;
 import com.oracle.svm.core.graal.thread.StoreVMThreadLocalNode;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
+import com.oracle.svm.core.graal.snippets.SubstrateAllocationSnippets;
 import com.oracle.svm.core.identityhashcode.SubstrateIdentityHashCodeNode;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
@@ -107,12 +109,19 @@ import jdk.graal.compiler.nodes.ProfileData.SwitchProbabilityData;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.calc.IntegerBelowNode.BelowOp;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
+import jdk.graal.compiler.nodes.extended.ClassIsArrayNode;
+import jdk.graal.compiler.nodes.extended.LoadArrayComponentHubNode;
+import jdk.graal.compiler.nodes.extended.ObjectIsArrayNode;
 import jdk.graal.compiler.nodes.extended.RawLoadNode;
 import jdk.graal.compiler.nodes.java.AccessFieldNode;
+import jdk.graal.compiler.nodes.java.ClassIsAssignableFromNode;
 import jdk.graal.compiler.nodes.java.InstanceOfDynamicNode;
 import jdk.graal.compiler.nodes.java.InstanceOfNode;
 import jdk.graal.compiler.nodes.java.MethodCallTargetNode;
+import jdk.graal.compiler.nodes.java.NewArrayNode;
+import jdk.graal.compiler.nodes.java.NewInstanceNode;
 import jdk.graal.compiler.nodes.java.StoreIndexedNode;
+import jdk.graal.compiler.nodes.type.StampTool;
 import jdk.graal.compiler.nodes.virtual.CommitAllocationNode;
 import jdk.graal.compiler.nodes.virtual.VirtualArrayNode;
 import jdk.graal.compiler.nodes.virtual.VirtualInstanceNode;
@@ -151,6 +160,9 @@ final class CompilationGraphFingerprint {
         final List<RawLoadNode> rawLoads = new ArrayList<>();
         final RoteHeapConstants heapObjects = new RoteHeapConstants();
         RoteStaticFields staticFields;
+        boolean arrayHubAccess;
+        boolean allocation;
+        boolean useTLAB;
         boolean dynamicType;
         boolean dynamicSubtype;
         boolean unsafeAccess;
@@ -193,8 +205,28 @@ final class CompilationGraphFingerprint {
             return reject("graph-context", null);
         }
         for (Node node : graph.getNodes()) {
-            if (!SUPPORTED_NODES.get(node.getClass()) || node instanceof StoreIndexedNode store && store.elementKind() == JavaKind.Object) {
+            if (!SUPPORTED_NODES.get(node.getClass())) {
                 return reject("node", node);
+            }
+            if (node instanceof ObjectIsArrayNode || node instanceof ClassIsArrayNode || node instanceof LoadArrayComponentHubNode) {
+                bindings.arrayHubAccess = true;
+            }
+            if (node instanceof StoreIndexedNode store && store.elementKind() == JavaKind.Object && store.getStoreCheck() == null && !StampTool.isPointerAlwaysNull(store.value())) {
+                // Lowering can introduce an array store check after this checkpoint. Only an
+                // exact Object[] needs no additional component-type test.
+                var array = StampTool.typeReferenceOrNull(store.array());
+                if (array == null || !array.isExact() || !array.getType().isArray() || !array.getType().getComponentType().isJavaLangObject()) {
+                    return reject("array-store", node);
+                }
+            }
+            if (node instanceof NewArrayNode array) {
+                if (!(array.elementType() instanceof HostedType element) || !addAllocation(graph, bindings, element.getArrayClass())) {
+                    return reject("allocation", node);
+                }
+            } else if (node instanceof NewInstanceNode instance) {
+                if (!(instance.instanceClass() instanceof HostedInstanceClass type) || !addAllocation(graph, bindings, type)) {
+                    return reject("allocation", node);
+                }
             }
             if (!bindings.monitors.accept(node)) {
                 return reject("monitor", node);
@@ -233,6 +265,9 @@ final class CompilationGraphFingerprint {
                 }
                 bindings.dynamicType = true;
                 bindings.dynamicSubtype |= !test.isExact();
+            } else if (node instanceof ClassIsAssignableFromNode) {
+                bindings.dynamicType = true;
+                bindings.dynamicSubtype = true;
             } else if (node instanceof DynamicPiNode) {
                 bindings.dynamicType = true;
             }
@@ -307,23 +342,25 @@ final class CompilationGraphFingerprint {
             };
             case "jdk.graal.compiler.nodes.calc" -> switch (ClassUtil.getUnqualifiedName(node)) {
                 case "AbsNode", "AddNode", "AndNode", "ConditionalNode", "CopySignNode", "FloatConvertNode", "FloatDivNode", "FloatEqualsNode", "FloatLessThanNode",
-                                "IntegerBelowNode", "IntegerEqualsNode", "IntegerLessThanNode", "IntegerTestNode", "IsNullNode", "LeftShiftNode", "MaxNode", "MinNode", "MulNode",
-                                "NarrowNode", "NegateNode", "NotNode", "ObjectEqualsNode", "OrNode", "ReinterpretNode", "RightShiftNode", "SignExtendNode", "SubNode",
+                                "IntegerBelowNode", "IntegerEqualsNode", "IntegerNormalizeCompareNode", "IntegerLessThanNode", "IntegerTestNode", "IsNullNode", "LeftShiftNode", "MaxNode", "MinNode", "MulNode",
+                                "ReverseBytesNode", "NarrowNode", "NegateNode", "NotNode", "ObjectEqualsNode", "OrNode", "ReinterpretNode", "RightShiftNode", "SignExtendNode", "SubNode",
                                 "UnsignedRightShiftNode", "XorNode", "ZeroExtendNode", "UnsignedMinNode", "UnsignedMaxNode", "IntegerMulHighNode", "RoundFloatToIntegerNode",
                                 "SignedDivNode", "UnsignedDivNode", "SignedRemNode", "UnsignedRemNode", "SignedFloatingIntegerDivNode", "SignedFloatingIntegerRemNode" -> true;
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.java" -> switch (ClassUtil.getUnqualifiedName(node)) {
                 case "ArrayLengthNode", "LoadIndexedNode", "StoreIndexedNode", "LoadFieldNode", "StoreFieldNode", "MethodCallTargetNode", "ExceptionObjectNode", "InstanceOfNode", "InstanceOfDynamicNode",
-                                "MonitorEnterNode", "MonitorExitNode", "MonitorIdNode" -> true;
+                                "MonitorEnterNode", "MonitorExitNode", "MonitorIdNode", "NewInstanceNode", "NewArrayNode", "FinalFieldBarrierNode", "ReachabilityFenceNode",
+                                "ClassIsAssignableFromNode" -> true;
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.extended" -> switch (ClassUtil.getUnqualifiedName(node)) {
-                case "RawLoadNode", "GetClassNode", "BytecodeExceptionNode", "IntegerSwitchNode", "ValueAnchorNode", "FixedValueAnchorNode", "StateSplitProxyNode", "MembarNode" -> true;
+                case "RawLoadNode", "GetClassNode", "UnboxNode", "LoadHubNode", "ObjectIsArrayNode", "ClassIsArrayNode", "LoadArrayComponentHubNode",
+                                "BytecodeExceptionNode", "IntegerSwitchNode", "ValueAnchorNode", "FixedValueAnchorNode", "StateSplitProxyNode", "MembarNode" -> true;
                 default -> false;
             };
             case "jdk.graal.compiler.nodes.virtual" -> switch (ClassUtil.getUnqualifiedName(node)) {
-                case "VirtualInstanceNode", "VirtualArrayNode", "VirtualObjectState", "MaterializedObjectState", "AllocatedObjectNode", "CommitAllocationNode" -> true;
+                case "VirtualBoxingNode", "VirtualInstanceNode", "VirtualArrayNode", "VirtualObjectState", "MaterializedObjectState", "AllocatedObjectNode", "CommitAllocationNode" -> true;
                 default -> false;
             };
             case "jdk.graal.compiler.replacements.nodes" -> switch (ClassUtil.getUnqualifiedName(node)) {
@@ -431,6 +468,15 @@ final class CompilationGraphFingerprint {
                 }
                 if (!bindings.identityHashes.isEmpty() && !RoteIdentityHash.write(out, bindings.identityHashes)) {
                     return reject("identity-layout", null);
+                }
+                if (bindings.arrayHubAccess) {
+                    var offsets = DynamicHubOffsets.singleton();
+                    if (!RoteDynamicTypeChecks.writeOffsets(out, offsets.getHubTypeOffset(), offsets.getComponentTypeOffset())) {
+                        return reject("array-hub", null);
+                    }
+                }
+                if (bindings.allocation) {
+                    out.writeBoolean(bindings.useTLAB);
                 }
                 if (bindings.dynamicType && !RoteDynamicTypeChecks.write(out, bindings.providers, bindings.dynamicSubtype)) {
                     return reject("dynamic-layout", null);
@@ -622,6 +668,23 @@ final class CompilationGraphFingerprint {
                         type.getComponentType().equals(array.componentType()) && array.entryCount() >= 0;
     }
 
+    /* Allocation lowering reads the same layout as materialization of a virtual object. */
+    private static boolean addAllocation(StructuredGraph graph, Bindings bindings, HostedType type) {
+        if (type == null || !type.isInstantiated() || AllocationSite.Options.AllocationProfiling.getValue()) {
+            return false;
+        }
+        int layout = type.getHub().getLayoutEncoding();
+        if (type instanceof HostedArrayClass ? !LayoutEncoding.isArray(layout) : !LayoutEncoding.isPureInstance(layout)) {
+            return false;
+        }
+        bindings.allocation = true;
+        bindings.useTLAB = SubstrateAllocationSnippets.Templates.shouldUseTLAB(graph);
+        bindings.hubs.add(type);
+        // A negative count binds the allocation layout but cannot authorize a debug object.
+        bindings.virtualLayouts.add(new RoteVirtualObjects.Layout(type, -1));
+        return true;
+    }
+
     private static boolean supportsCommit(CommitAllocationNode commit) {
         if (!commit.getLocks().isEmpty() || commit.getVirtualObjects().size() != commit.getEnsureVirtual().size()) {
             return false;
@@ -741,7 +804,10 @@ final class CompilationGraphFingerprint {
             return writeField(out, field, bindings);
         } else if (kind == ResolvedJavaMethodBytecode.class) {
             var code = (ResolvedJavaMethodBytecode) value;
-            return code.getOrigin() == ResolvedJavaMethodBytecodeProvider.INSTANCE && code.getMethod() instanceof HostedMethod method && writeMethod(out, method);
+            // Replacement graphs can use a separate instance of the same stateless provider.
+            // Subclasses can override bytecode lookup and must still miss.
+            return code.getOrigin() != null && code.getOrigin().getClass() == ResolvedJavaMethodBytecodeProvider.class &&
+                            code.getMethod() instanceof HostedMethod method && writeMethod(out, method);
         } else if (kind == NodeSourcePosition.class) {
             for (var frame = (NodeSourcePosition) value; frame != null; frame = frame.getCaller()) {
                 out.writeBoolean(true);

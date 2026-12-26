@@ -65,7 +65,7 @@ def interop_archive(source, destination=None):
     word()  # target configuration
     header = data[:stream.tell()]
     owner = b"Lcom/oracle/truffle/api/interop/InteropLibraryGen"
-    groups = {name: owner + b"$" + name.encode() + b";." for name in ("UncachedDispatch", "CachedToUncachedDispatch", "Delegate")}
+    groups = {name: owner + b"$" + name.encode() + b";." for name in ("UncachedDispatch", "CachedToUncachedDispatch", "Delegate", "Proxy")}
     groups["access$"] = owner + b";.access$"
     # Factory references also occur while specializing a cache and creating a proxy.
     library = b"Lcom/oracle/truffle/api/library/"

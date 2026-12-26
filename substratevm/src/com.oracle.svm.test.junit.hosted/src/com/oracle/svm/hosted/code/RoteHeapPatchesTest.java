@@ -45,6 +45,29 @@ public class RoteHeapPatchesTest {
     }
 
     @Test
+    public void requiresLiveFieldOffsetAndMatchingLoad() {
+        byte[] table = HexFormat.of().parseHex("418bbe0c000000");
+        Assert.assertTrue(RoteHeapPatches.validFieldLoad(table, table.length, 0, 14, JavaKind.Object, 4, 12));
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(table, table.length, 0, 14, JavaKind.Object, 4, 16));
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(table, table.length, 0, 14, JavaKind.Object, 8, 12));
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(table, table.length, 0, 14, JavaKind.Int, 4, 12));
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(table, table.length, 0, 6, JavaKind.Object, 4, 12));
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(table, table.length, 0, 15, JavaKind.Object, 4, 12));
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(table, table.length - 1, 0, 14, JavaKind.Object, 4, 12));
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(table, table.length, Integer.MAX_VALUE, 14, JavaKind.Object, 4, 12));
+        table[0] = 0x4d;
+        Assert.assertTrue(RoteHeapPatches.validFieldLoad(table, table.length, 0, 14, JavaKind.Object, 8, 12));
+        table[2] = (byte) 0xbc;
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(table, table.length, 0, 12, JavaKind.Object, 8, 12));
+
+        byte[] coder = HexFormat.of().parseHex("90410fbebe0d000000");
+        Assert.assertTrue(RoteHeapPatches.validFieldLoad(coder, coder.length, 1, 14, JavaKind.Byte, 4, 13));
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(coder, coder.length, 1, 14, JavaKind.Byte, 4, 0));
+        coder[3] = (byte) 0xb6;
+        Assert.assertFalse(RoteHeapPatches.validFieldLoad(coder, coder.length, 1, 14, JavaKind.Byte, 4, 13));
+    }
+
+    @Test
     public void requiresAnImmediateAtTheExactOperandPosition() {
         byte[] compare = HexFormat.of().parseHex("81f8addeadde");
         Assert.assertTrue(RoteHeapPatches.validInstruction(true, compare, compare.length, 0, 2, 4));

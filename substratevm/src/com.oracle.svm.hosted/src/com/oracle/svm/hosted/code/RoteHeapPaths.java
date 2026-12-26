@@ -52,6 +52,9 @@ final class RoteHeapPaths {
     private static final String INTEROP = "Lcom/oracle/truffle/api/interop/InteropLibraryGen;";
     private static final String DISPATCH = "Lcom/oracle/truffle/api/library/DynamicDispatchLibrary;";
     private static final String UNCACHED_DISPATCH = "Lcom/oracle/truffle/api/library/DynamicDispatchLibraryGen$UncachedDispatch;";
+    private static final String MESSAGE = "Lcom/oracle/truffle/api/library/Message;";
+    private static final String MESSAGE_IMPL = "Lcom/oracle/truffle/api/interop/InteropLibraryGen$MessageImpl;";
+    private static final String UNSAFE = "Lsun/misc/Unsafe;";
     private static final String MAP = "Ljava/util/concurrent/ConcurrentHashMap;";
 
     private final HostedUniverse universe;
@@ -86,7 +89,8 @@ final class RoteHeapPaths {
 
     boolean write(DataOutputStream out, ImageHeapInstance object, HostedType type, ConstantReflectionProvider reflection) throws IOException {
         String descriptor = JVMCIReflectionUtil.getTypeDescriptor(type);
-        if (reflection.getClass() != HostedConstantReflectionProvider.class || !(isFactory(type) || MAP.equals(descriptor) || UNCACHED_DISPATCH.equals(descriptor))) {
+        if (reflection.getClass() != HostedConstantReflectionProvider.class ||
+                        !(isFactory(type) || MAP.equals(descriptor) || UNCACHED_DISPATCH.equals(descriptor) || MESSAGE_IMPL.equals(descriptor) || UNSAFE.equals(descriptor))) {
             return false;
         }
         Map<JavaConstant, Path> index = paths;
@@ -103,6 +107,7 @@ final class RoteHeapPaths {
         }
         Map<String, HostedField> roots = new HashMap<>();
         var members = new ArrayList<HostedField>();
+        Map<String, HostedField> constants = new HashMap<>();
         // Hosted layouts can omit folded fields. Use the universe, including fields without
         // locations. Only inspect reachable fields on already initialized factories.
         for (var field : universe.getFields()) {
@@ -111,9 +116,17 @@ final class RoteHeapPaths {
             }
             var owner = field.getDeclaringClass();
             if (field.isStatic()) {
-                if (field.getType().equals(owner) && isFactory(owner) && owner.getWrapped().isReachable() &&
-                                owner.getHub().getClassInitializationInfo() != null && owner.isInitialized()) {
-                    addUnique(roots, JVMCIReflectionUtil.getTypeDescriptor(owner), field);
+                String descriptor = JVMCIReflectionUtil.getTypeDescriptor(owner);
+                boolean factory = field.getName().equals("INSTANCE") && field.getType().equals(owner) && isFactory(owner);
+                if (!factory && constantType(descriptor, field.getName(), JVMCIReflectionUtil.getTypeDescriptor(field.getType())) == null) {
+                    continue;
+                }
+                if (owner.getWrapped().isReachable() && owner.getHub().getClassInitializationInfo() != null && owner.isInitialized()) {
+                    if (factory) {
+                        addUnique(roots, descriptor, field);
+                    } else {
+                        addUnique(constants, descriptor + "." + field.getName(), field);
+                    }
                 }
             } else if (FACTORY.equals(JVMCIReflectionUtil.getTypeDescriptor(owner))) {
                 String expected = isDispatch(field) ? DISPATCH : MAP;
@@ -123,6 +136,16 @@ final class RoteHeapPaths {
             }
         }
         Map<JavaConstant, Path> index = new HashMap<>();
+        // Generated proxies pass a distinct message singleton for each operation. Identify it
+        // by its declaring field, including when all messages have the same implementation type.
+        for (var field : constants.values()) {
+            if (field != null && field.isValueAvailable(null) && reflection.readFieldValue(field, null) instanceof ImageHeapInstance value) {
+                var expected = constantType(JVMCIReflectionUtil.getTypeDescriptor(field.getDeclaringClass()), field.getName(), JVMCIReflectionUtil.getTypeDescriptor(field.getType()));
+                if (JVMCIReflectionUtil.getTypeDescriptor(value.getType()).equals(expected) && field.getType().getWrapped().isAssignableFrom(value.getType())) {
+                    addUnique(index, CompressibleConstant.uncompress(value), new Path(field, null));
+                }
+            }
+        }
         for (var root : roots.values()) {
             if (root == null) {
                 continue;
@@ -158,12 +181,32 @@ final class RoteHeapPaths {
         return field.getName().equals("dispatchLibrary");
     }
 
+    static String constantType(String owner, String name, String declaredType) {
+        if (UNSAFE.equals(owner) && UNSAFE.equals(declaredType) && name.equals("theUnsafe")) {
+            return UNSAFE;
+        }
+        return INTEROP.equals(owner) && MESSAGE.equals(declaredType) && isMessageName(name) ? MESSAGE_IMPL : null;
+    }
+
+    private static boolean isMessageName(String name) {
+        int suffix = name.lastIndexOf('_');
+        if (suffix < 1 || suffix + 1 == name.length()) {
+            return false;
+        }
+        for (int i = suffix + 1; i < name.length(); i++) {
+            if (name.charAt(i) < '0' || name.charAt(i) > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static boolean candidate(String name, int modifiers) {
         if (!Modifier.isPrivate(modifiers) || !Modifier.isFinal(modifiers)) {
             return false;
         }
         if (Modifier.isStatic(modifiers)) {
-            return name.equals("INSTANCE");
+            return name.equals("INSTANCE") || name.equals("theUnsafe") || isMessageName(name);
         }
         return name.equals("uncachedCache") || name.equals("cachedCache") || name.equals("exportCache") || name.equals("dispatchLibrary");
     }

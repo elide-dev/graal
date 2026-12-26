@@ -163,7 +163,10 @@ public final class PlatformGraphCache {
     private record Entry(String config, byte[] code, int count, byte[] bindings, String dictionary, int offset, byte[] encoding, boolean positions, boolean trivial) {
     }
 
-    private record InstalledIndex(String catalog, byte[] contents) {
+    private static final String TRUFFLE_RUNTIME = "lib/truffle/builder/truffle-runtime-svm.jar";
+    private String truffleRuntimeBinding;
+
+    private record InstalledIndex(String catalog, byte[] contents, String truffleRuntime) {
     }
 
     private PlatformGraphCache(Path output, boolean finalGraphs) {
@@ -361,6 +364,9 @@ public final class PlatformGraphCache {
             // Keep only the verified JAR bindings after the graph cache closes. Directories and
             // owners supplied by multiple inputs cannot participate in native code reuse.
             String sdk = HexFormat.of().formatHex(RoteDependency.sha256().digest(platform.contents));
+            if (platform.truffleRuntime != null) {
+                truffleRuntimeBinding = sdk + "/" + platform.truffleRuntime;
+            }
             var bindings = new HashMap<Path, Artifact>();
             dependencies.forEach((owner, cache) -> {
                 RoteDependency index = cache.dependency;
@@ -380,6 +386,12 @@ public final class PlatformGraphCache {
             var input = artifacts.get(JVMCIReflectionUtil.getTypeDescriptor(owner));
             if (input != null && input.index.matches(GuestAccess.get().getCodeSourceLocation(owner.getWrapped()))) {
                 return input.binding;
+            }
+            // Truffle stamps can narrow to an implementation supplied by the builder itself.
+            // Bind it only when validatedIndex checked this exact SDK JAR.
+            if (input == null && truffleRuntimeBinding != null && "org.graalvm.truffle.runtime.svm".equals(GuestAccess.get().getModule(owner.getWrapped()).getName()) &&
+                            RoteMethodPack.matchesSDKJar(TRUFFLE_RUNTIME, GuestAccess.get().getCodeSourceLocation(owner.getWrapped()))) {
+                return truffleRuntimeBinding;
             }
         }
         return null;
@@ -480,7 +492,7 @@ public final class PlatformGraphCache {
                 validateFile(home.resolve(name), index.getProperty(name));
             }
         }
-        return new InstalledIndex(catalog, contents);
+        return new InstalledIndex(catalog, contents, index.getProperty(TRUFFLE_RUNTIME));
     }
 
     private static void validateFile(Path path, String expected) throws IOException {

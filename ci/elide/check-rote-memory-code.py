@@ -11,6 +11,16 @@ MODEL = """package model;
 import jdk.internal.misc.Unsafe;
 
 public final class Model {
+    public static final class Pair {
+        public final int first;
+        public final Object second;
+
+        public Pair(int first, Object second) {
+            this.first = first;
+            this.second = second;
+        }
+    }
+
     public enum Choice { YES, NO }
     public static final Choice PICK = Boolean.getBoolean("probe.other") ? Choice.NO : Choice.YES;
     public static final Unsafe U = Unsafe.getUnsafe();
@@ -48,6 +58,12 @@ PROBES = {
     "ref": raw("getReference", "Object", "OBJECT"),
     "locked": "int run(Object g, int x) { synchronized (g) { return x * 47; } }",
     "nested": "int run(Object g, int x) { synchronized (g) { return Model.opaque(g, x); } }",
+    "pair": "Model.Pair run(int x, Object second) { return new Model.Pair(x, second); }",
+    "ints": "int[] run(int n, int x) { int[] a = new int[n]; a[0] = x; return a; }",
+    "refarray": "Object[] run(Object x) { return new Object[] { x, null, x }; }",
+    "unbox": "int run(Integer x) { return x.intValue(); }",
+    "fence": "void run(Object x) { java.lang.ref.Reference.reachabilityFence(x); }",
+    "isarray": "boolean run(Class<?> x) { return x.isArray(); }",
     "empty": "java.util.List<?> run() { return java.util.Collections.emptyList(); }",
     "choice": "Model.Choice run(int x) { return x < 0 ? Model.Choice.YES : Model.Choice.NO; }",
     "choicehash": "int run() { return Model.Choice.YES.hashCode(); }",
@@ -89,6 +105,22 @@ public final class Runner {
         first.join();
         second.join();
         if (Model.counter != 4000) throw new AssertionError("lost monitor updates");
+        Model.Pair result = pair.Probe.run(x, g);
+        System.out.println(result.first);
+        if (result.second != g) throw new AssertionError("wrong instance field");
+        System.out.println(java.util.Arrays.toString(ints.Probe.run((x & 3) + 1, x)));
+        Object[] objects = refarray.Probe.run(g);
+        if (objects[0] != g || objects[1] != null || objects[2] != g) throw new AssertionError("wrong array");
+        System.out.println(unbox.Probe.run(x));
+        try {
+            unbox.Probe.run(null);
+            throw new AssertionError("unboxed null");
+        } catch (NullPointerException expected) {
+            System.out.println("null");
+        }
+        fence.Probe.run(result);
+        System.out.println(isarray.Probe.run(objects.getClass()));
+        System.out.println(isarray.Probe.run(g.getClass()));
         System.out.println(empty.Probe.run() == java.util.Collections.emptyList());
         Model.Choice selected = choice.Probe.run(x);
         System.out.println(selected.name());

@@ -36,6 +36,10 @@ public class RoteHeapPathsTest {
         int member = Modifier.PRIVATE | Modifier.FINAL;
         int root = member | Modifier.STATIC;
         Assert.assertTrue(RoteHeapPaths.candidate("INSTANCE", root));
+        Assert.assertTrue(RoteHeapPaths.candidate("IS_NULL_0", root));
+        Assert.assertTrue(RoteHeapPaths.candidate("theUnsafe", root));
+        Assert.assertFalse(RoteHeapPaths.candidate("IS_NULL_0", member));
+        Assert.assertFalse(RoteHeapPaths.candidate("theUnsafe", member));
         Assert.assertFalse(RoteHeapPaths.candidate("INSTANCE", member));
         Assert.assertFalse(RoteHeapPaths.candidate("INSTANCE", Modifier.PRIVATE | Modifier.STATIC));
         Assert.assertFalse(RoteHeapPaths.candidate("INSTANCE", Modifier.PUBLIC | Modifier.STATIC | Modifier.FINAL));
@@ -47,6 +51,23 @@ public class RoteHeapPathsTest {
             Assert.assertFalse(RoteHeapPaths.candidate(name, root));
             Assert.assertFalse(RoteHeapPaths.candidate(name, Modifier.PRIVATE));
         }
+    }
+
+    @Test
+    public void bindGeneratedMessageAndUnsafeSingletonsByExactType() {
+        String owner = "Lcom/oracle/truffle/api/interop/InteropLibraryGen;";
+        String message = "Lcom/oracle/truffle/api/library/Message;";
+        String impl = "Lcom/oracle/truffle/api/interop/InteropLibraryGen$MessageImpl;";
+        String unsafe = "Lsun/misc/Unsafe;";
+        Assert.assertEquals(impl, RoteHeapPaths.constantType(owner, "IS_NULL_0", message));
+        Assert.assertEquals(impl, RoteHeapPaths.constantType(owner, "READ_MEMBER_101", message));
+        Assert.assertNull(RoteHeapPaths.constantType(owner, "IS_NULL_", message));
+        Assert.assertNull(RoteHeapPaths.constantType(owner, "IS_NULL_0X", message));
+        Assert.assertNull(RoteHeapPaths.constantType(owner, "IS_NULL_0", impl));
+        Assert.assertNull(RoteHeapPaths.constantType(impl, "IS_NULL_0", message));
+        Assert.assertEquals(unsafe, RoteHeapPaths.constantType(unsafe, "theUnsafe", unsafe));
+        Assert.assertNull(RoteHeapPaths.constantType(unsafe, "unsafe", unsafe));
+        Assert.assertNull(RoteHeapPaths.constantType(owner, "theUnsafe", unsafe));
     }
 
     @Test

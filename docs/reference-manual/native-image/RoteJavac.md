@@ -397,6 +397,11 @@ The builder can reuse `Class.isInstance` and `Class.cast` when the application s
 This includes checks against a receiver class cached by a Truffle library.
 If a later optimization turns a dynamic subtype check into a check that depends on a build-specific type ID, the builder excludes the method from the archive.
 
+Native Image can also reuse methods that allocate ordinary objects or arrays, unbox values, or call `Reference.reachabilityFence`.
+For allocations, the builder checks the layout of the allocated type and whether the method uses a thread-local allocation buffer.
+For example, a method that returns a new `Object[]` can match when its elements come from the caller.
+The builder compiles the method normally if a store requires an additional type check that the archive cannot represent.
+
 On AMD64, the builder can also reuse selected loads and stores of `static volatile` fields of type `boolean`, `int`, or `long`.
 The builder resolves each reference to the field in the new image, even if adding another field moved it.
 The archive does not store the field's value.
@@ -408,9 +413,13 @@ For example, a system property can change the contents of an array during build-
 The builder recompiles a method that depends on the changed array.
 It can still reuse unrelated methods.
 
-Generated Truffle dispatch code can refer to a library factory or one of its caches.
+Generated Truffle dispatch code can refer to a library factory, one of its caches, or a message used by a proxy.
+Different messages can have the same implementation class.
+The builder identifies each message by its static field in `InteropLibraryGen`.
 For example, `InteropLibraryGen.INSTANCE.uncachedCache` identifies a particular cache, even when multiple factories use the same map implementation.
 Native Image matches each reference to a unique field path in the current image and uses that image's object.
+On AMD64, a dispatch method can also read the backing table of a `ConcurrentHashMap` directly.
+The builder checks the load instruction and field offset before it redirects the load to the current map.
 The archive contains no cache entries.
 If the path changes or becomes ambiguous, Native Image compiles the method normally.
 

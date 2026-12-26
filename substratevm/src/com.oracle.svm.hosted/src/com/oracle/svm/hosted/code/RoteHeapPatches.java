@@ -268,6 +268,13 @@ final class RoteHeapPatches {
         if (validHeapLoad(code, size, operand - 3, base.encoding())) {
             return 3;
         }
+        var load = bindings.heapObjects.fieldLoad(constant);
+        if (load != null) {
+            int offset = load.kind() == JavaKind.Byte ? 4 : 3;
+            if (validFieldLoad(code, size, operand - offset, base.encoding(), load.kind(), ObjectLayout.singleton().getReferenceSize(), load.offset())) {
+                return offset;
+            }
+        }
         var thread = registers.getThreadRegister();
         int fieldOffset = bindings.monitors.executingThreadOffset(constant);
         if (thread != null && validThreadCompare(code, size, operand - 3, base.encoding(), thread.encoding(), fieldOffset)) {
@@ -288,6 +295,20 @@ final class RoteHeapPatches {
     static boolean displacementEquals(byte[] code, int operand, int value) {
         return value >= 0 && (code[operand] & 255) == (value & 255) && (code[operand + 1] & 255) == ((value >>> 8) & 255) &&
                         (code[operand + 2] & 255) == ((value >>> 16) & 255) && (code[operand + 3] & 255) == (value >>> 24);
+    }
+
+    // MOV reg, [heapBase + table] or MOVSX reg, byte ptr [heapBase + coder].
+    static boolean validFieldLoad(byte[] code, int size, int pc, int heap, JavaKind kind, int referenceSize, int field) {
+        boolean signedByte = kind == JavaKind.Byte;
+        int offset = signedByte ? 4 : 3;
+        if (pc < 0 || size < offset + Integer.BYTES || size > code.length || pc > size - offset - Integer.BYTES ||
+                        heap < 0 || heap > 15 || (heap & 7) == 4 || field <= 0 ||
+                        !signedByte && (kind != JavaKind.Object || referenceSize != Integer.BYTES && referenceSize != Long.BYTES)) {
+            return false;
+        }
+        int rex = (!signedByte && referenceSize == Long.BYTES ? 0x48 : 0x40) | (heap >>> 3);
+        return (code[pc] & 0xfb) == rex && (signedByte ? code[pc + 1] == 0x0f && code[pc + 2] == (byte) 0xbe : code[pc + 1] == (byte) 0x8b) &&
+                        (code[pc + offset - 1] & 0xc7) == (0x80 | (heap & 7)) && displacementEquals(code, pc + offset, field);
     }
 
     // CMP thread, [heapBase + OpInProgress.executingThread]. The snippet reads the
