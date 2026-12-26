@@ -59,8 +59,10 @@ import com.oracle.truffle.regex.tregex.TRegexCompiler;
 import com.oracle.truffle.regex.tregex.buffer.CompilationBuffer;
 import com.oracle.truffle.regex.tregex.parser.RegexFlavor;
 import com.oracle.truffle.regex.tregex.parser.RegexParser;
+import com.oracle.truffle.regex.tregex.parser.RegexProgramSize;
 import com.oracle.truffle.regex.tregex.parser.RegexValidator;
 import com.oracle.truffle.regex.tregex.parser.ast.GroupBoundaries;
+import com.oracle.truffle.regex.tregex.parser.ast.RegexAST;
 import com.oracle.truffle.regex.tregex.string.Encoding;
 import com.oracle.truffle.regex.util.TruffleNull;
 
@@ -78,6 +80,9 @@ import com.oracle.truffle.regex.util.TruffleNull;
  * <ul>
  * <li>a {@link TruffleNull} object, indicating that TRegex cannot handle the given regex</li>
  * <li>a {@link RegexObject}, which can be used to match the given regex</li>
+ * <li>a {@link RegexAnalysisObject} for an RE2 pattern with {@link RegexOptions#Analyze}</li>
+ * <li>a {@link RegexProgramSizeException} with type {@link ExceptionType#RUNTIME_ERROR} if an
+ * RE2 pattern exceeds {@link RegexOptions#MaxProgramSize}</li>
  * <li>a {@link RegexSyntaxException} may be thrown to indicate a syntax error. This exception is an
  * {@link AbstractTruffleException} with exception type {@link ExceptionType#PARSE_ERROR}.</li>
  * </ul>
@@ -202,6 +207,14 @@ public final class RegexLanguage extends TruffleLanguage<RegexLanguage.RegexCont
             return TruffleNull.INSTANCE;
         }
         try {
+            if (source.getOptions().isAnalyze()) {
+                RegexFlavor flavor = source.getOptions().getFlavor();
+                RegexParser parser = flavor.createParser(this, source, new CompilationBuffer(source.getEncoding()));
+                RegexAST ast = parser.parse();
+                long programSize = RegexProgramSize.compute(ast);
+                RegexProgramSizeException.check(programSize, source.getOptions());
+                return new RegexAnalysisObject(programSize, ast.getNumberOfCaptureGroups());
+            }
             return TRegexCompiler.compile(this, source);
         } catch (UnsupportedRegexException e) {
             return TruffleNull.INSTANCE;

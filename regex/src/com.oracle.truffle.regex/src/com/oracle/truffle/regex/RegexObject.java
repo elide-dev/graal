@@ -64,6 +64,7 @@ import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.strings.TruffleString;
 import com.oracle.truffle.regex.literal.LiteralRegexExecNode;
 import com.oracle.truffle.regex.result.RegexResult;
+import com.oracle.truffle.regex.tregex.parser.RegexProgramSize;
 import com.oracle.truffle.regex.util.TruffleReadOnlyKeysArray;
 
 /**
@@ -128,11 +129,14 @@ import com.oracle.truffle.regex.util.TruffleReadOnlyKeysArray;
  * <li>{@code boolean isBacktracking}: whether or not matching with this regular expression will use
  * backtracking when matching, which could result in an exponential runtime in the worst case
  * scenario</li>
+ * <li>{@code long programSize} (RE2 only): the {@linkplain RegexProgramSize program size}, for
+ * checking a stricter complexity budget on a cache hit.</li>
+ * <li>{@code int programSizeVersion} (RE2 only): the version of the program size definition.</li>
  * </ol>
  * <p>
  */
 @ExportLibrary(InteropLibrary.class)
-public final class RegexObject extends AbstractConstantKeysObject {
+public sealed class RegexObject extends AbstractConstantKeysObject {
 
     static final String PROP_EXEC = "exec";
     static final String PROP_EXEC_BOOLEAN = "execBoolean";
@@ -150,6 +154,53 @@ public final class RegexObject extends AbstractConstantKeysObject {
     private final RootCallTarget execRootCallTarget;
     private final RootCallTarget execBooleanRootCallTarget;
     private final boolean backtracking;
+
+    public static RegexObject create(RegexLanguage language, RegexSource source, RegexExecNode execNode, AbstractRegexObject flags, int numberOfCaptureGroups,
+                    AbstractRegexObject namedCaptureGroups, long programSize) {
+        if (programSize >= 0) {
+            return new RE2RegexObject(language, source, execNode, flags, numberOfCaptureGroups, namedCaptureGroups, programSize);
+        }
+        return new RegexObject(language, source, execNode, flags, numberOfCaptureGroups, namedCaptureGroups);
+    }
+
+    // AbstractConstantKeysObject caches readable members by exact receiver class. Keep the extra
+    // members and their storage specific to RE2 objects.
+    private static final class RE2RegexObject extends RegexObject {
+        private static final String PROP_PROGRAM_SIZE = "programSize";
+        private static final String PROP_PROGRAM_SIZE_VERSION = "programSizeVersion";
+        private static final TruffleReadOnlyKeysArray RE2_KEYS = new TruffleReadOnlyKeysArray(PROP_EXEC, PROP_EXEC_BOOLEAN, PROP_PATTERN, PROP_FLAGS, PROP_GROUP_COUNT, PROP_GROUPS, PROP_IS_BACKTRACKING,
+                        PROP_PROGRAM_SIZE, PROP_PROGRAM_SIZE_VERSION);
+
+        private final long programSize;
+
+        RE2RegexObject(RegexLanguage language, RegexSource source, RegexExecNode execNode, AbstractRegexObject flags, int numberOfCaptureGroups, AbstractRegexObject namedCaptureGroups,
+                        long programSize) {
+            super(language, source, execNode, flags, numberOfCaptureGroups, namedCaptureGroups);
+            this.programSize = programSize;
+        }
+
+        @Override
+        public TruffleReadOnlyKeysArray getKeys() {
+            return RE2_KEYS;
+        }
+
+        @Override
+        public boolean isMemberReadableImpl(String symbol) {
+            return PROP_PROGRAM_SIZE.equals(symbol) || PROP_PROGRAM_SIZE_VERSION.equals(symbol) || super.isMemberReadableImpl(symbol);
+        }
+
+        @Override
+        public Object readMemberImpl(String symbol) throws UnknownIdentifierException {
+            switch (symbol) {
+                case PROP_PROGRAM_SIZE:
+                    return programSize;
+                case PROP_PROGRAM_SIZE_VERSION:
+                    return RegexProgramSize.VERSION;
+                default:
+                    return super.readMemberImpl(symbol);
+            }
+        }
+    }
 
     public RegexObject(RegexLanguage language, RegexSource source, RegexExecNode execNode, AbstractRegexObject flags, int numberOfCaptureGroups, AbstractRegexObject namedCaptureGroups) {
         this.source = source;

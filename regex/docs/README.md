@@ -16,6 +16,8 @@ following results:
 * a (Truffle) null value, indicating that TRegex cannot handle the given regex.
 * a "compiled regex" (`RegexObject`) object, which can be used to match the given regex.
 * a Truffle `PARSE_ERROR` exception may be thrown to indicate a syntax error.
+* an [RE2 analysis result](RE2ProgramSize.md) when you enable `Analyze`.
+* a Truffle `RUNTIME_ERROR` exception with `errorCode` equal to `MAX_PROGRAM_SIZE` if the pattern exceeds your RE2 budget.
 
 An example of how to parse a regular expression:
 
@@ -39,12 +41,13 @@ if (InteropLibrary.getUncached().isNull(regex)) {
 ### The compiled regex object
 
 A `RegexObject` represents a compiled regular expression that can be used to match against input strings. It exposes the
-following three properties:
+following members:
 
 * `pattern`: the source string of the compiled regular expression.
 * `flags`: an object representing the set of flags passed to the regular expression compiler, depending on the flavor of
   regular expressions used.
 * `groupCount`: the number of capture groups present in the regular expression, including group 0.
+* `programSize` and `programSizeVersion` expose the [RE2 program size](RE2ProgramSize.md) and its version for the RE2 flavor.
 * `groups`: a map of all named capture groups to their respective group number, or a null value if the expression does
   not contain named capture groups.
 * `exec`: an executable method that matches the compiled regular expression against a string. The method accepts two
@@ -107,6 +110,9 @@ These options define how TRegex should interpret a given regular expression:
   * `LATIN-1`
   * `BYTES` (equivalent to `LATIN-1`)
 * `Validate`: don't generate a regex matcher object, just check the regex for syntax errors.
+* `Analyze` (RE2 only) returns the [RE2 program size](RE2ProgramSize.md) and capture group count without generating a matcher.
+* `MaxProgramSize` (RE2 only) rejects patterns that exceed a [program size budget](RE2ProgramSize.md).
+  The default value of `0` disables this limit.
 * `U180EWhitespace`: treat `0x180E MONGOLIAN VOWEL SEPARATOR` as part of `\s`. This is a legacy feature for languages
   using a Unicode standard older than 6.3, such as ECMAScript 6 and older.
 
@@ -122,7 +128,7 @@ These options define how TRegex should interpret a given regular expression:
   relevant data structures in JSON, GraphViz and LaTex format.
 * `StepExecution`: dump tracing information about all DFA matcher runs.
 
-All options except `Flavor` and `Encoding` are boolean and `false` by default.
+The boolean options listed above default to `false`.
 
 ### RE2 Flavor
 
