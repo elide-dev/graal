@@ -552,7 +552,7 @@ public class WordOperationPlugin implements NodePlugin, TypePlugin, InlineInvoke
                         op == Opcode.WRITE_POINTER_VOLATILE : op;
         assert op != Opcode.INITIALIZE || location.isInit() : "must use init location for initializing";
 
-        final BarrierType barrier = (op == Word.Opcode.WRITE_BARRIERED ? BarrierType.UNKNOWN : BarrierType.NONE);
+        final BarrierType barrier = (op == Word.Opcode.WRITE_BARRIERED && writeKind.isObject() ? BarrierType.UNKNOWN : BarrierType.NONE);
         final boolean compressible = (op == Word.Opcode.WRITE_OBJECT || op == Word.Opcode.WRITE_BARRIERED);
         final boolean hasSideEffect = (op != Word.Opcode.WRITE_POINTER_SIDE_EFFECT_FREE);
         final MemoryOrderMode memoryOrder = op == Word.Opcode.WRITE_POINTER_VOLATILE ? MemoryOrderMode.VOLATILE : MemoryOrderMode.PLAIN;
