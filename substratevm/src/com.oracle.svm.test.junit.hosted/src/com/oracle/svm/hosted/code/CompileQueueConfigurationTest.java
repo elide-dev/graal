@@ -35,6 +35,7 @@ import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.HostedOptimisticAliasingAnalysis;
 import com.oracle.svm.core.graal.phases.DeadStoreRemovalPhase;
 import com.oracle.svm.core.graal.phases.RemoveUnwindPhase;
+import com.oracle.svm.hosted.SubstrateOutlineBytecodeHandlerPhase;
 import com.oracle.svm.hosted.code.CompileQueue.InliningTuning;
 
 import jdk.graal.compiler.core.common.GraalOptions;
@@ -90,11 +91,17 @@ public class CompileQueueConfigurationTest {
         // If priority inlining is enabled the host inliner alone is insufficient.
         Assert.assertEquals(-1, RoteInliningContext.boundary(high, true));
 
+        high.insertBeforePhase(DeadStoreRemovalPhase.class, new SubstrateOutlineBytecodeHandlerPhase(null, null));
+        Assert.assertEquals(4, RoteInliningContext.boundary(high, false));
+        high.removePhase(SubstrateOutlineBytecodeHandlerPhase.class);
+        high.prependPhase(new SubstrateOutlineBytecodeHandlerPhase(null, null));
+        Assert.assertEquals(4, RoteInliningContext.boundary(high, false));
+
         var nested = new PhaseSuite<HighTierContext>();
         nested.appendPhase(new TestHostInliningPhase());
         high.appendPhase(nested);
         Assert.assertEquals(-1, RoteInliningContext.boundary(high, false));
-        Assert.assertEquals(4, high.getPhases().size());
+        Assert.assertEquals(5, high.getPhases().size());
     }
 
     @Test

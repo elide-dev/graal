@@ -31,6 +31,8 @@ class Fixture:
                       "-J-Dsvm.graphCache=true", "-J-Dsvm.graphCache.trace=true", "-J-Dsvm.roteBitcode=false",
                       f"-J-Dsvm.rote.cacheDir={root / 'cache'}", "-H:+UnlockExperimentalVMOptions",
                       "-H:NeverInline=dep.Caller.*", "-H:+PrintMethodFlowProfile", "-H:-UnlockExperimentalVMOptions"]
+        if options.no_priority:
+            self.flags.extend(["-H:+UnlockExperimentalVMOptions", "-H:-AOTPriorityInline", "-H:-UnlockExperimentalVMOptions"])
         if options.explain:
             self.flags.append("-J-Dsvm.roteCode.explain=true")
         if options.heap:
@@ -255,6 +257,7 @@ def main():
     parser.add_argument("--heap")
     parser.add_argument("--explain", action="store_true", help="Split graph misses by the first rejection in the compilation profile")
     parser.add_argument("--truffle", action="store_true", help="Exercise Truffle host inlining and guest deoptimization")
+    parser.add_argument("--no-priority", action="store_true", help="Exercise the Truffle host inliner without priority inlining")
     parser.add_argument("--truffle-classpath", help="Truffle and SDK JARs for --truffle (defaults to mx build outputs)")
     parser.add_argument("--nested", action="store_true", help="Force nested inlining through an unchanged intermediate JAR")
     parser.add_argument("--pairs", type=int, default=1, help="Number of baseline and warm pairs, with alternating order")
@@ -262,8 +265,8 @@ def main():
     parser.add_argument("--roots", type=int, default=64)
     parser.add_argument("--work-dir", type=Path, help="Keep intermediate files in a new subdirectory here")
     options = parser.parse_args()
-    if options.truffle_classpath and not options.truffle:
-        parser.error("--truffle-classpath requires --truffle")
+    if (options.truffle_classpath or options.no_priority) and not options.truffle:
+        parser.error("--truffle-classpath and --no-priority require --truffle")
     if not sys.platform.startswith("linux"):
         parser.error("This benchmark requires Linux thread CPU time")
     if not 4 <= options.roots <= 512 or options.parallelism < 1 or options.pairs < 1:

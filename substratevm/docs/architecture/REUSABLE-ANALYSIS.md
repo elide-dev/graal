@@ -713,7 +713,9 @@ This format adds no files to the deployed application.
 For explicit archives with `-J-Dsvm.graphCache=true`, [RoteInliningContext](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteInliningContext.java) splits the high-tier phase list for a method with an eligible direct call.
 The builder recognizes the hosted priority inliner and the optional Truffle host inliner that precedes it.
 With priority inlining disabled, it also recognizes the Truffle host inliner alone.
-Dead store removal and unwind removal must immediately follow the last inliner.
+Both the Truffle and bytecode handler features prepend phases.
+When only the host inliner runs, the bytecode handler outlining phase can run immediately before or after it.
+The cache checks the graph after the inliners, handler outlining, dead store removal and unwind removal.
 The builder declines the split for an unknown sequence or an untracked inliner.
 The split uses private phase lists so concurrent compilation tasks can share the original suite.
 
@@ -743,7 +745,8 @@ Use `--nested` to put an unchanged intermediate JAR between the caller and the m
 Use `--truffle --nested` to exercise host inlining with the optimizing Truffle runtime.
 The test stages indexed copies of the Truffle API and runtime JARs, marks the probe methods with `@InliningRoot`, and disables priority inlining for the helpers.
 It requires the host inliner to load the callee graphs and checks that no helper needs a standalone compilation at `-O3`.
-Each binary also runs a guest call target through compilation, deoptimization, and recompilation.
+Each Truffle binary also runs a guest call target through compilation, deoptimization, and recompilation.
+Add `--no-priority` to test the host inliner with priority inlining disabled.
 The test uses the local `mx` build outputs by default.
 Pass `--truffle-classpath` to supply compatible Truffle and SDK JARs.
 

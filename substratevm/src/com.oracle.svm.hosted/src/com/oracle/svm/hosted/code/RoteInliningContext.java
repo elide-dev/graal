@@ -31,6 +31,7 @@ import java.util.Set;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.graal.phases.DeadStoreRemovalPhase;
 import com.oracle.svm.core.graal.phases.RemoveUnwindPhase;
+import com.oracle.svm.hosted.SubstrateOutlineBytecodeHandlerPhase;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.phases.priorityinline.SubstratePriorityInliningPhase;
 
@@ -86,7 +87,8 @@ public final class RoteInliningContext extends HighTierContext {
             return true;
         }
         var phases = suites.getHighTier().getPhases();
-        return !phases.isEmpty() && phases.getFirst() instanceof TrackedHostInliner;
+        int first = !phases.isEmpty() && phases.getFirst() instanceof SubstrateOutlineBytecodeHandlerPhase ? 1 : 0;
+        return first < phases.size() && phases.get(first) instanceof TrackedHostInliner;
     }
 
     /*
@@ -101,7 +103,7 @@ public final class RoteInliningContext extends HighTierContext {
             var phase = phases.get(i);
             if (phase instanceof AbstractInliningPhase) {
                 // TruffleFeature can prepend the host inliner to the hosted high tier.
-                if (i == 0 && phase instanceof TrackedHostInliner) {
+                if ((i == 0 || i == 1 && phases.getFirst() instanceof SubstrateOutlineBytecodeHandlerPhase) && phase instanceof TrackedHostInliner) {
                     if (!priority) {
                         inliner = i;
                     }
@@ -117,10 +119,19 @@ public final class RoteInliningContext extends HighTierContext {
                 return -1;
             }
         }
-        if (inliner < 0 || inliner + 2 >= phases.size() || !(phases.get(inliner + 1) instanceof DeadStoreRemovalPhase) || !(phases.get(inliner + 2) instanceof RemoveUnwindPhase)) {
+        if (inliner < 0) {
             return -1;
         }
-        return inliner + 3;
+        int cleanup = inliner + 1;
+        // BytecodeHandlerFeature and TruffleFeature both prepend phases. With no
+        // priority inliner the handler outliner can sit between host inlining and cleanup.
+        if (!priority && inliner == 0 && cleanup < phases.size() && phases.get(cleanup) instanceof SubstrateOutlineBytecodeHandlerPhase) {
+            cleanup++;
+        }
+        if (cleanup + 1 >= phases.size() || !(phases.get(cleanup) instanceof DeadStoreRemovalPhase) || !(phases.get(cleanup + 1) instanceof RemoveUnwindPhase)) {
+            return -1;
+        }
+        return cleanup + 2;
     }
 
     private static boolean hasInliner(PhaseSuite<?> suite) {

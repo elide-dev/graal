@@ -265,7 +265,7 @@ The phases are `hosted_parse`, `inline`, and `compile`.
 The `tasks` column counts completed measurements.
 The `cpu_ns` column reports worker CPU time, or `worker_ns` reports elapsed worker time when the CPU counter is unavailable.
 The `code_reused` outcome identifies a hit before high-tier optimization.
-For explicit archives, `code_post_inline_record`, `code_post_inline_verify`, and `code_post_inline_reused` identify recordings, verification matches, and reuse after priority inlining.
+For explicit archives, `code_post_inline_record`, `code_post_inline_verify`, and `code_post_inline_reused` identify recordings, verification matches, and reuse after hosted inlining.
 When the Truffle host inliner loads a callee graph, the corresponding outcomes are `code_post_host_inline_record`, `code_post_host_inline_verify`, and `code_post_host_inline_reused`.
 These outcomes indicate that the inliner examined a callee, even if it eventually retained the call.
 A hit at this stage includes time spent running the inliners and binding the entry.
