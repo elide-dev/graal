@@ -85,6 +85,7 @@ import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompressEncoding;
+import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.util.Providers;
@@ -131,6 +132,7 @@ final class RoteCompilationCache {
     private final LongAdder dependencyRestores = new LongAdder();
     private final Predicate<ResolvedJavaMethod> reduceExceptions = ReduceImplicitExceptionStackTraceInformationPhase.reductionPolicy();
     private final String configuration;
+    private final RoteHeapPaths paths;
 
     // The last two flags describe this recording. On read, derive provenance and the
     // compilation stage from the live graph, never from the archive.
@@ -195,7 +197,8 @@ final class RoteCompilationCache {
         }
     }
 
-    private RoteCompilationCache(Path output, boolean recording, String features) {
+    private RoteCompilationCache(Path output, boolean recording, String features, HostedUniverse universe) {
+        paths = new RoteHeapPaths(universe);
         this.output = output;
         this.recording = recording;
         configuration = configuration() + "/" + features;
@@ -235,7 +238,7 @@ final class RoteCompilationCache {
                 features.add(name);
             });
             String registrationOrder = Digest.digest(String.join("\0", features));
-            RoteCompilationCache cache = new RoteCompilationCache(write == null ? null : Path.of(write), write != null && read == null, registrationOrder);
+            RoteCompilationCache cache = new RoteCompilationCache(write == null ? null : Path.of(write), write != null && read == null, registrationOrder, universe);
             if (cache.recording) {
                 if (DEPENDENCIES) {
                     cache.symbols = new MethodSymbols(universe);
@@ -452,6 +455,10 @@ final class RoteCompilationCache {
             this.identityHashQueries = bindings.identityHashes.isEmpty() ? 0 : HostedConstantReflectionProvider.identityHashQueries();
         }
 
+        DebugCloseable observeFieldReads() {
+            return bindings.heapObjects.observeFieldReads();
+        }
+
         boolean restore(CompilationResult result) {
             if (previous == null) {
                 return false;
@@ -486,6 +493,13 @@ final class RoteCompilationCache {
 
         void capture(CompilationResult result) {
             if (previous != null && (!verify || !decoded)) {
+                return;
+            }
+            // A late constant fold could bake a value from mutable state into the code.
+            // The key identifies the object, but deliberately excludes its contents.
+            if (bindings.heapObjects.readSymbolicField()) {
+                outcome(sample, "code_heap_fold");
+                rejected.increment();
                 return;
             }
             // A dynamic subtype check can become a static check after unrolling. Its numeric
@@ -607,7 +621,7 @@ final class RoteCompilationCache {
                 }
             }
         }
-        var bindings = new CompilationGraphFingerprint.Bindings(providers);
+        var bindings = new CompilationGraphFingerprint.Bindings(providers, paths);
         var fingerprint = CompilationGraphFingerprint.compute(method, graph, callees, bindings);
         if (fingerprint.bytes() == null) {
             if (sample != null) {

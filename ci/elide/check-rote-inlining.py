@@ -4,16 +4,99 @@
 import argparse
 from collections import Counter
 import csv
+import io
 import os
 from pathlib import Path
 import runpy
-import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 import zipfile
+
+
+INTEROP_PROBE = """\
+import com.oracle.truffle.api.frame.VirtualFrame;
+import com.oracle.truffle.api.interop.InteropLibrary;
+import com.oracle.truffle.api.nodes.RootNode;
+
+final class InteropProbe extends RootNode {
+    @Child private InteropLibrary cached = InteropLibrary.getFactory().createDispatched(1);
+
+    InteropProbe() {
+        super(null);
+    }
+
+    @Override
+    public Object execute(VirtualFrame frame) {
+        // A second receiver class exceeds the limit and installs CachedToUncachedDispatch.
+        for (InteropLibrary library : new InteropLibrary[] {cached, InteropLibrary.getUncached()}) {
+            for (Object value : new Object[] {"a", 42, true, "b", -1, false}) {
+                if (library.isNull(value) || library.isString(value) != (value instanceof String) ||
+                                library.isNumber(value) != (value instanceof Integer) || library.isBoolean(value) != (value instanceof Boolean)) {
+                    throw new AssertionError("Incorrect interop dispatch for " + value);
+                }
+            }
+        }
+        return true;
+    }
+}
+"""
+
+
+def interop_archive(source, destination=None):
+    # Read only the envelope written by RoteCompilationCache. Preserve the original
+    # modified UTF strings, target identity and unpatched compilation bytes verbatim.
+    data = source.read_bytes()
+    stream = io.BytesIO(data)
+
+    def read(size):
+        chunk = stream.read(size)
+        if len(chunk) != size:
+            raise ValueError(f"Truncated Rote archive in {source}")
+        return chunk
+
+    def word():
+        return read(int.from_bytes(read(2), "big"))
+
+    if word() != b"svm.rote.code.8":
+        raise ValueError(f"Unknown Rote code format in {source}")
+    word()  # target configuration
+    header = data[:stream.tell()]
+    owner = b"Lcom/oracle/truffle/api/interop/InteropLibraryGen"
+    groups = {name: owner + b"$" + name.encode() + b";." for name in ("UncachedDispatch", "CachedToUncachedDispatch", "Delegate")}
+    groups["access$"] = owner + b";.access$"
+    # Factory references also occur while specializing a cache and creating a proxy.
+    library = b"Lcom/oracle/truffle/api/library/"
+    groups["Interop specialization"] = owner + b"$CachedDispatch;.specialize("
+    groups["Reflection specialization"] = library + b"ReflectionLibraryGen$CachedDispatch;.specialize("
+    groups["Proxy export"] = library + b"LibraryFactory$ProxyExports;.createCached("
+    counts = dict.fromkeys(groups, 0)
+    selected = []
+    for _ in range(int.from_bytes(read(4), "big")):
+        start = stream.tell()
+        key = word()
+        word()  # graph fingerprint and options
+        read(int.from_bytes(read(4), "big"))
+        # The three accepts stubs already reuse without any factory binding.
+        if key.endswith(b";.accepts(Ljava/lang/Object;)Z"):
+            continue
+        # Only getDelegateLibrary accessors expose the factory. The other synthetic
+        # accessors test a message bit or read the delegate and predate symbolic binding.
+        if key.startswith(groups["access$"]) and not key.endswith(b")Lcom/oracle/truffle/api/library/Library;"):
+            continue
+        for group, prefix in groups.items():
+            if key.startswith(prefix):
+                counts[group] += 1
+                selected.append(data[start:stream.tell()])
+                break
+    if stream.tell() != len(data):
+        raise ValueError(f"Unexpected trailing bytes in {source}")
+    print(f"{source.name} Truffle dispatch entries {counts}", flush=True)
+    if destination and selected:
+        destination.write_bytes(header + len(selected).to_bytes(4, "big") + b"".join(selected))
+    return len(selected)
 
 
 class Fixture:
@@ -50,25 +133,12 @@ class Fixture:
         self.truffle = options.truffle
         if self.truffle:
             probe = runpy.run_path(str(Path(__file__).with_name("check-rote-truffle.py")))
-            truffle_cp = self.truffle_jars(probe["classpath"](explicit=options.truffle_classpath))
+            truffle_cp = probe["indexed_classpath"](home, root, options.truffle_classpath)
             probe_dir = root / "probe"
             probe_dir.mkdir()
             self.paths += os.pathsep + probe["prepare"](home, probe_dir, "TruffleProbe", truffle_cp)
             self.flags.extend(["--gc=serial", "--initialize-at-build-time=TruffleProbe", "-H:+UnlockExperimentalVMOptions",
                                "-H:-RuntimeClassLoading", "-H:-GraalJITCompileAtRuntime", "-H:-UnlockExperimentalVMOptions"])
-
-    def truffle_jars(self, classpath):
-        # Index copies only. The installed or mx-built libraries must stay untouched.
-        directory = self.root / "truffle"
-        directory.mkdir()
-        jars = []
-        for name in classpath.split(os.pathsep):
-            jar = Path(name)
-            if jar.name.startswith(("truffle-api", "truffle-runtime")):
-                jar = Path(shutil.copyfile(jar, directory / jar.name))
-                self.jdk("java", "-jar", self.producer, jar)
-            jars.append(str(jar))
-        return os.pathsep.join(jars)
 
     def jdk(self, tool, *args):
         subprocess.run([self.tools / tool, *args], cwd=self.root, check=True)
@@ -133,10 +203,11 @@ class Fixture:
         self.library("caller", "Caller.java", "package dep; public final class Caller {" + "".join(methods) + "}",
                      "-cp", self.paths)
 
-    def application(self, revision):
-        probe = "if (args.length == 0) { TruffleProbe.main(args); return; }" if self.truffle else ""
+    def application(self, revision, interop=False):
+        dispatch = "new InteropProbe().getCallTarget().call(); " if interop else ""
+        probe = f"if (args.length == 0) {{ {dispatch}TruffleProbe.main(args); return; }}" if self.truffle else ""
         calls = "\n".join(f"x = dep.Caller.run{i}(x, seed);" for i in range(self.roots))
-        (self.root / "Runner.java").write_text(f"""public final class Runner {{
+        (self.root / "Runner.java").write_text(f"""{INTEROP_PROBE if interop else ""}public final class Runner {{
             public static void main(String[] args) {{
                 {probe}
                 int seed = Integer.parseInt(args[0]);
@@ -188,7 +259,7 @@ class Fixture:
             raise RuntimeError(f"Expected {self.roots} independent caller compilations in {report}")
         return outcomes, cpu, truffle
 
-    def build(self, mode, outcome, expected, *flags):
+    def build(self, mode, outcome, expected, *flags, interop_entries=0):
         work = self.root / mode
         work.mkdir()
         image = work / "runner"
@@ -222,21 +293,41 @@ class Fixture:
             raise RuntimeError(f"{mode} expected {expected} {outcome} tasks, got {outcomes[outcome]}")
         if mode in ("changed", "repacked") and outcomes["code_graph"] != self.roots - self.stable:
             raise RuntimeError(f"Expected exact graph misses for the changed JAR in {mode}")
+        if interop_entries:
+            hits = sum(truffle[key] for key in ("code_reused", "code_post_inline_reused", "code_post_host_inline_reused"))
+            print(f"Isolated Truffle dispatch methods reused after editing the application {hits}/{interop_entries}", flush=True)
+            return hits
         return cpu / 1e6, elapsed
 
-    def check(self):
+    def check(self, min_interop_hits=None):
         self.helper("stable", 43)
         self.helper("changing", 31)
         self.callers()
-        self.application(0)
+        interop = min_interop_hits is not None
+        if interop:
+            self.flags.append("--initialize-at-build-time=InteropProbe")
+        self.application(0, interop)
         raw = self.root / "raw.bin"
         verified = self.root / "verified.bin"
         read = f"-J-Dsvm.roteCode.read={verified}"
         self.build("capture", "code_post_inline_record", self.roots, f"-J-Dsvm.roteCode.write={raw}")
         self.build("verify", "code_post_inline_verify", self.roots, f"-J-Dsvm.roteCode.read={raw}",
                    "-J-Dsvm.roteCode.verify=true", f"-J-Dsvm.roteCode.write={verified}")
+        self.application(17, interop)
+        if interop:
+            # Exclude all other SDK and library hits from the aggregate Truffle counts.
+            isolated = self.root / "interop.bin"
+            interop_archive(raw)
+            count = interop_archive(verified, isolated)
+            hits = 0
+            if count:
+                hits = self.build("interop", "code_no_entry", self.roots, f"-J-Dsvm.roteCode.read={isolated}", interop_entries=count)
+            else:
+                print("No verified interop entries to replay", flush=True)
+            if hits < min_interop_hits:
+                raise RuntimeError(f"Expected at least {min_interop_hits} isolated interop hits, got {hits}")
+            return
         # Both timed builds use the same edited application and warmed analysis cache.
-        self.application(17)
         times = {"baseline": [], "reuse": []}
         for pair in range(self.pairs):
             for mode in (("baseline", "reuse") if pair % 2 == 0 else ("reuse", "baseline")):
@@ -265,6 +356,8 @@ def main():
     parser.add_argument("--heap")
     parser.add_argument("--explain", action="store_true", help="Split graph misses by the first rejection in the compilation profile")
     parser.add_argument("--truffle", action="store_true", help="Exercise Truffle host inlining and guest deoptimization")
+    parser.add_argument("--isolate-interop", action="store_true", help="Replace timed and JAR edit builds with replay of verified Truffle dispatch methods")
+    parser.add_argument("--min-interop-hits", type=int, help="Require at least this many hits with --isolate-interop (default: report only)")
     parser.add_argument("--no-priority", action="store_true", help="Exercise the Truffle host inliner without priority inlining")
     parser.add_argument("--truffle-classpath", help="Truffle and SDK JARs for --truffle (defaults to mx build outputs)")
     parser.add_argument("--nested", action="store_true", help="Force nested inlining through an unchanged intermediate JAR")
@@ -273,8 +366,11 @@ def main():
     parser.add_argument("--roots", type=int, default=64)
     parser.add_argument("--work-dir", type=Path, help="Keep intermediate files in a new subdirectory here")
     options = parser.parse_args()
-    if (options.truffle_classpath or options.no_priority) and not options.truffle:
-        parser.error("--truffle-classpath and --no-priority require --truffle")
+    if (options.truffle_classpath or options.no_priority or options.isolate_interop) and not options.truffle:
+        parser.error("--truffle-classpath, --no-priority and --isolate-interop require --truffle")
+    if options.min_interop_hits is not None and (not options.isolate_interop or options.min_interop_hits < 0):
+        parser.error("--min-interop-hits requires --isolate-interop and a non-negative count")
+    minimum = (options.min_interop_hits or 0) if options.isolate_interop else None
     if not sys.platform.startswith("linux"):
         parser.error("This benchmark requires Linux thread CPU time")
     if not 4 <= options.roots <= 512 or options.parallelism < 1 or options.pairs < 1:
@@ -283,10 +379,10 @@ def main():
         options.work_dir.mkdir(parents=True, exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="rote-inlining-", dir=options.work_dir.resolve()))
         print(f"Keeping inlining probe in {root}", flush=True)
-        Fixture(options, root).check()
+        Fixture(options, root).check(minimum)
     else:
         with tempfile.TemporaryDirectory(prefix="rote-inlining-") as temp:
-            Fixture(options, Path(temp).resolve()).check()
+            Fixture(options, Path(temp).resolve()).check(minimum)
 
 
 if __name__ == "__main__":

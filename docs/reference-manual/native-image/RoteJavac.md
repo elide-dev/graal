@@ -406,6 +406,12 @@ For example, a system property can change the contents of an array during build-
 The builder recompiles a method that depends on the changed array.
 It can still reuse unrelated methods.
 
+Generated Truffle dispatch code can refer to a library factory or one of its caches.
+For example, `InteropLibraryGen.INSTANCE.uncachedCache` identifies a particular cache, even when multiple factories use the same map implementation.
+Native Image matches each reference to a unique field path in the current image and uses that image's object.
+The archive contains no cache entries.
+If the path changes or becomes ambiguous, Native Image compiles the method normally.
+
 The builder can also reuse code for `System.identityHashCode` and the default implementation of `Object.hashCode`.
 For example, Truffle dispatch code can hash a receiver's class at run time.
 The builder checks how the current garbage collector stores the hash.

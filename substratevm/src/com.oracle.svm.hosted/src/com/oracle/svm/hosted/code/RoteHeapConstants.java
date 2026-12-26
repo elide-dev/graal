@@ -33,10 +33,13 @@ import com.oracle.graal.pointsto.heap.ImageHeapArray;
 import com.oracle.graal.pointsto.heap.ImageHeapConstant;
 import com.oracle.graal.pointsto.heap.ImageHeapInstance;
 import com.oracle.graal.pointsto.heap.ImageHeapPrimitiveArray;
+import com.oracle.svm.hosted.meta.HostedConstantReflectionProvider;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 
+import jdk.graal.compiler.core.common.type.CompressibleConstant;
+import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.PrimitiveConstant;
 
@@ -50,6 +53,31 @@ final class RoteHeapConstants {
 
     private final List<JavaConstant> objects = new ArrayList<>();
     private int remaining = MAX_ELEMENTS;
+    private List<ImageHeapInstance> symbolic;
+    private boolean readSymbolicField;
+
+    DebugCloseable observeFieldReads() {
+        if (symbolic == null) {
+            return null;
+        }
+        return HostedConstantReflectionProvider.observeFieldReads(receiver -> {
+            if (symbolic.contains(CompressibleConstant.uncompress(receiver))) {
+                readSymbolicField = true;
+            }
+        });
+    }
+
+    boolean readSymbolicField() {
+        return readSymbolicField;
+    }
+
+    int symbolicSlot(ImageHeapInstance instance) {
+        return symbolic == null || instance.isCompressed() ? -1 : symbolic.indexOf(instance);
+    }
+
+    ImageHeapInstance symbolicObject(int slot) {
+        return symbolic == null || slot < 0 || slot >= symbolic.size() ? null : symbolic.get(slot);
+    }
 
     int size() {
         return objects.size();
@@ -92,11 +120,10 @@ final class RoteHeapConstants {
             }
             return true;
         }
-        if (!(object instanceof ImageHeapInstance)) {
+        if (!(object instanceof ImageHeapInstance instance)) {
             return false;
         }
-        // Bind only known shapes. In particular, a LibraryFactory can reach mutable
-        // caches that cannot be identified by its type or its declaring JAR.
+        // A mutable object needs a unique path from a known root in the current image.
         String descriptor = JVMCIReflectionUtil.getTypeDescriptor(type);
         boolean string = object.getType().getWrapped().equals(GuestAccess.elements().java_lang_String);
         boolean bitSet = descriptor.equals("Lcom/oracle/truffle/api/utilities/FinalBitSet;");
@@ -104,7 +131,14 @@ final class RoteHeapConstants {
         boolean plain = descriptor.equals("Ljava/lang/Object;");
         boolean simpleEnum = type.isEnum() && type.getSuperclass() != null && JVMCIReflectionUtil.getTypeDescriptor(type.getSuperclass()).equals("Ljava/lang/Enum;");
         if (!string && !bitSet && !emptyList && !plain && !simpleEnum) {
-            return false;
+            if (!bindings.paths.write(out, instance, type, bindings.reflection)) {
+                return false;
+            }
+            if (symbolic == null) {
+                symbolic = new ArrayList<>();
+            }
+            symbolic.add(instance);
+            return true;
         }
         var fields = type.getInstanceFields(true);
         out.writeInt(fields.length);

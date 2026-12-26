@@ -217,7 +217,7 @@ final class RoteCompilationResult {
             return false;
         }
         var objects = info.getVirtualObjectMapping();
-        if (!RoteVirtualObjects.write(out, objects, bindings == null ? List.of() : bindings.virtualLayouts) || !writeFrame(out, info.frame(), 0, objects, bindings == null ? 0 : bindings.monitors.maxLocks()) ||
+        if (!RoteVirtualObjects.write(out, objects, bindings == null ? List.of() : bindings.virtualLayouts) || !writeFrame(out, info.frame(), 0, objects, bindings) ||
                         !RoteVirtualObjects.reachable(info.frame(), objects)) {
             return false;
         }
@@ -231,12 +231,12 @@ final class RoteCompilationResult {
         return true;
     }
 
-    private static boolean writeFrame(DataOutputStream out, BytecodeFrame frame, int depth, VirtualObject[] objects, int maxLocks) throws IOException {
+    private static boolean writeFrame(DataOutputStream out, BytecodeFrame frame, int depth, VirtualObject[] objects, CompilationGraphFingerprint.Bindings bindings) throws IOException {
         out.writeBoolean(frame != null);
         if (frame == null) {
             return true;
         }
-        if (depth >= MAX_FRAMES || !writeFrame(out, frame.caller(), depth + 1, objects, maxLocks) ||
+        if (depth >= MAX_FRAMES || !writeFrame(out, frame.caller(), depth + 1, objects, bindings) ||
                         !(frame.getMethod() instanceof HostedMethod owner) || !writeMethod(out, owner)) {
             return false;
         }
@@ -245,23 +245,23 @@ final class RoteCompilationResult {
         out.writeInt(frame.numStack);
         out.writeBoolean(frame.rethrowException);
         out.writeBoolean(frame.duringCall);
-        return RoteFrameValues.write(out, frame, objects, maxLocks);
+        return RoteFrameValues.write(out, frame, objects, bindings);
     }
 
-    private static BytecodeFrame readFrame(DataInputStream in, Map<String, HostedMethod> symbols, int depth, VirtualObject[] objects, int maxLocks) throws IOException {
+    private static BytecodeFrame readFrame(DataInputStream in, Map<String, HostedMethod> symbols, int depth, VirtualObject[] objects, CompilationGraphFingerprint.Bindings bindings) throws IOException {
         if (!in.readBoolean()) {
             return null;
         }
         if (depth >= MAX_FRAMES) {
             throw new IOException("Too many inlined frames");
         }
-        var caller = readFrame(in, symbols, depth + 1, objects, maxLocks);
-        return RoteFrameValues.read(in, caller, readMethod(in, symbols), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean(), objects, maxLocks);
+        var caller = readFrame(in, symbols, depth + 1, objects, bindings);
+        return RoteFrameValues.read(in, caller, readMethod(in, symbols), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean(), objects, bindings);
     }
 
     private static DebugInfo readDebug(DataInputStream in, Map<String, HostedMethod> symbols, CompilationGraphFingerprint.Bindings bindings, int totalFrameSize) throws IOException {
         var objects = RoteVirtualObjects.read(in, bindings == null ? List.of() : bindings.virtualLayouts);
-        var frame = readFrame(in, symbols, 0, objects, bindings == null ? 0 : bindings.monitors.maxLocks());
+        var frame = readFrame(in, symbols, 0, objects, bindings);
         if (frame == null || !RoteVirtualObjects.reachable(frame, objects)) {
             throw new IOException("Missing bytecode frame or unreachable virtual object");
         }

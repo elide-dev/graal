@@ -146,6 +146,15 @@ public class RoteFrameValuesTest {
     }
 
     @Test
+    public void rejectsSymbolicReferenceWithoutLiveBindings() {
+        // An object tag with slot zero is invalid without a dictionary, even on an object slot.
+        byte[] encoded = {(byte) JavaKind.Object.ordinal(), 7, 0};
+        Assert.assertThrows(IOException.class, () -> decode(encoded, new JavaKind[1], new JavaValue[1]));
+        encoded[0] = (byte) JavaKind.Int.ordinal();
+        Assert.assertThrows(IOException.class, () -> decode(encoded, new JavaKind[1], new JavaValue[1]));
+    }
+
+    @Test
     public void rejectsTruncationAndRegisterMismatch() throws IOException {
         var cpu = register(JavaKind.Long);
         var bytes = encode(new JavaKind[]{JavaKind.Object}, cpu.asValue(LIRKind.reference(ARCH.getWordKind())));

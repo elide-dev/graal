@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import shutil
 import subprocess
 import tempfile
 
@@ -84,6 +85,20 @@ def classpath(mx_output=None, explicit=None, *, icu=False):
                         jar = matches[0]
                 jars.append(jar)
     return os.pathsep.join(str(jar.resolve(strict=True)) for jar in jars)
+
+
+def indexed_classpath(home, root, explicit=None):
+    # Index copies only. The installed or mx-built libraries must stay untouched.
+    directory = root / "truffle"
+    directory.mkdir()
+    jars = []
+    for name in classpath(explicit=explicit).split(os.pathsep):
+        jar = Path(name)
+        if jar.name.startswith(("truffle-api", "truffle-runtime")):
+            jar = Path(shutil.copyfile(jar, directory / jar.name))
+            subprocess.run([home / "bin/java", "-jar", home / "lib/svm/rote-javac.jar", jar], cwd=root, check=True)
+        jars.append(str(jar))
+    return os.pathsep.join(jars)
 
 
 def prepare(home, root, name, cp):

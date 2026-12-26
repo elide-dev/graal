@@ -1874,19 +1874,21 @@ public class CompileQueue {
                             // A failed rebind may have partially populated the result.
                             result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
                         }
-                        GraalCompiler.compile(new GraalCompiler.Request<>(graph,
-                                        method,
-                                        providers,
-                                        backend,
-                                        null,
-                                        optimisticOpts,
-                                        null,
-                                        suites,
-                                        lirSuites,
-                                        result,
-                                        factory,
-                                        false));
-                        factory.recordLayout(result);
+                        try (var _ = request == null ? null : request.observeFieldReads()) {
+                            GraalCompiler.compile(new GraalCompiler.Request<>(graph,
+                                            method,
+                                            providers,
+                                            backend,
+                                            null,
+                                            optimisticOpts,
+                                            null,
+                                            suites,
+                                            lirSuites,
+                                            result,
+                                            factory,
+                                            false));
+                            factory.recordLayout(result);
+                        }
                         if (request != null) {
                             request.capture(result);
                         }

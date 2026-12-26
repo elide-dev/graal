@@ -144,6 +144,7 @@ final class CompilationGraphFingerprint {
     /** Image-specific inputs consulted by lowering after the compilation checkpoint. */
     static final class Bindings {
         final Providers providers;
+        final RoteHeapPaths paths;
         final ConstantReflectionProvider reflection;
         final RoteMonitors monitors = new RoteMonitors();
         final List<SubstrateIdentityHashCodeNode> identityHashes = new ArrayList<>();
@@ -158,7 +159,8 @@ final class CompilationGraphFingerprint {
         final List<InstanceOfNode> typeChecks = new ArrayList<>();
         final List<RoteVirtualObjects.Layout> virtualLayouts = new ArrayList<>();
 
-        Bindings(Providers providers) {
+        Bindings(Providers providers, RoteHeapPaths paths) {
+            this.paths = paths;
             this.providers = providers;
             this.reflection = providers.getConstantReflection();
         }

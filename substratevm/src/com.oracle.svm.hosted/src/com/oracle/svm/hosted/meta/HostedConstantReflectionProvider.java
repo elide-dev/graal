@@ -28,6 +28,7 @@ import static com.oracle.svm.shared.util.VMError.shouldNotReachHereAtRuntime;
 
 import java.io.Serializable;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -37,6 +38,7 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.hosted.ameta.AnalysisConstantReflectionProvider;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 
+import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.vm.ci.meta.Constant;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.MemoryAccessProvider;
@@ -51,6 +53,7 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
     private static final ThreadLocal<FoldQueries> FOLD_QUERIES = ThreadLocal.withInitial(FoldQueries::new);
 
     private static final class FoldQueries {
+        Consumer<JavaConstant> fieldRead;
         long identityHashes;
         long typeChecks;
     }
@@ -119,6 +122,12 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
         var hField = (HostedField) field;
         assert checkHub(receiver) : "Receiver " + receiver + " of field " + hField + " read should not be java.lang.Class. Expecting to see DynamicHub here.";
         var value = super.readValue(hField.getWrapped(), receiver, true, readRelocatableValues);
+        if (receiver != null && value != null) {
+            var observer = FOLD_QUERIES.get().fieldRead;
+            if (observer != null) {
+                observer.accept(receiver);
+            }
+        }
         if (receiver != null && value != null && isTypeCheckField(hField.getName())) {
             // Open-world checks embed the two array marker IDs even for dynamic mirrors.
             // These are already in the layout key.
@@ -127,6 +136,14 @@ public class HostedConstantReflectionProvider extends AnalysisConstantReflection
             }
         }
         return value;
+    }
+
+    /** Report receivers of successful field reads on this compiler worker, including nested phases. */
+    public static DebugCloseable observeFieldReads(Consumer<JavaConstant> observer) {
+        var queries = FOLD_QUERIES.get();
+        var previous = queries.fieldRead;
+        queries.fieldRead = previous == null ? observer : previous.andThen(observer);
+        return () -> queries.fieldRead = previous;
     }
 
     private boolean isArrayMarker(JavaConstant receiver) {

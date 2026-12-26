@@ -31,6 +31,7 @@ import java.util.Arrays;
 
 import org.graalvm.collections.Equivalence;
 
+import com.oracle.graal.pointsto.heap.ImageHeapInstance;
 import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.meta.CompressedNullConstant;
 import com.oracle.svm.hosted.meta.HostedMethod;
@@ -61,6 +62,7 @@ final class RoteFrameValues {
     private static final int STACK = 4;
     private static final int REGISTER = 5;
     private static final int VIRTUAL = 6;
+    private static final int SYMBOLIC = 7;
     private static final int PLAIN = 0;
     private static final int REFERENCE = 1;
     private static final int COMPRESSED = 2;
@@ -71,7 +73,8 @@ final class RoteFrameValues {
     private RoteFrameValues() {
     }
 
-    static boolean write(DataOutputStream out, BytecodeFrame frame, VirtualObject[] objects, int maxLocks) throws IOException {
+    static boolean write(DataOutputStream out, BytecodeFrame frame, VirtualObject[] objects, CompilationGraphFingerprint.Bindings bindings) throws IOException {
+        int maxLocks = bindings == null ? 0 : bindings.monitors.maxLocks();
         if (frame.numLocks < 0 || frame.numLocks > maxLocks || frame.numLocals < 0 || frame.numStack < 0 || frame.numLocals > 65535 || frame.numStack > 65535 ||
                         frame.values == null || frame.values.length != frame.numLocals + frame.numStack + frame.numLocks || frame.rethrowException && frame.numStack != 1 ||
                         frame.getSlotKinds() == null || frame.getSlotKinds().length != frame.numLocals + frame.numStack || frame.getBCI() < BytecodeFrame.INVALID_FRAMESTATE_BCI ||
@@ -81,7 +84,8 @@ final class RoteFrameValues {
         var arch = SubstrateTarget.getArchitecture();
         var kinds = frame.getSlotKinds();
         var values = frame.numLocks == 0 ? frame.values : Arrays.copyOf(frame.values, kinds.length);
-        return writeValues(out, arch, values, kinds, objects, true) && writeLocks(out, arch, frame.values, frame.numLocks, remainingLocks(frame.caller(), maxLocks));
+        return writeValues(out, arch, values, kinds, objects, true, bindings == null ? null : bindings.heapObjects) &&
+                        writeLocks(out, arch, frame.values, frame.numLocks, remainingLocks(frame.caller(), maxLocks));
     }
 
     // A frame contains only the monitors acquired at that inlining depth. Locks held
@@ -146,6 +150,11 @@ final class RoteFrameValues {
     }
 
     static boolean writeValues(DataOutputStream out, Architecture arch, JavaValue[] values, JavaKind[] kinds, VirtualObject[] objects, boolean frame) throws IOException {
+        return writeValues(out, arch, values, kinds, objects, frame, null);
+    }
+
+    private static boolean writeValues(DataOutputStream out, Architecture arch, JavaValue[] values, JavaKind[] kinds, VirtualObject[] objects, boolean frame,
+                    RoteHeapConstants heap) throws IOException {
         if (values.length != kinds.length) {
             return false;
         }
@@ -165,6 +174,15 @@ final class RoteFrameValues {
                     return false;
                 }
                 out.writeByte(Equivalence.IDENTITY.equals(value, JavaConstant.NULL_POINTER) ? NULL : COMPRESSED_NULL);
+            } else if (value instanceof ImageHeapInstance instance) {
+                // Only live, uncompressed references already identified at the graph checkpoint
+                // may appear in locals or on the operand stack. Locks and virtual fields pass no heap.
+                int index = heap == null ? -1 : heap.symbolicSlot(instance);
+                if (!slot.isObject() || index < 0 || index > 255) {
+                    return false;
+                }
+                out.writeByte(SYMBOLIC);
+                out.writeByte(index);
             } else if (value instanceof VirtualObject object) {
                 int id = object.getId();
                 if (!slot.isObject() || objects == null || id < 0 || id >= objects.length || !Equivalence.IDENTITY.equals(objects[id], object)) {
@@ -197,7 +215,7 @@ final class RoteFrameValues {
                 out.writeInt(register.number);
                 out.writeUTF(register.name);
             } else {
-                // This includes image heap constants and lock records.
+                // Other heap constants and lock records have no representation here.
                 return false;
             }
         }
@@ -262,14 +280,15 @@ final class RoteFrameValues {
     }
 
     static BytecodeFrame read(DataInputStream in, BytecodeFrame caller, HostedMethod method, int bci, int locals, int stack, boolean rethrow, boolean during, VirtualObject[] objects,
-                    int maxLocks) throws IOException {
+                    CompilationGraphFingerprint.Bindings bindings) throws IOException {
+        int maxLocks = bindings == null ? 0 : bindings.monitors.maxLocks();
         if (locals < 0 || locals > 65535 || stack < 0 || stack > 65535 || rethrow && stack != 1 ||
                         bci < BytecodeFrame.INVALID_FRAMESTATE_BCI || method.getCodeSize() != 0 && bci >= method.getCodeSize()) {
             throw new IOException("Invalid precompiled bytecode frame");
         }
         var values = new JavaValue[locals + stack];
         var kinds = new JavaKind[values.length];
-        readValues(in, SubstrateTarget.getArchitecture(), values, kinds, objects, true);
+        readValues(in, SubstrateTarget.getArchitecture(), values, kinds, objects, true, bindings == null ? null : bindings.heapObjects);
         if (locals > 0 && kinds[locals - 1].needsTwoSlots()) {
             throw new IOException("Two-slot local extends into precompiled operand stack");
         }
@@ -290,6 +309,11 @@ final class RoteFrameValues {
     }
 
     static void readValues(DataInputStream in, Architecture arch, JavaValue[] values, JavaKind[] kinds, VirtualObject[] objects, boolean frame) throws IOException {
+        readValues(in, arch, values, kinds, objects, frame, null);
+    }
+
+    private static void readValues(DataInputStream in, Architecture arch, JavaValue[] values, JavaKind[] kinds, VirtualObject[] objects, boolean frame,
+                    RoteHeapConstants heap) throws IOException {
         if (values.length != kinds.length) {
             throw new IOException("Invalid precompiled frame value count");
         }
@@ -304,7 +328,14 @@ final class RoteFrameValues {
                 continue;
             }
             int form = in.readUnsignedByte();
-            if (form == VIRTUAL) {
+            if (form == SYMBOLIC) {
+                int index = in.readUnsignedByte();
+                var live = heap == null ? null : heap.symbolicObject(index);
+                if (!slot.isObject() || live == null) {
+                    throw new IOException("Unbound symbolic frame reference");
+                }
+                values[i] = live;
+            } else if (form == VIRTUAL) {
                 int id = in.readUnsignedByte();
                 if (!slot.isObject() || objects == null || id >= objects.length || objects[id] == null) {
                     throw new IOException("Unbound precompiled virtual object");

@@ -759,6 +759,36 @@ The archive contains a fingerprint and relocation slots.
 The image writer resolves each slot against the current heap, so equal strings can retain distinct identities.
 The builder rejects nonempty reference arrays, unknown object shapes, and oversized dictionaries.
 
+[`RoteHeapPaths`](../../src/com.oracle.svm.hosted/src/com/oracle/svm/hosted/code/RoteHeapPaths.java) identifies generated Truffle library factories by their private `static final INSTANCE` field.
+A path can end at the factory or follow one private final field declared by `LibraryFactory` to `uncachedCache`, `cachedCache`, or `exportCache`.
+Several factories can share the uncached dispatcher.
+The builder recognizes only the final `InteropLibraryGen.INSTANCE.dispatchLibrary` path to an exact `DynamicDispatchLibraryGen$UncachedDispatch` instance.
+It ignores the volatile `uncachedDispatch` slot.
+The builder constructs a reverse index on first use from the current image heap.
+This includes folded fields that have no storage location.
+The index matches exact snapshot identities and rejects duplicate factory descriptors and ambiguous paths.
+The fingerprint binds the declaring types, their origins, and the selected fields.
+The existing relocation slots refer to objects in the current graph.
+An inlined frame can also contain an uncompressed reference to one of these objects in a local variable or on the operand stack.
+The frame stores a slot in the graph's list of symbolic references.
+The decoder requires a live binding and an object slot.
+It rejects symbolic references in lock records and virtual object fields.
+Older readers reject the additional frame tag and compile the affected method normally.
+The builder neither walks the map entries nor restores state from another build.
+Reading a field of a symbolically bound object after the graph checkpoint can expose a value absent from the fingerprint.
+The builder excludes affected compilations from the archive.
+
+The [heap path test](../../../ci/elide/check-rote-heap-paths.py) changes the cache owner and the field independently without changing the JARs.
+It also keeps a reference live across a call and exposes a field read through loop unrolling.
+The [inlining probe](../../../ci/elide/check-rote-inlining.py) isolates verified Truffle dispatch methods, edits the application, and exercises cached and uncached dispatch.
+It reports the number reused.
+Add `--min-interop-hits 1` to require at least one hit.
+
+```shell
+python3 ci/elide/check-rote-heap-paths.py "$JAVA_HOME" --gc serial
+python3 ci/elide/check-rote-inlining.py "$JAVA_HOME" --truffle --isolate-interop --roots 16 --explain
+```
+
 Run the [memory access test](../../../ci/elide/check-rote-memory-code.py) to check synchronization across calls, exceptions, and competing virtual threads.
 It changes build-time properties without touching the JARs and checks which callers need recompilation.
 
