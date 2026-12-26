@@ -48,6 +48,12 @@ public final class JDWPOptions {
                 InterpreterOptions.DebuggerWithInterpreter.update(values, true);
                 DebuggerEventsFeature.DebuggerOptions.DebuggerEvents.update(values, true);
                 SubstrateOptions.EnableJVMCIGuest.update(values, true);
+                /*
+                 * Breakpoints redirect calls to the interpreter. A compiled caller that cannot be
+                 * redirected (such as the entry point) would still execute its inlined copy.
+                 */
+                SubstrateOptions.AOTPriorityInline.update(values, false);
+                SubstrateOptions.AOTTrivialInline.update(values, false);
             }
         }
     };
