@@ -45,6 +45,7 @@ import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.deopt.VirtualFrame;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
+import com.oracle.svm.core.thread.JavaThreads;
 import com.oracle.svm.guest.staging.core.graal.KnownIntrinsics;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
@@ -75,10 +76,19 @@ public class SubstrateStackIntrospection implements StackIntrospection {
             return hostedStackIntrospection.iterateFrames(initialMethods, matchingMethods, initialSkip, visitor);
         }
 
-        /* Stack walking starts at the physical caller frame of this method. */
-        Pointer startSP = KnownIntrinsics.readCallerStackPointer();
         PhysicalStackFrameVisitor<T> physicalFrameVisitor = new PhysicalStackFrameVisitor<>(initialMethods, matchingMethods, initialSkip, visitor);
-        JavaStackWalker.walkCurrentThread(startSP, physicalFrameVisitor);
+        /*
+         * Frame visitors can block. A continuation resumed on another carrier would invalidate
+         * the raw stack pointers in both JavaStackWalk and SubstrateInspectedFrame. Pin before
+         * reading the caller SP and until the last visitor has returned.
+         */
+        JavaThreads.VirtualThreadPinning.pinCurrentThreadIfVirtual();
+        try {
+            Pointer startSP = KnownIntrinsics.readCallerStackPointer();
+            JavaStackWalker.walkCurrentThread(startSP, physicalFrameVisitor);
+        } finally {
+            JavaThreads.VirtualThreadPinning.unpinCurrentThreadIfVirtual();
+        }
         return physicalFrameVisitor.result;
     }
 }
