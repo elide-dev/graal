@@ -190,7 +190,21 @@ public abstract sealed class TruffleStringBuilder permits TruffleStringBuilderGe
      * @since 23.1
      */
     public static TruffleStringBuilderUTF16 createUTF16(int initialCapacity) {
-        return new TruffleStringBuilderUTF16(initialCapacity);
+        return createUTF16(initialCapacity, false);
+    }
+
+    /**
+     * Create a new UTF-16 string builder with a hint about the width of the result.
+     *
+     * @param initialCapacity initial capacity in UTF-16 code units
+     * @param startWide if {@code true}, allocate two bytes per code unit from the start. This
+     *            avoids copying the buffer on the first character outside Latin-1. If the result
+     *            fits in Latin-1, materialization compacts it even in lazy mode. If {@code false},
+     *            start with one byte per code unit as in {@link #createUTF16(int)}.
+     * @since 25.7
+     */
+    public static TruffleStringBuilderUTF16 createUTF16(int initialCapacity, boolean startWide) {
+        return new TruffleStringBuilderUTF16(initialCapacity, startWide);
     }
 
     /**
@@ -1810,6 +1824,8 @@ public abstract sealed class TruffleStringBuilder permits TruffleStringBuilderGe
          * internal storage, and {@link TruffleString} currently does <i>not</i> resize/trim the
          * substring's internal storage at any point, the {@code lazy} variant effectively creates a
          * memory leak! The caller is responsible for deciding whether this is acceptable or not.
+         * An exception is a {@linkplain #createUTF16(int, boolean) wide UTF-16 builder} with only
+         * Latin-1 characters, whose storage must be compacted.
          *
          * @since 22.1
          */
@@ -1903,6 +1919,13 @@ public abstract sealed class TruffleStringBuilder permits TruffleStringBuilderGe
             } else {
                 codeRange = sb.codeRange;
                 codePointLength = sb.codePointLength;
+            }
+            if (sb.stride == 1 && TSCodeRange.is7Or8Bit(codeRange)) {
+                // A wide builder may have stayed within Latin-1. The result's stride must match
+                // its code range, including when the caller requested lazy materialization.
+                byte[] compact = new byte[sb.length];
+                TStringOps.arraycopyWithStride(node, sb.buf, byteArrayBaseOffset(), 1, 0, compact, byteArrayBaseOffset(), 0, 0, sb.length);
+                return TruffleString.createFromByteArray(compact, sb.length, 0, TruffleString.Encoding.UTF_16, codePointLength, codeRange);
             }
             int byteLength = sb.length << sb.stride;
             byte[] bytes = lazy || sb.buf.length == byteLength ? sb.buf : Arrays.copyOf(sb.buf, byteLength);

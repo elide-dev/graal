@@ -46,6 +46,7 @@ import static org.junit.runners.Parameterized.Parameter;
 import java.util.Arrays;
 
 import com.oracle.truffle.api.strings.TruffleStringBuilderUTF16;
+import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
@@ -81,6 +82,43 @@ public class TStringBuilderAppendJavaStringUTF16Test extends TStringTestBase {
             }
             checkStringBuilderResult(array, codeRange, isValid, encoding, codepoints, sb);
         });
+    }
+
+    @Test
+    public void testInitialWidth() {
+        TruffleString.Encoding encoding = TruffleString.Encoding.UTF_16;
+        TruffleStringBuilder.ToStringNode finish = TruffleStringBuilder.ToStringNode.create();
+        for (String input : new String[]{"", "ascii", "caf\u00e9", "text\u6771", "\u6771text", "\ud83d\ude00", "a\ud800", "\udc00"}) {
+            TruffleString expected = TruffleString.fromJavaStringUncached(input, encoding);
+            for (boolean wide : new boolean[]{true, false}) {
+                for (int capacity : new int[]{0, input.length(), input.length() + 20}) {
+                    TruffleStringBuilderUTF16 builder = TruffleStringBuilder.createUTF16(capacity, wide);
+                    for (int i = 0; i < input.length(); i++) {
+                        node.execute(builder, input, i, 1);
+                    }
+                    Assert.assertEquals(input.length() * 2, builder.byteLength());
+                    for (boolean lazy : new boolean[]{true, false}) {
+                        TruffleString result = finish.execute(builder, lazy);
+                        Assert.assertEquals(expected, result);
+                        Assert.assertEquals(expected.getCodeRangeUncached(encoding), result.getCodeRangeUncached(encoding));
+                        Assert.assertEquals(expected.codePointLengthUncached(encoding), result.codePointLengthUncached(encoding));
+                        Assert.assertEquals(expected.isValidUncached(encoding), result.isValidUncached(encoding));
+                    }
+                    builder.appendCharUTF16Uncached('\u6771');
+                    Assert.assertEquals(input + "\u6771", builder.toStringUncached().toJavaStringUncached());
+                }
+            }
+        }
+    }
+
+    @Test(expected = NegativeArraySizeException.class)
+    public void testNegativeWideCapacity() {
+        TruffleStringBuilder.createUTF16(Integer.MIN_VALUE, true);
+    }
+
+    @Test(expected = OutOfMemoryError.class)
+    public void testOversizedWideCapacity() {
+        TruffleStringBuilder.createUTF16(1 << 30, true);
     }
 
     @Test
