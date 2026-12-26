@@ -113,4 +113,4 @@ if __name__ == "__main__":
         roots.update(base / "polyglot" / artifact for artifact in (language, language + "-community"))
         roots.add(group / (language + "-language"))
         stage_repository(stage, version, repo, roots)
-    stage_repository(stage, version, "replay", [base / "truffle/truffle-replay", base / "tools/dap-tool"])
+    stage_repository(stage, version, "replay", [base / "truffle/truffle-replay", base / "tools/dap-tool", base / "tools/chromeinspector-tool"])
