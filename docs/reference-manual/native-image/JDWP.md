@@ -34,6 +34,11 @@ To include JDWP support in a native image, add the `-H:+JDWP` option to your `na
 native-image -H:+UnlockExperimentalVMOptions -H:+JDWP ... -cp <class/path> YourApplication ...
 ```
 
+Place `-H:+JDWP` after any optimization level such as `-O2`.
+It disables priority and trivial ahead-of-time inlining so the debugger can stop at method breakpoints, including `main`.
+This can reduce performance even when the debugger is disconnected.
+Later options that enable inlining can cause the debugger to miss breakpoints.
+
 This command produces:
 1. The native executable
 2. An `<image-name>.metadata` file

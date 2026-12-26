@@ -16,6 +16,8 @@ following results:
 * a (Truffle) null value, indicating that TRegex cannot handle the given regex.
 * a "compiled regex" (`RegexObject`) object, which can be used to match the given regex.
 * a Truffle `PARSE_ERROR` exception may be thrown to indicate a syntax error.
+* an [RE2 analysis result](RE2ProgramSize.md) when you enable `Analyze`.
+* a Truffle `RUNTIME_ERROR` exception with `errorCode` equal to `MAX_PROGRAM_SIZE` if the pattern exceeds your RE2 budget.
 
 An example of how to parse a regular expression:
 
@@ -39,12 +41,13 @@ if (InteropLibrary.getUncached().isNull(regex)) {
 ### The compiled regex object
 
 A `RegexObject` represents a compiled regular expression that can be used to match against input strings. It exposes the
-following three properties:
+following members:
 
 * `pattern`: the source string of the compiled regular expression.
 * `flags`: an object representing the set of flags passed to the regular expression compiler, depending on the flavor of
   regular expressions used.
 * `groupCount`: the number of capture groups present in the regular expression, including group 0.
+* `programSize` and `programSizeVersion` expose the [RE2 program size](RE2ProgramSize.md) and its version for the RE2 flavor.
 * `groups`: a map of all named capture groups to their respective group number, or a null value if the expression does
   not contain named capture groups.
 * `exec`: an executable method that matches the compiled regular expression against a string. The method accepts two
@@ -107,6 +110,9 @@ These options define how TRegex should interpret a given regular expression:
   * `LATIN-1`
   * `BYTES` (equivalent to `LATIN-1`)
 * `Validate`: don't generate a regex matcher object, just check the regex for syntax errors.
+* `Analyze` (RE2 only) returns the [RE2 program size](RE2ProgramSize.md) and capture group count without generating a matcher.
+* `MaxProgramSize` (RE2 only) rejects patterns that exceed a [program size budget](RE2ProgramSize.md).
+  The default value of `0` disables this limit.
 * `U180EWhitespace`: treat `0x180E MONGOLIAN VOWEL SEPARATOR` as part of `\s`. This is a legacy feature for languages
   using a Unicode standard older than 6.3, such as ECMAScript 6 and older.
 
@@ -122,11 +128,69 @@ These options define how TRegex should interpret a given regular expression:
   relevant data structures in JSON, GraphViz and LaTex format.
 * `StepExecution`: dump tracing information about all DFA matcher runs.
 
-All options except `Flavor` and `Encoding` are boolean and `false` by default.
+The boolean options listed above default to `false`.
 
 ### RE2 Flavor
 
 The `RE2` flavor implements the syntax and the default matching semantics of [RE2](https://github.com/google/re2/wiki/Syntax).
+
+#### Use RE2 from Java
+
+The `org.graalvm.regex:regex` artifact exports `org.graalvm.regex.re2` from the `com.oracle.truffle.regex` module.
+Use the same API on the JVM and in a native executable.
+For guest just-in-time compilation, include the matching `org.graalvm.truffle:truffle-runtime` dependency.
+The `regex` language stays internal.
+The runtime uses the `regex-host` instrument to parse its own expressions.
+Create one runtime per application or environment and share it across Java worker threads.
+
+```java
+import org.graalvm.regex.re2.RE2Match;
+import org.graalvm.regex.re2.RE2Pattern;
+import org.graalvm.regex.re2.RE2Runtime;
+
+try (RE2Runtime runtime = RE2Runtime.create()) {
+    RE2Pattern pattern = runtime.compile("(?i)name=([a-z]+)", 1000);
+    RE2Match match = pattern.find("user name=Ada", 0);
+    if (match != null) {
+        System.out.println(match.start(1)); // 10
+        System.out.println(match.end(1));   // 13
+    }
+}
+```
+
+Each runtime owns one private polyglot context and its engine.
+Compilation and matching enter that context for the duration of the call and restore any previously entered context.
+A pattern holds its runtime and a compiled matcher, so concurrent calls can share compiled code and keep their own results.
+The runtime keeps no pattern cache.
+Bound any application cache of dynamic patterns and drop those references when no longer needed.
+Closing the runtime waits for active calls and releases the context and engine.
+Subsequent compilation and matching throw `IllegalStateException`.
+Already returned matches contain only capture offsets and remain usable.
+
+Pass the expression without delimiters and put flags such as `(?i)` in the expression.
+The optional second argument to `compile` sets the [program size limit](RE2ProgramSize.md).
+Zero or an omitted limit disables this budget.
+Read `programSize()` and `programSizeVersion()` before reusing a cached pattern under a different budget.
+Invalid syntax throws `java.util.regex.PatternSyntaxException` with a UTF-16 index into the original expression.
+Exceeding the limit throws `RE2ResourceException`.
+A valid expression without a linear-time matcher capable of returning captures throws `UnsupportedOperationException`.
+
+Both `matches` and `find` search for a match anywhere at or after the optional `fromIndex`, which defaults to zero.
+Use anchors to require a whole-input match.
+The region is always the whole input, including for anchors and word boundaries.
+Indices are UTF-16 offsets from zero through the input length.
+A search starting inside a surrogate pair advances past that pair.
+`find` returns `null` on failure.
+Group zero is the whole match, and an unmatched group has both offsets set to −1.
+To iterate, continue from `match.end(0)`.
+After an empty match, stop at the end of the input or advance one code point with `input.offsetByCodePoints(match.end(0), 1)`.
+
+A Truffle language can separately compile the same expression and options through `Env.parseInternal` in each guest context.
+Keep those specialized guest objects in their owning context.
+The host API keeps its own matcher private.
+
+#### Use RE2 from a Truffle Language
+
 Select it with the `Flavor=RE2` option, either in the source string or as a Truffle source option (`regex.Flavor`), for example:
 
 ```java
@@ -136,8 +200,12 @@ Source source = Source.newBuilder("regex", "Flavor=RE2,Encoding=UTF-16/(?i)^(?P<
 RE2 guarantees that matching runs in time linear in the size of the input.
 The `RE2` flavor therefore always implies `ForceLinearExecution`: TRegex never uses its backtracking engine for RE2 regexes.
 If TRegex cannot execute a regex with its automaton-based engines, parsing returns a null value instead of a compiled regex.
-This happens when a regex exceeds the automaton size limits, typically because of large counted repetitions with many optional iterations, such as `.{0,1000}`.
-Counted repetitions of moderate size, for example `\w{1,255}` or `.{0,500}`, are supported.
+
+To match counted repetitions without backtracking, TRegex unrolls them, like RE2 does, so the size of the automaton grows with the repetition count.
+Counted repetitions up to RE2's limit of 1000 are supported, for example `.{0,1000}x`, `[a-z]{1,1000}`, or `(abc){300}`.
+Parsing returns a null value if the unrolled regex exceeds the automaton size limits.
+This can happen with many large repetitions in one regex, or with a large repetition of an expression that can match the empty string, such as `(a?){1000}`.
+As in RE2, the time to match each input character is bounded by the size of the unrolled regex.
 
 The flags part of the source string may contain the RE2 flag letters `i`, `m`, `s`, and `U`.
 They have the same effect as a leading `(?flags)` group in the pattern.

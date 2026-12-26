@@ -25,6 +25,7 @@
 package com.oracle.truffle.tools.dap.server;
 
 import com.oracle.truffle.api.debug.Breakpoint;
+import com.oracle.truffle.api.debug.DebugException;
 import com.oracle.truffle.api.debug.DebugStackFrame;
 import com.oracle.truffle.api.debug.DebuggerSession;
 import com.oracle.truffle.api.debug.SourceElement;
@@ -69,6 +70,8 @@ public final class BreakpointsHandler {
     private final Map<Integer, Breakpoint> id2Bps = new HashMap<>();
     private final Map<Breakpoint, String> logMessages = new HashMap<>();
     private final Map<Breakpoint, String[]> hitConditions = new HashMap<>();
+    private final Map<Breakpoint, String> replayConditions = new HashMap<>();
+    private final Map<Breakpoint, Integer> replayHits = new HashMap<>();
     private final Map<Breakpoint, String> functionNames = new HashMap<>();
     private final Map<Breakpoint, SourceSection> resolvedBreakpoints = new HashMap<>();
     private final AtomicReference<Breakpoint> exceptionBreakpoint = new AtomicReference<>();
@@ -119,7 +122,7 @@ public final class BreakpointsHandler {
                     }
                     bp = builder.resolveListener(resolvedHandler).build();
                     if (sourceBreakpoint.getCondition() != null && !sourceBreakpoint.getCondition().isEmpty()) {
-                        bp.setCondition(sourceBreakpoint.getCondition());
+                        setCondition(bp, sourceBreakpoint.getCondition());
                     }
                     String[] hitCondition = null;
                     if (sourceBreakpoint.getHitCondition() != null) {
@@ -175,6 +178,8 @@ public final class BreakpointsHandler {
                             bp2IDs.remove(bp);
                             logMessages.remove(bp);
                             hitConditions.remove(bp);
+                            replayConditions.remove(bp);
+                            replayHits.remove(bp);
                             resolvedBreakpoints.remove(bp);
                         }
                     }
@@ -215,7 +220,7 @@ public final class BreakpointsHandler {
                         }
                         Breakpoint bp = builder.resolveListener(resolvedHandler).build();
                         if (sourceBreakpoint.getCondition() != null && !sourceBreakpoint.getCondition().isEmpty()) {
-                            bp.setCondition(sourceBreakpoint.getCondition());
+                            setCondition(bp, sourceBreakpoint.getCondition());
                         }
                         bp = debuggerSession.install(bp);
                         SourceSection section;
@@ -271,7 +276,7 @@ public final class BreakpointsHandler {
                 Breakpoint.Builder builder = Breakpoint.newBuilder((Source) null).sourceElements(SourceElement.ROOT);
                 bp = builder.resolveListener(resolvedHandler).build();
                 if (functionBreakpoint.getCondition() != null && !functionBreakpoint.getCondition().isEmpty()) {
-                    bp.setCondition(functionBreakpoint.getCondition());
+                    setCondition(bp, functionBreakpoint.getCondition());
                 }
                 String[] hitCondition = null;
                 if (functionBreakpoint.getHitCondition() != null) {
@@ -323,6 +328,8 @@ public final class BreakpointsHandler {
                         bp2IDs.remove(bp);
                         logMessages.remove(bp);
                         hitConditions.remove(bp);
+                        replayConditions.remove(bp);
+                        replayHits.remove(bp);
                         resolvedBreakpoints.remove(bp);
                         functionNames.remove(bp);
                     }
@@ -414,22 +421,58 @@ public final class BreakpointsHandler {
         }
     }
 
+    private void setCondition(Breakpoint bp, String condition) {
+        if (context.getReplayController() == null) {
+            bp.setCondition(condition);
+        } else {
+            // Check replay conditions on the suspended guest thread, after the function filter.
+            // Installing them directly would evaluate guest code outside the recorder callbacks.
+            synchronized (bp2IDs) {
+                replayConditions.put(bp, condition);
+            }
+        }
+    }
+
+    void resetReplayHits() {
+        synchronized (bp2IDs) {
+            replayHits.clear();
+        }
+    }
+
     public boolean checkConditions(Breakpoint bp, DebugStackFrame topStackFrame) {
         String functionName;
         String[] hitCondition;
+        String condition;
         synchronized (bp2IDs) {
             functionName = functionNames.get(bp);
             hitCondition = hitConditions.get(bp);
+            condition = replayConditions.get(bp);
         }
         if (functionName != null) {
             if (!functionName.equals(topStackFrame.getName())) {
                 return false;
             }
         }
+        if (condition != null) {
+            try {
+                if (!context.evaluate(condition, () -> topStackFrame.eval(condition).asBoolean())) {
+                    return false;
+                }
+            } catch (DebugException | UnsupportedOperationException ex) {
+                // As with a failed Truffle breakpoint condition, leave the stop available.
+                if (context.getErr() != null) {
+                    context.getErr().println("Breakpoint condition failed: " + ex.getLocalizedMessage());
+                }
+                return true;
+            }
+        }
         if (hitCondition != null) {
-            int count = bp.getHitCount();
+            int count;
+            synchronized (bp2IDs) {
+                count = context.getReplayController() == null ? bp.getHitCount() : replayHits.merge(bp, 1, Integer::sum);
+            }
             int value = Integer.parseInt(hitCondition[1]);
-            switch (hitCondition[0]) {
+            switch (hitCondition[0] == null ? "=" : hitCondition[0]) {
                 case ">":
                     return count > value;
                 case ">=":
@@ -441,7 +484,7 @@ public final class BreakpointsHandler {
                 case "<=":
                     return count <= value;
                 case "%":
-                    return (count % value) == 0;
+                    return value != 0 && (count % value) == 0;
             }
         }
         return true;

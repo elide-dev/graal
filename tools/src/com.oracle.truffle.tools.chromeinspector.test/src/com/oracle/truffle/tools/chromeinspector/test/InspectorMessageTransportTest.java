@@ -42,9 +42,15 @@ import org.junit.runners.Parameterized.Parameters;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.PolyglotException;
+import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.MessageEndpoint;
 import org.graalvm.polyglot.io.MessageTransport;
+import org.graalvm.shadowed.org.json.JSONObject;
+
+import com.oracle.truffle.api.debug.SuspendedEvent;
+import com.oracle.truffle.tools.chromeinspector.replay.ReplayController;
+import com.oracle.truffle.tools.replay.ReplayExecution;
 
 /**
  * Tests the use of {@link MessageTransport} with the Inspector.
@@ -106,6 +112,64 @@ public class InspectorMessageTransportTest extends EnginesGCedTest {
     public void inspectorEndpointRaceTest() {
         RaceControl rc = new RaceControl();
         inspectorEndpointTest(null, rc);
+    }
+
+    @Test(timeout = 30000)
+    public void reverseCommandsOnSuspendedThread() throws IOException {
+        Session session = new Session(null);
+        session.remote.replay = true;
+        DebuggerEndpoint endpoint = new DebuggerEndpoint(null, null);
+        List<ReplayController.Command> commands = new ArrayList<>();
+        Thread guest = Thread.currentThread();
+        try (Engine engine = endpoint.onOpen(session)) {
+            ReplayController.Launcher launcher = engine.getInstruments().get("inspect").lookup(ReplayController.Launcher.class);
+            ReplayExecution execution = new ReplayExecution(engine, 64);
+            ReplayController controller = new ReplayController() {
+                @Override
+                public boolean prepareSeek(Command command, SuspendedEvent event) {
+                    Assert.assertSame(guest, Thread.currentThread());
+                    commands.add(command);
+                    if (commands.size() == 2) {
+                        throw new IllegalStateException("no history");
+                    }
+                    return switch (command) {
+                        case STEP_BACK -> execution.stepBack(event);
+                        case REVERSE_CONTINUE -> execution.reverseContinue(event);
+                    };
+                }
+
+                @Override
+                public boolean shouldStop(SuspendedEvent event) {
+                    return execution.shouldStop(event);
+                }
+            };
+            launcher.attach(controller);
+            Assert.assertThrows(IllegalStateException.class, () -> launcher.attach(controller));
+            Source source = Source.newBuilder("sl", """
+                            function main() {
+                                x = 1;
+                                debugger;
+                                x = x + 1;
+                                debugger;
+                                return x;
+                            }
+                            """, "reverse.sl").build();
+            execution.run(source, builder -> builder.allowExperimentalOptions(true).option("sl.UseBytecode", Boolean.toString(useBytecode)));
+            endpoint.onClose(session);
+        }
+        Assert.assertEquals(List.of(ReplayController.Command.STEP_BACK, ReplayController.Command.REVERSE_CONTINUE, ReplayController.Command.STEP_BACK,
+                        ReplayController.Command.REVERSE_CONTINUE), commands);
+        String messages = session.messages.toString();
+        Assert.assertTrue(messages, messages.contains("No earlier stop"));
+        Assert.assertTrue(messages, messages.contains("Replay failed: no history"));
+        List<Integer> stops = new ArrayList<>();
+        for (String message : session.messages) {
+            if (message.startsWith("2C") && message.contains("Debugger.paused")) {
+                JSONObject params = new JSONObject(message.substring(2)).getJSONObject("params");
+                stops.add(params.getJSONArray("callFrames").getJSONObject(0).getJSONObject("location").getInt("lineNumber"));
+            }
+        }
+        Assert.assertEquals(List.of(1, 2, 4, 3, 2, 4), stops);
     }
 
     private Context.Builder newContextBuilder() {
@@ -380,6 +444,8 @@ public class InspectorMessageTransportTest extends EnginesGCedTest {
         Session.MsgHandler handler;
         private final List<String> messages;
         private boolean didStep = false;
+        private boolean replay;
+        private int replayStops;
         private boolean skipResume;
 
         BasicRemote(List<String> messages) {
@@ -398,7 +464,20 @@ public class InspectorMessageTransportTest extends EnginesGCedTest {
                 }
             }
             if (text.startsWith("{\"method\":\"Debugger.paused\"")) {
-                if (!didStep) {
+                if (replay) {
+                    int stop = ++replayStops;
+                    if (stop == 1) {
+                        // A refused or throwing seek must leave the client free to resume.
+                        handler.onMessage("{\"id\":40,\"method\":\"Debugger.stepBack\"}");
+                        handler.onMessage("{\"id\":41,\"method\":\"Debugger.reverseContinue\"}");
+                    }
+                    String command = switch (stop) {
+                        case 3 -> "stepBack";
+                        case 4 -> "reverseContinue";
+                        default -> "resume";
+                    };
+                    handler.onMessage("{\"id\":" + (50 + stop) + ",\"method\":\"Debugger." + command + "\"}");
+                } else if (!didStep) {
                     handler.onMessage("{\"id\":50,\"method\":\"Debugger.stepOver\"}");
                     didStep = true;
                 } else if (!skipResume) {

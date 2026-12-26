@@ -270,24 +270,52 @@ public final class ReplayExecution {
         return false;
     }
 
+    /**
+     * Exclude debugger code from the current context's statement positions and call depths.
+     *
+     * @since 25.7
+     */
+    public void beginEvaluation() {
+        instrument.current().beginEvaluation();
+    }
+
+    /**
+     * Resume the current timeline after a matching {@link #beginEvaluation()}.
+     *
+     * @since 25.7
+     */
+    public void endEvaluation() {
+        instrument.current().endEvaluation();
+    }
+
     /** Filter intermediate stops and remember observed breakpoint hits for reverse continue. */
     public boolean shouldStop(SuspendedEvent event) {
+        return shouldStop(event, event.isBreakpointHit());
+    }
+
+    /**
+     * Ignore filtered breakpoint hits without losing a coincident step or replay target.
+     *
+     * @since 25.7
+     */
+    public boolean shouldStop(SuspendedEvent event, boolean breakpointHit) {
+        boolean visible = breakpointHit || !event.isBreakpointHit() || event.isStep();
         if (timeline == null) {
             // Initialization can itself execute guest code. Hide it while seeking.
-            return target == 0 || Thread.currentThread() != guestThread;
+            return visible && (target == 0 || Thread.currentThread() != guestThread);
         }
         if (instrument.current() != timeline) {
-            return true;
+            return visible;
         }
         long position = timeline.position();
-        if (event.isBreakpointHit() && position > 0 && lastHit != position) {
+        if (breakpointHit && position > 0 && lastHit != position) {
             precedingHit = lastHit;
             lastHit = position;
         }
         if (target == 0) {
             // A breakpoint may fire just after the synthetic stop at the same statement.
             // Keep AFTER stops (in particular exceptions) visible.
-            return arrivedAt == 0 || position != arrivedAt || event.getSuspendAnchor() != SuspendAnchor.BEFORE || !event.isBreakpointHit();
+            return visible && (arrivedAt == 0 || position != arrivedAt || event.getSuspendAnchor() != SuspendAnchor.BEFORE || !event.isBreakpointHit());
         }
         if (position != target) {
             return false;

@@ -388,11 +388,22 @@ public class RuntimeCompilationSupport {
         RuntimeCompilationSupport support = get();
         CompressedBlob blob = support.compressedGraphEncoding;
         if (blob == null) {
+            /*
+             * Direct compilations can bypass Truffle initialization. Even raw graphs may require
+             * outlined deoptimization entries when the compiled code is installed.
+             */
+            ensureDeoptFrameInfo();
             return new EncodedGraph(support.graphEncoding, startOffset, support.graphObjects, support.graphNodeTypes, null, null, false, trackNodeSourcePosition);
         }
         int chunk = blob.getChunkIndex(startOffset);
         byte[] chunkBytes = support.inflatedGraphChunk(chunk);
         return new EncodedGraph(chunkBytes, startOffset - blob.getChunkStart(chunk), support.graphObjects, support.graphNodeTypes, null, null, false, trackNodeSourcePosition);
+    }
+
+    private static void ensureDeoptFrameInfo() {
+        if (!ImageCodeInfo.ensureDeoptFrameInfoAvailable()) {
+            throw new PermanentBailoutException("Runtime compilation is not possible: %s", getRuntimeCompilationDataUnavailableReason());
+        }
     }
 
     private static final class GraphChunk extends WeakReference<byte[]> {
@@ -420,9 +431,7 @@ public class RuntimeCompilationSupport {
             if (!compressedGraphEncoding.ensureChunkAvailable(chunk)) {
                 throw new PermanentBailoutException("Runtime compilation is not possible: %s", unavailableReason(OutlinedData.ROLE_JIT));
             }
-            if (!ImageCodeInfo.ensureDeoptFrameInfoAvailable()) {
-                throw new PermanentBailoutException("Runtime compilation is not possible: %s", getRuntimeCompilationDataUnavailableReason());
-            }
+            ensureDeoptFrameInfo();
             result = compressedGraphEncoding.inflateChunk(chunk);
             inflatedGraphChunks[chunk] = new GraphChunk(result);
         }

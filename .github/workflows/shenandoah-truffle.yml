@@ -15,6 +15,11 @@ on:
       - 'compiler/**'
       - 'truffle/**'
   workflow_dispatch:
+    inputs:
+      deopt_stress:
+        description: Stress continuation-backed Truffle threads with lazy deoptimization on all three targets
+        type: boolean
+        default: false
 
 concurrency:
   group: shenandoah-truffle-${{ github.event.pull_request.number || github.ref }}
@@ -105,11 +110,26 @@ jobs:
             test -s "${lib}" || { echo "::error::Missing ${archive} for ${MULTITARGET}"; exit 1; }
           done
       - name: Build compiler and native collectors
-        if: matrix.runtime
+        if: matrix.runtime || inputs.deopt_stress
         working-directory: graal/substratevm
         run: ../../mx/mx --java-home="${JAVA_HOME}" --dynamicimports=substratevm-gcs build --build-logs=silent --warning-as-error --force-javac
+      - name: Exercise lazy deoptimization across continuation freezes and GC
+        if: inputs.deopt_stress
+        working-directory: graal/substratevm
+        run: |
+          archive=$(find "${GITHUB_WORKSPACE}/labs-openjdk/mxbuild" -type f -path "*/hotspot/${MULTITARGET%-*}/${MULTITARGET##*-}/libshenandoahgc-fastdebug-cr.a" -print -quit)
+          test -s "${archive}"
+          ../../mx/mx --java-home="${JAVA_HOME}" --timeout 3600 --dynamicimports=substratevm-gcs native-unittest \
+            com.oracle.svm.test.junit.nativeimage.continuations.VirtualThreadGCStressTest \
+            jdk.graal.compiler.truffle.test.NativeVirtualThreadTruffleTest com.oracle.truffle.api.test.polyglot.LoomTest \
+            --build-args --macro:truffle --language:nfi --add-exports=java.base/jdk.internal.module=ALL-UNNAMED \
+            --gc=shenandoah -H:CLibraryPath="$(dirname "${archive}")" -H:+UnlockExperimentalVMOptions \
+            -H:MaxRuntimeCompileMethods=5000 -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode=satb \
+            -H:+VMContinuationsWithRuntimeCompilation -H:+LazyDeoptimization -H:+DeoptimizeAll -H:-UnlockExperimentalVMOptions \
+            --features=jdk.graal.compiler.truffle.test.NativeVirtualThreadTruffleTest\$CustomSchedulerFeature --add-opens=java.base/java.lang=ALL-UNNAMED \
+            --run-args -XX:-UsePerfData --verbose -Dtruffle.test.RequireContinuationVirtualThreads=true
       - name: Verify Truffle compilation and moving collections
-        if: matrix.runtime
+        if: matrix.runtime && !inputs.deopt_stress
         working-directory: graal/substratevm
         run: |
           for gc_mode in satb generational; do
@@ -122,7 +142,7 @@ jobs:
             done
           done
       - name: Verify optimized Ristretto and early collection startup
-        if: matrix.runtime
+        if: matrix.runtime && !inputs.deopt_stress
         working-directory: graal/substratevm
         run: |
           ../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs native-unittest \
@@ -149,7 +169,7 @@ jobs:
       # alive, through the frames that NativeGCStackWalker collects. VirtualThreadGCStressTest freezes
       # and thaws many virtual threads while concurrent cycles run (barriers on freeze and thaw).
       - name: Verify continuations with runtime compilation
-        if: matrix.runtime
+        if: matrix.runtime && !inputs.deopt_stress
         working-directory: graal/substratevm
         run: |
           libs="${GITHUB_WORKSPACE}/labs-openjdk/mxbuild/linux-amd64/hotspot/linux-amd64/glibc"
@@ -215,7 +235,7 @@ jobs:
               --run-args --verbose -XX:-UsePerfData -Dtruffle.test.RequireContinuationVirtualThreads=true
           done
       - name: Stress aggressive SATB collections and generational safepoints
-        if: matrix.runtime
+        if: matrix.runtime && !inputs.deopt_stress
         working-directory: graal/substratevm
         run: |
           mx=(../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs)

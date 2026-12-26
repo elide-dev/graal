@@ -28,7 +28,9 @@ TRegex originated as part of the Graal JavaScript implementation, but is now sta
 
 ## Using TRegex
 
-The API of TRegex is accessible through Truffle's interop mechanisms.
+For [RE2 from Java](docs/README.md#use-re2-from-java), use `org.graalvm.regex.re2.RE2Runtime` on the JVM or with Native Image.
+
+Truffle languages can access TRegex through Truffle’s interop mechanisms.
 The `TruffleObject`s and AST nodes introduced by TRegex are grouped under a new Truffle language, [RegexLanguage](./src/com.oracle.truffle.regex/src/com/oracle/truffle/regex/RegexLanguage.java).
 The javadoc of [RegexLanguage](./src/com.oracle.truffle.regex/src/com/oracle/truffle/regex/RegexLanguage.java) contains pointers on how to use the TRegex API.
 

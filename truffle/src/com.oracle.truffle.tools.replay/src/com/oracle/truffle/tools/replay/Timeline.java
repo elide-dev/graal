@@ -58,6 +58,7 @@ public final class Timeline {
 
     private boolean active;
     private int depth;
+    private int evaluations;
     private long position;
     private SourceSection sourceSection;
     private int[] depths;
@@ -149,20 +150,41 @@ public final class Timeline {
         target = ordinal;
     }
 
+    /**
+     * Ignore nested guest execution initiated by the debugger on this timeline's thread.
+     *
+     * @since 25.7
+     */
+    public void beginEvaluation() {
+        evaluations++;
+    }
+
+    /**
+     * Restore timeline collection after a matching {@link #beginEvaluation()}.
+     *
+     * @since 25.7
+     */
+    public void endEvaluation() {
+        if (evaluations == 0) {
+            throw new IllegalStateException("No debugger evaluation in progress");
+        }
+        evaluations--;
+    }
+
     void enterRoot() {
-        if (active) {
+        if (active && evaluations == 0) {
             depth++;
         }
     }
 
     void leaveRoot() {
-        if (active) {
+        if (active && evaluations == 0) {
             depth--;
         }
     }
 
     void enterStatement(EventContext context) {
-        if (!active) {
+        if (!active || evaluations != 0) {
             return;
         }
         sourceSection = context.getInstrumentedSourceSection();

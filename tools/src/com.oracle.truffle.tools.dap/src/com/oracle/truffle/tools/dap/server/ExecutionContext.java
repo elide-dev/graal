@@ -37,6 +37,7 @@ import com.oracle.truffle.api.nodes.LanguageInfo;
 import com.oracle.truffle.tools.dap.replay.ReplayController;
 import com.oracle.truffle.tools.dap.types.DebugProtocolClient;
 import java.io.PrintWriter;
+import java.util.function.Supplier;
 import org.graalvm.collections.EconomicSet;
 
 /**
@@ -51,6 +52,7 @@ public final class ExecutionContext {
     private final boolean inspectInitialization;
     private final TruffleLogger logger;
     private final ReplayController replayController;
+    private volatile boolean historyInvalidated;
     private final boolean[] runPermission = new boolean[]{false};
 
     private volatile DebugProtocolClient client;
@@ -84,6 +86,34 @@ public final class ExecutionContext {
 
     ReplayController getReplayController() {
         return replayController;
+    }
+
+    boolean evaluationEnabled() {
+        return replayController == null || replayController.supportsEvaluation();
+    }
+
+    boolean historyInvalidated() {
+        return historyInvalidated;
+    }
+
+    <T> T evaluate(String expression, Supplier<T> action) {
+        if (replayController == null) {
+            return action.get();
+        }
+        if (!evaluationEnabled()) {
+            throw Errors.replayReadOnly();
+        }
+        boolean readOnly = expression != null && replayController.isSideEffectFree(expression);
+        replayController.beginEvaluation();
+        try {
+            // An expression can write before it fails. Mark the boundary before entering the guest.
+            if (!readOnly) {
+                historyInvalidated = true;
+            }
+            return action.get();
+        } finally {
+            replayController.endEvaluation();
+        }
     }
 
     public void initSession(DebuggerSession debuggerSession) {

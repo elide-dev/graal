@@ -51,4 +51,36 @@ public interface ReplayController {
     default boolean shouldStop(SuspendedEvent event) {
         return true;
     }
+
+    /**
+     * Opt in only if the callbacks below isolate debugger code from the program's timeline and
+     * input recording. Existing controllers retain read-only inspection.
+     */
+    default boolean supportsEvaluation() {
+        return false;
+    }
+
+    /** Begin a nested debugger evaluation on the guest thread. Take its host inputs live. */
+    default void beginEvaluation() {
+    }
+
+    /** Finish the innermost successful {@link #beginEvaluation()}, including on guest failure. */
+    default void endEvaluation() {
+    }
+
+    /**
+     * Return true only when the guest language guarantees this expression cannot mutate state.
+     * Unknown expressions conservatively invalidate reverse navigation.
+     */
+    default boolean isSideEffectFree(String expression) {
+        return false;
+    }
+
+    /**
+     * Filter replay stops after DAP has checked function names, conditions and per-run hit counts.
+     * Controllers using ReplayExecution should pass both arguments through to its matching method.
+     */
+    default boolean shouldStop(SuspendedEvent event, boolean breakpointHit) {
+        return (breakpointHit || !event.isBreakpointHit() || event.isStep()) && shouldStop(event);
+    }
 }

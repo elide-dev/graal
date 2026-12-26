@@ -27,15 +27,17 @@ package com.oracle.truffle.tools.dap.server;
 import com.oracle.truffle.api.TruffleContext;
 import com.oracle.truffle.api.debug.Breakpoint;
 import com.oracle.truffle.api.debug.DebugException;
-import com.oracle.truffle.api.debug.DebugValue;
+import com.oracle.truffle.api.debug.DebugStackFrame;
 import com.oracle.truffle.api.debug.DebuggerSession;
 import com.oracle.truffle.api.debug.SuspendedEvent;
 import com.oracle.truffle.api.instrumentation.ThreadsListener;
 import com.oracle.truffle.tools.dap.replay.ReplayController;
 import com.oracle.truffle.tools.dap.types.ContinuedEvent;
 import com.oracle.truffle.tools.dap.types.DebugProtocolClient;
+import com.oracle.truffle.tools.dap.types.OutputEvent;
 import com.oracle.truffle.tools.dap.types.StoppedEvent;
 import com.oracle.truffle.tools.dap.types.ThreadEvent;
+import com.oracle.truffle.tools.dap.types.Variable;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -107,7 +109,43 @@ public final class ThreadsHandler implements ThreadsListener {
         }
     }
 
-    public void threadSuspended(Thread thread, SuspendedEvent event) {
+    List<Breakpoint> replayBreakpoints(SuspendedEvent event) {
+        List<Breakpoint> hits = new ArrayList<>();
+        BreakpointsHandler handler = context.getBreakpointsHandler();
+        for (Breakpoint bp : event.getBreakpoints()) {
+            if (handler.checkConditions(bp, event.getTopStackFrame())) {
+                String message = handler.getLogMessage(bp);
+                if (message == null) {
+                    hits.add(bp);
+                } else if (pendingSeek == null) {
+                    // The recorder suppresses program output. Send only live debugger logpoints.
+                    DebugProtocolClient client = context.getClient();
+                    if (client != null) {
+                        client.output(OutputEvent.EventBody.create(formatLog(event, message) + System.lineSeparator()).setCategory("console"));
+                    }
+                }
+            }
+        }
+        return hits;
+    }
+
+    private String formatLog(SuspendedEvent event, String message) {
+        Matcher matcher = LOGMESSAGE_VARIABLE_REGEXP.matcher(message);
+        StringBuilder result = new StringBuilder();
+        while (matcher.find()) {
+            String expression = matcher.group(1);
+            String value;
+            try {
+                value = context.evaluate(expression, () -> VariablesHandler.getDebugValue(event.getTopStackFrame(), expression).toDisplayString());
+            } catch (DebugException ex) {
+                value = "Error: " + ex.getLocalizedMessage();
+            }
+            matcher.appendReplacement(result, Matcher.quoteReplacement(value));
+        }
+        return matcher.appendTail(result).toString();
+    }
+
+    void threadSuspended(Thread thread, SuspendedEvent event, List<Breakpoint> breakpoints) {
         SuspendedThreadInfo info = null;
         synchronized (thread2Ids) {
             if (disposed) {
@@ -124,12 +162,12 @@ public final class ThreadsHandler implements ThreadsListener {
             String description = null;
             List<String> logMessages = new ArrayList<>();
             boolean stop = true;
-            for (Breakpoint bp : event.getBreakpoints()) {
+            for (Breakpoint bp : breakpoints) {
                 String logMessage = context.getBreakpointsHandler().getLogMessage(bp);
                 if (logMessage != null) {
                     logMessages.add(logMessage);
                 }
-                stop &= context.getBreakpointsHandler().checkConditions(bp, event.getTopStackFrame());
+                stop &= info.isReplay() || context.getBreakpointsHandler().checkConditions(bp, event.getTopStackFrame());
                 switch (bp.getKind()) {
                     case EXCEPTION:
                         reason = "exception";
@@ -171,22 +209,7 @@ public final class ThreadsHandler implements ThreadsListener {
                 } else {
                     info.executables.add(i -> {
                         for (String logMessage : logMessages) {
-                            Matcher matcher = LOGMESSAGE_VARIABLE_REGEXP.matcher(logMessage);
-                            StringBuilder sb = new StringBuilder();
-                            int idx = 0;
-                            while (matcher.find()) {
-                                sb.append(logMessage.substring(idx, matcher.start()));
-                                String expression = matcher.group(1);
-                                try {
-                                    DebugValue value = VariablesHandler.getDebugValue(event.getTopStackFrame(), expression);
-                                    sb.append(value.toDisplayString());
-                                } catch (DebugException ex) {
-                                    sb.append("Error: " + ex.getLocalizedMessage());
-                                }
-                                idx = matcher.end();
-                            }
-                            sb.append(logMessage.substring(idx));
-                            context.getInfo().println(sb.toString());
+                            context.getInfo().println(formatLog(event, logMessage));
                         }
                         return true;
                     });
@@ -268,10 +291,15 @@ public final class ThreadsHandler implements ThreadsListener {
             return context.getReplayController() != null;
         }
 
+        Variable evaluate(DebugStackFrame frame, String expression) {
+            return context.evaluate(expression, () -> VariablesHandler.createVariable(this, frame.eval(expression), ""));
+        }
+
         boolean prepareSeek(ReplayController controller, ReplayController.Command command) {
             if (!controller.prepareSeek(command, threadId, event)) {
                 return false;
             }
+            context.getBreakpointsHandler().resetReplayHits();
             pendingSeek = command;
             return true;
         }
