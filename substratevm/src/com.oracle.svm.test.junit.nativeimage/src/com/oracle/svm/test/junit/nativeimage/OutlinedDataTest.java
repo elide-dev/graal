@@ -46,7 +46,7 @@ import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.XXH64;
 
 /**
- * Tests outlined data (stage A: one non-allocated ELF section per role) with the heap-dump metadata
+ * Tests outlined data (embedded sections or sidecars) with the heap-dump metadata
  * of the diagnostics role: heap dumps work with the section present, the section stays unmapped
  * until a heap dump needs it, and heap dumps degrade cleanly (or fail fatally with
  * {@code -XX:OutlinedData=require}) when the section is removed or corrupted. The degraded cases
@@ -140,7 +140,7 @@ public class OutlinedDataTest {
             return;
         }
         assumeOutlinedHeapDumpMetadata();
-        checkDegraded(false, "the section is missing");
+        checkDegraded(false, OutlinedData.usesSidecars() ? "the sidecar is missing" : "the section is missing");
     }
 
     /** A blob that does not match its checksum is treated as missing. */
@@ -158,7 +158,14 @@ public class OutlinedDataTest {
         Path copy = dir.resolve("image");
         try {
             Files.copy(Path.of(ProcessProperties.getExecutableName()), copy);
-            patchImage(copy, OutlinedData.getSectionName(OutlinedData.ROLE_DIAGNOSTICS), corrupt);
+            String suffix = OutlinedData.getSectionName(OutlinedData.ROLE_DIAGNOSTICS);
+            if (!OutlinedData.usesSidecars()) {
+                patchImage(copy, suffix, corrupt);
+            } else if (corrupt) {
+                byte[] data = Files.readAllBytes(Path.of(ProcessProperties.getExecutableName() + suffix));
+                data[data.length - 1] ^= 0x5A;
+                Files.write(Path.of(copy + suffix), data);
+            }
             copy.toFile().setExecutable(true);
 
             ChildResult result = runChild(copy, MODE_MISSING);
@@ -170,6 +177,7 @@ public class OutlinedDataTest {
             Assert.assertNotEquals("Child did not fail with -XX:OutlinedData=require:\n" + result.output, 0, result.exitCode);
             Assert.assertTrue(result.output, result.output.contains("Fatal error: the outlined image data of role 'diagnostics'"));
         } finally {
+            Files.deleteIfExists(Path.of(copy + OutlinedData.getSectionName(OutlinedData.ROLE_DIAGNOSTICS)));
             Files.deleteIfExists(copy);
             Files.deleteIfExists(dir);
         }

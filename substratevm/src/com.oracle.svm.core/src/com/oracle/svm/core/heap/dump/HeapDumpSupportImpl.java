@@ -69,8 +69,8 @@ import com.oracle.svm.shared.util.VMError;
 public class HeapDumpSupportImpl extends HeapDumping {
     private final HeapDumpWriter writer;
     private final HeapDumpOperation heapDumpOperation;
-    private static final String METADATA_UNAVAILABLE_MESSAGE = "Heap dumps are not supported because the heap-dump metadata, which is stored outside the mapped image in the " +
-                    OutlinedData.getSectionName(OutlinedData.ROLE_DIAGNOSTICS) + " section of the image file, is unavailable (it may have been removed by a tool that post-processed the image): ";
+    private static final String METADATA_UNAVAILABLE_MESSAGE = "Heap dumps are not supported because the heap-dump metadata (" +
+                    OutlinedData.getSectionName(OutlinedData.ROLE_DIAGNOSTICS) + ") is unavailable: ";
 
     private final VMMutex outOfMemoryHeapDumpMutex = new VMMutex("outOfMemoryHeapDump");
 

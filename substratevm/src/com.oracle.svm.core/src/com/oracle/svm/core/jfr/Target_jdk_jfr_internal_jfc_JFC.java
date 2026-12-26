@@ -60,11 +60,9 @@ public final class Target_jdk_jfr_internal_jfc_JFC {
         Path localPath = Paths.get(name);
         String jfcName = JFC.nameFromPath(localPath);
 
-        // Check if this is a pre-parsed known configuration.
-        for (Configuration config : SubstrateJVM.getKnownConfigurations()) {
-            if (config.getName().equals(jfcName)) {
-                return config;
-            }
+        Configuration config = SubstrateJVM.findConfiguration(jfcName);
+        if (config != null) {
+            return config;
         }
 
         // Try to read the configuration from a file.
@@ -75,10 +73,9 @@ public final class Target_jdk_jfr_internal_jfc_JFC {
 
     @Substitute
     public static Configuration getPredefined(String name) throws IOException, ParseException {
-        for (Configuration config : SubstrateJVM.getKnownConfigurations()) {
-            if (config.getName().equals(name)) {
-                return config;
-            }
+        Configuration config = SubstrateJVM.findConfiguration(name);
+        if (config != null) {
+            return config;
         }
         throw new NoSuchFileException("Could not locate configuration with name " + name);
     }

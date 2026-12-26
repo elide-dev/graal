@@ -24,28 +24,43 @@
  */
 package com.oracle.svm.hosted.compress;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.security.DigestException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
+import org.graalvm.nativeimage.ImageInfo;
+import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.hosted.Feature;
 
 import com.oracle.objectfile.BasicProgbitsSectionImpl;
 import com.oracle.objectfile.ObjectFile;
+import com.oracle.svm.core.BuildArtifacts;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.XXH64;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.hosted.FeatureImpl;
+import com.oracle.svm.hosted.c.NativeLibraries;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.util.LogUtils;
 import com.oracle.svm.shared.util.VMError;
 
 /**
  * Build-time side of {@link OutlinedData}: collects outlined blobs per role and writes every role
- * that has blobs as a non-allocated section of the image file (stage A). Blobs must be outlined
+ * that has blobs as an ELF section or a separate flat file. Blobs must be outlined
  * before the image is written, i.e., before {@link Feature#beforeImageWrite}.
  */
 @AutomaticallyRegisteredFeature
@@ -92,14 +107,90 @@ public final class OutlinedDataFeature implements InternalFeature {
         for (int chunk = 0; chunk < chunkEnds.length; chunk++) {
             chunkEnds[chunk] = blob.getStoredChunkEnd(firstChunk, firstChunk + chunk);
         }
+        VMError.guarantee(!OutlinedData.usesSidecars() || index == 0, "A flat sidecar holds one blob per role");
         entries.add(new Entry(kind, bytes, blob.getUncompressedLength() - blob.getChunkStart(firstChunk), flags, chunkEnds));
-        return blob.toOutlined(OutlinedData.makeReference(role, index), firstChunk);
+        return blob.toOutlined(OutlinedData.makeReference(role, index), firstChunk, OutlinedData.usesSidecars() ? digestFrames(bytes, chunkEnds) : null);
+    }
+
+    @Override
+    public void beforeAnalysis(BeforeAnalysisAccess access) {
+        if (CompressedBlobOptions.OutlineResourceBlobs.getValue() || !CompressedBlobOptions.OutlinedResourcePrefix.getValue().values().isEmpty() ||
+                        CompressedBlobOptions.OutlineJfrConfigurations.getValue()) {
+            UserError.guarantee(OutlinedData.isEnabled() && BlobCompressor.isEnabled(), "Outlining resources or JFR configurations requires enabled outlined data and compression.");
+        }
+        if (!OutlinedData.usesSidecars()) {
+            return;
+        }
+        if (!ImageInfo.isExecutable() || !OutlinedData.isEnabled()) {
+            throw UserError.abort("OutlinedDataSidecars requires a non-layered Linux or macOS executable with the LIR backend, CompressHeapBlobs and OutlineHeapBlobs.");
+        }
+        UserError.guarantee(BlobCompressor.isEnabled(), "OutlinedDataSidecars requires the image builder's zstd compression support.");
+        // @CLibrary would link libcrypto even for images that use embedded ELF sections.
+        if (Platform.includedIn(Platform.LINUX.class)) {
+            NativeLibraries.singleton().addDynamicLibrary("crypto");
+        }
+    }
+
+    private static byte[] digestFrames(byte[] bytes, int[] ends) {
+        try {
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            byte[] digests = new byte[Math.multiplyExact(ends.length, OutlinedData.DIGEST_SIZE)];
+            int start = 0;
+            for (int i = 0; i < ends.length; i++) {
+                sha.update(bytes, start, ends[i] - start);
+                sha.digest(digests, i * OutlinedData.DIGEST_SIZE, OutlinedData.DIGEST_SIZE);
+                start = ends[i];
+            }
+            return digests;
+        } catch (NoSuchAlgorithmException | DigestException e) {
+            throw VMError.shouldNotReachHere(e);
+        }
+    }
+
+    @Override
+    public void afterImageWrite(AfterImageWriteAccess access) {
+        if (!OutlinedData.usesSidecars()) {
+            return;
+        }
+        Path image = access.getImagePath();
+        for (int role = 0; role < ROLES.size(); role++) {
+            if (ROLES.get(role).isEmpty()) {
+                continue;
+            }
+            Path file = image.resolveSibling(image.getFileName() + OutlinedData.getSectionName(role));
+            try {
+                // Never truncate an inode that may still be mapped by a running executable.
+                Path tmp = Files.createTempFile(file.toAbsolutePath().getParent(), ".outlined-", ".tmp");
+                try {
+                    ByteBuffer header = ByteBuffer.allocate(OutlinedData.SIDECAR_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN);
+                    header.putLong(OutlinedData.MAGIC).putInt(OutlinedData.VERSION).putInt(role).put(OutlinedData.getHostedImageId());
+                    try (OutputStream out = Files.newOutputStream(tmp)) {
+                        out.write(header.array());
+                        out.write(ROLES.get(role).getFirst().bytes());
+                    }
+                    Set<PosixFilePermission> mode = Files.getPosixFilePermissions(image);
+                    mode.retainAll(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.GROUP_READ, PosixFilePermission.OTHERS_READ));
+                    mode.add(PosixFilePermission.OWNER_READ);
+                    mode.add(PosixFilePermission.OWNER_WRITE);
+                    Files.setPosixFilePermissions(tmp, mode);
+                    Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(tmp);
+                }
+                BuildArtifacts.singleton().add(BuildArtifacts.ArtifactType.OUTLINED_DATA, file);
+            } catch (IOException e) {
+                throw UserError.abort("Cannot write outlined data to %s: %s", file, e.getMessage());
+            }
+        }
     }
 
     @Override
     public void beforeImageWrite(BeforeImageWriteAccess access) {
         synchronized (OutlinedDataFeature.class) {
             written = true;
+        }
+        if (OutlinedData.usesSidecars()) {
+            return;
         }
         ObjectFile objectFile = ((FeatureImpl.BeforeImageWriteAccessImpl) access).getImage().getObjectFile();
         byte[] imageId = OutlinedData.getHostedImageId();

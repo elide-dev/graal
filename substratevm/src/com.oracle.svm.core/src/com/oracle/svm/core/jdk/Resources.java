@@ -63,8 +63,11 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 import org.graalvm.nativeimage.dynamicaccess.AccessCondition;
 
+import com.oracle.svm.core.compress.CompressedBlob;
+import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.compress.HeapBlobCompression;
 import com.oracle.svm.core.compress.HeapBlobProfile;
+import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.ZstdDictionary;
 import com.oracle.svm.shared.BuildPhaseProvider;
 import com.oracle.svm.core.ClassLoaderSupport.ConditionWithOrigin;
@@ -1428,18 +1431,81 @@ final class ResourcesFeature implements InternalFeature {
              * sharing the read-only dictionary. Claim work dynamically because file sizes vary.
              * Keep both dictionary sampling and immutable registration in resource order.
              */
+            Map<String, Integer> prefixes = resourcePrefixes();
+            int[] roles = new int[entries.size()];
             int workers = Math.min(entries.size(), Math.min(MAX_COMPRESSION_WORKERS, ForkJoinPool.getCommonPoolParallelism()));
             AtomicInteger next = new AtomicInteger();
             IntStream.range(0, workers).parallel().forEach(_ -> {
                 for (int i = next.getAndIncrement(); i < entries.size(); i = next.getAndIncrement()) {
                     Resources.ModuleResourceKey key = keys.get(i);
                     boolean hot = compression.isHotResource(key.getModuleName(), key.resource());
-                    entries.get(i).compressForImage(compression, dictionary, hot);
+                    roles[i] = hot ? -1 : resourceRole(entries.get(i), key.resource(), prefixes);
+                    if (roles[i] < 0) {
+                        entries.get(i).compressForImage(compression, dictionary, hot);
+                    }
                 }
             });
+            Map<Integer, List<ResourceStorageEntry>> groups = new HashMap<>();
+            for (int i = 0; i < roles.length; i++) {
+                if (roles[i] >= 0) {
+                    groups.computeIfAbsent(roles[i], _ -> new ArrayList<>()).add(entries.get(i));
+                }
+            }
+            for (var group : groups.entrySet()) {
+                List<byte[]> frames = new ArrayList<>();
+                for (ResourceStorageEntry entry : group.getValue()) {
+                    Collections.addAll(frames, entry.getData());
+                }
+                CompressedBlob blob = compression.outlineGroup(frames, dictionary, group.getKey(), OutlinedData.KIND_RESOURCE);
+                int first = 0;
+                for (ResourceStorageEntry entry : group.getValue()) {
+                    entry.setOutlinedContents(blob, first);
+                    first += entry.getDataCount();
+                }
+            }
         }
         for (ResourceStorageEntry storageEntry : entries) {
             storageEntry.registerAsImmutable(access::registerAsImmutable);
         }
+    }
+
+    private static Map<String, Integer> resourcePrefixes() {
+        Map<String, Integer> result = new HashMap<>();
+        for (String option : CompressedBlobOptions.OutlinedResourcePrefix.getValue().values()) {
+            int separator = option.indexOf(':');
+            UserError.guarantee(separator > 0 && separator + 1 < option.length(), "Expected role:path-prefix for OutlinedResourcePrefix, got %s", option);
+            int role = switch (option.substring(0, separator)) {
+                case "lang" -> OutlinedData.ROLE_LANG;
+                case "error" -> OutlinedData.ROLE_ERROR;
+                case "resources" -> OutlinedData.ROLE_RESOURCES;
+                default -> throw UserError.abort("Unknown resource role in %s. Expected lang, error or resources.", option);
+            };
+            String prefix = option.substring(separator + 1);
+            Integer previous = result.put(prefix, role);
+            UserError.guarantee(previous == null || previous == role, "Conflicting outlined resource roles for %s", prefix);
+        }
+        return result;
+    }
+
+    private static int resourceRole(ResourceStorageEntry entry, String name, Map<String, Integer> prefixes) {
+        if (entry.isDirectory() || entry.getDataCount() == 0) {
+            return -1;
+        }
+        int role = CompressedBlobOptions.OutlineResourceBlobs.getValue() ? OutlinedData.ROLE_RESOURCES : -1;
+        int longest = 0;
+        for (var prefix : prefixes.entrySet()) {
+            if (prefix.getKey().length() > longest && name.startsWith(prefix.getKey())) {
+                role = prefix.getValue();
+                longest = prefix.getKey().length();
+            }
+        }
+        if (role >= 0) {
+            for (byte[] slot : entry.getData()) {
+                if (slot.length < (longest == 0 ? ResourceStorageEntry.MIN_COMPRESSED_RESOURCE_SIZE : 1)) {
+                    return -1;
+                }
+            }
+        }
+        return role;
     }
 }
