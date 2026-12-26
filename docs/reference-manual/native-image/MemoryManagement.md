@@ -177,9 +177,14 @@ With the default single-generation collector, Shenandoah can start a collection 
 This lets the application reuse regions before it touches the entire heap.
 Large objects can leave unused space in their last heap region.
 When that space exceeds both the free-space reserve and the estimated space occupied by surviving objects, Shenandoah shortens the wait before the next early collection.
-The usual allocation and minimum heap size checks still apply.
+Allocation bursts that reach three times the growth target also shorten the wait to one average collection cycle.
+The minimum heap check excludes the image heap and metaspace because the collector cannot reclaim them.
 To use the original adaptive triggers, pass `-XX:ShenandoahGCHeuristics=adaptive` at run time.
 Selecting another heuristic, using generational mode, or setting `-Xms` and `-Xmx` to the same size also disables the extra trigger.
+
+If you select `-XX:ShenandoahGCHeuristics=compact` with a variable heap size, the default allocation threshold is the smaller of 10% of the soft maximum and the estimated retained size with a 64 MiB floor.
+This limits how much garbage a short program can accumulate before a large heap triggers its first collection.
+A fixed-size heap keeps the percentage threshold.
 
 After a successful explicit collection such as `System.gc()`, the control thread can return empty regions to the operating system in either mode.
 It preserves the minimum heap size specified by `-Xms`.

@@ -46,6 +46,7 @@ import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
 import com.oracle.svm.core.thread.VMOperation;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
+import com.oracle.svm.shared.ReflectivelyAccessed;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -56,6 +57,7 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.api.replacements.Fold;
+import jdk.internal.misc.Unsafe;
 
 /**
  * Keeps track of {@link CodeInfo} structures of runtime-compiled methods (including invalidated and
@@ -78,7 +80,8 @@ public class RuntimeCodeInfoMemory {
     }
 
     private final ReentrantLock lock;
-    private NonmovableArray<UntetheredCodeInfo> table;
+    private static final long TABLE_OFFSET = Unsafe.getUnsafe().objectFieldOffset(RuntimeCodeInfoMemory.class, "table");
+    @ReflectivelyAccessed private NonmovableArray<UntetheredCodeInfo> table;
     private int count;
 
     private UnsignedWord codeSize;
@@ -309,6 +312,7 @@ public class RuntimeCodeInfoMemory {
     private void add0(CodeInfo info) {
         if (table.isNull()) {
             table = NonmovableArrays.createWordArray(32, NmtCategory.Code);
+            RuntimeCodeTableRoots.update(this, TABLE_OFFSET, true);
         }
         int index;
         boolean resized;
@@ -546,6 +550,7 @@ public class RuntimeCodeInfoMemory {
                     }
                 }
             }
+            RuntimeCodeTableRoots.update(this, TABLE_OFFSET, false);
             NonmovableArrays.releaseUnmanagedArray(table);
             table = NonmovableArrays.nullArray();
         }

@@ -123,9 +123,18 @@ Measure the effect on your workload before adopting it.
 ### Profiling Shenandoah with ThinLTO
 
 The Elide Linux builds include both machine code and LLVM 23 ThinLTO bitcode in the Shenandoah static libraries.
-The C++ objects include frame pointers, function sections, and source line tables.
+The C++ objects include frame pointers and function sections.
+The ThinLTO bitcode includes source line tables.
 Assembly remains native.
 Ordinary links use the machine code and require no LLVM installation.
+
+On Linux x86-64, ordinary glibc and musl links omit the collector's source line tables by default.
+For source lines in an ordinary link, download `graalvm-shenandoah-debug-<version>-linux-amd64.tar.gz` from the same release as your SDK.
+Extract it into a separate copy of the SDK before building the profiling executable.
+The archive replaces four static libraries in _lib/svm/clibraries/linux-amd64_ with their unstripped versions.
+You can use the same archive with either edition.
+Keep debug information in the executable with `-H:-StripDebugInfo`.
+ThinLTO links already have the line tables and require no additional download.
 
 To profile the collector, set `ELIDE_TOOLCHAIN_HOME` to the LLVM 23 toolchain directory.
 Use the same compiler and ThinLTO options in the profiling and final builds.

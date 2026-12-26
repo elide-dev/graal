@@ -31,7 +31,26 @@ home=$(cd "${home}" && pwd)
 # machine code of fat LTO objects unless the link passes -ffat-lto-objects (--fat-lto-objects).
 # The default link, which uses the machine code, is covered by the other smoke tests.
 rm -rf "${work}/link" && mkdir -p "${work}/link" && cd "${work}/link"
-printf 'public class Hello { public static void main(String[] a) { System.gc(); System.out.println("hello " + Runtime.getRuntime().availableProcessors()); } }\n' > Hello.java
+cat > Hello.java <<'EOF'
+public class Hello {
+    static volatile byte[] keep;
+
+    public static void main(String[] args) throws InterruptedException {
+        if (args.length > 0) {
+            // Let the concurrent controller observe a small live set without
+            // depending on RSS, host memory or exact collection timings.
+            for (int i = 0; i < 4096; i++) {
+                keep = new byte[65536];
+                if (i % 16 == 0) {
+                    Thread.sleep(1);
+                }
+            }
+        }
+        System.gc();
+        System.out.println("hello " + Runtime.getRuntime().availableProcessors());
+    }
+}
+EOF
 "${home}/bin/javac" Hello.java
 "${home}/bin/native-image" -cp . -o hello-thinlto --gc=shenandoah --native-compiler-path="${llvm_bin}/clang" \
   -H:+UnlockExperimentalVMOptions -H:-DeleteLocalSymbols -H:-StripDebugInfo \
@@ -39,6 +58,11 @@ printf 'public class Hello { public static void main(String[] a) { System.gc(); 
   -H:NativeLinkerOption=-flto=thin -H:NativeLinkerOption=-ffat-lto-objects -H:NativeLinkerOption=-fuse-ld=lld \
   -H:NativeLinkerOption=-Wl,--save-temps=resolution -H:TempDirectory="${work}/link/tmp" -H:-UnlockExperimentalVMOptions Hello
 ./hello-thinlto
+# At 4 GiB the old compact trigger waited for over 400 MiB of allocation.
+if [ "$(uname -m)" = x86_64 ]; then
+  ./hello-thinlto -Xmx4g -XX:ShenandoahGCHeuristics=compact -XX:+PrintGC -XX:+VerboseGC turnover > compact.log 2>&1
+  grep -Eq 'larger than allocation threshold \((65536K|64M)\)' compact.log
+fi
 resolution=$(find "${work}/link" -name 'hello-thinlto.resolution.txt' | head -1)
 for lib in ${libs} libshenandoahgc-cr.a ${jdk_libs}; do
   members=$(grep -o "/${lib//./\.}([^)]*)" "${resolution}" | sort -u | wc -l)

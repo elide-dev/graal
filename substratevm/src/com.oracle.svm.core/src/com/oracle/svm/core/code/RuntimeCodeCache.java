@@ -60,6 +60,7 @@ import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.guest.staging.core.code.UntetheredCodeInfo;
 import com.oracle.svm.shared.NeverInline;
+import com.oracle.svm.shared.ReflectivelyAccessed;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
@@ -70,6 +71,7 @@ import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionType;
+import jdk.internal.misc.Unsafe;
 
 @SingletonTraits(access = AllAccess.class, layeredCallbacks = NoLayeredCallbacks.class, layeredInstallationKind = Duplicable.class, other = PartiallyLayerAware.class)
 public class RuntimeCodeCache {
@@ -90,7 +92,8 @@ public class RuntimeCodeCache {
 
     private static final int INITIAL_TABLE_SIZE = 100;
 
-    private NonmovableArray<UntetheredCodeInfo> codeInfos;
+    private static final long CODE_INFOS_OFFSET = Unsafe.getUnsafe().objectFieldOffset(RuntimeCodeCache.class, "codeInfos");
+    @ReflectivelyAccessed private NonmovableArray<UntetheredCodeInfo> codeInfos;
     private int numCodeInfos;
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -99,8 +102,11 @@ public class RuntimeCodeCache {
 
     @Uninterruptible(reason = "Tear-down in progress.")
     public final void tearDown() {
-        NonmovableArrays.releaseUnmanagedArray(codeInfos);
-        codeInfos = NonmovableArrays.nullArray();
+        if (codeInfos.isNonNull()) {
+            RuntimeCodeTableRoots.update(this, CODE_INFOS_OFFSET, false);
+            NonmovableArrays.releaseUnmanagedArray(codeInfos);
+            codeInfos = NonmovableArrays.nullArray();
+        }
         numCodeInfos = 0;
 
         // releases all CodeInfos from our table too
@@ -245,6 +251,8 @@ public class RuntimeCodeCache {
         if (codeInfos.isNonNull()) {
             NonmovableArrays.arraycopy(codeInfos, 0, newCodeInfos, 0, NonmovableArrays.lengthOf(codeInfos));
             NonmovableArrays.releaseUnmanagedArray(codeInfos);
+        } else {
+            RuntimeCodeTableRoots.update(this, CODE_INFOS_OFFSET, true);
         }
         codeInfos = newCodeInfos;
     }
