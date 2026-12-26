@@ -55,6 +55,13 @@ fi
 # On macOS, the home is <bundle>/Contents/Home; the archive holds the bundle, as Oracle's do.
 ROOT=${HOME_DIR%/Contents/Home}
 mkdir -p "${OUT}"
+if [ "${PLATFORM}" = linux-amd64 ] && [ -n "${ELIDE_TOOLCHAIN_HOME:-}" ]; then
+  # EE inherits these same archives from the CE home.
+  DEBUG_ARCHIVE="graalvm-shenandoah-debug-${VERSION}-${PLATFORM}.tar.gz"
+  "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/split-shenandoah-debug.py" \
+    "${HOME_DIR}" "${ELIDE_TOOLCHAIN_HOME}/bin/llvm-objcopy" "${OUT}/${DEBUG_ARCHIVE}"
+  (cd "${OUT}" && sha256sum "${DEBUG_ARCHIVE}" > "${DEBUG_ARCHIVE}.sha256")
+fi
 STAGE=$(mktemp -d)
 cp -R "${ROOT}" "${STAGE}/${NAME}"
 

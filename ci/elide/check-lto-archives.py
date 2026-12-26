@@ -18,6 +18,7 @@ FFI_ASM = {'linux-amd64': {'unix64.o', 'win64.o'}, 'linux-aarch64': {'sysv.o'}}
 def check(archive, llvm, major, *, assembly=(), gc=False, jdk=False):
     seen, total, lines, sections = set(), 0, 0, 0
     compressed_lines = 0
+    stripped = gc and archive.parent.name == 'linux-amd64' and archive.name.startswith('libshenandoahgc-')
     for name, obj in elf['archive_members'](archive):
         member = f'{archive}({name})'
         table = {s['name']: s for s in elf['elf_sections'](obj, member)}
@@ -28,6 +29,8 @@ def check(archive, llvm, major, *, assembly=(), gc=False, jdk=False):
 
         if '.text' not in table or '.symtab' not in table:
             raise ValueError(f'{member} lacks the native fallback')
+        if stripped and any(section.startswith(('.debug_', '.zdebug_')) for section in table):
+            raise ValueError(f'{member} still has native debug information')
         if name in assembly:
             seen.add(name)
             continue
@@ -53,10 +56,10 @@ def check(archive, llvm, major, *, assembly=(), gc=False, jdk=False):
         sections += any(s.startswith('.text.') for s in table)
     if total == 0 or seen != set(assembly):
         raise ValueError(f'{archive} has {total} bitcode members and assembly {sorted(seen)}')
-    if gc and (not lines or not sections):
+    if gc and (not sections or (not stripped and not lines)):
         raise ValueError(f'{archive} lacks collector source lines or function sections')
     # Small line tables can be cheaper uncompressed. Check the archive as a whole.
-    if gc and archive.name.startswith('libshenandoahgc-') and not compressed_lines:
+    if gc and not stripped and archive.name.startswith('libshenandoahgc-') and not compressed_lines:
         raise ValueError(f'{archive} lacks compressed native line tables')
     print(f'{archive.name}: {total} ThinLTO, {len(seen)} assembly, {lines} with line tables')
 

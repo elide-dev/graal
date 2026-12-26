@@ -49,9 +49,9 @@ env:
   # Extract facts directly. Never select the application training and machine-code matrix.
   ROTE_RELEASE_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
   ROTE_PLATFORM_PRODUCER: ""
-  GRAALJS_REF: ac27223914c8e11a48be5cc3d0cc517af09eb261
+  GRAALJS_REF: 8814a068ed5cb830b9bd08bc8c185fc5d6f56b49
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: c5ef66e2e4ebb6bd845c9f60ff4169bc324d6ec9
+  GRAALPYTHON_REF: 23ef5824c8fed29d91145a3caf0f7aa77905685d
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
@@ -1075,6 +1075,8 @@ jobs:
             [ -f "${archive}" ] && [ -f "${archive}.sha256" ] || { echo "::error::missing the ${platform} LLVM backend add-on"; exit 1; }
           done
           [ "$(ls stage/${VERSION}/dist/graalvm-llvm-backend-*.sha256 | wc -l)" = "4" ] || { echo "::error::expected 4 LLVM backend add-ons"; exit 1; }
+          debug="stage/${VERSION}/dist/graalvm-shenandoah-debug-${VERSION}-linux-amd64.tar.gz"
+          test -s "${debug}" && test -s "${debug}.sha256" || exit 1
           for sanitizer in asan tsan msan; do
             archive="stage/${VERSION}/dist/graalvm-natives-${VERSION}-linux-amd64-sanitizer-${sanitizer}.tar.xz"
             if [ ! -f "${archive}" ] || [ ! -f "${archive}.sha256" ]; then
