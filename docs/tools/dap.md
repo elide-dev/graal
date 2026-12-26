@@ -291,8 +291,7 @@ After a successful seek, request a new stack trace and new variable references.
 Replay sessions route guest output through the recorder and disable the adapter's separate console listener.
 Keep the breakpoints and program fixed during replay.
 Use a simple local or global variable name for a watch.
-Use unconditional source breakpoints for reverse navigation.
-Replay sessions reject variable edits, arbitrary guest expressions, function breakpoints, breakpoint conditions (including hit counts), and logpoints.
+By default, replay sessions support unconditional source breakpoints and read-only watches.
 The 16 MiB budget limits the serialized recording size.
 A rewind reads the recorded prefix and resumes live recording at its end.
 
@@ -302,6 +301,25 @@ Route other inputs, external writes, and asynchronous completion delivery throug
 Guest-native clocks, random values, and direct host calls can change the replay or repeat effects.
 For offline playback, save `writer.finish().toByteArray()` after execution and use `Recording.read(bytes, identity).cursor()` with `HostEffects.replay(cursor)`.
 Call `effects.verifyComplete()` on the playback adapter when using it outside the execution controller.
+
+### Evaluate Expressions During Replay
+
+To enable conditional breakpoints, function breakpoints, hit counts, logpoints, expressions, and variable edits, override `ReplayController.supportsEvaluation()` to return `true`.
+Only enable this mode when your input adapters can isolate debugger effects.
+Implement these controller methods on the guest thread.
+
+* In `beginEvaluation()`, call `execution.beginEvaluation()` and switch your input adapters to live values outside the recording.
+* In `endEvaluation()`, restore the previous adapters and call `execution.endEvaluation()` in a `finally` block.
+  Balance nested calls even if guest evaluation fails.
+* In `shouldStop(SuspendedEvent event, boolean breakpointHit)`, return `execution.shouldStop(event, breakpointHit)` so only matching breakpoints enter the history.
+* In `isSideEffectFree(String expression)`, return `true` only for expressions your language guarantees cannot modify state.
+  This includes expressions in conditions and logpoints.
+  Variable edits and all other expressions disable reverse commands for the rest of the session, even if evaluation throws after a write.
+
+The adapter checks conditions on the suspended frame, using the same guest evaluation rules as a watch.
+Hit counts restart after a successful seek.
+Use replay from entry for hit counts because a checkpoint can skip earlier hits.
+Logpoints produce console output during live execution and remain silent while seeking.
 
 ### Replay Language Initialization
 

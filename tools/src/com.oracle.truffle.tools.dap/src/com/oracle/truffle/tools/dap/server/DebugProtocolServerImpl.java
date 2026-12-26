@@ -214,19 +214,20 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
                         ExceptionBreakpointsFilter.create("uncaught", "Uncaught Exceptions")
         };
         boolean replay = context.getReplayController() != null;
+        boolean evaluation = context.evaluationEnabled();
         final CompletableFuture<Capabilities> future = CompletableFuture.completedFuture(Capabilities.create() //
                         .setExceptionBreakpointFilters(Arrays.asList(exceptionBreakpointFilters)) //
                         .setSupportsConfigurationDoneRequest(true) //
                         .setSupportsSideEffectFreeVariables(true) //
                         .setSupportTerminateDebuggee(true) //
-                        .setSupportsFunctionBreakpoints(!replay) //
-                        .setSupportsConditionalBreakpoints(!replay) //
-                        .setSupportsHitConditionalBreakpoints(!replay) //
-                        .setSupportsSetVariable(!replay) //
+                        .setSupportsFunctionBreakpoints(evaluation) //
+                        .setSupportsConditionalBreakpoints(evaluation) //
+                        .setSupportsHitConditionalBreakpoints(evaluation) //
+                        .setSupportsSetVariable(evaluation) //
                         .setSupportsStepBack(replay ? Boolean.TRUE : null) //
                         .setSupportsExceptionInfoRequest(true) //
                         .setSupportsLoadedSourcesRequest(true) //
-                        .setSupportsLogPoints(!replay) //
+                        .setSupportsLogPoints(evaluation) //
                         .setSupportsBreakpointLocationsRequest(true));
         future.thenRunAsync(() -> {
             client.initialized();
@@ -332,7 +333,7 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
 
     @Override
     public CompletableFuture<SetBreakpointsResponse.ResponseBody> setBreakpoints(SetBreakpointsArguments args) {
-        if (context.getReplayController() != null && args.getBreakpoints().stream().anyMatch(bp -> bp.getCondition() != null || bp.getHitCondition() != null || bp.getLogMessage() != null)) {
+        if (!context.evaluationEnabled() && args.getBreakpoints().stream().anyMatch(bp -> bp.getCondition() != null || bp.getHitCondition() != null || bp.getLogMessage() != null)) {
             return CompletableFuture.failedFuture(Errors.replayBreakpointUnsupported());
         }
         try {
@@ -344,7 +345,7 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
 
     @Override
     public CompletableFuture<SetFunctionBreakpointsResponse.ResponseBody> setFunctionBreakpoints(SetFunctionBreakpointsArguments args) {
-        if (context.getReplayController() != null && !args.getBreakpoints().isEmpty()) {
+        if (!context.evaluationEnabled() && !args.getBreakpoints().isEmpty()) {
             // Function filters run after the debugger callback and do not identify statement stops.
             return CompletableFuture.failedFuture(Errors.replayBreakpointUnsupported());
         }
@@ -422,6 +423,10 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
                 return false;
             }
             try {
+                if (context.historyInvalidated()) {
+                    future.completeExceptionally(Errors.replayChanged());
+                    return false;
+                }
                 if (!info.prepareSeek(controller, command)) {
                     future.completeExceptionally(Errors.noEarlierStop());
                     return false;
@@ -539,13 +544,13 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
 
     @Override
     public CompletableFuture<SetVariableResponse.ResponseBody> setVariable(SetVariableArguments args) {
-        if (context.getReplayController() != null) {
+        if (!context.evaluationEnabled()) {
             return CompletableFuture.failedFuture(Errors.setValueNotSupported());
         }
         CompletableFuture<SetVariableResponse.ResponseBody> future = new CompletableFuture<>();
         context.getThreadsHandler().executeInSuspendedThread(args.getVariablesReference(), (info) -> {
             try {
-                Variable var = info != null ? VariablesHandler.setVariable(info, args) : null;
+                Variable var = info != null ? context.evaluate(null, () -> VariablesHandler.setVariable(info, args)) : null;
                 if (var == null) {
                     future.completeExceptionally(Errors.setValueNotSupported());
                 } else {
@@ -701,7 +706,8 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
                 return;
             }
             ReplayController controller = context.getReplayController();
-            if (controller != null && !controller.shouldStop(event)) {
+            var breakpoints = controller == null ? event.getBreakpoints() : context.getThreadsHandler().replayBreakpoints(event);
+            if (controller != null && !controller.shouldStop(event, !breakpoints.isEmpty())) {
                 event.prepareContinue();
                 return;
             }
@@ -719,7 +725,7 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
                 }
             }
             context.getLoadedSourcesHandler().assureLoaded(ss.getSource());
-            context.getThreadsHandler().threadSuspended(Thread.currentThread(), event);
+            context.getThreadsHandler().threadSuspended(Thread.currentThread(), event, breakpoints);
         }
     }
 

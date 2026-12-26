@@ -208,7 +208,7 @@ public final class StackFramesHandler {
                     value = VariablesHandler.lookupVariable(globals, expression);
                 }
                 if (value == null) {
-                    throw Errors.replayReadOnly();
+                    return info.evaluate(frame, expression);
                 }
             }
             if (value != null) {

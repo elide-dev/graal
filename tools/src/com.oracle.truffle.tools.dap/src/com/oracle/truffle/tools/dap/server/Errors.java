@@ -73,6 +73,11 @@ public final class Errors {
         return new DebugProtocolServer.ExceptionWithMessage(Message.create(2033, "Replay unavailable"), "Replay unavailable");
     }
 
+    static DebugProtocolServer.ExceptionWithMessage replayChanged() {
+        String message = "Cannot rewind after a debugger operation that may have changed program state";
+        return new DebugProtocolServer.ExceptionWithMessage(Message.create(2037, message), message);
+    }
+
     static DebugProtocolServer.ExceptionWithMessage noEarlierStop() {
         return new DebugProtocolServer.ExceptionWithMessage(Message.create(2034, "No earlier stop"), "No earlier stop");
     }
