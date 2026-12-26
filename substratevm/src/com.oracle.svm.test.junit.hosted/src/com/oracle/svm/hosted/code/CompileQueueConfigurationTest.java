@@ -81,6 +81,20 @@ public class CompileQueueConfigurationTest {
     }
 
     @Test
+    public void deoptCheckpointStopsAfterTrackedHostInlining() {
+        var high = new PhaseSuite<HighTierContext>();
+        Assert.assertEquals(-1, RoteInliningContext.deoptBoundary(high));
+        high.appendPhase(new TestHostInliningPhase());
+        Assert.assertEquals(1, RoteInliningContext.deoptBoundary(high));
+        high.prependPhase(new SubstrateOutlineBytecodeHandlerPhase(null, null));
+        Assert.assertEquals(2, RoteInliningContext.deoptBoundary(high));
+        var nested = new PhaseSuite<HighTierContext>();
+        nested.appendPhase(new TestHostInliningPhase());
+        high.appendPhase(nested);
+        Assert.assertEquals(-1, RoteInliningContext.deoptBoundary(high));
+    }
+
+    @Test
     public void postInliningRequiresTheExpectedHostedPhases() {
         var high = new PhaseSuite<HighTierContext>();
         high.appendPhase(new TestHostInliningPhase());

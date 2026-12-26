@@ -36,6 +36,7 @@ import java.util.Map;
 
 import com.oracle.svm.core.FrameAccess;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.deopt.DeoptEntryInfopoint;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
 import com.oracle.svm.core.graal.code.SubstrateBackend.SubstrateMarkId;
 import com.oracle.svm.core.graal.code.SubstrateCompilationResult;
@@ -68,14 +69,14 @@ final class RoteCompilationResult {
     }
 
     static String key(HostedMethod method) {
-        return JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()) + "." + method.getName() + method.getSignature().toMethodDescriptor();
+        return JVMCIReflectionUtil.getTypeDescriptor(method.getDeclaringClass()) + "." + method.getName() + method.getSignature().toMethodDescriptor() + (method.isDeoptTarget() ? "#deopt" : "");
     }
 
     // Lowering can introduce new calls, e.g., an overflow slow path. Their ABI is not
     // necessarily included in the encoded input graph. Word types can also have a different
     // storage kind than the Java reference kind in the method descriptor.
     private static String methodBinding(HostedMethod method) {
-        if (!method.isOriginalMethod() || method.isEntryPoint() || method.getCallingConventionKind().isCustom()) {
+        if (!(method.isOriginalMethod() || method.isDeoptTarget()) || method.isEntryPoint() || method.getCallingConventionKind().isCustom()) {
             return null;
         }
         var owner = method.getDeclaringClass();
@@ -141,7 +142,7 @@ final class RoteCompilationResult {
                         result.getAssumptions() != null || result.getSpeculationLog() != null || result.getCustomStackArea() != null ||
                         result.hasUnsafeAccess() != bindings.unsafeAccess || !result.getSourceMappings().isEmpty() ||
                         result.getDataSection().iterator().hasNext() || result.getMethodDependencies() == null || result.getMethodDependencies().length != 1 ||
-                        !method.equals(result.getRootMethod()) || shared.hasDeoptSlot() || result instanceof SubstrateCompilationResult) {
+                        !method.equals(result.getRootMethod()) || !RoteDeoptTargets.valid(method, result) || shared.hasDeoptSlot() || result instanceof SubstrateCompilationResult) {
             return null;
         }
         var bytes = new ByteArrayOutputStream();
@@ -177,7 +178,17 @@ final class RoteCompilationResult {
             }
             out.writeInt(result.getInfopoints().size());
             for (var point : result.getInfopoints()) {
-                if (!(point instanceof Call call) || !(call.target instanceof HostedMethod target) || target.forceIndirectCall() || !writeMethod(out, target)) {
+                if (method.isDeoptTarget()) {
+                    out.writeBoolean(point instanceof DeoptEntryInfopoint);
+                    if (point instanceof DeoptEntryInfopoint) {
+                        out.writeInt(point.pcOffset);
+                        if (!writeDebug(out, point.debugInfo, bindings)) {
+                            return null;
+                        }
+                        continue;
+                    }
+                }
+                if (!(point instanceof Call call) || !(call.target instanceof HostedMethod target) || !target.isOriginalMethod() || target.forceIndirectCall() || !writeMethod(out, target)) {
                     return null;
                 }
                 if (call.direct) {
@@ -256,7 +267,11 @@ final class RoteCompilationResult {
             throw new IOException("Too many inlined frames");
         }
         var caller = readFrame(in, symbols, depth + 1, objects, bindings);
-        return RoteFrameValues.read(in, caller, readMethod(in, symbols), in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean(), objects, bindings);
+        var owner = readMethod(in, symbols);
+        if (!owner.isOriginalMethod() && (bindings == null || !owner.equals(bindings.deoptTarget))) {
+            throw new IOException("Unexpected deoptimization frame");
+        }
+        return RoteFrameValues.read(in, caller, owner, in.readInt(), in.readInt(), in.readInt(), in.readBoolean(), in.readBoolean(), objects, bindings);
     }
 
     private static DebugInfo readDebug(DataInputStream in, Map<String, HostedMethod> symbols, CompilationGraphFingerprint.Bindings bindings, int totalFrameSize) throws IOException {
@@ -292,6 +307,9 @@ final class RoteCompilationResult {
 
     static void decode(HostedMethod method, SharedCompilationResult result, byte[] data, Map<String, HostedMethod> symbols, CompilationGraphFingerprint.Bindings bindings) throws IOException {
         readBody(result, data, symbols, SubstrateTarget.getArchitecture().getName(), bindings);
+        if (!RoteDeoptTargets.valid(method, result)) {
+            throw new IOException("Invalid deoptimization target frames");
+        }
         result.setMethodDependencies(method, List.of());
     }
 
@@ -371,7 +389,15 @@ final class RoteCompilationResult {
             int callCount = bounded(in, size / (amd64 ? 2 : 4));
             BitSet patched = new BitSet();
             for (int n = callCount; n > 0; n--) {
+                if (bindings != null && bindings.deoptTarget != null && in.readBoolean()) {
+                    int entryPC = bounded(in, size - 1);
+                    result.addInfopoint(new DeoptEntryInfopoint(entryPC, readDebug(in, symbols, bindings, totalFrameSize)));
+                    continue;
+                }
                 HostedMethod target = readMethod(in, symbols);
+                if (!target.isOriginalMethod()) {
+                    throw new IOException("Invalid call to deoptimization target");
+                }
                 int kind = in.readUnsignedByte();
                 boolean direct = kind == 1;
                 int pc = bounded(in, size);

@@ -1852,8 +1852,9 @@ public class CompileQueue {
 
                 CompilationResult result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
 
-                boolean useArchive = roteCode != null && !fallback && !method.isDeoptTarget() && !deoptimizeAll && !needsInterpreterOptimizations(method);
-                boolean checkAfterInlining = useArchive && RoteCompilationCache.DEPENDENCIES && RoteInliningContext.mayInline(suites);
+                boolean useArchive = roteCode != null && !fallback && !deoptimizeAll && !needsInterpreterOptimizations(method) &&
+                                (!method.isDeoptTarget() || RoteCompilationCache.DEPENDENCIES && RoteDeoptTargets.eligible(method));
+                boolean checkAfterInlining = useArchive && RoteCompilationCache.DEPENDENCIES && (method.isDeoptTarget() || RoteInliningContext.mayInline(suites));
                 // GraalCompiler reuses an active alarm. Keep one budget across both parts of a
                 // split compilation, including the fallback from a failed cache lookup.
                 try (Indent _ = debug.logAndIndent("compile %s", method);
@@ -1862,6 +1863,7 @@ public class CompileQueue {
                     OptimisticOptimizations optimisticOpts = getOptimisticOpts();
                     var factory = new HostedCompilationResultBuilderFactory(method);
                     RoteCompilationCache.Request request = null;
+                    long begin = sample == null || !useArchive ? 0 : sample.now();
                     if (useArchive) {
                         var inlining = checkAfterInlining ? new RoteInliningContext(providers, optimisticOpts, suites) : null;
                         request = roteCode.prepare(method, graph, sample, inlining, providers);
@@ -1869,11 +1871,17 @@ public class CompileQueue {
                             suites = inlining.remaining();
                         }
                     }
-                    if (request == null || !request.restore(result)) {
+                    boolean restored = request != null && request.restore(result);
+                    if (sample != null && useArchive) {
+                        // Includes any inlining prefix needed to compute the lookup key.
+                        sample.lookupSince(begin);
+                    }
+                    if (!restored) {
                         if (request != null) {
                             // A failed rebind may have partially populated the result.
                             result = backend.newCompilationResult(compilationIdentifier, method.getQualifiedName());
                         }
+                        begin = sample == null ? 0 : sample.now();
                         try (var _ = request == null ? null : request.observeFieldReads()) {
                             GraalCompiler.compile(new GraalCompiler.Request<>(graph,
                                             method,
@@ -1889,8 +1897,15 @@ public class CompileQueue {
                                             false));
                             factory.recordLayout(result);
                         }
+                        if (sample != null) {
+                            sample.compilerSince(begin);
+                        }
                         if (request != null) {
+                            begin = sample == null ? 0 : sample.now();
                             request.capture(result);
+                            if (sample != null) {
+                                sample.captureSince(begin);
+                            }
                         }
                     }
                 }

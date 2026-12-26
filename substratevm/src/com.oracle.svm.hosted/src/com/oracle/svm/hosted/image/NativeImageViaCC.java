@@ -41,6 +41,7 @@ import java.util.regex.Pattern;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.impl.InternalPlatform;
 
+import com.oracle.graal.pointsto.reports.AnalysisReportsOptions;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.core.BuildArtifacts;
 import com.oracle.svm.core.BuildArtifacts.ArtifactType;
@@ -57,6 +58,7 @@ import com.oracle.svm.hosted.code.RoteBitcode;
 import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedUniverse;
+import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.util.SubstrateUtil;
 
 import jdk.graal.compiler.debug.DebugContext;
@@ -127,6 +129,7 @@ public abstract class NativeImageViaCC extends NativeImage {
                 runLinkerCommand(imageName, archive, archive.getCommand(), NativeImageKind.STATIC_LIBRARY);
             }
 
+            long linkStart = System.nanoTime();
             try {
                 List<String> cmd = inv.getCommand();
                 runLinkerCommand(imageName, inv, cmd, imageKind);
@@ -139,6 +142,9 @@ public abstract class NativeImageViaCC extends NativeImage {
                 }
             }
 
+            if (AnalysisReportsOptions.PrintMethodFlowProfile.getValue(HostedOptionValues.singleton().get())) {
+                System.out.println("Native Image link_ms=" + (System.nanoTime() - linkStart) / 1_000_000);
+            }
             return inv;
         }
     }

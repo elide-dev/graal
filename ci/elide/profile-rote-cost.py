@@ -39,13 +39,18 @@ def trace_counters(path):
     packs = defaultdict(dict)
     archive_counts = {}
     diagnostics = []
+    stages = {}
     with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
+            if line.startswith("Native Image stage_ms "):
+                stages.update({k.lower(): int(v) for k, v in re.findall(r"([A-Z_]+)=(\d+)", line) if k != "TOTAL"})
+            elif line.startswith("Native Image link_ms="):
+                stages["link"] = number(line.partition("=")[2])
             summary = re.match(r"(Rote machine code|Rote dependency code|Rote post-inlining|Rote bitcode|Platform graph cache) (\w+=\d+.*)", line)
             if summary:
                 archive_counts[summary[1]] = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", summary[2])}
                 continue
-            match = re.match(r"Rote (methods|graph templates|flows|dependency) (.+?) ((?:indexed|captured|owners)=\d+.*)", line)
+            match = re.match(r"Rote (methods|graph templates|local analysis|flows|dependency) (.+?) ((?:indexed|captured|owners|summaries)=\d+.*)", line)
             if match:
                 category, artifact, values = match.groups()
                 if values.startswith("owners="):
@@ -59,7 +64,7 @@ def trace_counters(path):
     for groups in packs.values():
         for group, counts in groups.items():
             totals[group].update(counts)
-    return {"packs": packs, "pack_totals": totals, "archives": archive_counts, "diagnostics": diagnostics}
+    return {"stage_ms": stages, "packs": packs, "pack_totals": totals, "archives": archive_counts, "diagnostics": diagnostics}
 
 
 def profile(flow, compilation=None, trace=None):
@@ -67,6 +72,7 @@ def profile(flow, compilation=None, trace=None):
     sources = defaultdict(set)
     outcomes = defaultdict(lambda: defaultdict(Counter))
     totals = Counter()
+    breakdown = defaultdict(Counter)
     clock = None
     for row in read_rows(flow, ("origin",)):
         if clock is None:
@@ -90,6 +96,12 @@ def profile(flow, compilation=None, trace=None):
             ns = number(row[clock])
             times[origin][phase] += ns
             if phase == "compile":
+                if "compiler_" + clock in row:
+                    costs = {key: number(row[key + "_" + clock]) for key in ("lookup", "compiler", "capture")}
+                    if "prefix_" + clock in row:
+                        costs["prefix"] = number(row["prefix_" + clock])
+                    costs["other"] = number(ns - sum(costs.values()))
+                    breakdown[origin].update(costs)
                 outcome = row["outcome"] or "unknown"
                 outcomes[origin][outcome].update(tasks=number(row["tasks"]), ns=ns)
 
@@ -101,6 +113,7 @@ def profile(flow, compilation=None, trace=None):
             results[name].update(counts)
         artifacts.append({
             "origin": origin,
+            "compile_ns": breakdown.get(origin),
             "sources": sorted(sources[origin]),
             "phase_ns": measurements,
             "analysis_ns": sum(measurements[k] for k in phases),
@@ -109,6 +122,7 @@ def profile(flow, compilation=None, trace=None):
         })
     report = {
         "clock": clock,
+        "compile_ns": sum(breakdown.values(), Counter()) if breakdown else None,
         "phase_ns": totals,
         "analysis_ns": sum(totals[k] for k in phases),
         "total_ns": sum(totals.values()),
@@ -148,6 +162,10 @@ def print_report(data, top):
         print(f"\n{clock} seconds     Tasks   Compilation outcome")
         for outcome, counts in sorted(data["compile_outcomes"].items(), key=lambda entry: -entry[1]["ns"]):
             print(f"{counts['ns'] / 1e9:11.3f}  {counts['tasks']:8}   {outcome}")
+    if data.get("compile_ns"):
+        print("Compilation breakdown (included in compile)", " ".join(f"{name} {ns / 1e9:.3f}s" for name, ns in data["compile_ns"].items()))
+    if data.get("stage_ms"):
+        print("Elapsed stages in ms (link included in write)", " ".join(f"{key}={value}" for key, value in data["stage_ms"].items()))
     if data.get("packs"):
         print(f"\nRote totals across {len(data['packs'])} origins")
         for group, counts in data["pack_totals"].items():

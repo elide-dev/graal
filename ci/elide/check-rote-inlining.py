@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 import csv
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -79,6 +80,9 @@ def interop_archive(source, destination=None):
         key = word()
         word()  # graph fingerprint and options
         read(int.from_bytes(read(4), "big"))
+        # Keep the original dispatch benchmark independent of deoptimization variants.
+        if key.endswith(b"#deopt"):
+            continue
         # The three accepts stubs already reuse without any factory binding.
         if key.endswith(b";.accepts(Ljava/lang/Object;)Z"):
             continue
@@ -131,6 +135,7 @@ class Fixture:
             paths.append("bridge.jar")
         self.paths = os.pathsep.join(str(root / name) for name in paths)
         self.truffle = options.truffle
+        self.phases = getattr(options, "phase_benchmark", False)
         if self.truffle:
             probe = runpy.run_path(str(Path(__file__).with_name("check-rote-truffle.py")))
             truffle_cp = probe["indexed_classpath"](home, root, options.truffle_classpath)
@@ -243,7 +248,7 @@ class Fixture:
             # A graph's first rejection can hide other unsupported nodes. Count only
             # complete results at each stage, independently of the synthetic roots.
             for stage in ("record", "verify", "reused"):
-                keys = [prefix + stage for prefix in ("code_", "code_post_inline_", "code_post_host_inline_")]
+                keys = [prefix + stage for prefix in ("code_", "code_post_inline_", "code_post_host_inline_", "code_deopt_")]
                 count = sum(truffle[key] for key in keys)
                 if count:
                     cost = sum(truffle_cpu[key] for key in keys)
@@ -299,11 +304,49 @@ class Fixture:
             return hits
         return cpu / 1e6, elapsed
 
+    def measure_phases(self, read):
+        profile = runpy.run_path(str(Path(__file__).with_name("profile-rote-cost.py")))["profile"]
+        modes = ("disabled", "analysis", "replay")
+        samples = {mode: [] for mode in modes}
+        # Each mode sees the exact same edited runner. Capture and verification warm
+        # the local analysis cache before the first timed comparison.
+        for repetition in range(self.pairs):
+            for mode in (modes if repetition % 2 == 0 else modes[::-1]):
+                label = f"{mode}-{repetition}"
+                flags = self.flags
+                try:
+                    if mode == "disabled":
+                        self.flags = [arg for arg in flags if not arg.startswith("-J-Dsvm.graphCache")]
+                    _, elapsed = self.build(label, "code_post_inline_reused" if mode == "replay" else "disabled",
+                                            self.roots, read if mode == "replay" else "-J-Dsvm.roteCode=false")
+                finally:
+                    self.flags = flags
+                work = self.root / label
+                data = profile(next(work.glob("reports/method_flow_profile_*.csv")),
+                               next(work.glob("reports/method_compilation_profile_*.csv")), work / "build.log")
+                if not data.get("stage_ms") or not data.get("compile_ns"):
+                    raise RuntimeError("This benchmark requires a builder with phase timing support")
+                data["elapsed_s"] = elapsed
+                (work / "phases.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                deopts = sum(row["compile_outcomes"].get("code_deopt_reused", {}).get("tasks", 0)
+                             for row in data["artifacts"] if row["origin"] in ("org.graalvm.truffle", "org.graalvm.truffle.runtime"))
+                summaries = data["pack_totals"].get("local analysis", {}).get("replayed", 0)
+                if mode != "disabled" and not summaries:
+                    raise RuntimeError("No local analysis summaries replayed")
+                if mode == "replay" and not deopts:
+                    raise RuntimeError("No Truffle deoptimization targets replayed")
+                if mode != "replay" and deopts or mode == "disabled" and summaries:
+                    raise RuntimeError(f"Unexpected reuse in {mode}")
+                samples[mode].append(data)
+                print(f"{label} elapsed {elapsed:.2f}s, stage_ms {data['stage_ms']}, compile_ns {data['compile_ns']}, deopt hits {deopts}, local summaries {summaries}", flush=True)
+        for mode, rows in samples.items():
+            print(f"{mode} median elapsed {statistics.median(row['elapsed_s'] for row in rows):.2f}s", flush=True)
+
     def check(self, min_interop_hits=None):
         self.helper("stable", 43)
         self.helper("changing", 31)
         self.callers()
-        interop = min_interop_hits is not None
+        interop = min_interop_hits is not None or self.phases
         if interop:
             # This fixture never creates a constant root. A dummy target retained through
             # instrumentation during preinitialization would make type IDs depend on GC timing.
@@ -317,6 +360,9 @@ class Fixture:
         self.build("verify", "code_post_inline_verify", self.roots, f"-J-Dsvm.roteCode.read={raw}",
                    "-J-Dsvm.roteCode.verify=true", f"-J-Dsvm.roteCode.write={verified}")
         self.application(17, interop)
+        if self.phases:
+            self.measure_phases(read)
+            return
         if interop:
             # Exclude all other SDK and library hits from the aggregate Truffle counts.
             isolated = self.root / "interop.bin"
@@ -359,6 +405,7 @@ def main():
     parser.add_argument("--heap")
     parser.add_argument("--explain", action="store_true", help="Split graph misses by the first rejection in the compilation profile")
     parser.add_argument("--truffle", action="store_true", help="Exercise Truffle host inlining and guest deoptimization")
+    parser.add_argument("--phase-benchmark", action="store_true", help="Compare disabled, analysis-only and full replay on the edited Truffle application")
     parser.add_argument("--isolate-interop", action="store_true", help="Replace timed and JAR edit builds with replay of verified Truffle dispatch methods")
     parser.add_argument("--min-interop-hits", type=int, help="Require at least this many hits with --isolate-interop (default: report only)")
     parser.add_argument("--no-priority", action="store_true", help="Exercise the Truffle host inliner without priority inlining")
@@ -369,6 +416,8 @@ def main():
     parser.add_argument("--roots", type=int, default=64)
     parser.add_argument("--work-dir", type=Path, help="Keep intermediate files in a new subdirectory here")
     options = parser.parse_args()
+    if options.phase_benchmark and (not options.truffle or options.isolate_interop or not options.work_dir):
+        parser.error("--phase-benchmark requires --truffle and --work-dir and excludes --isolate-interop")
     if (options.truffle_classpath or options.no_priority or options.isolate_interop) and not options.truffle:
         parser.error("--truffle-classpath, --no-priority and --isolate-interop require --truffle")
     if options.min_interop_hits is not None and (not options.isolate_interop or options.min_interop_hits < 0):

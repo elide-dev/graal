@@ -165,6 +165,12 @@ final class RoteCompilationCache {
                         ambiguous.add(name);
                     }
                     methods.add(method);
+                    if (DEPENDENCIES) {
+                        var target = method.getMethodVariant(SubstrateCompilationDirectives.DEOPT_TARGET_METHOD);
+                        if (target != null) {
+                            methods.add(target);
+                        }
+                    }
                 }
             }
             ambiguous.forEach(groups::remove);
@@ -481,7 +487,7 @@ final class RoteCompilationCache {
                 if (stage != Stage.ORIGINAL) {
                     postReused.increment();
                 }
-                outcome(sample, stage.reused);
+                outcome(sample, method.isDeoptTarget() ? "code_deopt_reused" : stage.reused);
                 restored.increment();
                 if (dependency) {
                     dependencyRestores.increment();
@@ -545,7 +551,11 @@ final class RoteCompilationCache {
                     if (stage != Stage.ORIGINAL && previous != null) {
                         postVerified.increment();
                     }
-                    outcome(sample, previous == null ? stage.recorded : stage.verified);
+                    if (method.isDeoptTarget()) {
+                        outcome(sample, previous == null ? "code_deopt_record" : "code_deopt_verify");
+                    } else {
+                        outcome(sample, previous == null ? stage.recorded : stage.verified);
+                    }
                 } else {
                     outcome(sample, "code_unsupported");
                 }
@@ -606,7 +616,11 @@ final class RoteCompilationCache {
             outcome(sample, "code_symbols");
             return null;
         }
+        long prefixStart = inlining == null || sample == null ? 0 : sample.now();
         var callees = inlining == null ? null : inlining.runPrefix(graph);
+        if (inlining != null && sample != null) {
+            sample.prefixSince(prefixStart);
+        }
         boolean postInline = callees != null;
         Stage stage = Stage.ORIGINAL;
         if (postInline) {
@@ -626,6 +640,7 @@ final class RoteCompilationCache {
             }
         }
         var bindings = new CompilationGraphFingerprint.Bindings(providers, paths);
+        bindings.hasRemainingInliner = method.isDeoptTarget() && (inlining == null || inlining.hasInliner());
         var fingerprint = CompilationGraphFingerprint.compute(method, graph, callees, bindings);
         if (fingerprint.bytes() == null) {
             if (sample != null) {

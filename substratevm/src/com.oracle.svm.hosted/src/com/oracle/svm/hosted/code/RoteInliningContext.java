@@ -149,6 +149,27 @@ public final class RoteInliningContext extends HighTierContext {
         return cleanup + 2;
     }
 
+    static int deoptBoundary(PhaseSuite<HighTierContext> high) {
+        // Priority inlining and its cleanup sequence are absent on deoptimization targets.
+        // Stop immediately after the tracked host inliner. Reject any other inlining phase.
+        var phases = high.getPhases();
+        int index = !phases.isEmpty() && phases.getFirst() instanceof SubstrateOutlineBytecodeHandlerPhase ? 1 : 0;
+        if (index >= phases.size() || !(phases.get(index) instanceof TrackedHostInliner)) {
+            return -1;
+        }
+        for (int i = index + 1; i < phases.size(); i++) {
+            var phase = phases.get(i);
+            if (phase instanceof AbstractInliningPhase || phase instanceof PhaseSuite<?> nested && hasInliner(nested)) {
+                return -1;
+            }
+        }
+        return index + 1;
+    }
+
+    boolean hasInliner() {
+        return hasInliner(remaining.getHighTier());
+    }
+
     private static boolean hasInliner(PhaseSuite<?> suite) {
         for (var phase : suite.getPhases()) {
             if (phase instanceof AbstractInliningPhase || phase instanceof PhaseSuite<?> nested && hasInliner(nested)) {
@@ -176,12 +197,16 @@ public final class RoteInliningContext extends HighTierContext {
     /** On a miss the queue continues with the suffix, including when the fingerprint is rejected. */
     @SuppressWarnings("try")
     List<HostedMethod> runPrefix(StructuredGraph graph) {
+        boolean deopt = ((HostedMethod) graph.method()).isDeoptTarget();
+        if (deopt) {
+            callees = new LinkedHashSet<>();
+        }
         collectTargets(graph);
         if (callees == null) {
             return null;
         }
         var high = remaining.getHighTier();
-        int index = boundary(high, SubstrateOptions.AOTPriorityInline.getValue());
+        int index = deopt ? deoptBoundary(high) : boundary(high, SubstrateOptions.AOTPriorityInline.getValue());
         if (index < 0) {
             return null;
         }

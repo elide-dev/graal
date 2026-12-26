@@ -53,6 +53,10 @@ final class CompilationProfile {
     private static final class Totals {
         final LongAdder tasks = new LongAdder();
         final LongAdder nanos = new LongAdder();
+        final LongAdder lookup = new LongAdder();
+        final LongAdder prefix = new LongAdder();
+        final LongAdder compiler = new LongAdder();
+        final LongAdder capture = new LongAdder();
     }
 
     private final boolean cpuTime = GraalServices.isCurrentThreadCpuTimeSupported() && GraalServices.getCurrentThreadCpuTime() >= 0;
@@ -76,6 +80,33 @@ final class CompilationProfile {
         private final String phase;
         private String outcome = "";
         private final long start;
+        private long lookup;
+        private long prefix;
+        private long compiler;
+        private long capture;
+
+        long now() {
+            return time();
+        }
+
+        void lookupSince(long begin) {
+            lookup += time() - begin;
+        }
+
+        void prefixSince(long begin) {
+            long elapsed = time() - begin;
+            prefix += elapsed;
+            // lookupSince accounts for the enclosing interval.
+            lookup -= elapsed;
+        }
+
+        void compilerSince(long begin) {
+            compiler += time() - begin;
+        }
+
+        void captureSince(long begin) {
+            capture += time() - begin;
+        }
 
         private Sample(Origin origin, String phase) {
             this.origin = origin;
@@ -93,6 +124,10 @@ final class CompilationProfile {
             var row = totals.computeIfAbsent(new Key(origin, phase, outcome), key -> new Totals());
             row.tasks.increment();
             row.nanos.add(nanos);
+            row.lookup.add(lookup);
+            row.prefix.add(prefix);
+            row.compiler.add(compiler);
+            row.capture.add(capture);
         }
     }
 
@@ -102,12 +137,13 @@ final class CompilationProfile {
     }
 
     private void write(PrintWriter out) {
-        out.println("origin,source,phase,outcome,tasks," + (cpuTime ? "cpu_ns" : "worker_ns"));
+        String clock = cpuTime ? "cpu_ns" : "worker_ns";
+        out.println("origin,source,phase,outcome,tasks," + clock + ",lookup_" + clock + ",prefix_" + clock + ",compiler_" + clock + ",capture_" + clock);
         var order = Comparator.comparing((Key key) -> key.origin.name).thenComparing(key -> key.origin.source).thenComparing(Key::phase).thenComparing(Key::outcome);
         totals.keySet().stream().sorted(order).forEach(key -> {
             var row = totals.get(key);
-            out.printf(Locale.ROOT, "\"%s\",\"%s\",%s,\"%s\",%d,%d%n", key.origin.name.replace("\"", "\"\""), key.origin.source.replace("\"", "\"\""), key.phase,
-                            key.outcome.replace("\"", "\"\""), row.tasks.sum(), row.nanos.sum());
+            out.printf(Locale.ROOT, "\"%s\",\"%s\",%s,\"%s\",%d,%d,%d,%d,%d,%d%n", key.origin.name.replace("\"", "\"\""), key.origin.source.replace("\"", "\"\""), key.phase,
+                            key.outcome.replace("\"", "\"\""), row.tasks.sum(), row.nanos.sum(), row.lookup.sum(), row.prefix.sum(), row.compiler.sum(), row.capture.sum());
         });
     }
 }

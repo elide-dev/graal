@@ -46,10 +46,22 @@ import com.oracle.svm.shared.option.AccumulatingLocatableMultiOptionValue.String
 import jdk.graal.compiler.code.CompilationResult;
 import jdk.graal.compiler.core.common.CompilationIdentifier;
 import jdk.graal.compiler.options.OptionValues;
+import jdk.vm.ci.meta.JavaKind;
 
 public class RoteCompilationResultTest {
     private static final String AMD64 = "AMD64";
     private static final String AARCH64 = "AArch64";
+
+    @Test
+    public void deoptFrameOnlyDropsDeadSlots() {
+        var source = new JavaKind[]{JavaKind.Object, JavaKind.Long, JavaKind.Illegal};
+        Assert.assertTrue(RoteDeoptTargets.compatible(source, source.clone()));
+        Assert.assertTrue(RoteDeoptTargets.compatible(source, new JavaKind[]{JavaKind.Illegal, JavaKind.Long, JavaKind.Illegal}));
+        Assert.assertFalse(RoteDeoptTargets.compatible(source, new JavaKind[]{JavaKind.Object, JavaKind.Long, JavaKind.Int}));
+        Assert.assertFalse(RoteDeoptTargets.compatible(source, new JavaKind[]{JavaKind.Object, JavaKind.Double, JavaKind.Illegal}));
+        Assert.assertFalse(RoteDeoptTargets.compatible(source, new JavaKind[]{JavaKind.Object, JavaKind.Long}));
+        Assert.assertFalse(RoteDeoptTargets.compatible(null, source));
+    }
 
     @Test
     public void dependencyArchiveLimitsPreferSortedJarMethodsThenFillWithPlatformCode() throws IOException {

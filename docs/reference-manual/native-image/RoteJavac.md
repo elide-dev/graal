@@ -49,6 +49,10 @@ It can also restore a small family of counted integer loops.
 For straight-line methods, a library can publish the values that each call, allocation, field access, return, or throw consumes and produces.
 Native Image checks those relationships against the current method.
 It uses the application's dispatch targets, class initialization rules, and exception handling.
+The local cache also stores summaries for short sequences of field accesses and returns.
+When a later build restores a graph, Native Image checks the sequence before optimization and again before constructing flows.
+A match lets it skip conditional elimination, escape analysis, and the general control-flow traversal for that method.
+The builder still propagates the current application's types through the live fields, parameters, and return value.
 If inlining or optimization changes the graph, the builder computes the affected flows locally.
 Unsupported methods follow the usual build path.
 
@@ -325,6 +329,7 @@ In the build output, `Rote methods` reports the number of scalar graphs restored
 `Rote scalar analysis` and `Rote access analysis` count summaries used during flow construction.
 `Rote flows` reports how many method descriptions matched the bytecode as `bound` and how many still matched the optimized graph as `replayed`.
 The `changed` count includes methods that used ordinary flow construction after a graph transformation.
+`Rote local analysis` reports the number of summaries in the local cache and how many the current build replayed.
 A bound method can disappear during inlining.
 These counts do not measure saved CPU time.
 `Rote bitcode` reports candidate methods, methods that use native calls as `lowered`, and the number of linked modules.
@@ -451,7 +456,12 @@ A miss continues compilation from the current graph.
 Use the same archive options at `-O2` and `-O3`.
 This check also works when the Truffle host inliner runs alone.
 The archive covers eligible ahead-of-time compilations only.
-Truffle still compiles guest code at run time, and the builder still compiles deoptimization targets normally.
+Truffle still compiles guest code at run time.
+An explicit dependency code archive can also include selected deoptimization targets.
+Native Image keeps each target separate from the ordinary compilation of the same method.
+It checks the bytecode positions, stack states, and value kinds required by the current image.
+For example, if a new caller requires another deoptimization entry, Native Image recompiles the target.
+Targets with locked or inlined frames still use ordinary compilation.
 Use the same optimization level for recording, verification, and reuse.
 With `-J-Dsvm.graphCache.trace=true`, the `Rote post-inlining` line reports candidates, eligible graphs, captured results, verified results, and reuse hits.
 These counters describe the stage of the cache check.

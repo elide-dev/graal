@@ -104,7 +104,7 @@ public final class PlatformGraphCache {
     private static final int DEPENDENCY_OWNER_LIMIT = 100_000;
     private static final int DEPENDENCY_ARCHIVE_LIMIT = 1024;
     private static final String FINAL_FORMAT = "svm.platform.optimized.1";
-    private static final String LOCAL_FORMAT = "svm.dependency.optimized.2";
+    private static final String LOCAL_FORMAT = "svm.dependency.optimized.3";
     private final Path output;
     private Path verifiedOutput;
     private Set<String> verifiedMethods;
@@ -115,6 +115,9 @@ public final class PlatformGraphCache {
     private final Map<String, Artifact> artifacts = new HashMap<>();
     private final Map<AnalysisType, String> boundArtifacts = new ConcurrentHashMap<>();
     private final Map<AnalysisMethod, FlowBinding> flowBindings = new ConcurrentHashMap<>();
+    private final Map<AnalysisMethod, LocalAnalysis> localMethods = new ConcurrentHashMap<>();
+    private final Map<String, Long> localSummaries = new ConcurrentHashMap<>();
+    private final LongAdder localReplays = new LongAdder();
     private final LongAdder flowBound = new LongAdder();
     private final LongAdder flowRejected = new LongAdder();
     private final LongAdder flowVerified = new LongAdder();
@@ -417,6 +420,7 @@ public final class PlatformGraphCache {
             }
         } catch (IOException | IllegalArgumentException | UnsupportedOperationException e) {
             entries.clear();
+            localSummaries.clear();
         }
     }
 
@@ -442,7 +446,7 @@ public final class PlatformGraphCache {
 
     /** Share one budget across both previously cached and newly captured dependency graphs. */
     private boolean reserve(String key, Entry entry) {
-        long bytesNeeded = 64L + entry.code.length + entry.bindings.length + entry.encoding.length +
+        long bytesNeeded = 64L + Long.BYTES + entry.code.length + entry.bindings.length + entry.encoding.length +
                         3L * (key.length() + entry.config.length() + entry.dictionary.length());
         if (entries.size() >= ENTRY_LIMIT || localBudget.get() < bytesNeeded) {
             return false;
@@ -826,7 +830,9 @@ public final class PlatformGraphCache {
                     if (localArchive == null) {
                         entries.put(key, fresh);
                     } else {
-                        entries.computeIfAbsent(key, ignored -> reserve(key, fresh) ? fresh : null);
+                        if (entries.computeIfAbsent(key, ignored -> reserve(key, fresh) ? fresh : null) == fresh && !verify) {
+                            analysis.flowCache().localMethods.put(method, new LocalAnalysis(PlatformGraphCache.this, key, 0));
+                        }
                     }
                 }
             } else {
@@ -977,6 +983,23 @@ public final class PlatformGraphCache {
         return binding == null ? null : binding.recipe;
     }
 
+    record LocalAnalysis(PlatformGraphCache cache, String key, long effects) {
+        void record(StructuredGraph graph) {
+            long summary = RoteAnalysisSummary.describe(graph);
+            if (summary != 0) {
+                cache.localSummaries.put(key, summary);
+            }
+        }
+
+        void replayed() {
+            cache.localReplays.increment();
+        }
+    }
+
+    LocalAnalysis localAnalysis(AnalysisMethod method) {
+        return localMethods.get(method);
+    }
+
     public boolean hasSummary(AnalysisMethod method) {
         return scalarMethods.contains(method) || accessMethods.contains(method);
     }
@@ -1046,6 +1069,12 @@ public final class PlatformGraphCache {
         }
         var encoded = new EncodedGraph(prior.encoding, prior.offset, objects, classes, null, graph.isRecordingInlinedMethods() ? List.of() : null, false, prior.positions);
         support.replay(method, prior.trivial);
+        if (localArchive != null) {
+            Long effects = localSummaries.get(key);
+            if (effects != null) {
+                analysis.flowCache().localMethods.put(method, new LocalAnalysis(this, key, effects));
+            }
+        }
         decodeTime.add(cpuTime() - bound);
         hits.increment();
         bytes.add(prior.encoding.length);
@@ -1269,6 +1298,9 @@ public final class PlatformGraphCache {
                 if (finalGraphs) {
                     out.writeBoolean(entry.trivial);
                 }
+                if (localArchive != null) {
+                    out.writeLong(localSummaries.getOrDefault(key, 0L));
+                }
                 if (out.size() > EXPANDED_LIMIT || buffer.size() > COMPRESSED_LIMIT) {
                     throw new IOException("Oversized platform graph archive");
                 }
@@ -1315,6 +1347,12 @@ public final class PlatformGraphCache {
                     throw new IOException("Undeclared dependency graph owner");
                 }
                 Entry entry = new Entry(in.readUTF(), readBytes(in), in.readInt(), readBytes(in), in.readUTF(), in.readInt(), readBytes(in), in.readBoolean(), finalGraphs && in.readBoolean());
+                if (localArchive != null) {
+                    long effects = in.readLong();
+                    if (effects != 0) {
+                        localSummaries.put(key, effects);
+                    }
+                }
                 if (entry.count <= 0 || entry.count > 1_000_000 || entry.code.length > 65535 || entry.dictionary.isEmpty() ||
                                 entry.offset < 0 || entry.offset >= entry.encoding.length || entries.put(key, entry) != null) {
                     throw new IOException("Invalid platform graph entry");
@@ -1386,6 +1424,11 @@ public final class PlatformGraphCache {
         if (trace && !accessMethods.isEmpty()) {
             System.out.printf("Rote access analysis summaries=%d%n", accessSummaries.sum());
         }
+        if (trace && localArchive != null) {
+            System.out.printf("Rote local analysis %s summaries=%d replayed=%d%n", dependency == null ? "SDK" : dependency.binary(), localSummaries.size(), localReplays.sum());
+        }
+        localMethods.clear();
+        localSummaries.clear();
         flowBindings.clear();
         methods = null;
         accessMethods.clear();

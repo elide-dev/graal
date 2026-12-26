@@ -47,14 +47,49 @@ import com.oracle.svm.core.nodes.SubstrateMethodCallTargetNode;
 
 import jdk.graal.compiler.bytecode.Bytecodes;
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.java.BytecodeParserOptions;
+import jdk.graal.compiler.nodes.BeginNode;
 import jdk.graal.compiler.nodes.GraphState.StageFlag;
+import jdk.graal.compiler.nodes.ReturnNode;
 import jdk.graal.compiler.nodes.StartNode;
+import jdk.graal.compiler.nodes.StructuredGraph;
 import jdk.graal.compiler.nodes.calc.IntegerLessThanNode.LessThanOp;
+import jdk.graal.compiler.nodes.java.FinalFieldBarrierNode;
 import jdk.graal.compiler.options.OptionValues;
 
 public class PlatformGraphCacheTest {
     @Rule public final TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void localAnalysisRequiresACompleteBoundedChain() {
+        var options = new OptionValues(OptionValues.newOptionMap());
+        var graph = new StructuredGraph.Builder(options, DebugContext.disabled(options)).build();
+        Assert.assertEquals(0, RoteAnalysisSummary.describe(graph));
+        var ret = graph.add(new ReturnNode(null));
+        graph.start().setNext(ret);
+        long previous = RoteAnalysisSummary.describe(graph);
+        Assert.assertNotEquals(0, previous);
+        for (int i = 1; i < Long.BYTES; i++) {
+            graph.addBeforeFixed(ret, graph.add(new FinalFieldBarrierNode(null)));
+            long current = RoteAnalysisSummary.describe(graph);
+            Assert.assertNotEquals(0, current);
+            Assert.assertNotEquals(previous, current);
+            previous = current;
+        }
+        graph.addBeforeFixed(ret, graph.add(new FinalFieldBarrierNode(null)));
+        Assert.assertEquals(0, RoteAnalysisSummary.describe(graph));
+    }
+
+    @Test
+    public void localAnalysisRejectsUnrecognizedFixedNodes() {
+        var options = new OptionValues(OptionValues.newOptionMap());
+        var graph = new StructuredGraph.Builder(options, DebugContext.disabled(options)).build();
+        var begin = graph.add(new BeginNode());
+        graph.start().setNext(begin);
+        begin.setNext(graph.add(new ReturnNode(null)));
+        Assert.assertEquals(0, RoteAnalysisSummary.describe(graph));
+    }
 
     @Test
     public void hostProfileRequiresAnExactDelimitedMatch() {

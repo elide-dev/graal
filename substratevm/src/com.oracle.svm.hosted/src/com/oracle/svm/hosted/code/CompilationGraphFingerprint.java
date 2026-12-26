@@ -160,6 +160,8 @@ final class CompilationGraphFingerprint {
         final List<RawLoadNode> rawLoads = new ArrayList<>();
         final RoteHeapConstants heapObjects = new RoteHeapConstants();
         RoteStaticFields staticFields;
+        HostedMethod deoptTarget;
+        boolean hasRemainingInliner;
         boolean arrayHubAccess;
         boolean allocation;
         boolean useTLAB;
@@ -204,8 +206,14 @@ final class CompilationGraphFingerprint {
                         graph.getAssumptions() != null || graph.getCallerContext() != null || method.compilationInfo.specializedArguments != null) {
             return reject("graph-context", null);
         }
+        if (method.isDeoptTarget()) {
+            bindings.deoptTarget = method;
+            if (bindings.hasRemainingInliner) {
+                return reject("deopt-inliner", null);
+            }
+        }
         for (Node node : graph.getNodes()) {
-            if (!SUPPORTED_NODES.get(node.getClass())) {
+            if (!SUPPORTED_NODES.get(node.getClass()) && !(bindings.deoptTarget != null && RoteDeoptTargets.supportedNode(node))) {
                 return reject("node", node);
             }
             if (node instanceof ObjectIsArrayNode || node instanceof ClassIsArrayNode || node instanceof LoadArrayComponentHubNode) {
@@ -293,7 +301,7 @@ final class CompilationGraphFingerprint {
                     }
                     bindings.dispatches.add(target);
                 }
-                if (callees == null && (call.invokeKind().isIndirect() || target.canBeInlined()) &&
+                if (callees == null && bindings.deoptTarget == null && (call.invokeKind().isIndirect() || target.canBeInlined()) &&
                                 (SubstrateOptions.AOTPriorityInline.getValue() || RuntimeCompilation.isEnabled())) {
                     return reject("inlineable-call", null);
                 }
@@ -396,7 +404,10 @@ final class CompilationGraphFingerprint {
                     }
                 }
             }
-            if (!writeObject(out, method) || !writeObject(out, state.getFutureRequiredStages()) || !writeObject(out, state.getStageFlags())) {
+            if (bindings != null && bindings.deoptTarget != null && !RoteDeoptTargets.write(out, method)) {
+                return reject("deopt-state", null);
+            }
+            if (!writeObject(out, method, bindings) || !writeObject(out, state.getFutureRequiredStages()) || !writeObject(out, state.getStageFlags())) {
                 return reject("method-context", null);
             }
             out.writeUTF(state.getGuardsStage().name());
@@ -412,7 +423,7 @@ final class CompilationGraphFingerprint {
             if (graph.isRecordingInlinedMethods()) {
                 out.writeInt(graph.getInlinedMethods().size());
                 for (var inlined : graph.getInlinedMethods()) {
-                    if (!(inlined instanceof HostedMethod target) || !writeMethod(out, target)) {
+                    if (!(inlined instanceof HostedMethod target) || !writeMethod(out, target, bindings)) {
                         return reject("inlined-method", null);
                     }
                 }
@@ -559,10 +570,20 @@ final class CompilationGraphFingerprint {
     }
 
     static boolean writeMethod(DataOutputStream out, HostedMethod method) throws IOException {
-        if (!method.isOriginalMethod() || method.isEntryPoint() || method.canDeoptimize() || method.forceIndirectCall() ||
+        return writeMethod(out, method, null);
+    }
+
+    private static boolean writeMethod(DataOutputStream out, HostedMethod method, Bindings bindings) throws IOException {
+        if (!method.isOriginalMethod() && (bindings == null || !method.equals(bindings.deoptTarget))) {
+            return false;
+        }
+        if (method.isEntryPoint() || method.canDeoptimize() || method.forceIndirectCall() ||
                         method.getCallingConventionKind() != SubstrateCallingConventionKind.Java || method.isBytecodeHandlerStub() || method.getDeoptStubType() != DeoptStub.StubType.NoDeoptStub ||
                         !writeType(out, method.getDeclaringClass())) {
             return false;
+        }
+        if (bindings != null && bindings.deoptTarget != null) {
+            out.writeBoolean(method.equals(bindings.deoptTarget));
         }
         out.writeUTF(method.getName());
         out.writeUTF(method.getSignature().toMethodDescriptor());
@@ -774,7 +795,7 @@ final class CompilationGraphFingerprint {
         if (value instanceof HostedType type) {
             return writeType(out, type);
         } else if (value instanceof HostedMethod method) {
-            return writeMethod(out, method);
+            return writeMethod(out, method, bindings);
         } else if (value instanceof JavaTypeProfile profile) {
             return RoteDispatch.writeProfile(out, profile);
         } else if (value instanceof JavaMethodProfile profile) {
@@ -807,11 +828,11 @@ final class CompilationGraphFingerprint {
             // Replacement graphs can use a separate instance of the same stateless provider.
             // Subclasses can override bytecode lookup and must still miss.
             return code.getOrigin() != null && code.getOrigin().getClass() == ResolvedJavaMethodBytecodeProvider.class &&
-                            code.getMethod() instanceof HostedMethod method && writeMethod(out, method);
+                            code.getMethod() instanceof HostedMethod method && writeMethod(out, method, bindings);
         } else if (kind == NodeSourcePosition.class) {
             for (var frame = (NodeSourcePosition) value; frame != null; frame = frame.getCaller()) {
                 out.writeBoolean(true);
-                if (frame.getSourceLanguage() != null || !(frame.getMethod() instanceof HostedMethod method) || !writeMethod(out, method)) {
+                if (frame.getSourceLanguage() != null || !(frame.getMethod() instanceof HostedMethod method) || !writeMethod(out, method, bindings)) {
                     return false;
                 }
                 out.writeInt(frame.getBCI());

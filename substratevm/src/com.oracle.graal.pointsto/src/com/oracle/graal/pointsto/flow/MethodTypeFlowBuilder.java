@@ -80,6 +80,7 @@ import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.EndNode;
 import jdk.graal.compiler.nodes.FixedGuardNode;
 import jdk.graal.compiler.nodes.FixedNode;
+import jdk.graal.compiler.nodes.FixedWithNextNode;
 import jdk.graal.compiler.nodes.GraphEncoder;
 import jdk.graal.compiler.nodes.IfNode;
 import jdk.graal.compiler.nodes.Invoke;
@@ -173,6 +174,7 @@ public class MethodTypeFlowBuilder {
     protected final PointsToAnalysisMethod method;
     protected StructuredGraph graph;
     private PlatformGraphCache methodSummary;
+    private PlatformGraphCache.LocalAnalysis localAnalysis;
     private NodeBitMap processedNodes;
     private Map<PhiNode, TypeFlowBuilder<?>> loopPhiFlows;
     private final GraphKind graphKind;
@@ -238,7 +240,14 @@ public class MethodTypeFlowBuilder {
                 profile.enter(MethodFlowProfile.Phase.OPTIMIZE);
             }
             methodSummary = bb.methodSummary(method);
-            if (methodSummary != null && matchesSummary()) {
+            var cache = bb.flowCache();
+            var local = cache == null || forceReparse ? null : cache.localAnalysis(method);
+            if (local != null && local.effects() != 0 && local.effects() == RoteAnalysisSummary.describe(graph)) {
+                // The cached flow chain contains neither control splits nor allocations.
+                // Still fold live constants, then check again after the host's flow hook.
+                CanonicalizerPhase.create().apply(graph, bb.getProviders(method));
+                localAnalysis = local;
+            } else if (methodSummary != null && matchesSummary()) {
                 // These verified graphs have no escaping allocations or control splits.
                 // Keep canonicalization, host validation and live field and return flows.
                 CanonicalizerPhase.create().apply(graph, bb.getProviders(method));
@@ -257,6 +266,9 @@ public class MethodTypeFlowBuilder {
                 profile.enter(MethodFlowProfile.Phase.REGISTER);
             }
             bb.registerUsedElements(graph);
+            if (local != null && local.effects() == 0) {
+                local.record(graph);
+            }
 
             return true;
         } catch (Throwable ex) {
@@ -402,7 +414,7 @@ public class MethodTypeFlowBuilder {
         var binding = cache == null ? null : cache.flow(method);
         // With predicates, boxes and constants are materialized on demand. Only parameter
         // definitions need a preliminary pass before instantiating the published edges.
-        boolean parametersOnly = (binding != null || methodSummary != null) && typeFlows.usePredicates();
+        boolean parametersOnly = (binding != null || methodSummary != null || localAnalysis != null) && typeFlows.usePredicates();
         for (Node n : parametersOnly ? graph.getNodes(ParameterNode.TYPE) : graph.getNodes()) {
             if (n instanceof ParameterNode) {
                 ParameterNode node = (ParameterNode) n;
@@ -488,7 +500,17 @@ public class MethodTypeFlowBuilder {
 
         // Propagate the type flows through the method's graph
         var iterator = new NodeIterator(graph.start(), typeFlows);
-        if (methodSummary != null && matchesSummary()) {
+        if (localAnalysis != null && localAnalysis.effects() == RoteAnalysisSummary.describe(graph)) {
+            // Use the fixed chain directly, without the general control-flow iterator.
+            iterator.node(graph.start());
+            FixedNode current = graph.start().next();
+            while (current instanceof FixedWithNextNode step) {
+                iterator.node(step);
+                current = step.next();
+            }
+            iterator.node(current);
+            localAnalysis.replayed();
+        } else if (methodSummary != null && matchesSummary()) {
             // The host may fold an access away. Inspect the final shape before visiting
             // the exact fixed nodes in order with the ordinary handlers and subclass hooks.
             iterator.node(graph.start());
