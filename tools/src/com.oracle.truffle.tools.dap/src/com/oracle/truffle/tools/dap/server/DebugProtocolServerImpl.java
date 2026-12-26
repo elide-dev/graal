@@ -504,11 +504,15 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
     public CompletableFuture<ScopesResponse.ResponseBody> scopes(ScopesArguments args) {
         CompletableFuture<ScopesResponse.ResponseBody> future = new CompletableFuture<>();
         context.getThreadsHandler().executeInSuspendedThread(args.getFrameId(), (info) -> {
-            List<Scope> scopes = info != null ? context.getStackFramesHandler().getScopes(info, args.getFrameId()) : null;
-            if (scopes == null) {
-                future.completeExceptionally(Errors.stackFrameNotValid());
-            } else {
-                future.complete(ScopesResponse.ResponseBody.create(scopes));
+            try {
+                List<Scope> scopes = info != null ? context.getStackFramesHandler().getScopes(info, args.getFrameId()) : null;
+                if (scopes == null) {
+                    future.completeExceptionally(Errors.stackFrameNotValid());
+                } else {
+                    future.complete(ScopesResponse.ResponseBody.create(scopes));
+                }
+            } catch (Exception ex) {
+                future.completeExceptionally(Errors.errorFromEvaluate(ex.getMessage()));
             }
             return false;
         });
@@ -519,11 +523,15 @@ public final class DebugProtocolServerImpl extends DebugProtocolServer {
     public CompletableFuture<VariablesResponse.ResponseBody> variables(VariablesArguments args) {
         CompletableFuture<VariablesResponse.ResponseBody> future = new CompletableFuture<>();
         context.getThreadsHandler().executeInSuspendedThread(args.getVariablesReference(), (info) -> {
-            List<Variable> variables = info != null ? context.getVariablesHandler().getVariables(info, args) : null;
-            if (variables == null) {
-                variables = Collections.emptyList();
+            try {
+                List<Variable> variables = info != null ? context.getVariablesHandler().getVariables(info, args) : null;
+                if (variables == null) {
+                    variables = Collections.emptyList();
+                }
+                future.complete(VariablesResponse.ResponseBody.create(variables));
+            } catch (Exception ex) {
+                future.completeExceptionally(Errors.errorFromEvaluate(ex.getMessage()));
             }
-            future.complete(VariablesResponse.ResponseBody.create(variables));
             return false;
         });
         return future;
