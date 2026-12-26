@@ -15,6 +15,11 @@ on:
       - 'compiler/**'
       - 'truffle/**'
   workflow_dispatch:
+    inputs:
+      shape_probe:
+        description: Run the static object regression with the published EE builder
+        type: boolean
+        default: false
 
 concurrency:
   group: shenandoah-truffle-${{ github.event.pull_request.number || github.ref }}
@@ -24,7 +29,47 @@ permissions:
   contents: read
 
 jobs:
+  shape-test:
+    if: inputs.shape_probe
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Run array-backed shape with and without advanced obfuscation
+        shell: bash
+        working-directory: ci/elide/shape
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          v=25.7.0-elide.16
+          repo="https://maven.elide.dev/gvm-elide/$v"
+          sdk="graalvm-ee-$v-macos-aarch64"
+          curl -fsSL --retry 3 "$repo/dist/$sdk.tar.gz" -o sdk.tar.gz
+          echo "a52854cd9435951553fb4ba78722da01db6726ba78123c1e0c832ff9c3c8879e  sdk.tar.gz" | shasum -a 256 -c -
+          tar -xzf sdk.tar.gz
+          home="$PWD/$sdk/Contents/Home"
+          "$home/bin/native-image" --version
+          mkdir lib
+          for ga in sdk/collections sdk/jniutils sdk/nativeimage sdk/word polyglot/polyglot truffle/truffle-api truffle/truffle-compiler truffle/truffle-runtime truffle/truffle-dsl-processor; do
+            jar="${ga##*/}-$v.jar"
+            curl -fsSL --retry 3 "$repo/org/graalvm/$ga/$v/$jar" -o "lib/$jar"
+          done
+          mv "lib/truffle-dsl-processor-$v.jar" processor.jar
+          "$home/bin/javac" -cp 'lib/*' --processor-path processor.jar -d . Shape.java
+          "$home/bin/java" -cp '.:lib/*' demo.Shape
+          for mode in plain obf; do
+            flags=(-J-Xmx5g --parallelism=3)
+            if [[ "$mode" == obf ]]; then flags+=(-H:+UnlockExperimentalVMOptions -H:AdvancedObfuscation=export-mapping -H:-UnlockExperimentalVMOptions); fi
+            "$home/bin/native-image" "${flags[@]}" --initialize-at-build-time=demo -cp '.:lib/*' -o "$mode" demo.Shape
+            if [[ "$mode" == obf ]]; then
+              python3 -c 'import json; pairs=[x for x in json.load(open("obf.obfuscation-mapping.json"))["types"] if "staticobject.GeneratedStaticObject" in x[0]]; print(pairs); assert len(pairs)>=2'
+            fi
+            for i in {1..10}; do "./$mode"; done
+          done
   runtime-compilation:
+    if: '!inputs.shape_probe'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
