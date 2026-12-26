@@ -688,6 +688,21 @@ The Bytecode DSL supports two forms of instrumentation:
 1. [`@Instrumentation`](https://github.com/oracle/graal/blob/master/truffle/src/com.oracle.truffle.api.bytecode/src/com/oracle/truffle/api/bytecode/Instrumentation.java) operations, which are emitted and behave just like custom [`@Operation`](https://github.com/oracle/graal/blob/master/truffle/src/com.oracle.truffle.api.bytecode/src/com/oracle/truffle/api/bytecode/Operation.java)s. These operations can perform special actions like logging or modifying the value produced by another operation. `@Instrumentation` operations must have no stack effects, so they can either have no children and produce no value, or have one child and produce a value (which allows you to modify the result of an instrumented operation).
 2. Tag-based instrumentation associates operations with particular instrumentation [`Tag`](https://github.com/oracle/graal/blob/master/truffle/src/com.oracle.truffle.api.instrumentation/src/com/oracle/truffle/api/instrumentation/Tag.java)s using `Tag` operations. If these instrumentations are enabled, the bytecode will include instructions that invoke the various event callbacks on any attached [`ExecutionEventNode`](https://github.com/oracle/graal/blob/master/truffle/src/com.oracle.truffle.api.instrumentation/src/com/oracle/truffle/api/instrumentation/ExecutionEventNode.java)s (e.g., `onEnter`, `onReturnValue`) when executing the enclosed operation. Tag-based instrumentation can be enabled using the `enableTagInstrumentation` flag in [`@GenerateBytecode`](https://github.com/oracle/graal/blob/master/truffle/src/com.oracle.truffle.api.bytecode/src/com/oracle/truffle/api/bytecode/GenerateBytecode.java).
 
+To support debugger jumps, disable block scoping with `@GenerateBytecode(enableBlockScoping = false)` and mark valid destinations with `@Instrumentation(isJumpTarget = true)`.
+A target must return `void` and accept no dynamic operands.
+It can take constant operands such as a source line number.
+Each enabled target has an integer instruction argument named `stack_height` that records its operand stack depth.
+
+Throw a language-specific `ControlFlowException` from an instrumentation instruction to request a jump.
+Override `BytecodeRootNode.interceptJump` to return the destination index in the supplied `BytecodeNode`.
+Return `-1` for unrelated exceptions to continue normal exception handling.
+Exceptions selected by `unwindExceptions` bypass the hook.
+
+The interpreter rejects a destination that is not an enabled target or that would increase the operand stack depth.
+For a valid jump it discards excess operands and resumes at the target instruction.
+A jump bypasses exception handlers and cleanup code, so the language must check that all remaining operands, initialized locals, and active scopes are compatible with the destination.
+For example, reject jumps that would leave an active tag without a return callback or skip a required `finally` block.
+
 Override [`BytecodeRootNode.interceptOutgoingValue`](https://github.com/oracle/graal/blob/master/truffle/src/com.oracle.truffle.api.bytecode/src/com/oracle/truffle/api/bytecode/BytecodeRootNode.java) to convert every guest-language value before it is exposed to tag instrumentation, for example to replace an internal representation with an interop-capable value. Override [`BytecodeRootNode.interceptIncomingValue`](https://github.com/oracle/graal/blob/master/truffle/src/com.oracle.truffle.api.bytecode/src/com/oracle/truffle/api/bytecode/BytecodeRootNode.java) to convert values supplied by tag instrumentation to representations supported by the guest language. The hooks add no generated calls unless they are overridden and do not apply to `@Instrumentation` operations.
 
 Override `BytecodeRootNode.getInstrumentationNodeObject(TagTreeNode)` to provide metadata for tagged regions.

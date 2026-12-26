@@ -4018,7 +4018,8 @@ final class BuilderElement extends AbstractElement {
                 }
                 case NODE_PROFILE -> "state.allocateNode()";
                 case TAG_NODE -> "node";
-                case BYTECODE_INDEX, FRAME_INDEX, LOCAL_INDEX, SHORT, STATE_PROFILE, LOCAL_ROOT, INTEGER, BRANCH_PROFILE, STACK_POINTER -> throw new AssertionError("Operation " + operation.name +
+                case STACK_POINTER -> BytecodeRootNodeElement.safeCastShort("state.currentStackHeight");
+                case BYTECODE_INDEX, FRAME_INDEX, LOCAL_INDEX, SHORT, STATE_PROFILE, LOCAL_ROOT, INTEGER, BRANCH_PROFILE -> throw new AssertionError("Operation " + operation.name +
                                 " takes an immediate " + immediate.name() + " with unexpected kind " + immediate.kind() + ". This is a bug in the Bytecode DSL processor.");
             };
         }

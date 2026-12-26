@@ -2204,6 +2204,9 @@ final class BytecodeNodeElement extends AbstractElement {
         if (!parent.model.unwindExceptions.isEmpty()) {
             b.declaration(type(boolean.class), "unwind", "isUnwindException(throwable)");
         }
+        if (parent.model.hasJumpTargets()) {
+            emitInterceptJump(b);
+        }
         if (parent.model.interceptControlFlowException != null) {
             b.startIf();
             if (!parent.model.unwindExceptions.isEmpty()) {
@@ -2504,6 +2507,35 @@ final class BytecodeNodeElement extends AbstractElement {
             b.end();
         }
         return method;
+    }
+
+    private void emitInterceptJump(CodeTreeBuilder b) {
+        b.startIf();
+        if (!parent.model.unwindExceptions.isEmpty()) {
+            b.string("!unwind && ");
+        }
+        b.string("throwable instanceof ").type(types.ControlFlowException).string(" cfe && ");
+        b.tree(parent.instructionsElement.call("isInstrumentation", "readValidBytecode(bc, bci)")).end().startBlock();
+        if (mayWrapLocalFrame()) {
+            b.declaration(types.FrameWithoutBoxing, localFrame(), "frame");
+            startIfHasSeparateLocalFrame(b, false, true);
+            b.startAssign(localFrame()).tree(readContinuationFrame("frame", types.FrameWithoutBoxing)).end();
+            b.end();
+        }
+        b.startDeclaration(type(int.class), "jumpBci").startCall("root", parent.model.interceptJump);
+        b.string("cfe").string(localFrame()).string("this").string(parent.castBytecodeIndexToInt("bci")).end(2);
+        b.startIf().string("jumpBci != -1").end().startBlock();
+        b.tree(GeneratorUtils.createTransferToInterpreterAndInvalidate());
+        b.declaration(getStackPointerType(), "jumpSp", "root.stackBase + jumpStackHeight(jumpBci)");
+        b.startIf().string("jumpSp > sp").end().startBlock();
+        b.startThrow().startNew(type(IllegalArgumentException.class)).doubleQuote("An instrumentation jump cannot increase the stack height.").end(2);
+        b.end();
+        b.startWhile().string("sp > jumpSp").end().startBlock();
+        b.statement("sp--");
+        b.statement(BytecodeRootNodeElement.clearFrame("frame", "sp"));
+        b.end();
+        b.startReturn().string(BytecodeRootNodeElement.encodeState("jumpBci", "sp")).end();
+        b.end(2);
     }
 
     private CodeExecutableElement createHandleControlFlowException() {
