@@ -41,6 +41,7 @@ import org.graalvm.nativeimage.Platforms;
 import com.oracle.svm.core.compress.CompressedBlob;
 import com.oracle.svm.core.compress.CompressedBlobOptions;
 import com.oracle.svm.core.compress.HeapBlobCompression;
+import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.compress.ZstdDictionary;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -114,6 +115,10 @@ public final class BlobCompressor implements HeapBlobCompression {
     /** Like {@link #shouldCompressBlob(long)}, and reports blobs below the size floor. */
     public static boolean shouldCompressBlob(long length, String kind) {
         if (!isEnabled()) {
+            return false;
+        }
+        if ((HeapBlobProfile.GRAPH_ENCODINGS.equals(kind) && !CompressedBlobOptions.CompressGraphEncodings.getValue()) ||
+                        (HeapBlobProfile.FRAME_INFORMATION.equals(kind) && !CompressedBlobOptions.CompressFrameInformation.getValue())) {
             return false;
         }
         if (length < CompressedBlobOptions.HeapBlobMinimumSize.getValue()) {

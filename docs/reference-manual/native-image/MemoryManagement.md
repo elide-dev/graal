@@ -241,6 +241,16 @@ One common use-case is a `java.nio.DirectByteBuffer` that directly references na
 
 * `-XX:MaxDirectMemorySize` - the maximum size of direct buffer allocations.
 
+## Compression of Runtime Compilation Data
+
+When heap blob compression is enabled, the runtime compiler shares inflated graph data between concurrent compilations.
+The garbage collector can reclaim each chunk after the last decoder releases it.
+A later compilation may inflate that chunk again.
+
+Use `-H:-CompressGraphEncodings` or `-H:-CompressFrameInformation` to keep the corresponding data uncompressed in the image.
+This also prevents outlining that data into the `jit` or `deopt` role, respectively.
+You can still compress embedded resources and heap dump metadata.
+
 ## Outlined Data Sidecars
 
 On Linux and macOS, you can store selected image heap data in separate files next to a native executable.

@@ -60,6 +60,12 @@ public final class CompressedBlobOptions {
     @Option(help = "Train a zstd dictionary per blob so that small chunks keep the compression ratio of the whole blob.")//
     public static final HostedOptionKey<Boolean> HeapBlobDictionaries = new HostedOptionKey<>(true);
 
+    @Option(help = "Allow runtime compilation graph encodings to be compressed and outlined when heap blob compression is enabled.")//
+    public static final HostedOptionKey<Boolean> CompressGraphEncodings = new HostedOptionKey<>(true);
+
+    @Option(help = "Allow frame information to be compressed and outlined when heap blob compression is enabled.")//
+    public static final HostedOptionKey<Boolean> CompressFrameInformation = new HostedOptionKey<>(true);
+
     @Option(help = "Image-heap blobs smaller than this many bytes are stored uncompressed.")//
     public static final HostedOptionKey<Integer> HeapBlobMinimumSize = new HostedOptionKey<>(32 * 1024);
 
