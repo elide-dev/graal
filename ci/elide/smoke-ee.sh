@@ -155,6 +155,10 @@ else
     [ -f "${jar}" ] || { echo "missing ${jar}" >&2; exit 1; }
     cp="${cp}:${jar}"
   done
+  if [ "${PLATFORM}" = linux-amd64 ] && [ -n "${ELIDE_TOOLCHAIN_HOME:-}" ]; then
+    JAVA_HOME="${HOME_DIR}" GRAALJS_CP="${cp#:}" CC="${ELIDE_TOOLCHAIN_HOME}/bin/clang" \
+      "${SCRIPTS}/check-runtime-code-roots.sh"
+  fi
   await_test="${SCRIPTS}/../../../graaljs/ci/elide/ConsecutiveAwait.java"
   "${HOME_DIR}/bin/javac" -proc:none -cp "${cp#:}" -d . "${await_test}"
   "${HOME_DIR}/bin/java" -cp ".${cp}" ConsecutiveAwait
