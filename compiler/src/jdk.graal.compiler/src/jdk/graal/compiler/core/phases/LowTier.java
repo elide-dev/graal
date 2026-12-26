@@ -44,6 +44,7 @@ import jdk.graal.compiler.phases.common.FinalCanonicalizerPhase;
 import jdk.graal.compiler.phases.common.FixReadsPhase;
 import jdk.graal.compiler.phases.common.InitMemoryVerificationPhase;
 import jdk.graal.compiler.phases.common.LowTierLoweringPhase;
+import jdk.graal.compiler.phases.common.OptimizeDivPhase;
 import jdk.graal.compiler.phases.common.OptimizeExtendsPhase;
 import jdk.graal.compiler.phases.common.OptimizeOffsetAddressPhase;
 import jdk.graal.compiler.phases.common.ProfileCompiledMethodsPhase;
@@ -122,6 +123,10 @@ public class LowTier extends BaseTier<LowTierContext> {
         appendPhase(new WriteBarrierAdditionPhase(GraphState.StageFlag.LOW_TIER_BARRIER_ADDITION));
 
         appendPhase(canonicalizerWithoutGVN);
+
+        if (GraalOptions.OptimizeDiv.getValue(options)) {
+            appendPhase(new OptimizeDivPhase.Late(canonicalizerWithoutGVN));
+        }
 
         appendPhase(new RemoveEmptyLoopsPhase(canonicalizerWithoutGVN));
 

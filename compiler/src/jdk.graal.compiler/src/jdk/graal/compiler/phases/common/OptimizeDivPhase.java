@@ -76,6 +76,31 @@ public class OptimizeDivPhase extends BasePhase<CoreProviders> {
         this.canonicalizer = canonicalizer;
     }
 
+    /**
+     * Loop transformations and low-tier read elimination can expose a constant divisor
+     * after the first pass. Avoid collecting node events unless there is a new opportunity.
+     */
+    public static final class Late extends OptimizeDivPhase {
+        public Late(CanonicalizerPhase canonicalizer) {
+            super(canonicalizer);
+        }
+
+        @Override
+        public boolean shouldApply(StructuredGraph graph) {
+            for (SignedRemNode rem : graph.getNodes(SignedRemNode.TYPE)) {
+                if (isDivByNonZeroConstantNonOverflowingAbs(rem)) {
+                    return true;
+                }
+            }
+            for (SignedFloatingIntegerRemNode rem : graph.getNodes(SignedFloatingIntegerRemNode.TYPE)) {
+                if (isDivByNonZeroConstantNonOverflowingAbs(rem)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     @Override
     public Optional<NotApplicable> notApplicableTo(GraphState graphState) {
         return this.canonicalizer.notApplicableTo(graphState);
