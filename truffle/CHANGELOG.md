@@ -4,6 +4,7 @@ This changelog summarizes major changes between Truffle versions relevant to lan
 
 ## Version 25.7
 
+* [elide-dev/graal#479](https://github.com/elide-dev/graal/issues/479) changes the default for `compiler.DeoptCycleDetectionAllowedRepeats` from `0` to `4` so inline caches can stabilize before Truffle reports a deoptimization cycle.
 * [elide-dev/graalpython#82](https://github.com/elide-dev/graalpython/issues/82) adds `Instrumentation.isJumpTarget()` and `BytecodeRootNode.interceptJump()` for debugger jumps in Bytecode DSL interpreters.
 * [elide-dev/graal#475](https://github.com/elide-dev/graal/issues/475) adds `TruffleStringBuilder.createUTF16(int, boolean)` to start with two bytes per code unit when you expect characters outside Latin-1.
 * [elide-dev/graal#371](https://github.com/elide-dev/graal/issues/371) adds single-threaded development replay with asynchronous host effects, reverse DAP navigation, and bounded checkpoints between guest turns.

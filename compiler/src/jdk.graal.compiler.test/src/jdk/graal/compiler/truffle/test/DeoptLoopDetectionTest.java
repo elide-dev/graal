@@ -177,6 +177,43 @@ public class DeoptLoopDetectionTest {
         Assert.assertEquals("No deopt loop detected after " + MAX_EXECUTIONS + " executions", expectedError.getMessage());
     }
 
+    private static final class ObjectCacheRootNode extends BaseRootNode {
+        @CompilationFinal Object cached = new Object();
+
+        @Override
+        public Object execute(VirtualFrame frame) {
+            Object argument = frame.getArguments()[0];
+            if (argument != cached) {
+                CompilerDirectives.transferToInterpreterAndInvalidate();
+                cached = argument;
+            }
+            return cached;
+        }
+    }
+
+    @Test
+    public void testCacheReplacementThenStabilization() {
+        OptimizedCallTarget target = (OptimizedCallTarget) new ObjectCacheRootNode().getCallTarget();
+        // The cache keeps the same graph structure across several replacements after detection starts.
+        Object key = null;
+        for (int i = 0; i < TruffleCompilerOptions.DeoptCycleDetectionThreshold.getDefaultValue() + 3; i++) {
+            key = new Object();
+            Assert.assertSame(key, target.call(key));
+        }
+        Assert.assertSame(key, target.call(key));
+        assertTrue(target.isValid());
+    }
+
+    @Test
+    public void testCacheReplacementCycle() {
+        ObjectCacheRootNode root = new ObjectCacheRootNode();
+        // A fresh object constant on every compilation must not defeat cycle detection.
+        assertDeoptLoop(root, "cacheReplacementCycle", target -> target.call(new Object()), 0, 1);
+        int threshold = TruffleCompilerOptions.DeoptCycleDetectionThreshold.getDefaultValue();
+        int repeats = TruffleCompilerOptions.DeoptCycleDetectionAllowedRepeats.getDefaultValue();
+        assertEquals(threshold + 1 + repeats, ((OptimizedCallTarget) root.getCallTarget()).getSuccessfulCompilationCount());
+    }
+
     @Test
     public void testLocalDeopt() {
         assertDeoptLoop(new BaseRootNode() {

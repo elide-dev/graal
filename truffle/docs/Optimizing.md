@@ -854,9 +854,13 @@ This tells us that a deopt cycle was detected and the stacktrace points to the i
 
 ![Deoptimization Cycle location](./deoptcycle.png "Deoptimization cycle location")
 
-The sensitivity of the deoptimization cycle detection can be fine-tuned by the options `compiler.DeoptCycleDetectionThreshold` and `compiler.DeoptCycleDetectionAllowedRepeats`.
+After a call target reaches `compiler.DeoptCycleDetectionThreshold` successful compilations (15 by default), Truffle tracks deoptimizations by graph structure and location.
+An inline cache can produce the same graph structure several times as it replaces invalid entries.
+To give the cache time to stabilize, Truffle allows up to four retries by default after the first tracked deoptimization at that location.
+If all four retries deoptimize there too, the next attempt to compile that graph fails with a permanent bailout.
 
-After the number of successful compilations of a call target reaches `compiler.DeoptCycleDetectionThreshold`, the subsequent Truffle compilations of the call target execute an extra deoptimization cycle detection phase that adds information to the compilation framework which allows it to later detect that the exactly same compiled code was deoptimized at the exatly same location repeatedly. If that happens the compilation fails with a permanent bailout. If `compiler.DeoptCycleDetectionAllowedRepeats` is set to a higher value than the default `0`, the compilation will only fail after the same deopt is repeated more times than the allowed count.
+You can adjust this limit with `compiler.DeoptCycleDetectionAllowedRepeats`.
+Set it to `0` to fail on the first attempt to recompile the same graph after a tracked deoptimization.
 
 See [Deoptimization Cycle Patterns](./DeoptCyclePatterns.md) to learn about common patterns that cause deoptimization cycles and thus should be avoided.
 
