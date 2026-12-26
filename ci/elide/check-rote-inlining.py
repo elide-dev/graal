@@ -305,7 +305,10 @@ class Fixture:
         self.callers()
         interop = min_interop_hits is not None
         if interop:
-            self.flags.append("--initialize-at-build-time=InteropProbe")
+            # This fixture never creates a constant root. A dummy target retained through
+            # instrumentation during preinitialization would make type IDs depend on GC timing.
+            self.flags.extend(["--initialize-at-build-time=InteropProbe", "-H:+UnlockExperimentalVMOptions",
+                               "-H:AbortOnTypeReachable=com.oracle.truffle.api.nodes.RootNode$Constant", "-H:-UnlockExperimentalVMOptions"])
         self.application(0, interop)
         raw = self.root / "raw.bin"
         verified = self.root / "verified.bin"
