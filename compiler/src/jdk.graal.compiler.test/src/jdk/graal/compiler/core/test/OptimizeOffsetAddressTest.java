@@ -32,17 +32,23 @@ import org.junit.Test;
 
 import jdk.graal.compiler.api.directives.GraalDirectives;
 import jdk.graal.compiler.core.common.GraalOptions;
+import jdk.graal.compiler.core.common.type.IntegerStamp;
 import jdk.graal.compiler.core.phases.CommunityCompilerConfiguration;
 import jdk.graal.compiler.graph.Graph;
 import jdk.graal.compiler.graph.iterators.NodeIterable;
 import jdk.graal.compiler.loop.phases.AggressivePartialUnrollPhase;
 import jdk.graal.compiler.loop.phases.InjectLoopCounterStampsPhase;
 import jdk.graal.compiler.loop.phases.LoopInversionPhase;
+import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.PhiNode;
+import jdk.graal.compiler.nodes.PiNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
+import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.calc.AddNode;
+import jdk.graal.compiler.nodes.calc.LeftShiftNode;
 import jdk.graal.compiler.nodes.calc.ZeroExtendNode;
 import jdk.graal.compiler.nodes.loop.LoopsData;
+import jdk.graal.compiler.nodes.memory.address.OffsetAddressNode;
 import jdk.graal.compiler.nodes.util.GraphUtil;
 import jdk.graal.compiler.options.OptionValues;
 import jdk.graal.compiler.phases.common.CanonicalizerPhase;
@@ -63,6 +69,63 @@ import jdk.graal.compiler.vector.phases.LoopVectorizationPhase;
  * Test {@link jdk.graal.compiler.phases.common.OptimizeOffsetAddressPhase}.
  */
 public class OptimizeOffsetAddressTest extends GraalCompilerTest {
+
+    static int scaledAccesses(byte[] a, byte[] b, int length) {
+        int sum = 0;
+        for (int i = 0; i < length; i++) {
+            sum += a[i] + b[i];
+        }
+        return sum;
+    }
+
+    @Test
+    public void testShareScaledOffset() {
+        for (boolean subarray : new boolean[]{false, true}) {
+            for (int delta : new int[]{1, 2, 3, 0x2000_0001}) {
+                checkScaledOffset(subarray, delta, 0, true, true);
+            }
+            checkScaledOffset(subarray, 1, 0, false, false);
+            checkScaledOffset(subarray, -1, 0, true, false);
+            // With a first offset of -8, adding 8 must wrap to zero before zero extension.
+            checkScaledOffset(subarray, 1, -8, true, false);
+        }
+    }
+
+    private void checkScaledOffset(boolean subarray, int delta, int lowerBound, boolean sameGuard, boolean shared) {
+        StructuredGraph graph = getAfterMidTierGraph("scaledAccesses");
+        LoopsData loops = getDefaultLowTierContext().getLoopsDataProvider().getLoopsData(graph);
+        loops.detectCountedLoops();
+        Assert.assertEquals(1, loops.countedLoops().size());
+        var loop = loops.countedLoops().get(0);
+        var addresses = loop.whole().nodes().filter(OffsetAddressNode.class).snapshot();
+        Assert.assertEquals(2, addresses.size());
+
+        // Model an unrolled loop after range checks have been hoisted. Only the final byte
+        // offsets are constrained by the guard. The index can still lose high bits.
+        ValueNode index = loop.counted().getLimitCheckedIV().valueNode();
+        ConstantNode scale = ConstantNode.forInt(3, graph);
+        IntegerStamp range = IntegerStamp.create(32, lowerBound, Integer.MAX_VALUE);
+        ValueNode first = graph.unique(new LeftShiftNode(index, scale));
+        if (subarray) {
+            first = graph.unique(new AddNode(graph.getParameter(2), first));
+        }
+        ZeroExtendNode base = graph.unique(new ZeroExtendNode(graph.unique(new PiNode(first, range, loop.loopBegin())), 64));
+        addresses.get(0).setOffset(graph.unique(new AddNode(base, ConstantNode.forLong(8, graph))));
+
+        AddNode nextIndex = graph.unique(new AddNode(index, ConstantNode.forInt(delta, graph)));
+        ValueNode next = graph.unique(new LeftShiftNode(nextIndex, scale));
+        if (subarray) {
+            next = graph.unique(new AddNode(graph.getParameter(2), next));
+        }
+        PiNode guarded = graph.unique(new PiNode(next, range, sameGuard ? loop.loopBegin() : graph.start()));
+        ZeroExtendNode other = graph.unique(new ZeroExtendNode(guarded, 64));
+        addresses.get(1).setOffset(graph.unique(new AddNode(other, ConstantNode.forLong(8, graph))));
+
+        new OptimizeOffsetAddressPhase(createCanonicalizerPhase()).apply(graph, getDefaultLowTierContext());
+        AddNode result = (AddNode) addresses.get(1).getOffset();
+        Assert.assertSame(shared ? base : other, result.getX());
+        Assert.assertEquals(shared ? 8L + (delta << 3) : 8L, result.getY().asJavaConstant().asLong());
+    }
 
     static int snippet0(byte[] a) {
         int sum = 0;
