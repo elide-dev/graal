@@ -682,6 +682,12 @@ final class PolyglotLanguageContext implements PolyglotImpl.VMObject {
                 }
             }
 
+            /*
+             * Resolving options for the first time may acquire the engine lock. Do this before
+             * taking the context monitor because another language may be installing its locals
+             * under the engine lock and resizing this context.
+             */
+            OptionValuesImpl languageOptions = contextConfig.getLanguageOptionValues(language);
             PolyglotThreadAccessException threadAccessException = null;
             loop: for (;;) {
                 if (threadAccessException != null) {
@@ -698,7 +704,7 @@ final class PolyglotLanguageContext implements PolyglotImpl.VMObject {
                                             contextConfig.err,
                                             contextConfig.in,
                                             creatorConfig,
-                                            contextConfig.getLanguageOptionValues(language).copy(),
+                                            languageOptions.copy(),
                                             contextConfig.getApplicationArguments(language));
                             Lazy localLazy = new Lazy(languageInstance, contextConfig);
 
