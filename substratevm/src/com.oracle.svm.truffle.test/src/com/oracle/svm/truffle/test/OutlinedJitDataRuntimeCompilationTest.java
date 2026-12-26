@@ -46,6 +46,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import com.oracle.svm.core.code.ImageCodeInfo;
+import com.oracle.svm.core.compress.HeapBlobProfile;
 import com.oracle.svm.core.compress.OutlinedData;
 import com.oracle.svm.core.thread.ContinuationSupport;
 import com.oracle.svm.graal.RuntimeCompilationSupport;
@@ -189,6 +190,14 @@ public class OutlinedJitDataRuntimeCompilationTest {
         Assert.assertTrue(OutlinedData.isRoleMapped(OutlinedData.ROLE_JIT));
         Assert.assertTrue("deopt role not mapped by the first compilation", OutlinedData.isRoleMapped(OutlinedData.ROLE_DEOPT));
         if (MODE_FRESH.equals(mode)) {
+            String prefix = HeapBlobProfile.CHUNK + "\t" + HeapBlobProfile.GRAPH_ENCODINGS + "\t";
+            var chunks = HeapBlobProfile.record().lines().filter(line -> line.startsWith(prefix)).toList();
+            System.gc();
+            if (HeapBlobProfile.isSupported()) {
+                Assert.assertFalse("missing graph chunk records", chunks.isEmpty());
+                Assert.assertTrue("GC lost a graph chunk record", HeapBlobProfile.record().lines().toList().containsAll(chunks));
+            }
+            Assert.assertTrue("compilation failed after collection", callUntilCompiled());
             System.out.println("jit role mapped at first compilation");
         }
     }
