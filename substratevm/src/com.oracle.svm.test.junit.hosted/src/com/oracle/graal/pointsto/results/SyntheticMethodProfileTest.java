@@ -45,12 +45,16 @@ public class SyntheticMethodProfileTest {
 
     @Test
     public void equalTargetsInternAcrossDiscoveryOrders() throws ReflectiveOperationException {
-        var a = target("getClass", 0.25);
-        var b = target("hashCode", 0.25);
-        var c = target("toString", 0.25);
-        var first = CachedJavaMethodProfile.create(0.25, new ProfiledMethod[]{c, a, b}, BY_NAME);
-        var second = CachedJavaMethodProfile.create(0.25, new ProfiledMethod[]{b, c, a}, BY_NAME);
-        Assert.assertArrayEquals(new ProfiledMethod[]{a, b, c}, first.profile().getMethods());
+        // More targets than the default three dispatches. A different prefix can change which
+        // callees the inliner specializes even if the profile has the same membership.
+        var a = target("getClass", 0.1875);
+        var b = target("hashCode", 0.1875);
+        var c = target("notify", 0.1875);
+        var d = target("toString", 0.1875);
+        var first = CachedJavaMethodProfile.create(0.25, new ProfiledMethod[]{c, a, b, d}, BY_NAME);
+        var second = CachedJavaMethodProfile.create(0.25, new ProfiledMethod[]{d, b, c, a}, BY_NAME);
+        Assert.assertArrayEquals(new ProfiledMethod[]{a, b, c, d}, first.profile().getMethods());
+        Assert.assertArrayEquals(first.profile().getMethods(), second.profile().getMethods());
         Assert.assertEquals(0.25, first.profile().getNotRecordedProbability(), 0.0);
         Assert.assertEquals(first.hashCode(), second.hashCode());
         var profiles = new ConcurrentHashMap<CachedJavaMethodProfile, CachedJavaMethodProfile>();
@@ -59,7 +63,7 @@ public class SyntheticMethodProfileTest {
     }
 
     @Test
-    public void preservesMembershipAndOrdinaryBuildOrder() throws ReflectiveOperationException {
+    public void preservesMembershipAndUnsortedFallbackOrder() throws ReflectiveOperationException {
         var a = target("getClass", 0.5);
         var b = target("hashCode", 0.5);
         var c = target("toString", 0.5);
