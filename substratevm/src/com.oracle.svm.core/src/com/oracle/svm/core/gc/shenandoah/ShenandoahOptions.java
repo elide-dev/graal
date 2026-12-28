@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.function.Consumer;
 
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
 import org.graalvm.nativeimage.c.type.CCharPointer;
 
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
@@ -197,7 +198,7 @@ public class ShenandoahOptions {
 
     private static void validateShenandoahOption(SubstrateOptionKey<?> optionKey) {
         if (optionKey.hasBeenSet() && !SubstrateOptions.useShenandoahGC()) {
-            throw UserError.abort("The option '%s' can only be used together with the Shenandoah garbage collector ('--gc=shenandoah').", optionKey.getName());
+            throw RuntimeOptionValidation.abort("The option '" + optionKey.getName() + "' can only be used together with the Shenandoah garbage collector ('--gc=shenandoah').");
         }
     }
 
