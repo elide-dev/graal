@@ -9,67 +9,9 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import time
-
-
-HELLO = """package test;
-
-import jakarta.ws.rs.GET;
-import jakarta.ws.rs.Path;
-
-@Path("/hi")
-public class Hello {
-    @GET
-    public String hi() {
-        return "hello";
-    }
-}
-"""
-
-POM = """<project xmlns="http://maven.apache.org/POM/4.0.0">
-  <modelVersion>4.0.0</modelVersion>
-  <groupId>test</groupId>
-  <artifactId>simple</artifactId>
-  <version>1</version>
-  <properties>
-    <maven.compiler.release>21</maven.compiler.release>
-    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-  </properties>
-  <dependencyManagement>
-    <dependencies>
-      <dependency>
-        <groupId>io.quarkus.platform</groupId>
-        <artifactId>quarkus-bom</artifactId>
-        <version>${fixture.quarkus.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
-    </dependencies>
-  </dependencyManagement>
-  <dependencies>
-    <dependency>
-      <groupId>io.quarkus</groupId>
-      <artifactId>quarkus-rest</artifactId>
-    </dependency>
-  </dependencies>
-  <build>
-    <plugins>
-      <plugin>
-        <groupId>io.quarkus.platform</groupId>
-        <artifactId>quarkus-maven-plugin</artifactId>
-        <version>${fixture.quarkus.version}</version>
-        <executions><execution><goals><goal>build</goal></goals></execution></executions>
-      </plugin>
-      <plugin>
-        <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-compiler-plugin</artifactId>
-        <version>3.14.1</version>
-      </plugin>
-    </plugins>
-  </build>
-</project>
-"""
 
 
 def check_http(work, command):
@@ -116,10 +58,13 @@ def main():
     parser.add_argument('home', type=Path, help='Extracted GraalVM distribution')
     parser.add_argument('work', type=Path, help='New directory for the fixture, logs and report')
     parser.add_argument('--revision', required=True, help='Distribution revision or build ID')
-    parser.add_argument('--quarkus', default='3.33.5.1', help='Quarkus platform and Maven plugin version')
-    parser.add_argument('--cosmo', action='store_true', help='Use the Cosmo add-on from ELIDE_TOOLCHAIN_HOME')
+    parser.add_argument('--quarkus', help='Override the pinned Quarkus platform and plugin version')
+    parser.add_argument('--transport', choices=['bemo', 'nio', 'cosmo'], default='bemo',
+                        help='Default Bemo on Linux, plain NIO, or portable NIO with the Cosmo add-on')
     parser.add_argument('--offline', action='store_true', help='Use cached Maven artifacts only')
     args = parser.parse_args()
+    cosmo = args.transport == 'cosmo'
+    bemo = args.transport == 'bemo'
     home = args.home.resolve(strict=True)
     work = args.work.resolve()
     driver = home / 'bin/native-image'
@@ -127,12 +72,22 @@ def main():
     os.environ['PATH'] = f"{home}/bin:{os.environ['PATH']}"
     name = 'simple-1-runner'
     options = ['--parallelism=5', '-Ob']
-    mvn = ['mvn', '-B', '-DskipTests', f'-Dfixture.quarkus.version={args.quarkus}', '-Dquarkus.native.enabled=true',
+    mvn = ['mvn', '-B', '-ntp', '-DskipTests', '-Dquarkus.native.enabled=true',
            '-Dquarkus.native.container-build=false', f'-Dquarkus.native.graalvm-home={home}',
            '-Dquarkus.native.native-image-xmx=3900m']
+    if args.quarkus:
+        mvn.append(f'-Dfixture.quarkus.version={args.quarkus}')
     if args.offline:
         mvn.append('-o')
-    if args.cosmo:
+    if bemo:
+        mvn.append('-Pbemo')
+        # The classifier supplies the static Rust library and C API headers at build time.
+        native = work / 'target/bemo/META-INF/native/linux-x86_64-gnu'
+        options += ['--enable-native-access=ALL-UNNAMED', '-H:+UnlockExperimentalVMOptions',
+                    f'-H:CLibraryPath={native}', f'--native-compiler-options=-I{native}',
+                    '-H:NativeLinkerOption=-ldl', '-H:NativeLinkerOption=-lpthread',
+                    '-H:NativeLinkerOption=-lm', '-H:-UnlockExperimentalVMOptions']
+    if cosmo:
         toolchain = Path(os.environ['ELIDE_TOOLCHAIN_HOME']).resolve()
         tools = toolchain / 'libexec/cosmocc/bin'
         os.environ['PATH'] = f"{tools}:{os.environ['PATH']}"
@@ -141,17 +96,16 @@ def main():
         # Match the APE name and suppress Quarkus's Linux objcopy --strip-debug step.
         mvn += ['-Dquarkus.package.runner-suffix=-runner.com', '-Dquarkus.native.debug.enabled=true']
     mvn += ['-Dquarkus.native.additional-build-args=' + ','.join(options), 'package']
+    fixture = Path(__file__).resolve().with_name('quarkus')
     work.mkdir(parents=True)
-    source = work / 'src/main/java/test'
-    source.mkdir(parents=True)
-    (source / 'Hello.java').write_text(HELLO)
-    (work / 'pom.xml').write_text(POM)
+    shutil.copyfile(fixture / 'pom.xml', work / 'pom.xml')
+    shutil.copytree(fixture / 'src', work / 'src')
     report = dict(platform=platform.platform(), architecture=platform.machine(), revision=args.revision,
-                  quarkus=args.quarkus, target='cosmo' if args.cosmo else 'linux', command=mvn,
+                  transport=args.transport, command=mvn,
                   compilation='untested', packaging='untested', http='untested')
     try:
         report['svm_jar_sha256'] = sha256(home / 'lib/svm/builder/svm.jar')
-        if args.cosmo:
+        if cosmo:
             addon = toolchain / 'share/cosmo/cosmo.addon.json'
             if addon.exists():
                 report['cosmo_addon'] = json.loads(addon.read_text())['asset']
@@ -163,6 +117,14 @@ def main():
             build = subprocess.run(mvn, cwd=work, stdout=output, stderr=subprocess.STDOUT)
         manifest = work / 'target/simple-1-native-image-source-jar/build-artifacts.json'
         output = log.read_text()
+        version = re.search(r'--- quarkus:([^: ]+):build ', output)
+        if version:
+            report['quarkus'] = version[1]
+        libraries = manifest.parent / 'lib'
+        components = ('dev.elide.bemo.', 'io.netty.netty-transport-4.', 'io.vertx.vertx-core-5.', 'io.vertx.vertx-core-4.')
+        report['components'] = sorted(jar.name for jar in libraries.glob('*.jar') if any(c in jar.name for c in components))
+        if bemo and (native / 'libbemo_ffi.a').is_file():
+            report['bemo_archive_sha256'] = sha256(native / 'libbemo_ffi.a')
         if f'] {driver} ' not in output or not manifest.is_file():
             raise RuntimeError(f'Expected {driver} and {manifest}. See {log}')
         report['executables'] = json.loads(manifest.read_text())['executables']
@@ -173,15 +135,17 @@ def main():
         artifact = work / 'target' / name
         if build.returncode or name not in report['executables'] or not os.access(artifact, os.X_OK):
             raise RuntimeError(f'Expected Maven to package {artifact}. See {log}')
-        if args.cosmo and 'objcopy --strip-debug' in output:
+        if cosmo and 'objcopy --strip-debug' in output:
             raise RuntimeError('Quarkus attempted to strip the portable executable')
         with artifact.open('rb') as binary:
-            if not binary.read(4).startswith(b'MZ' if args.cosmo else b'\x7fELF'):
+            if not binary.read(4).startswith(b'MZ' if cosmo else b'\x7fELF'):
                 raise RuntimeError(f'Unexpected executable format in {artifact}')
         report.update(packaging='passed', artifact=str(artifact), sha256=sha256(artifact),
                       artifact_bytes=artifact.stat().st_size, http='failed')
-        command = [tools / 'ape-x86_64.elf', artifact] if args.cosmo else [artifact]
+        command = [tools / 'ape-x86_64.elf', artifact] if cosmo else [artifact]
         check_http(work, command)
+        if bemo and 'Bemo accepted HTTP on dev.elide.bemo.transport.NativeSocketChannel' not in (work / 'server.log').read_text():
+            raise RuntimeError('Expected the Quarkus REST request to use Bemo')
         report['http'] = '200 hello'
     finally:
         result = json.dumps(report, indent=2)
