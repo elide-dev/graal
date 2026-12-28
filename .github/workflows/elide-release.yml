@@ -49,7 +49,7 @@ env:
   # Extract facts directly. Never select the application training and machine-code matrix.
   ROTE_RELEASE_PRODUCER: rote/experiments/17-intellij-index/full/ImageDeclarations.java
   ROTE_PLATFORM_PRODUCER: ""
-  GRAALJS_REF: 53033c7fe3f17e0de5ff644f02c18023f85cf60e
+  GRAALJS_REF: 7436095beea90b13b8920c4310f6cdeab87fe11c
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
   GRAALPYTHON_REF: 7ca434de73ab915f3ddd5c3761ae54862365cc87
   R2_BUCKET: elide-maven
