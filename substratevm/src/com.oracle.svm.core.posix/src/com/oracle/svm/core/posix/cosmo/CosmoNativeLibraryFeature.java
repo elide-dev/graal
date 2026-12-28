@@ -75,7 +75,7 @@ class CosmoNativeLibraryFeature implements InternalFeature {
         Class<?> defaults = ReflectionUtil.lookupClass("sun.nio.ch.DefaultSelectorProvider");
         SelectorProvider hostDefault = ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(defaults, "get"), null);
         if (hostDefault.getClass().getName().equals("sun.nio.ch.EPollSelectorProvider")) {
-            SelectorProvider portable = ReflectionUtil.newInstance(ReflectionUtil.lookupClass("sun.nio.ch.PollSelectorProvider").asSubclass(SelectorProvider.class));
+            SelectorProvider portable = (SelectorProvider) ReflectionUtil.newInstance(ReflectionUtil.lookupClass("sun.nio.ch.PollSelectorProvider"));
             access.registerObjectReplacer(object -> object == hostDefault ? portable : object);
         }
     }
