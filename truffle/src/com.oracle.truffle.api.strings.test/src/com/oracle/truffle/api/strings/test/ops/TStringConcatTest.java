@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2021, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -41,10 +41,12 @@
 
 package com.oracle.truffle.api.strings.test.ops;
 
+import static com.oracle.truffle.api.strings.TruffleString.Encoding.UTF_16;
 import static org.junit.runners.Parameterized.Parameter;
 
 import java.util.Arrays;
 
+import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
@@ -52,6 +54,7 @@ import org.junit.runners.Parameterized.Parameters;
 
 import com.oracle.truffle.api.strings.MutableTruffleString;
 import com.oracle.truffle.api.strings.TruffleString;
+import com.oracle.truffle.api.strings.TruffleStringIterator;
 import com.oracle.truffle.api.strings.test.TStringTestBase;
 import com.oracle.truffle.api.strings.test.TStringTestUtil;
 
@@ -78,6 +81,35 @@ public class TStringConcatTest extends TStringTestBase {
                 assertBytesEqual(nodeMutable.execute(a, b, encodingA), encodingA, expected);
             });
         });
+    }
+
+    @Test
+    public void testLazyBrokenUTF16() {
+        String chunk = "\u0100".repeat(40) + "\ud800\udc00";
+        checkUTF16Concat("\udc00", chunk, false, true);
+        checkUTF16Concat(chunk, "\ud800", false, true);
+        // A pair can form across the join even when another unpaired surrogate remains.
+        checkUTF16Concat(chunk + "\ud800", "\udc00", true, false);
+        checkUTF16Concat("\udc00" + chunk + "\ud800", "\udc00", false, false);
+    }
+
+    private void checkUTF16Concat(String left, String right, boolean valid, boolean lazy) {
+        String expected = left + right;
+        TruffleString result = node.execute(TruffleString.fromJavaStringUncached(left, UTF_16), TruffleString.fromJavaStringUncached(right, UTF_16), UTF_16, true);
+        Assert.assertEquals(valid, result.isValidUncached(UTF_16));
+        Assert.assertEquals(expected.codePointCount(0, expected.length()), result.codePointLengthUncached(UTF_16));
+        if (!Boolean.getBoolean("truffle.strings.debug-always-create-java-string")) {
+            Assert.assertEquals(lazy, result.toStringDebug().contains("Concat("));
+        }
+        result.materializeUncached(UTF_16);
+        Assert.assertEquals(expected, result.toJavaStringUncached());
+        TruffleStringIterator it = result.createCodePointIteratorUncached(UTF_16);
+        for (int i = 0; i < expected.length();) {
+            int cp = expected.codePointAt(i);
+            Assert.assertEquals(cp, it.nextUncached(UTF_16));
+            i += Character.charCount(cp);
+        }
+        Assert.assertFalse(it.hasNext());
     }
 
     @Test
