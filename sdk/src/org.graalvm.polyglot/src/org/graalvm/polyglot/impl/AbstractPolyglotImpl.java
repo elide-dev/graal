@@ -327,6 +327,8 @@ public abstract class AbstractPolyglotImpl {
 
         public abstract MethodHandles.Lookup getMethodLookup(Object hostAccess);
 
+        public abstract boolean isTypeExcluded(Object hostAccess, Class<?> type);
+
         public abstract void setHostAccessImpl(Object hostAccess, Object impl);
 
         public abstract Set<String> getEvalAccess(Object polyglotAccess, String language);
@@ -739,6 +741,28 @@ public abstract class AbstractPolyglotImpl {
                         Consumer<PolyglotException> exceptionHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl, String currentWorkingDirectory,
                         String tmpDir, ClassLoader hostClassLoader, boolean allowValueSharing, boolean useSystemExit, boolean registerInActiveContexts);
 
+        public Context createContext(Object receiver, Engine engineApi, SandboxPolicy sandboxPolicy, OutputStream out, OutputStream err, InputStream in,
+                        boolean allowHostLookup,
+                        Object hostAccess,
+                        Object polyglotAccess,
+                        boolean allowNativeAccess,
+                        boolean allowCreateThread,
+                        boolean allowHostClassLoading, boolean allowInnerContextOptions, boolean allowExperimentalOptions,
+                        Predicate<String> classFilter,
+                        Map<String, String> options,
+                        Map<String, String[]> arguments, String[] onlyLanguages, Object ioAccess, Object logHandler, boolean allowCreateProcess, ProcessHandler processHandler,
+                        Consumer<PolyglotException> exceptionHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl, String currentWorkingDirectory,
+                        String tmpDir, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit,
+                        boolean registerInActiveContexts) {
+            if (preloadedHostClasses != null && !preloadedHostClasses.isEmpty()) {
+                throw new UnsupportedOperationException("Preloaded host classes are not supported by this engine implementation.");
+            }
+            return createContext(receiver, engineApi, sandboxPolicy, out, err, in, allowHostLookup, hostAccess, polyglotAccess, allowNativeAccess, allowCreateThread,
+                            allowHostClassLoading, allowInnerContextOptions, allowExperimentalOptions, classFilter, options, arguments, onlyLanguages, ioAccess, logHandler,
+                            allowCreateProcess, processHandler, exceptionHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir,
+                            hostClassLoader, allowValueSharing, useSystemExit, registerInActiveContexts);
+        }
+
         public abstract String getImplementationName(Object receiver);
 
         public abstract Set<Object> getCachedSources(Object receiver);
@@ -1001,6 +1025,15 @@ public abstract class AbstractPolyglotImpl {
 
         public abstract void initializeHostContext(Object internalContext, Object context, Object hostAccess, ClassLoader cl, Predicate<String> clFilter, boolean hostCLAllowed,
                         boolean hostLookupAllowed);
+
+        public void initializeHostContext(Object internalContext, Object context, Object hostAccess, ClassLoader cl, Predicate<String> clFilter, boolean hostCLAllowed,
+                        boolean hostLookupAllowed, Map<String, Class<?>> preloadedClasses) {
+            initializeHostContext(internalContext, context, hostAccess, cl, clFilter, hostCLAllowed, hostLookupAllowed);
+        }
+
+        public Object findPreloadedStaticClass(Object context, String classValue) {
+            throw new UnsupportedOperationException("Preloaded host classes are not supported.");
+        }
 
         public abstract void throwHostLanguageException(String message);
 

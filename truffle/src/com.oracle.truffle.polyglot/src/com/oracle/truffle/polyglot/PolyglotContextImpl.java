@@ -3935,7 +3935,7 @@ final class PolyglotContextImpl implements com.oracle.truffle.polyglot.PolyglotI
             throw new AssertionError("Host service must not change per engine.");
         }
         newHost.initializeHostContext(this, contextImpl, newConfig.hostAccess, newConfig.hostClassLoader, newConfig.classFilter, newConfig.hostClassLoadingAllowed,
-                        newConfig.hostLookupAllowed);
+                        newConfig.hostLookupAllowed, newConfig.preloadedHostClasses);
     }
 
     void replayInstrumentationEvents() {

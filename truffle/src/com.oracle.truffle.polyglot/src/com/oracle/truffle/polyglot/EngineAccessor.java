@@ -768,6 +768,15 @@ final class EngineAccessor extends Accessor {
         }
 
         @Override
+        public Object lookupPreloadedHostSymbol(Object polyglotLanguageContext, TruffleLanguage.Env env, String symbolName) {
+            PolyglotContextImpl context = ((PolyglotLanguageContext) polyglotLanguageContext).context;
+            if (context.config.preloadedHostClasses.isEmpty()) {
+                context.engine.host.throwHostLanguageException("Preloaded host class access is not allowed.");
+            }
+            return context.engine.host.findPreloadedStaticClass(context.getHostContextImpl(), symbolName);
+        }
+
+        @Override
         public Object asHostSymbol(Object polyglotLanguageContext, Class<?> symbolClass) {
             PolyglotContextImpl context = ((PolyglotLanguageContext) polyglotLanguageContext).context;
             return context.engine.host.asHostStaticClass(context.getHostContextImpl(), symbolClass);
@@ -777,6 +786,12 @@ final class EngineAccessor extends Accessor {
         public boolean isHostAccessAllowed(Object polyglotLanguageContext, TruffleLanguage.Env env) {
             PolyglotLanguageContext context = (PolyglotLanguageContext) polyglotLanguageContext;
             return context.context.config.hostLookupAllowed;
+        }
+
+        @Override
+        public boolean isPreloadedHostAccessAllowed(Object polyglotLanguageContext, TruffleLanguage.Env env) {
+            PolyglotLanguageContext context = (PolyglotLanguageContext) polyglotLanguageContext;
+            return !context.context.config.preloadedHostClasses.isEmpty();
         }
 
         @Override
@@ -1139,6 +1154,12 @@ final class EngineAccessor extends Accessor {
 
             boolean useAllowHostClassLoading = inheritAccess(inheritAccess, allowHostClassLoading, creatorConfig.hostClassLoadingAllowed);
             boolean useAllowHostLookup = inheritAccess(inheritAccess, allowHostLookup, creatorConfig.hostLookupAllowed);
+            Map<String, Class<?>> usePreloadedHostClasses;
+            if (inheritAccess(inheritAccess, allowHostLookup, !creatorConfig.preloadedHostClasses.isEmpty())) {
+                usePreloadedHostClasses = creatorConfig.preloadedHostClasses;
+            } else {
+                usePreloadedHostClasses = Collections.emptyMap();
+            }
             Predicate<String> useClassFilter;
             if (useAllowHostLookup) {
                 useClassFilter = creatorConfig.classFilter;
@@ -1197,7 +1218,7 @@ final class EngineAccessor extends Accessor {
                             useAllowInnerContextOptions, creatorConfig.allowExperimentalOptions,
                             useClassFilter, useArguments, allowedLanguages, useOptions, fileSystemConfig, creatorConfig.logHandler,
                             useAllowCreateProcess, useProcessHandler, useEnvironmentAccess, useCustomEnvironment,
-                            useTimeZone, creatorConfig.limits, creatorConfig.hostClassLoader, useAllowHostAccess,
+                            useTimeZone, creatorConfig.limits, creatorConfig.hostClassLoader, usePreloadedHostClasses, useAllowHostAccess,
                             creatorConfig.allowValueSharing, false,
                             config, onCancelledRunnable, onExitedRunnable, onClosedRunnable);
             TruffleContext creatorContext;

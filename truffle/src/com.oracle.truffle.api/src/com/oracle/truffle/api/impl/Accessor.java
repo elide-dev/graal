@@ -458,9 +458,13 @@ public abstract class Accessor {
 
         public abstract Object lookupHostSymbol(Object polyglotLanguageContext, Env env, String symbolName);
 
+        public abstract Object lookupPreloadedHostSymbol(Object polyglotLanguageContext, Env env, String symbolName);
+
         public abstract Object asHostSymbol(Object polyglotLanguageContext, Class<?> symbolClass);
 
         public abstract boolean isHostAccessAllowed(Object polyglotLanguageContext, Env env);
+
+        public abstract boolean isPreloadedHostAccessAllowed(Object polyglotLanguageContext, Env env);
 
         public abstract boolean isNativeAccessAllowed(Object polyglotLanguageContext, Env env);
 

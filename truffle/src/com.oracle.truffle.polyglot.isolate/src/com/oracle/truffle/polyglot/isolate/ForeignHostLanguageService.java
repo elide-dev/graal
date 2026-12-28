@@ -43,6 +43,7 @@ package com.oracle.truffle.polyglot.isolate;
 import static org.graalvm.polyglot.impl.AbstractPolyglotImpl.AbstractHostLanguageService;
 
 import java.lang.reflect.Type;
+import java.util.Map;
 import java.util.function.Predicate;
 
 import org.graalvm.nativebridge.ForeignObject;
@@ -107,6 +108,17 @@ abstract class ForeignHostLanguageService extends AbstractHostLanguageService im
          * context.
          */
         ((GuestHostLanguage.GuestHostLanguageContext) context).internalOuterContext = PolyglotIsolateAccessor.ENGINE.getOuterContext(internalContext);
+    }
+
+    @Override
+    public final void initializeHostContext(Object internalContext, Object context, Object hostAccess, ClassLoader cl, Predicate<String> clFilter, boolean hostCLAllowed,
+                    boolean hostLookupAllowed, Map<String, Class<?>> preloadedClasses) {
+        initializeHostContext(internalContext, context, hostAccess, cl, clFilter, hostCLAllowed, hostLookupAllowed);
+    }
+
+    @Override
+    public final Object findPreloadedStaticClass(Object context, String classValue) {
+        throw unsupported();
     }
 
     @Override

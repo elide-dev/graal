@@ -101,6 +101,7 @@ final class PolyglotContextConfig {
     final ZoneId timeZone;
     final PolyglotLimits limits;
     final ClassLoader hostClassLoader;
+    final Map<String, Class<?>> preloadedHostClasses;
     private final List<PolyglotInstrument> configuredInstruments;
     private final Set<PolyglotLanguage> configuredLanguages;
     final Object hostAccess;
@@ -257,6 +258,7 @@ final class PolyglotContextConfig {
                         sharableConfig.timeZone,
                         null,
                         null,
+                        Collections.emptyMap(),
                         null,
                         sharableConfig.allowValueSharing,
                         sharableConfig.useSystemExit,
@@ -271,7 +273,8 @@ final class PolyglotContextConfig {
                     Predicate<String> classFilter, Map<String, String[]> applicationArguments,
                     Set<String> onlyLanguages, Map<String, String> options, FileSystemConfig fileSystemConfig, LogHandler logHandler,
                     boolean createProcessAllowed, ProcessHandler processHandler, Object environmentAccess, Map<String, String> environment,
-                    ZoneId timeZone, PolyglotLimits limits, ClassLoader hostClassLoader, Object hostAccess, boolean allowValueSharing, boolean useSystemExit,
+                    ZoneId timeZone, PolyglotLimits limits, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, Object hostAccess, boolean allowValueSharing,
+                    boolean useSystemExit,
                     Map<String, Object> creatorArguments, Runnable onCancelled, Consumer<Integer> onExited, Runnable onClosed) {
         assert out != null;
         assert err != null;
@@ -383,6 +386,7 @@ final class PolyglotContextConfig {
         this.customEnvironment = environment == null || environment.isEmpty() ? Collections.emptyMap() : new HashMap<>(environment);
         this.hostAccess = hostAccess;
         this.hostClassLoader = hostClassLoader;
+        this.preloadedHostClasses = preloadedHostClasses != null ? preloadedHostClasses : Collections.emptyMap();
         this.useSystemExit = useSystemExit;
         this.creatorArguments = creatorArguments;
         this.onCancelled = onCancelled;

@@ -54,9 +54,12 @@ import java.time.OffsetTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -1135,6 +1138,7 @@ public final class Context implements AutoCloseable {
         private ZoneId zone;
         private Path currentWorkingDirectory;
         private ClassLoader hostClassLoader;
+        private Map<String, Class<?>> preloadedHostClasses;
         private boolean useSystemExit;
         private SandboxPolicy sandboxPolicy;
         private Consumer<PolyglotException> exceptionHandler;
@@ -2088,6 +2092,82 @@ public final class Context implements AutoCloseable {
         }
 
         /**
+         * Registers preloaded Java host classes that guest languages may look up by name without a
+         * host class loader or dynamic host class loading.
+         * <p>
+         * Closed-world embeddings, such as Native Image binaries, can use this method to expose an
+         * explicit allowlist of already-loaded host {@link Class} objects to guest languages while
+         * keeping {@link #allowHostClassLookup(Predicate) dynamic host class lookup} disabled.
+         * Repeated non-empty calls accumulate registered classes; passing an empty array clears any
+         * previously registered preloaded host classes on this builder.
+         * <p>
+         * Preloaded host classes remain governed by the context's {@link HostAccess} policy and
+         * class filter:
+         * <ul>
+         * <li>If {@link HostAccess#NONE} is configured, or if {@link #allowHostClassLookup(Predicate)}
+         * is explicitly set to {@code null}, preloaded host class lookup is disabled.
+         * <li>If an explicit {@link #allowHostClassLookup(Predicate)} filter is configured, each
+         * looked-up class name must also satisfy that filter.
+         * <li>Classes excluded via {@link HostAccess.Builder#denyAccess(Class)} or inaccessible
+         * under {@link HostAccess.Builder#useModuleLookup(java.lang.invoke.MethodHandles.Lookup)}
+         * are rejected.
+         * </ul>
+         * Primitive types (including {@code void.class}) and array types are rejected; array types
+         * of registered preloaded classes can be looked up by appending {@code []} to the element
+         * class name.
+         *
+         * @param classes the preloaded host classes to allow
+         * @return this builder
+         * @throws NullPointerException when {@code classes} or any element is {@code null}
+         * @throws IllegalArgumentException when any element is a primitive or array type, or when
+         *             distinct {@link Class} instances share the same binary name
+         * @see #allowPreloadedHostClasses(Collection)
+         * @see #allowHostClassLookup(Predicate)
+         * @see #allowHostAccess(HostAccess)
+         * @since 25.7
+         */
+        public Builder allowPreloadedHostClasses(Class<?>... classes) {
+            Objects.requireNonNull(classes, "Classes must be non null.");
+            return allowPreloadedHostClasses(Arrays.asList(classes));
+        }
+
+        /**
+         * Registers preloaded Java host classes that guest languages may look up by name without a
+         * host class loader or dynamic host class loading.
+         * <p>
+         * Repeated non-empty calls accumulate registered classes; passing an empty collection
+         * clears any previously registered preloaded host classes on this builder.
+         *
+         * @param classes the preloaded host classes to allow
+         * @return this builder
+         * @throws NullPointerException when {@code classes} or any element is {@code null}
+         * @throws IllegalArgumentException when any element is a primitive or array type, or when
+         *             distinct {@link Class} instances share the same binary name
+         * @see #allowPreloadedHostClasses(Class[])
+         * @since 25.7
+         */
+        public Builder allowPreloadedHostClasses(Collection<? extends Class<?>> classes) {
+            Objects.requireNonNull(classes, "Classes must be non null.");
+            if (classes.isEmpty()) {
+                this.preloadedHostClasses = null;
+                return this;
+            }
+            Map<String, Class<?>> updated = this.preloadedHostClasses != null ? new LinkedHashMap<>(this.preloadedHostClasses) : new LinkedHashMap<>();
+            for (Class<?> clazz : classes) {
+                Objects.requireNonNull(clazz, "Preloaded host class must be non null.");
+                if (clazz.isPrimitive() || clazz.isArray()) {
+                    throw new IllegalArgumentException("Preloaded host class must not be a primitive or array type: " + clazz.getName());
+                }
+                Class<?> existing = updated.put(clazz.getName(), clazz);
+                if (existing != null && existing != clazz) {
+                    throw new IllegalArgumentException("Duplicate preloaded host class name: " + clazz.getName());
+                }
+            }
+            this.preloadedHostClasses = updated;
+            return this;
+        }
+
+        /**
          * Specifies whether {@link System#exit(int)} may be used to improve efficiency of stack
          * unwinding for context exit requested by the guest application.
          *
@@ -2191,6 +2271,15 @@ public final class Context implements AutoCloseable {
             if (localHostLookupFilter == null) {
                 localHostLookupFilter = NO_HOST_CLASSES;
             }
+            Map<String, Class<?>> resolvedPreloadedHostClasses;
+            if (preloadedHostClasses == null || preloadedHostClasses.isEmpty() ||
+                            Boolean.FALSE.equals(this.allowHostAccess) ||
+                            this.hostClassFilter == null ||
+                            HostAccess.NONE.equals(hostAccess)) {
+                resolvedPreloadedHostClasses = Collections.emptyMap();
+            } else {
+                resolvedPreloadedHostClasses = Collections.unmodifiableMap(new LinkedHashMap<>(preloadedHostClasses));
+            }
 
             boolean createProcess = orAllAccess(allowCreateProcess);
             EnvironmentAccess useEnvironmentAccess = environmentAccess != null ? environmentAccess : allowAllAccess ? EnvironmentAccess.INHERIT : EnvironmentAccess.NONE;
@@ -2285,7 +2374,7 @@ public final class Context implements AutoCloseable {
                             hostAccess, polyglotAccess, nativeAccess, createThread, hostClassLoading, innerContextOptions,
                             experimentalOptions, localHostLookupFilter, contextOptions, arguments == null ? Collections.emptyMap() : arguments,
                             permittedLanguages, useIOAccess, logHandler, createProcess, processHandler, exceptionHandler, useEnvironmentAccess, environment, useTimeZone,
-                            limits, localCurrentWorkingDirectory, tmpDir, hostClassLoader, allowValueSharing, useSystemExit, true);
+                            limits, localCurrentWorkingDirectory, tmpDir, hostClassLoader, resolvedPreloadedHostClasses, allowValueSharing, useSystemExit, true);
             return ctx;
         }
 
@@ -2383,6 +2472,15 @@ public final class Context implements AutoCloseable {
             }
             if (hostClassLoader != null) {
                 ToStringSupport.appendCall(b, "hostClassLoader", hostClassLoader);
+            }
+            if (preloadedHostClasses != null && !preloadedHostClasses.isEmpty()) {
+                StringBuilder classesString = new StringBuilder();
+                String sep = "";
+                for (Class<?> clazz : preloadedHostClasses.values()) {
+                    classesString.append(sep).append(ToStringSupport.classLiteral(clazz));
+                    sep = ", ";
+                }
+                ToStringSupport.appendCall(b, "allowPreloadedHostClasses", classesString);
             }
             if (useSystemExit) {
                 ToStringSupport.appendCall(b, "useSystemExit", true);

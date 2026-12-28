@@ -2204,6 +2204,22 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
                     boolean allowCreateProcess, ProcessHandler processHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl,
                     String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, boolean allowValueSharing, boolean useSystemExit, boolean registerInActiveContexts,
                     Consumer<PolyglotException> exceptionHandler) {
+        return createContext(engineAPI, contextSandboxPolicy, configOut, configErr, configIn, allowHostLookup, hostAccess, polyglotAccess,
+                        allowNativeAccess, allowCreateThread, threadAccessDeniedHandler, allowHostClassLoading, allowContextOptions, allowExperimentalOptions,
+                        classFilter, options, arguments, onlyLanguagesArray, ioAccess, handler, allowCreateProcess, processHandler, environmentAccess,
+                        environment, zone, limitsImpl, currentWorkingDirectory, tmpDir, hostClassLoader, Collections.emptyMap(), allowValueSharing,
+                        useSystemExit, registerInActiveContexts, exceptionHandler);
+    }
+
+    synchronized Context createContext(Engine engineAPI, SandboxPolicy contextSandboxPolicy, OutputStream configOut, OutputStream configErr, InputStream configIn,
+                    boolean allowHostLookup,
+                    Object hostAccess, Object polyglotAccess,
+                    boolean allowNativeAccess, boolean allowCreateThread, Consumer<String> threadAccessDeniedHandler, boolean allowHostClassLoading, boolean allowContextOptions,
+                    boolean allowExperimentalOptions,
+                    Predicate<String> classFilter, Map<String, String> options, Map<String, String[]> arguments, String[] onlyLanguagesArray, Object ioAccess, Object handler,
+                    boolean allowCreateProcess, ProcessHandler processHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl,
+                    String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit,
+                    boolean registerInActiveContexts, Consumer<PolyglotException> exceptionHandler) {
         PolyglotContextImpl context;
         Context contextAPI;
         boolean replayEvents;
@@ -2321,7 +2337,7 @@ final class PolyglotEngineImpl implements com.oracle.truffle.polyglot.PolyglotIm
             PolyglotContextConfig config = new PolyglotContextConfig(this, contextSandboxPolicy, null, useOut, useErr, useIn,
                             allowHostLookup, polyglotAccess, allowNativeAccess, allowCreateThread, threadAccessDeniedHandler, allowHostClassLoading, allowContextOptions,
                             allowExperimentalOptions, classFilter, arguments, allowedLanguages, options, fileSystemConfig, useHandler, allowCreateProcess, useProcessHandler,
-                            environmentAccess, environment, zone, polyglotLimits, hostClassLoader, hostAccess, allowValueSharing, useSystemExit, null, null, null, null);
+                            environmentAccess, environment, zone, polyglotLimits, hostClassLoader, preloadedHostClasses, hostAccess, allowValueSharing, useSystemExit, null, null, null, null);
             contextAPI = loadPreinitializedContext(config, engineAPI, registerInActiveContexts);
             replayEvents = false;
             if (contextAPI == null) {
