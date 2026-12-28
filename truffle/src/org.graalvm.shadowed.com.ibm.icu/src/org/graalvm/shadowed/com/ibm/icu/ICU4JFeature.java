@@ -58,6 +58,8 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.zip.DeflaterOutputStream;
+import java.util.zip.InflaterInputStream;
 
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -88,6 +90,34 @@ public class ICU4JFeature implements Feature {
     static final int DICT_SIZE = 64 * 1024;
 
     static final int MAGIC = 0xAB02;
+    // The first byte after the magic is otherwise an LZMA2 preset (0 through 9).
+    static final int DEFLATE = 0xff;
+
+    /**
+     * Date and number formatting load these shared tables even when only one locale is requested.
+     * Use the JDK's fast inflater for them. Keep the smaller LZMA2 representation for the many
+     * locale-specific bundles. Never consult the build machine's locale or time zone here.
+     */
+    private static boolean useDeflate(String name) {
+        String prefix = "org/graalvm/shadowed/com/ibm/icu/impl/data/icudata/";
+        if (!name.startsWith(prefix)) {
+            return false;
+        }
+        return switch (name.substring(prefix.length())) {
+            case "root.res", "pool.res", "supplementalData.res", "res_index.res", "numberingSystems.res", "keyTypeData.res", "langInfo.res",
+                            "zoneinfo64.res", "timezoneTypes.res", "metaZones.res", "curr/root.res", "curr/pool.res", "curr/supplementalData.res", "zone/root.res", "zone/pool.res" -> true;
+            default -> false;
+        };
+    }
+
+    private static OutputStream compressor(ByteArrayOutputStream output, int preset) throws IOException {
+        if (preset == DEFLATE) {
+            return new DeflaterOutputStream(output);
+        }
+        var opts = new LZMA2Options(preset);
+        opts.setDictSize(DICT_SIZE);
+        return opts.getOutputStream(new FinishableWrapperOutputStream(output));
+    }
 
     @Platforms(Platform.HOSTED_ONLY.class)
     private record ResourceEntry(List<String> classNames, List<String> resourcePaths) {
@@ -233,19 +263,17 @@ public class ICU4JFeature implements Feature {
                                 throw new IllegalStateException("Uncompressed data must not start with compressed header bytes");
                             }
                         } else {
-                            int preset = LZMA2Options.PRESET_DEFAULT;
-                            var opts = new LZMA2Options(preset);
-                            opts.setDictSize(DICT_SIZE);
+                            int preset = useDeflate(name) ? DEFLATE : LZMA2Options.PRESET_DEFAULT;
                             compressedOutput.write(magic);
                             compressedOutput.write(preset);
-                            compressedOutput.write(Integer.numberOfTrailingZeros(DICT_SIZE));
+                            compressedOutput.write(preset == DEFLATE ? 0 : Integer.numberOfTrailingZeros(DICT_SIZE));
                             compressedOutput.write(new byte[]{
                                             (byte) (uncompressedSize),
                                             (byte) (uncompressedSize >> 8),
                                             (byte) (uncompressedSize >> 16),
                                             (byte) (uncompressedSize >> 24)});
-                            try (OutputStream xz = opts.getOutputStream(new FinishableWrapperOutputStream(compressedOutput))) {
-                                resourceInput.transferTo(xz);
+                            try (OutputStream output = compressor(compressedOutput, preset)) {
+                                resourceInput.transferTo(output);
                             }
                             byte[] compressed = compressedOutput.toByteArray();
                             int compressedSize = compressed.length;
@@ -265,6 +293,21 @@ public class ICU4JFeature implements Feature {
     @FunctionalInterface
     private interface ThrowingFunction<T, R, E extends Throwable> {
         R apply(T t) throws E;
+    }
+}
+
+/** Let ICUBinary allocate the destination once instead of growing it from 128 bytes. */
+final class ICUInflaterInputStream extends InflaterInputStream {
+    private final int size;
+
+    ICUInflaterInputStream(InputStream input, int size) {
+        super(input);
+        this.size = size;
+    }
+
+    @Override
+    public int available() throws IOException {
+        return super.available() == 0 ? 0 : size - (int) inf.getBytesWritten();
     }
 }
 
@@ -301,6 +344,9 @@ final class Target_org_graalvm_shadowed_com_ibm_icu_impl_ICUData {
                                     (inputStream.read() << 8) |
                                     (inputStream.read() << 16) |
                                     (inputStream.read() << 24);
+                    if (preset == ICU4JFeature.DEFLATE) {
+                        return new ICUInflaterInputStream(inputStream, uncompressedSize);
+                    }
                     var opts = new LZMA2Options(preset);
                     opts.setDictSize(1 << dictSize);
                     return opts.getInputStream(inputStream);
