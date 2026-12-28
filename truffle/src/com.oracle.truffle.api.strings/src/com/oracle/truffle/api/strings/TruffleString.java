@@ -270,9 +270,15 @@ public final class TruffleString extends AbstractTruffleString {
         return TruffleString.create(new LazyLong(value), 0, length, 0, encoding, length, TSCodeRange.get7Bit(), hash, true);
     }
 
+    private static boolean canCombineConcatAttributes(Encoding encoding, int codeRangeA, int codeRangeB, int commonCodeRange) {
+        assert TSCodeRange.isPrecise(codeRangeA, codeRangeB);
+        // A surrogate pair can form across a UTF-16 join only if both operands are broken.
+        // With just one broken operand the result stays broken and code point counts add.
+        return !isBrokenMultiByte(commonCodeRange) || (isUTF16(encoding) && isBrokenMultiByte(codeRangeA) != isBrokenMultiByte(codeRangeB));
+    }
+
     static TruffleString createLazyConcat(TruffleString a, TruffleString b, Encoding encoding, int length, int stride, int codeRange) {
-        assert !TSCodeRange.isBrokenMultiByte(a.codeRange());
-        assert !TSCodeRange.isBrokenMultiByte(b.codeRange());
+        assert canCombineConcatAttributes(encoding, a.codeRange(), b.codeRange(), codeRange);
         assert a.isLooselyCompatibleTo(encoding);
         assert b.isLooselyCompatibleTo(encoding);
         assert length == a.length() + b.length();
@@ -6741,8 +6747,8 @@ public final class TruffleString extends AbstractTruffleString {
             int commonCodeRange = TSCodeRange.commonCodeRange(codeRangeA, codeRangeB);
             assert !(isBrokenMultiByte(codeRangeA) || isBrokenMultiByte(codeRangeB)) || isBrokenMultiByte(commonCodeRange);
             int targetStride = Stride.fromCodeRange(commonCodeRange, encoding);
-            boolean valid = !isBrokenMultiByte(commonCodeRange);
-            if (lazyProfile.profile(node, lazy && valid && a.isImmutable() && b.isImmutable() && (length << targetStride) >= TStringConstants.LAZY_CONCAT_MIN_LENGTH)) {
+            if (lazyProfile.profile(node, lazy && a.isImmutable() && b.isImmutable() && (length << targetStride) >= TStringConstants.LAZY_CONCAT_MIN_LENGTH &&
+                            canCombineConcatAttributes(encoding, codeRangeA, codeRangeB, commonCodeRange))) {
                 return TruffleString.createLazyConcat((TruffleString) a, (TruffleString) b, encoding, length, targetStride, commonCodeRange);
             }
             return TStringInternalNodes.concat(node, a, b, encoding, length, targetStride, commonCodeRange,

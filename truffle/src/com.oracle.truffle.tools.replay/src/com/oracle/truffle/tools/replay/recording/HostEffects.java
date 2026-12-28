@@ -220,16 +220,16 @@ public final class HostEffects {
      * successive backward seeks, even if the guest has already consumed all recorded effects.
      * Immutable playback restarts with a private cursor and never transitions to live recording.
      */
-    public void rewind(LongSupplier statementPosition) {
+    public void rewind(LongSupplier currentStatement) {
         checkBoundary();
         if (writer == null && start == null) {
             throw new IllegalStateException("Rewind requires a recording");
         }
-        this.statementPosition = Objects.requireNonNull(statementPosition);
+        statementPosition = Objects.requireNonNull(currentStatement);
         // During restore the saved input history can extend beyond every stop seen so far.
         // The terminal marker guards the transition to live input until we reach it.
         if (writer == null || !writer.endsWith(CHECKPOINT)) {
-            frontier = Math.max(frontier, statementPosition.getAsLong());
+            frontier = Math.max(frontier, currentStatement.getAsLong());
         }
         cursor = writer == null ? start.fork() : writer.prefix();
         pending = null;

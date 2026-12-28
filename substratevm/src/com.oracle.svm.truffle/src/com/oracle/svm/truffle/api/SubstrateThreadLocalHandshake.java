@@ -99,8 +99,9 @@ public final class SubstrateThreadLocalHandshake extends ThreadLocalHandshake {
         } catch (Throwable t) {
 
             /*
-             * We need to deoptimize the caller here as the caller is likely not prepared for an
-             * exception to be thrown.
+             * A compiled safepoint poll has no exception edge. Lazy deoptimization would let
+             * the unwinder skip the frame when it sees no handler at the poll. Reconstruct the
+             * caller now so the interpreter can dispatch the exception to guest handlers.
              */
             StackOverflowCheck.singleton().makeYellowZoneAvailable();
             try {
@@ -111,7 +112,7 @@ public final class SubstrateThreadLocalHandshake extends ThreadLocalHandshake {
                     long reason = Deoptimizer.encodeDeoptActionAndReasonToLong(DeoptimizationAction.None, DeoptimizationReason.TransferToInterpreter, 0);
                     DeoptimizationRuntime.traceDeoptimization(reason, SpeculationLog.NO_SPECULATION.getReason(), DeoptimizationAction.None, sp, ip);
                 }
-                Deoptimizer.deoptimizeFrame(sp, false, SpeculationLog.NO_SPECULATION.getReason());
+                Deoptimizer.deoptimizeFrameEagerly(sp, false, SpeculationLog.NO_SPECULATION.getReason());
                 if (Deoptimizer.Options.TraceDeoptimization.getValue()) {
                     Log.log().string("]").newline();
                 }

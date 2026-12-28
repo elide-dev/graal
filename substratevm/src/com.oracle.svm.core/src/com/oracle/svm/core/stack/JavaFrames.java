@@ -43,7 +43,18 @@ import com.oracle.svm.guest.staging.core.heap.ReferenceMapIndex;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.shared.Uninterruptible;
 
+import jdk.internal.misc.Unsafe;
+
 public class JavaFrames {
+    private static final Unsafe UNSAFE = Unsafe.getUnsafe();
+
+    /*
+     * Capturing both the guest and host stack traces of a Truffle exception visits many of the
+     * same return addresses twice. Only cache immutable frame size encodings from the first
+     * image code region, where relative IPs are unique for the lifetime of the isolate.
+     */
+    private static final long[] IMAGE_FRAME_SIZES = new long[512];
+
     @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
     public static boolean isUnknownFrame(JavaFrame frame) {
         return frame.getIPCodeInfo().isNull() && Deoptimizer.checkEagerDeoptimized(frame) == null;
@@ -103,6 +114,11 @@ public class JavaFrames {
 
     @Uninterruptible(reason = "Prevent deoptimization and GC.", callerMustBe = true)
     public static void setData(JavaFrame frame, Pointer sp, CodePointer ip) {
+        setData(frame, sp, ip, false);
+    }
+
+    @Uninterruptible(reason = "Prevent deoptimization and GC.", callerMustBe = true)
+    static void setData(JavaFrame frame, Pointer sp, CodePointer ip, boolean useFrameSizeCache) {
         frame.setSP(sp);
         frame.setIP(ip);
         frame.setIsPendingLazyDeopt(false);
@@ -134,17 +150,48 @@ public class JavaFrames {
                 frame.setFramePointerSaveAreaOffset(CodeInfoQueryResult.NO_FRAME_POINTER_SAVE_AREA_OFFSET);
             } else {
                 /* Encountered a normal Java frame. */
-                Object tether = CodeInfoAccess.acquireTether(untetheredCodeInfo);
-                try {
-                    CodeInfo info = CodeInfoAccess.convert(untetheredCodeInfo, tether);
-                    CodeInfoAccess.lookupCodeInfo(info, returnAddress, frame);
-                } finally {
-                    CodeInfoAccess.releaseTether(untetheredCodeInfo, tether);
+                if (useFrameSizeCache && untetheredCodeInfo.equal(CodeInfoTable.getFirstImageCodeInfo())) {
+                    setImageFrameSize(frame, CodeInfoTable.getFirstImageCodeInfo(), returnAddress);
+                } else {
+                    Object tether = CodeInfoAccess.acquireTether(untetheredCodeInfo);
+                    try {
+                        CodeInfo info = CodeInfoAccess.convert(untetheredCodeInfo, tether);
+                        CodeInfoAccess.lookupCodeInfo(info, returnAddress, frame);
+                    } finally {
+                        CodeInfoAccess.releaseTether(untetheredCodeInfo, tether);
+                    }
                 }
                 if (!Deoptimizer.patchesReturnAddresses() && !frame.getIsPendingLazyDeopt()) {
                     setDeoptSlotMarkerData(frame, sp, ip);
                 }
             }
+        }
+    }
+
+    @Uninterruptible(reason = "Prevent deoptimization and GC.", callerMustBe = true)
+    private static void setImageFrameSize(JavaFrame frame, CodeInfo info, CodePointer ip) {
+        long relativeIP = CodeInfoAccess.relativeIP(info, ip);
+        int index = (int) (relativeIP ^ (relativeIP >>> 12)) & (IMAGE_FRAME_SIZES.length - 1);
+        long offset = UNSAFE.arrayBaseOffset(long[].class) + index * Long.BYTES;
+        /*
+         * Publish the tag and size atomically so concurrent walks and hash collisions can only
+         * cause misses. Zero denotes an empty slot. Compare the entire relative IP even if it
+         * exceeds the 32-bit tag.
+         */
+        long entry = UNSAFE.getLongOpaque(IMAGE_FRAME_SIZES, offset);
+        if (entry != 0 && (entry >>> 32) == relativeIP) {
+            /*
+             * The other query fields (exception offset, reference map and frame pointer save
+             * area) are stale on a hit. Only the private frame of a visitor walk may use this.
+             */
+            frame.setEncodedFrameSize((int) entry);
+            return;
+        }
+
+        CodeInfoAccess.lookupCodeInfo(info, ip, frame);
+        long size = frame.getEncodedFrameSize();
+        if ((relativeIP >>> 32) == 0 && size == (int) size) {
+            UNSAFE.putLongOpaque(IMAGE_FRAME_SIZES, offset, (relativeIP << 32) | (size & 0xffff_ffffL));
         }
     }
 

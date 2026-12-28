@@ -75,9 +75,9 @@ import jdk.graal.compiler.core.common.NumUtil;
  * approach, can use the various "initialize" and "advance" methods directly.
  * <p>
  * The stack walking code must be uninterruptible so that it can be used during garbage collection
- * and in situations where we are out of Java heap memory. It also must not have any static state so
- * that multiple threads can walk their stacks concurrently. State is therefore stored in a
- * stack-allocated {@link JavaStackWalk} structure.
+ * and in situations where we are out of Java heap memory. To allow multiple threads to walk their
+ * stacks concurrently, each walk keeps its state in a stack-allocated {@link JavaStackWalk}
+ * structure.
  * <p>
  * If this implementation changes, other code that knows a lot about stack walking (e.g.,
  * {@link JfrStackWalker}) needs to be changed as well.
@@ -288,21 +288,21 @@ public final class JavaStackWalker {
 
     @Uninterruptible(reason = "Prevent deoptimization and GC while in this method.", callerMustBe = true)
     public static boolean advance(JavaStackWalk walk, IsolateThread thread) {
-        return advance0(walk, thread, null);
+        return advance0(walk, thread, null, false);
     }
 
     @Uninterruptible(reason = "Prevent deoptimization and GC while in this method.", callerMustBe = true)
     public static boolean advanceForContinuation(JavaStackWalk walk, StoredContinuation continuation) {
-        return advance0(walk, Word.nullPointer(), continuation);
+        return advance0(walk, Word.nullPointer(), continuation, false);
     }
 
     @Uninterruptible(reason = "Prevent deoptimization and GC while in this method.", callerMustBe = true)
-    private static boolean advance0(JavaStackWalk walk, IsolateThread thread, StoredContinuation continuation) {
+    private static boolean advance0(JavaStackWalk walk, IsolateThread thread, StoredContinuation continuation, boolean useFrameSizeCache) {
         JavaStackWalkImpl w = cast(walk);
         if (!w.getStarted()) {
             return startStackWalk(w, thread, continuation);
         }
-        return continueStackWalk(w, thread, continuation);
+        return continueStackWalk(w, thread, continuation, useFrameSizeCache);
     }
 
     @Uninterruptible(reason = "Prevent deoptimization and GC while in this method.", callerMustBe = true)
@@ -338,7 +338,7 @@ public final class JavaStackWalker {
     }
 
     @Uninterruptible(reason = "Prevent deoptimization and GC while in this method.", callerMustBe = true)
-    private static boolean continueStackWalk(JavaStackWalkImpl walk, IsolateThread thread, StoredContinuation continuation) {
+    private static boolean continueStackWalk(JavaStackWalkImpl walk, IsolateThread thread, StoredContinuation continuation, boolean useFrameSizeCache) {
         assert thread.isNull() != (continuation == null);
 
         JavaFrame frame = getCurrentFrame(walk);
@@ -393,7 +393,7 @@ public final class JavaStackWalker {
                         return false;
                     }
                 }
-                JavaFrames.setData(frame, sp, ip);
+                JavaFrames.setData(frame, sp, ip, useFrameSizeCache);
                 return true;
             }
         }
@@ -471,7 +471,7 @@ public final class JavaStackWalker {
         IsolateThread thread = CurrentIsolate.getCurrentThread();
         JavaStackWalk walk = StackValue.get(JavaStackWalker.sizeOfJavaStackWalk());
         initWalk(walk, thread, startSP, endSP, startIP, JavaFrameAnchors.getFrameAnchor());
-        return doWalkThread(walk, thread, visitor, data);
+        return doWalkThread(walk, thread, visitor, data, true);
     }
 
     /**
@@ -519,7 +519,16 @@ public final class JavaStackWalker {
 
     @Uninterruptible(reason = "Prevent deoptimization of stack frames while in this method.", callerMustBe = true)
     static boolean doWalkThread(JavaStackWalk walk, IsolateThread thread, ParameterizedStackFrameVisitor visitor, Object data) {
-        while (advance(walk, thread)) {
+        return doWalkThread(walk, thread, visitor, data, false);
+    }
+
+    @Uninterruptible(reason = "Prevent deoptimization of stack frames while in this method.", callerMustBe = true)
+    private static boolean doWalkThread(JavaStackWalk walk, IsolateThread thread, ParameterizedStackFrameVisitor visitor, Object data, boolean useFrameSizeCache) {
+        /*
+         * Only the current-thread visitor path opts into the size cache. The JavaFrame stays
+         * private to this walk. Visitors receive SP, IP and CodeInfo, never the other query fields.
+         */
+        while (advance0(walk, thread, null, useFrameSizeCache)) {
             JavaFrame frame = JavaStackWalker.getCurrentFrame(walk);
             Pointer sp = frame.getSP();
             CodePointer ip = frame.getIP();

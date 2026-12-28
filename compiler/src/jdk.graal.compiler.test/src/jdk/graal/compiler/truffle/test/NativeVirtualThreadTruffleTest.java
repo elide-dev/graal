@@ -47,13 +47,16 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 
+import com.oracle.truffle.api.CompilerDirectives;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
+import com.oracle.truffle.api.ThreadLocalAction;
 import com.oracle.truffle.api.TruffleLanguage;
 import com.oracle.truffle.api.TruffleLanguage.ContextPolicy;
 import com.oracle.truffle.api.TruffleLanguage.ContextReference;
 import com.oracle.truffle.api.TruffleLanguage.LanguageReference;
 import com.oracle.truffle.api.TruffleLanguage.Registration;
 import com.oracle.truffle.api.TruffleSafepoint;
+import com.oracle.truffle.api.exception.AbstractTruffleException;
 import com.oracle.truffle.api.frame.VirtualFrame;
 import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
@@ -73,9 +76,11 @@ public class NativeVirtualThreadTruffleTest extends TestWithSynchronousCompiling
 
         static final class LangContext {
             final int id;
+            final Env env;
 
-            LangContext(int id) {
+            LangContext(int id, Env env) {
                 this.id = id;
+                this.env = env;
             }
         }
 
@@ -83,7 +88,7 @@ public class NativeVirtualThreadTruffleTest extends TestWithSynchronousCompiling
 
         @Override
         protected synchronized LangContext createContext(Env env) {
-            return new LangContext(nextId++);
+            return new LangContext(nextId++, env);
         }
 
         @Override
@@ -242,6 +247,62 @@ public class NativeVirtualThreadTruffleTest extends TestWithSynchronousCompiling
             return VTLang.CONTEXT.get(null).id;
         } finally {
             ctx.leave();
+        }
+    }
+
+    @SuppressWarnings("serial")
+    private static final class PollException extends AbstractTruffleException {
+    }
+
+    private static final class CatchPollRoot extends RootNode {
+        // Keep a bounded loop after partial evaluation removes the explicit poll.
+        private volatile int pollLimit = 1_000_000;
+
+        CatchPollRoot(VTLang lang) {
+            super(lang);
+        }
+
+        @Override
+        public Object execute(VirtualFrame frame) {
+            if (!CompilerDirectives.inCompiledCode()) {
+                return false; // Warmup.
+            }
+            enqueueThrowingAction();
+            try {
+                for (int i = 0; CompilerDirectives.inCompiledCode() && i < pollLimit; i++) {
+                    TruffleSafepoint.poll(this);
+                }
+                return false;
+            } catch (PollException expected) {
+                return true;
+            }
+        }
+
+        @TruffleBoundary
+        private static void enqueueThrowingAction() {
+            VTLang.CONTEXT.get(null).env.submitThreadLocal(new Thread[]{Thread.currentThread()}, new ThreadLocalAction(true, false) {
+                @Override
+                protected void perform(Access access) {
+                    throw new PollException();
+                }
+            });
+        }
+    }
+
+    /** The compiled poll has no exception edge. Its deoptimized caller must still run the catch. */
+    @Test
+    public void throwingPollReachesCompiledLoopHandler() throws Exception {
+        try (Context ctx = newContext()) {
+            OptimizedCallTarget target = compiled(ctx, CatchPollRoot::new);
+            List<Throwable> failures = runVirtualThreads(1, i -> {
+                ctx.enter();
+                try {
+                    assertEquals(Boolean.TRUE, target.call());
+                } finally {
+                    ctx.leave();
+                }
+            });
+            assertTrue(failures.toString(), failures.isEmpty());
         }
     }
 

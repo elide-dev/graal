@@ -182,6 +182,11 @@ public class JsSmoke {
             context.eval(org.graalvm.polyglot.Source.newBuilder("js", "export const n = ++fromScript; globalThis.n = n;", "smoke.mjs")
                             .mimeType("application/javascript+module").buildLiteral());
             check(42, context.eval("js", "n").asInt());
+            // Decode shared and locale-specific ICU tables in the image, independent of host defaults.
+            check("enero", context.eval("js", "new Intl.DateTimeFormat('es', {month:'long', timeZone:'UTC'}).format(9e8)").asString());
+            check("09", context.eval("js", "new Intl.DateTimeFormat('ja', {hour:'2-digit', hourCycle:'h23', timeZone:'Asia/Tokyo'}).formatToParts(0).find(p=>p.type==='hour').value").asString());
+            check("1.234,50", context.eval("js", "new Intl.NumberFormat('de-DE', {minimumFractionDigits:2}).format(1234.5)").asString());
+            check("EUR", context.eval("js", "new Intl.NumberFormat('fr', {style:'currency', currency:'EUR', currencyDisplay:'code'}).formatToParts(1).find(p=>p.type==='currency').value").asString());
             Value fib = context.eval("js", "(function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); })");
             for (int i = 0; i < 3; i++) {
                 check(75025, fib.execute(25).asInt());
