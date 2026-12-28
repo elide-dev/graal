@@ -28,6 +28,7 @@ import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
 import com.oracle.svm.core.gc.shared.NativeGCOptions;
+import com.oracle.svm.core.thread.VMOperationControl;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
 import com.oracle.svm.guest.staging.core.heap.GC;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
@@ -39,6 +40,7 @@ public class ShenandoahGC implements GC {
 
     @Override
     public void collect(GCCause cause) {
+        VMOperationControl.ensureServiceThreads();
         ShenandoahLibrary.collect(cause.getId());
     }
 

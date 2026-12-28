@@ -145,6 +145,10 @@ public final class ReferenceHandlerThread implements Runnable {
         return PlatformThreads.fromVMThreadUnsafe(other) == singleton().thread;
     }
 
+    public static Thread handlerThread() {
+        return singleton().thread;
+    }
+
     public static boolean isReferenceHandlerThread(Thread other) {
         return isSupported() && other == singleton().thread;
     }

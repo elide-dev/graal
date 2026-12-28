@@ -112,6 +112,12 @@ public class TruffleCodeRootsProbe {
             }
         }
         checkTypedAdapter();
+        if (args.length == 1 && args[0].equals("check-activity")) {
+            // All compilations were synchronous. Force the controller to sample the final
+            // completion even if it was already handling a request when the compiler returned.
+            System.gc();
+            System.gc();
+        }
         System.out.println("Truffle code roots probe passed");
     }
 

@@ -34,6 +34,7 @@ import com.oracle.svm.core.gc.shenandoah.ShenandoahImageHeapInfo;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahRegionType;
 import com.oracle.svm.core.image.ImageHeap;
 import com.oracle.svm.core.image.ImageHeapObject;
+import com.oracle.svm.core.image.ImageHeapObjectSorter;
 
 import jdk.graal.compiler.core.common.NumUtil;
 
@@ -64,10 +65,9 @@ public class ShenandoahImageHeapRegions {
         }
     }
 
-    public void allocate(ShenandoahImageHeapPartition partition, ShenandoahImageHeapObjectComparator comparator) {
-        /* Use first-fit decreasing bin packing for assigning objects to heap regions. */
+    public void allocate(ShenandoahImageHeapPartition partition, ImageHeapObjectSorter objectSorter, ShenandoahImageHeapObjectComparator comparator) {
         ArrayList<ImageHeapObject> objects = partition.getObjects();
-        objects.sort(comparator);
+        objectSorter.sort(partition, objects, comparator);
         for (ImageHeapObject info : objects) {
             allocate(info);
         }

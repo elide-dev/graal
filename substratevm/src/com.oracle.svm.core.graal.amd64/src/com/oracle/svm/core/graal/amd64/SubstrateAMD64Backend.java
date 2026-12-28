@@ -1709,6 +1709,9 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             }
             /* Indirect calls must target the marker after the randomized padding. */
             asm.maybeEmitIndirectTargetMarker();
+            if (SubstrateUtil.HOSTED && SubstrateOptions.useShenandoahGC() && method.isForeignCallTarget()) {
+                AMD64SubstrateShenandoahLoadRefBarrierOp.emitStrongFilter(crb, asm, method, callingConvention);
+            }
             reserveStackFrame(crb, asm);
         }
 

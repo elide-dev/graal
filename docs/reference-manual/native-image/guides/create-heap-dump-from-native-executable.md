@@ -207,6 +207,11 @@ For other installation options, visit the [Downloads section](https://www.graalv
 
 ## Create a Heap Dump from within a Native Executable
 
+Pass `true` as the second argument to `VMRuntime.dumpHeap()` to request garbage collection before the dump.
+With Shenandoah, the application thread waits for this collection before scheduling the heap walk.
+Other threads can allocate between the collection and the heap walk.
+Pass `false` to skip the collection request when investigating allocation patterns.
+
 The following example shows how to create a heap dump from a running native executable using [`VMRuntime.dumpHeap()`](https://www.graalvm.org/sdk/javadoc/org/graalvm/nativeimage/VMRuntime.html#dumpHeap-java.lang.String-boolean-) if some condition is met.
 The condition to create a heap dump is provided as an option on the command line.
 

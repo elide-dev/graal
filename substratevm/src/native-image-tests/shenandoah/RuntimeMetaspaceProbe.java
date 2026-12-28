@@ -25,6 +25,9 @@
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntUnaryOperator;
 
@@ -85,7 +88,68 @@ public class RuntimeMetaspaceProbe {
         if (args.length > 1 && args[1].equals("pressure")) {
             exerciseAllocationPressure(operator);
         }
+        if (args.length > 2 && args[2].equals("virtual-threads")) {
+            exerciseVirtualThreads(type);
+        }
         System.out.println("Runtime metaspace probe passed");
+    }
+
+    private static void exerciseVirtualThreads(Class<?> type) throws InterruptedException {
+        Thread[] threads = new Thread[8];
+        CountDownLatch entered = new CountDownLatch(threads.length);
+        CountDownLatch resume = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Runnable park = () -> {
+            entered.countDown();
+            try {
+                resume.await();
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        };
+        try {
+            for (int i = 0; i < threads.length; i++) {
+                byte expected = (byte) (i + 1);
+                threads[i] = Thread.ofVirtual().start(() -> {
+                    try {
+                        byte[] marker = new byte[]{expected};
+                        IntUnaryOperator payload = (IntUnaryOperator) type.getConstructor(Object.class, Runnable.class).newInstance(marker, park);
+                        if (payload.applyAsInt(-1) != expected || type.getField("marker").get(payload) != marker) {
+                            throw new AssertionError("Lost runtime-loaded payload marker " + expected);
+                        }
+                    } catch (Throwable t) {
+                        failure.compareAndSet(null, t);
+                        entered.countDown();
+                    }
+                });
+            }
+            if (!entered.await(20, TimeUnit.SECONDS)) {
+                throw new AssertionError("Virtual threads did not reach the payload callback, missing " + entered.getCount(), failure.get());
+            }
+            if (failure.get() != null) {
+                throw new AssertionError("Virtual thread failed before parking", failure.get());
+            }
+            // The test uses one carrier. A final virtual thread must run on it before we collect,
+            // so even the last callback has unmounted with its applyAsInt frame still live.
+            Thread witness = Thread.ofVirtual().start(() -> {
+            });
+            if (!witness.join(Duration.ofSeconds(10))) {
+                throw new AssertionError("A runtime-loaded payload pinned the carrier");
+            }
+            System.out.println("Collecting with parked runtime-loaded virtual threads");
+            System.gc();
+        } finally {
+            resume.countDown();
+        }
+        for (Thread thread : threads) {
+            if (!thread.join(Duration.ofSeconds(10))) {
+                throw new AssertionError("Virtual thread did not resume after collection");
+            }
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("Virtual thread failed after collection", failure.get());
+        }
+        System.out.println("Runtime-loaded virtual thread markers verified");
     }
 
     private static void checkHeapAccounting() {

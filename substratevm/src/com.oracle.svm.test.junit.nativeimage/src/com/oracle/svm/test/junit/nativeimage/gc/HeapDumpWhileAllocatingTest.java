@@ -27,6 +27,7 @@ package com.oracle.svm.test.junit.nativeimage.gc;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -37,7 +38,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.graalvm.nativeimage.VMRuntime;
 import org.junit.Assert;
+import org.junit.Assume;
 import org.junit.Test;
+
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.shared.NeverInline;
 
 /**
  * Dumps the heap without a GC before it while other threads allocate, so that with a concurrent GC
@@ -66,6 +71,27 @@ public class HeapDumpWhileAllocatingTest {
             });
             Thread.startVirtualThread(dump);
             dump.get();
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    @NeverInline("Leave the referent reachable only through the weak reference.")
+    private static WeakReference<Object> newWeakReference() {
+        return new WeakReference<>(new Object());
+    }
+
+    @Test
+    public void liveDumpWaitsForCollection() throws Exception {
+        Assume.assumeTrue("Shenandoah uses a separate GC controller", SubstrateOptions.useShenandoahGC());
+        Path dir = Files.createTempDirectory("live-heapdump");
+        Path file = dir.resolve("dump.hprof");
+        try {
+            WeakReference<Object> reference = newWeakReference();
+            VMRuntime.dumpHeap(file.toString(), true);
+            Assert.assertTrue("The requested collection must finish before the dump returns", reference.refersTo(null));
+            checkHprof(file);
         } finally {
             Files.deleteIfExists(file);
             Files.deleteIfExists(dir);

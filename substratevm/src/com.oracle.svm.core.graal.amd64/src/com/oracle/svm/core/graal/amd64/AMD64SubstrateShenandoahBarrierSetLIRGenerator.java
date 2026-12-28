@@ -176,8 +176,19 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
          * inline fast path already takes the slow path in that window via the WEAK_ROOTS gc_state
          * bit; see AMD64SubstrateShenandoahLoadRefBarrierOp).
          */
+        // A narrow reference can also be a full-width relative pointer. Only 32-bit offsets
+        // decoded against the heap base give the load barrier an unsigned lower bound.
+        CompressEncoding encoding = narrow && ObjectLayout.singleton().getReferenceSize() == Integer.BYTES ? ImageSingletons.lookup(CompressEncoding.class) : null;
+        boolean unsignedOffset = encoding != null && encoding.hasBase();
+        // The narrow flag describes the slot. Only ordinary strong loads can also pass the
+        // encoded DWORD through the barrier. Preserve its compressed reference kind in RAX.
+        boolean compressedInput = obj.getPlatformKind() == AMD64Kind.DWORD;
+        if (compressedInput) {
+            GraalError.guarantee(unsignedOffset && strength == ShenandoahLoadRefBarrierNode.ReferenceStrength.STRONG && obj.getValueKind(LIRKind.class).isCompressedReference(0),
+                            "Unexpected compressed load barrier operand");
+        }
         SubstrateForeignCallDescriptor descriptor = switch (strength) {
-            case STRONG -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER;
+            case STRONG -> compressedInput ? ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_NARROW : ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER;
             case WEAK -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_WEAK;
             case PHANTOM -> ShenandoahBarrierSupport.LOAD_REFERENCE_BARRIER_PHANTOM;
         };
@@ -187,10 +198,7 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
         RegisterValue result = ((RegisterValue) linkage.getOutgoingCallingConvention().getReturn()).getRegister().asValue(obj.getValueKind());
         AMD64AddressValue loadAddress = ((AMD64LIRGenerator) tool).asAddressValue(address);
         tool.getResult().getFrameMapBuilder().callsMethod(linkage.getOutgoingCallingConvention());
-        // A narrow reference can also be a full-width relative pointer. Only 32-bit offsets
-        // decoded against the heap base give the load barrier an unsigned lower bound.
-        boolean unsignedOffset = narrow && ObjectLayout.singleton().getReferenceSize() == Integer.BYTES && ImageSingletons.lookup(CompressEncoding.class).hasBase();
-        tool.append(new AMD64SubstrateShenandoahLoadRefBarrierOp(result, tool.asAllocatable(obj), loadAddress, linkage, StubCall.create(linkage), strength, notNull, unsignedOffset));
+        tool.append(new AMD64SubstrateShenandoahLoadRefBarrierOp(result, tool.asAllocatable(obj), loadAddress, linkage, StubCall.create(linkage), strength, notNull, unsignedOffset, compressedInput));
         return tool.emitMove(result);
     }
 
@@ -221,14 +229,10 @@ public class AMD64SubstrateShenandoahBarrierSetLIRGenerator implements Shenandoa
         // reference would truncate the offset and corrupt the SATB pre-value for heaps > 4 GB.
         // A value-passed pre-value is always a full word.
         boolean loadWordSized = !useNarrow || ObjectLayout.singleton().getReferenceSize() == 8;
-        // Compression shift, so the barrier can decode a narrow reference (oop = heapBase + value <<
-        // shift) inline when enqueuing it into the SATB buffer. It is 0 on Graal CE.
-        int narrowShift = ImageSingletons.lookup(CompressEncoding.class).getShift();
-        boolean inlineEnqueue = !useNarrow || narrowShift == 0;
-        AllocatableValue tmp = inlineEnqueue || stubCall.indirect ? tool.newVariable(LIRKind.value(AMD64Kind.QWORD)) : Value.ILLEGAL;
-        AllocatableValue buf = inlineEnqueue ? tool.newVariable(LIRKind.value(AMD64Kind.QWORD)) : Value.ILLEGAL;
+        CompressEncoding narrowEncoding = useNarrow ? ImageSingletons.lookup(CompressEncoding.class) : null;
+        AllocatableValue tmp = tool.newVariable(LIRKind.value(AMD64Kind.QWORD));
         tool.getResult().getFrameMapBuilder().callsMethod(linkage.getOutgoingCallingConvention());
-        tool.append(new AMD64SubstrateShenandoahSATBBarrierOp(addr, tmp, buf, preValue, linkage, stubCall, loadWordSized, useNarrow, nonNull));
+        tool.append(new AMD64SubstrateShenandoahSATBBarrierOp(addr, tmp, preValue, linkage, stubCall, loadWordSized, narrowEncoding, nonNull));
     }
 
     @Override

@@ -24,22 +24,29 @@
  */
 package com.oracle.svm.core.gc.shenandoah.graal;
 
+import org.graalvm.nativeimage.Platform;
 import org.graalvm.word.LocationIdentity;
 
-import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.StaticFieldsSupport;
+import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.graal.nodes.SubstrateCompressionNode;
+import com.oracle.svm.core.graal.nodes.SubstrateNarrowOopStamp;
 import com.oracle.svm.core.heap.ReferenceAccess;
+import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
+import com.oracle.svm.shared.config.ObjectLayout;
 
 import jdk.graal.compiler.core.common.CompressEncoding;
-import com.oracle.svm.guest.staging.core.threadlocal.FastThreadLocal;
-
 import jdk.graal.compiler.core.common.memory.BarrierType;
 import jdk.graal.compiler.core.common.type.Stamp;
+import jdk.graal.compiler.nodeinfo.InputType;
 import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.gc.shenandoah.ShenandoahBarrierSet;
+import jdk.graal.compiler.nodes.gc.shenandoah.ShenandoahLoadRefBarrierNode;
 import jdk.graal.compiler.nodes.memory.FixedAccessNode;
+import jdk.graal.compiler.nodes.memory.ReadNode;
+import jdk.graal.compiler.nodes.spi.CoreProviders;
 import jdk.vm.ci.meta.JavaKind;
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -60,22 +67,55 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 public class SubstrateShenandoahBarrierSet extends ShenandoahBarrierSet {
 
     private final CompressEncoding oopEncoding;
+    private final boolean stwEvacuation;
+    private final boolean useNarrowLoadBarrier;
 
     public SubstrateShenandoahBarrierSet(ResolvedJavaType objectArrayType, ResolvedJavaField referentField) {
         super(objectArrayType, referentField);
         this.oopEncoding = ReferenceAccess.singleton().getCompressEncoding();
         /*
          * The GC mode is fixed at image build time (-H:ShenandoahGCMode), so each mode only pays
-         * for the barriers it needs: passive (stop-the-world collections only) needs no barriers
-         * at all, satb needs load-reference/SATB/CAS barriers for its concurrent phases, and
+         * for the barriers it needs. Stop-the-world modes need no barriers
+         * at all, SATB needs load-reference/SATB/CAS barriers for its concurrent phases, and
          * generational additionally needs the card-marking (post-write) barrier that maintains
-         * the remembered set.
+         * the remembered set. With stop-the-world evacuation only strong reads can skip the
+         * load-reference barrier, so leave useLoadRefBarrier enabled for weak references.
          */
-        boolean passive = ShenandoahOptions.isPassive();
-        this.useLoadRefBarrier = !passive;
-        this.useSATBBarrier = !passive;
-        this.useCASBarrier = !passive;
+        boolean stopTheWorld = ShenandoahOptions.isStopTheWorld();
+        this.useLoadRefBarrier = !stopTheWorld;
+        this.useSATBBarrier = !stopTheWorld;
+        this.useCASBarrier = !stopTheWorld;
         this.useCardBarrier = ShenandoahOptions.isGenerational();
+        this.stwEvacuation = ShenandoahOptions.isSTWEvacuation();
+        this.useNarrowLoadBarrier = useLoadRefBarrier && Platform.includedIn(Platform.AMD64.class) && SubstrateOptions.useLIRBackend() && !SubstrateOptions.useBitcodeBackend() &&
+                        ObjectLayout.singleton().getReferenceSize() == Integer.BYTES && oopEncoding.hasBase() && oopEncoding.getShift() <= 3;
+    }
+
+    @Override
+    public void addBarriers(FixedAccessNode node, CoreProviders context) {
+        if (node instanceof ReadNode read) {
+            BarrierType type = read.getBarrierType();
+            boolean strong = type == BarrierType.READ || type == BarrierType.FIELD || type == BarrierType.ARRAY;
+            if (strong && stwEvacuation) {
+                /*
+                 * The collector can only forward objects while all mutators are stopped.
+                 * Weak and phantom loads still need concurrent weak-root processing. Atomic
+                 * updates still go through the base class for their SATB pre-barriers.
+                 */
+                return;
+            }
+            if (strong && useNarrowLoadBarrier && read.stamp(NodeView.DEFAULT) instanceof SubstrateNarrowOopStamp) {
+                /*
+                 * Keep the encoded reference available for null tests, copies and indexed loads.
+                 * The AMD64 strong barrier stub handles decoding and re-encoding on the slow path.
+                 * Ordered reads can also have memory users, which must stay on the read.
+                 */
+                ShenandoahLoadRefBarrierNode barrier = read.graph().add(new ShenandoahLoadRefBarrierNode(read, read.getAddress(), type, true));
+                read.replaceAtUsages(barrier, usage -> usage != barrier, InputType.Value);
+                return;
+            }
+        }
+        super.addBarriers(node, context);
     }
 
     /**

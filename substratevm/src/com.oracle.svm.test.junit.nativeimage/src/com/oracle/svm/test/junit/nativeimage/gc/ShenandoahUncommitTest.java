@@ -26,11 +26,13 @@ package com.oracle.svm.test.junit.nativeimage.gc;
 
 import java.util.Arrays;
 
+import org.graalvm.nativeimage.Platform;
 import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 
 /** Check committed heap capacity independently of page residency and other process memory. */
 public class ShenandoahUncommitTest {
@@ -41,7 +43,7 @@ public class ShenandoahUncommitTest {
         Assume.assumeTrue("Shenandoah-specific", SubstrateOptions.useShenandoahGC());
         if (GCTestSupport.runInChild(getClass(), "returnEmptyRegionsAndReuseThem", "-Xms32m", "-Xmx256m")) {
             for (int i = 0; i < 3; i++) {
-                long filled = fillHeap();
+                long filled = fillHeap(true);
                 System.gc();
                 long empty = Runtime.getRuntime().totalMemory();
                 Assert.assertTrue("Below minimum heap: " + empty, empty >= 32 * MIB);
@@ -52,23 +54,85 @@ public class ShenandoahUncommitTest {
     }
 
     @Test
+    public void idleAfterBurst() throws Exception {
+        Assume.assumeTrue("Requires controller support", SubstrateOptions.useShenandoahGC() && (ShenandoahOptions.isSingleGenerationSATB() || ShenandoahOptions.isAdaptiveSVM()));
+        // Static heuristics keep the burst below the normal collection threshold.
+        if (GCTestSupport.runInChild(getClass(), "idleAfterBurst", "-Xms32m", "-Xmx256m", "-XX:ShenandoahGCHeuristics=static", "-XX:ShenandoahUncommitDelay=500")) {
+            byte[] survivor = new byte[1024];
+            for (int i = 0; i < 2; i++) {
+                survivor[i] = (byte) (i + 1);
+                long filled = fillHeap(false);
+                long start = System.nanoTime();
+                while (Runtime.getRuntime().totalMemory() > filled - 32 * MIB && System.nanoTime() - start < 15_000_000_000L) {
+                    Thread.sleep(50);
+                }
+                long empty = Runtime.getRuntime().totalMemory();
+                Assert.assertTrue("No idle shrinkage: " + filled + " -> " + empty, empty <= filled - 32 * MIB);
+                Assert.assertTrue("Below minimum heap: " + empty, empty >= 32 * MIB);
+                Assert.assertEquals(i + 1, survivor[i]);
+            }
+        }
+    }
+
+    @Test
+    public void disableUncommit() throws Exception {
+        Assume.assumeTrue("Shenandoah-specific", SubstrateOptions.useShenandoahGC());
+        if (GCTestSupport.runInChild(getClass(), "disableUncommit", "-Xms32m", "-Xmx256m", "-XX:-ShenandoahUncommit")) {
+            long filled = fillHeap(true);
+            System.gc();
+            Assert.assertTrue(Runtime.getRuntime().totalMemory() >= filled);
+        }
+    }
+
+    @Test
+    public void shrinkFromMaximumInitialHeap() throws Exception {
+        Assume.assumeTrue("Shenandoah-specific", SubstrateOptions.useShenandoahGC());
+        // Reproduce the initial sizing of a small heap on a large host without depending on host RAM.
+        if (GCTestSupport.runInChild(getClass(), "shrinkFromMaximumInitialHeap", "-XX:MinHeapSize=32m", "-XX:InitialHeapSize=128m", "-Xmx128m")) {
+            Runtime runtime = Runtime.getRuntime();
+            System.gc();
+            long committed = runtime.totalMemory();
+            Assert.assertTrue("Below minimum heap: " + committed, committed >= 32 * MIB);
+            Assert.assertTrue("Heap did not shrink from its initial maximum: " + committed, committed <= runtime.maxMemory() - 32 * MIB);
+        }
+    }
+
+    @Test
+    public void shrinkAfterHugePageHint() throws Exception {
+        Assume.assumeTrue("Linux adaptive-svm only", Platform.includedIn(Platform.LINUX.class) && SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM());
+        if (GCTestSupport.runInChild(getClass(), "shrinkAfterHugePageHint", "-XX:MinHeapSize=32m", "-XX:InitialHeapSize=128m", "-Xmx256m", "-XX:+ShenandoahInitialHeapTHP")) {
+            Assert.assertTrue(ShenandoahOptions.ShenandoahInitialHeapTHP.getValue());
+            // The kernel can decline the hint. In either case, check that the initial
+            // mapping can shrink and the released regions can be reused.
+            for (int i = 0; i < 2; i++) {
+                long filled = fillHeap(true);
+                System.gc();
+                long empty = Runtime.getRuntime().totalMemory();
+                Assert.assertTrue(empty >= 32 * MIB && empty <= filled - 32 * MIB);
+            }
+        }
+    }
+
+    @Test
     public void preserveFixedHeap() throws Exception {
         Assume.assumeTrue("Shenandoah-specific", SubstrateOptions.useShenandoahGC());
         if (GCTestSupport.runInChild(getClass(), "preserveFixedHeap", "-Xms256m", "-Xmx256m")) {
-            fillHeap();
+            fillHeap(true);
             System.gc();
             Assert.assertTrue(Runtime.getRuntime().totalMemory() >= 256 * MIB);
         }
     }
 
-    private static long fillHeap() {
+    private static long fillHeap(boolean explicitGC) {
         // Touch 96 MiB across regular regions. Keep every array live through the first GC.
         byte[][] blocks = new byte[768][];
         for (int i = 0; i < blocks.length; i++) {
             blocks[i] = new byte[128 * 1024];
             Arrays.fill(blocks[i], (byte) (i + 1));
         }
-        System.gc();
+        if (explicitGC) {
+            System.gc();
+        }
         long filled = Runtime.getRuntime().totalMemory();
         Assert.assertTrue(filled >= 96 * MIB);
         for (int i = 0; i < blocks.length; i++) {

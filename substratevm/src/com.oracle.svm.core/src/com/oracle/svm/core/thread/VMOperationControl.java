@@ -46,7 +46,10 @@ import com.oracle.svm.core.collections.RingBuffer;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.core.graal.nodes.ShadowStackOffSlotNode;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
+import com.oracle.svm.core.heap.ReferenceHandlerThread;
 import com.oracle.svm.core.heap.VMOperationInfos;
+import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
 import com.oracle.svm.core.locks.VMCondition;
 import com.oracle.svm.core.locks.VMMutex;
 import com.oracle.svm.guest.staging.log.Log;
@@ -133,6 +136,32 @@ public final class VMOperationControl {
         return control.dedicatedVMOperationThread;
     }
 
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static boolean serviceThreadsStarted() {
+        return getDedicatedVMOperationThread().getIsolateThread().isNonNull();
+    }
+
+    /**
+     * Called before a VM operation or collection, never with the queue mutex held. The winner
+     * starts the reference handler first, then the VM thread. Publication of its isolate thread
+     * releases both other callers and the native collector. Thread objects are preallocated.
+     */
+    @RestrictHeapAccess(access = RestrictHeapAccess.Access.NO_ALLOCATION, reason = "Can be called on allocation failure.")
+    public static void ensureServiceThreads() {
+        if (ShenandoahOptions.deferServiceThreads() && !serviceThreadsStarted()) {
+            VMOperationThread vm = getDedicatedVMOperationThread();
+            if (vm.startClaimed.compareAndSet(0, 1)) {
+                PlatformThreads.startInternalThread(ReferenceHandlerThread.handlerThread());
+                PlatformThreads.startInternalThread(vm.thread);
+            }
+            VMError.guarantee(!PlatformThreads.isDeferredServiceThread(Thread.currentThread()), "Recursive VM service thread startup");
+            // Thread.yield() can allocate when called from a virtual thread.
+            while (!serviceThreadsStarted()) {
+                PlatformThreads.singleton().yieldCurrent();
+            }
+        }
+    }
+
     public static void startVMOperationThread() {
         assert useDedicatedVMOperationThread();
 
@@ -147,6 +176,9 @@ public final class VMOperationControl {
     public static void shutdownAndDetachVMOperationThread() {
         assert useDedicatedVMOperationThread();
 
+        if (ShenandoahOptions.deferServiceThreads() && !serviceThreadsStarted()) {
+            return;
+        }
         int size = SizeOf.get(NativeVMOperationData.class);
         NativeVMOperationData data = StackValue.get(size);
         UnmanagedMemoryUtil.fill((Pointer) data, Word.unsigned(size), (byte) 0);
@@ -319,6 +351,7 @@ public final class VMOperationControl {
                 if (useDedicatedVMOperationThread()) {
                     // a thread queues an operation that the VM operation thread will execute
                     assert !isDedicatedVMOperationThread() : "the dedicated VM operation thread must execute and not queue VM operations";
+                    ensureServiceThreads();
                     assert dedicatedVMOperationThread.isRunning() : "must not queue VM operations before the VM operation thread is started or after it is shut down";
                     mainQueues.enqueueAndWait(operation, data);
                 } else {
@@ -409,6 +442,7 @@ public final class VMOperationControl {
      */
     public static class VMOperationThread implements Runnable {
         private final Thread thread;
+        private final UninterruptibleUtils.AtomicInteger startClaimed = new UninterruptibleUtils.AtomicInteger(0);
         private volatile IsolateThread isolateThread;
         private boolean stopped;
 
@@ -416,6 +450,10 @@ public final class VMOperationControl {
         VMOperationThread() {
             thread = new Thread(this, "VMOperationThread");
             thread.setDaemon(true);
+        }
+
+        boolean owns(Thread other) {
+            return thread == other;
         }
 
         public void start() {

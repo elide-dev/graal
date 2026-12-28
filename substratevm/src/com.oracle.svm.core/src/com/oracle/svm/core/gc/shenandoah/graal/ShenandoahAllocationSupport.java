@@ -28,7 +28,9 @@ import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.gc.shared.graal.NativeGCAllocationSupport;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahConstants;
 import com.oracle.svm.core.gc.shenandoah.ShenandoahHeap;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
+import com.oracle.svm.core.thread.VMOperationControl;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.BuildtimeAccessOnly;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.DisallowLayered;
@@ -55,31 +57,56 @@ public class ShenandoahAllocationSupport extends NativeGCAllocationSupport {
         return ShenandoahConstants.tlabEndOffset();
     }
 
+    /*
+     * During bootstrap a null result can request VM thread startup. Only a failed attempt may
+     * cross this interruptible boundary. No object has been allocated, and the retry recomputes
+     * the raw hub address from the tracked Java reference. A second failure is a normal OOME.
+     */
     @Override
     @Uninterruptible(reason = "The newly allocated object must be young or all its covered cards must be dirty.", callerMustBe = true, calleeMustBe = false)
     protected Object allocateInstance0(DynamicHub hub) {
+        boolean bootstrap = ShenandoahOptions.deferServiceThreads() && !VMOperationControl.serviceThreadsStarted();
         Word result = ShenandoahLibrary.allocateInstance(Word.objectToUntrackedWord(hub));
+        if (bootstrap && result.isNull()) {
+            VMOperationControl.ensureServiceThreads();
+            result = ShenandoahLibrary.allocateInstance(Word.objectToUntrackedWord(hub));
+        }
         return result.toObject();
     }
 
     @Override
     @Uninterruptible(reason = "The newly allocated object must be young or all its covered cards must be dirty.", callerMustBe = true, calleeMustBe = false)
     protected Object allocateArray0(int length, DynamicHub hub) {
+        boolean bootstrap = ShenandoahOptions.deferServiceThreads() && !VMOperationControl.serviceThreadsStarted();
         Word result = ShenandoahLibrary.allocateArray(Word.objectToUntrackedWord(hub), length);
+        if (bootstrap && result.isNull()) {
+            VMOperationControl.ensureServiceThreads();
+            result = ShenandoahLibrary.allocateArray(Word.objectToUntrackedWord(hub), length);
+        }
         return result.toObject();
     }
 
     @Override
     @Uninterruptible(reason = "The newly allocated object must be young or all its covered cards must be dirty.", callerMustBe = true, calleeMustBe = false)
     protected Object allocateStoredContinuation0(int length, DynamicHub hub) {
+        boolean bootstrap = ShenandoahOptions.deferServiceThreads() && !VMOperationControl.serviceThreadsStarted();
         Word result = ShenandoahLibrary.allocateStoredContinuation(Word.objectToUntrackedWord(hub), length);
+        if (bootstrap && result.isNull()) {
+            VMOperationControl.ensureServiceThreads();
+            result = ShenandoahLibrary.allocateStoredContinuation(Word.objectToUntrackedWord(hub), length);
+        }
         return result.toObject();
     }
 
     @Override
     @Uninterruptible(reason = "The newly allocated object must be young or all its covered cards must be dirty.", callerMustBe = true, calleeMustBe = false)
     protected Object allocatePod0(int length, DynamicHub hub) {
+        boolean bootstrap = ShenandoahOptions.deferServiceThreads() && !VMOperationControl.serviceThreadsStarted();
         Word result = ShenandoahLibrary.allocatePod(Word.objectToUntrackedWord(hub), length);
+        if (bootstrap && result.isNull()) {
+            VMOperationControl.ensureServiceThreads();
+            result = ShenandoahLibrary.allocatePod(Word.objectToUntrackedWord(hub), length);
+        }
         return result.toObject();
     }
 
