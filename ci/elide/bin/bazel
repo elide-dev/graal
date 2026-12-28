@@ -41,9 +41,9 @@ def workspace(cache, source):
 
 
 def project_key():
-    # The generic key can belong to another BuildBuddy organization.
-    os.environ.pop("BUILDBUDDY_API_KEY", None)
-    key = os.environ.pop("GRAAL_BUILDBUDDY_API_KEY", "")
+    # Builds use the elide-dev organization. The former GraalVM tenant key selects another one.
+    os.environ.pop("GRAAL_BUILDBUDDY_API_KEY", None)
+    key = os.environ.pop("BUILDBUDDY_API_KEY", "")
     if key or os.getenv("CI") or os.getenv("GRAAL_BAZEL_REMOTE") == "off":
         return key
     configured = subprocess.run(
@@ -99,7 +99,7 @@ def remote_profile(key):
     if mode not in ("rbe", "cache"):
         sys.exit("GRAAL_BAZEL_REMOTE must be auto, rbe, cache, or off")
     if not re.fullmatch(r"[a-zA-Z0-9_.=-]+", key):
-        sys.exit(f"GRAAL_BAZEL_REMOTE={mode} requires a valid GRAAL_BUILDBUDDY_API_KEY")
+        sys.exit(f"GRAAL_BAZEL_REMOTE={mode} requires a valid BUILDBUDDY_API_KEY")
     return "remote" if mode == "rbe" else "graal-cache"
 
 
