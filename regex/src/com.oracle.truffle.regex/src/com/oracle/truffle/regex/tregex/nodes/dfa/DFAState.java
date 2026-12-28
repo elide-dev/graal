@@ -308,6 +308,10 @@ public class DFAState extends DFAAbstractState {
         return flagIsSet(records, recordRef, FLAG_INDEX_OF_MAY_HAVE_NO_SUCCESSOR);
     }
 
+    static boolean usesScalarIndexOfInInterpreter(byte[] records, int recordRef) {
+        return (getIndexOfIsFast(records, recordRef) & INDEX_OF_SCALAR_IN_INTERPRETER) != 0;
+    }
+
     /**
      * Returns {@code true} if this state has a {@code indexOf}-node for the given code range.
      */

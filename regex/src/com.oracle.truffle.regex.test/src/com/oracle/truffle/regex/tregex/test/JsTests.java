@@ -523,6 +523,17 @@ public class JsTests extends RegexTestBase {
     }
 
     @Test
+    public void unicodeClassLoopProfiles() {
+        // Only the self-loop sees BMP and astral punctuation. When running with compilation,
+        // the matcher must handle both even if the interpreter scanned past them.
+        Value compiled = compileRegexBoolean(context, "^\\p{Punctuation}+$", "u", ENGINE_OPTIONS, getTRegexEncoding());
+        String input = ".!?".repeat(8) + "\u203d\ud800\udd00";
+        for (int i = 0; i < 12_000; i++) {
+            Assert.assertTrue(execRegexBoolean(compiled, getTRegexEncoding(), input, 0).asBoolean());
+        }
+    }
+
+    @Test
     public void fromIndexInsideSurrogatePair() {
         // In unicode mode, a lastIndex pointing to the low surrogate of a valid pair refers to
         // the code point containing it, so the search starts at the pair's high surrogate.
