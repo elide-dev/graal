@@ -51,7 +51,7 @@ env:
   ROTE_PLATFORM_PRODUCER: ""
   GRAALJS_REF: 4f62a908c5e62dd59e8fa73b7031bc016908980b
   GRAALPYTHON_REPOSITORY: elide-dev/graalpython
-  GRAALPYTHON_REF: 7ca434de73ab915f3ddd5c3761ae54862365cc87
+  GRAALPYTHON_REF: cedb619cef9c7c021acd03a09f086a98ed497782
   R2_BUCKET: elide-maven
   R2_ROOT: gvm-elide
   PUBLIC_BASE: https://maven.elide.dev/gvm-elide
