@@ -390,7 +390,8 @@ final class IndexOfCodePointSet {
             CompilerAsserts.partialEvaluationConstant(encoding);
             int codepointLength = 1;
             // iterate codepoints
-            for (int i = fromIndex; i < toIndex; i += codepointLength) {
+            for (int i = fromIndex, count = 1; i < toIndex; i += codepointLength, count++) {
+                TStringConstants.truffleSafePointPoll(location, count);
                 final int codepoint;
                 if (encoding == Encoding.UTF_16_FOREIGN_ENDIAN) {
                     assert strideA == 1;
