@@ -25,7 +25,11 @@
 package com.oracle.svm.test.junit.nativeimage;
 
 import static junit.framework.TestCase.assertTrue;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
+
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import org.graalvm.word.impl.Word;
 import org.junit.Test;
@@ -126,5 +130,39 @@ public class StackTraceTests {
     @Test
     public void testGetStacktrace() {
         A.a(Type.GET_STACKTRACE);
+    }
+
+    @NeverInline("Reuse the same physical return addresses at different stack depths.")
+    private static Throwable capture(int depth) {
+        return depth == 0 ? new Throwable() : capture(depth - 1);
+    }
+
+    @NeverInline("Exercise a different physical call site on the virtual thread.")
+    private static Throwable captureOther(int depth) {
+        return depth == 0 ? new Throwable() : captureOther(depth - 1);
+    }
+
+    private static void checkDeferredBacktraces(boolean other) {
+        Throwable[] traces = new Throwable[64];
+        for (int i = 0; i < traces.length; i++) {
+            traces[i] = other ? captureOther(i % 16) : capture(i % 16);
+        }
+
+        for (int i = 0; i < traces.length; i++) {
+            StackTraceElement[] trace = traces[i].getStackTrace();
+            int count = i % 16 + 1;
+            for (int j = 0; j < count; j++) {
+                assertEquals(other ? "captureOther" : "capture", trace[j].getMethodName());
+            }
+            assertEquals("checkDeferredBacktraces", trace[count].getMethodName());
+        }
+    }
+
+    @Test
+    public void testConcurrentDeferredBacktraces() throws Exception {
+        FutureTask<Void> other = new FutureTask<>(() -> checkDeferredBacktraces(true), null);
+        Thread.ofVirtual().start(other);
+        checkDeferredBacktraces(false);
+        other.get(30, TimeUnit.SECONDS);
     }
 }
