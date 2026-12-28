@@ -109,6 +109,9 @@ public class KnownTruffleTypes extends AbstractKnownTruffleTypes {
     public final ResolvedJavaType HostCompilerDirectives = lookupType("com.oracle.truffle.api.HostCompilerDirectives");
     public final ResolvedJavaType TruffleSafepoint = lookupType("com.oracle.truffle.api.TruffleSafepoint");
 
+    // truffle.api.bytecode
+    public final ResolvedJavaType BytecodeNode = lookupTypeOptional("com.oracle.truffle.api.bytecode.BytecodeNode");
+
     // truffle.api.nodes
     public final ResolvedJavaType RootNode = lookupType("com.oracle.truffle.api.nodes.RootNode");
     public final ResolvedJavaType Node = lookupTypeCached("com.oracle.truffle.api.nodes.Node");

@@ -876,10 +876,9 @@ public final class Deoptimizer {
 
             if (Options.LazyDeoptimization.getValue() && deoptEagerly) {
                 /*
-                 * If lazy deoptimization is enabled, eager deoptimization is only used for stack
-                 * introspection. We enforce that eager deoptimization cannot be applied to other
-                 * threads, because we do not want an eager deoptimization operation to interrupt
-                 * and interfere with a thread that is undergoing lazy deoptimization.
+                 * Stack introspection and throwing Truffle polls can require eager deoptimization.
+                 * Restrict this to the requesting thread to avoid interrupting another thread
+                 * that is undergoing lazy deoptimization.
                  */
                 VMError.guarantee(targetThread == requestingThread, "With lazy deoptimization enabled, a thread can request eager deoptimization only on itself.");
             }
