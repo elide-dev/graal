@@ -34,7 +34,13 @@ int CgroupUtil::processor_count(CgroupCpuController* cpu_ctrl, int host_cpus) {
   assert(host_cpus > 0, "physical host cpus must be positive");
   int limit_count = host_cpus;
   int quota  = cpu_ctrl->cpu_quota();
+#ifdef NATIVE_IMAGE
+  // For an unlimited or unavailable quota the period cannot affect the
+  // processor count. Avoid another file read at each level of the hierarchy.
+  int period = quota >= 0 ? cpu_ctrl->cpu_period() : 0;
+#else
   int period = cpu_ctrl->cpu_period();
+#endif // NATIVE_IMAGE
   int quota_count = 0;
   int result = 0;
 
