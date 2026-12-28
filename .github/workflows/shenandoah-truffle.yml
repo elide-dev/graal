@@ -80,7 +80,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: a375ac59b5170968a83400df67b4888ff35c7fdb # 25.7-b28, ABI 250700, adaptive-svm and Truffle activity hooks
+          ref: 06083cde6f9427d10ef1bc9fb80f56b5a4658ac0 # 25.7-b28, ABI 250700, adaptive-svm, Truffle activity hooks and the wide image root scan fix
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
