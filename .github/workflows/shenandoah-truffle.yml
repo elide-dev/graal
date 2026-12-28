@@ -80,7 +80,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: 0331e229c69caf5c0d51dee0730bb68edb4ad046 # 25.7-b28, ABI 250700, isolate teardown and heap pacing
+          ref: a375ac59b5170968a83400df67b4888ff35c7fdb # 25.7-b28, ABI 250700, adaptive-svm and Truffle activity hooks
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"
@@ -141,6 +141,23 @@ jobs:
               -R:+UnlockDiagnosticVMOptions -R:+ShenandoahVerify
             done
           done
+      - name: Verify adaptive Truffle activity, worker startup and image roots
+        if: matrix.runtime && !inputs.deopt_stress
+        working-directory: graal/substratevm
+        run: |
+          mx=(../../mx/mx --java-home="${JAVA_HOME}" --timeout 900 --dynamicimports=substratevm-gcs)
+          libs="${GITHUB_WORKSPACE}/labs-openjdk/mxbuild/linux-amd64/hotspot/linux-amd64/glibc"
+          adaptive=(-H:CLibraryPath="${libs}" -H:+UnlockExperimentalVMOptions -H:ShenandoahDebugLevel=fastdebug -H:ShenandoahGCMode=adaptive-svm)
+          "${mx[@]}" shenandoah-code-roots-test "${adaptive[@]}" -H:-UnlockExperimentalVMOptions \
+            -R:+UnlockDiagnosticVMOptions -R:+ShenandoahVerify
+          "${mx[@]}" native-unittest \
+            com.oracle.svm.test.junit.nativeimage.gc.ShenandoahSATBBarrierTest \
+            com.oracle.svm.test.junit.nativeimage.gc.ShenandoahBufferHandoffTest \
+            com.oracle.svm.test.junit.nativeimage.gc.ShenandoahUncommitTest \
+            com.oracle.svm.test.junit.nativeimage.gc.ShenandoahLazyWorkersTest \
+            com.oracle.svm.test.junit.nativeimage.gc.ShenandoahLoadReferenceBarrierTest \
+            --build-args -Ob --gc=shenandoah "${adaptive[@]}" -H:+ShenandoahImageHeapSlotMap -H:-UnlockExperimentalVMOptions \
+            --run-args -XX:-UsePerfData -Xmx512m --verbose
       - name: Verify optimized Ristretto and early collection startup
         if: matrix.runtime && !inputs.deopt_stress
         working-directory: graal/substratevm
@@ -247,6 +264,8 @@ jobs:
           aggressive=(-XX:-UsePerfData -XX:+UnlockDiagnosticVMOptions -XX:ShenandoahGCHeuristics=aggressive)
           "${mx[@]}" native-unittest \
             com.oracle.svm.test.junit.nativeimage.gc.VirtualThreadStoredContinuationNullTest \
+            com.oracle.svm.test.junit.nativeimage.gc.ShenandoahLoadReferenceBarrierTest \
+            com.oracle.svm.test.junit.nativeimage.gc.ShenandoahSATBBarrierTest \
             com.oracle.svm.test.junit.nativeimage.gc.HeapDumpWhileAllocatingTest \
             --build-args "${satb[@]}" --run-args "${aggressive[@]}" -XX:+ShenandoahVerify --verbose
           "${mx[@]}" native-unittest \
