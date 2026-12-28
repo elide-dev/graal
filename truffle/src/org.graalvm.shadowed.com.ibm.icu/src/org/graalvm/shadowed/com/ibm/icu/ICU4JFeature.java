@@ -49,6 +49,8 @@ import java.lang.module.ModuleReader;
 import java.lang.module.ResolvedModule;
 import java.net.URI;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
@@ -252,12 +254,11 @@ public class ICU4JFeature implements Feature {
             if (compiledPatterns.stream().anyMatch(pattern -> pattern.matcher(name).matches())) {
                 ByteArrayOutputStream compressedOutput = new ByteArrayOutputStream();
                 byte[] data = null;
-                // Avoid compressing tiny files, not worth it.
-                int keepUncompressedThreshold = MIN_SIZE_TO_COMPRESS;
+                boolean keepUncompressed = false;
                 do {
                     try (InputStream resourceInput = openResource.apply(name)) {
-                        int uncompressedSize = resourceInput.available();
-                        if (uncompressedSize <= keepUncompressedThreshold) {
+                        // available() is a hint for skipping small resources, not a size guarantee.
+                        if (keepUncompressed || resourceInput.available() <= MIN_SIZE_TO_COMPRESS) {
                             data = resourceInput.readAllBytes();
                             if (data.length >= magic.length && Arrays.equals(data, 0, magic.length, magic, 0, magic.length)) {
                                 throw new IllegalStateException("Uncompressed data must not start with compressed header bytes");
@@ -267,18 +268,16 @@ public class ICU4JFeature implements Feature {
                             compressedOutput.write(magic);
                             compressedOutput.write(preset);
                             compressedOutput.write(preset == DEFLATE ? 0 : Integer.numberOfTrailingZeros(DICT_SIZE));
-                            compressedOutput.write(new byte[]{
-                                            (byte) (uncompressedSize),
-                                            (byte) (uncompressedSize >> 8),
-                                            (byte) (uncompressedSize >> 16),
-                                            (byte) (uncompressedSize >> 24)});
+                            int sizeOffset = compressedOutput.size();
+                            compressedOutput.write(new byte[Integer.BYTES]);
+                            int uncompressedSize;
                             try (OutputStream output = compressor(compressedOutput, preset)) {
-                                resourceInput.transferTo(output);
+                                uncompressedSize = Math.toIntExact(resourceInput.transferTo(output));
                             }
                             byte[] compressed = compressedOutput.toByteArray();
-                            int compressedSize = compressed.length;
-                            if ((double) compressedSize / uncompressedSize > GOOD_ENOUGH_COMPRESSION_RATIO) {
-                                keepUncompressedThreshold = uncompressedSize;
+                            ByteBuffer.wrap(compressed).order(ByteOrder.LITTLE_ENDIAN).putInt(sizeOffset, uncompressedSize);
+                            if (compressed.length > GOOD_ENOUGH_COMPRESSION_RATIO * uncompressedSize) {
+                                keepUncompressed = true;
                                 continue;
                             }
                             data = compressed;
@@ -307,7 +306,7 @@ final class ICUInflaterInputStream extends InflaterInputStream {
 
     @Override
     public int available() throws IOException {
-        return super.available() == 0 ? 0 : size - (int) inf.getBytesWritten();
+        return super.available() == 0 ? 0 : Math.max(0, size - (int) inf.getBytesWritten());
     }
 }
 
