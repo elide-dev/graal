@@ -89,6 +89,8 @@ With the requirements set up, create the demo.
 The Elide build supports Cosmopolitan 5.1.0 on Linux x64.
 This target uses headless JDK static libraries and produces a single-architecture Actually Portable Executable (APE).
 This build omits the desktop modules and does not implement Linux `epoll`, `eventfd`, `inotify`, or multicast socket operations.
+By default, `Selector.open()` uses the JDK's `poll` implementation on this target.
+Native Image preserves providers selected at build time through the `java.nio.channels.spi.SelectorProvider` system property or a service configuration.
 Use the Elide toolchain 2026.12.5 with its Cosmo add-on.
 Set `ELIDE_TOOLCHAIN_HOME` to the installed toolchain.
 If you have the Elide Linux x64 distribution with Cosmo support, you can skip the source build.
