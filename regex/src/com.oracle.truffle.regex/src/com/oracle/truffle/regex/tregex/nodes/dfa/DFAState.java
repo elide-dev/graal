@@ -67,7 +67,7 @@ import com.oracle.truffle.regex.tregex.util.json.JsonValue;
  * | 1           | 1                  | flags                          |
  * | 2           | 2                  | loop-transition index (int16)  |
  * | 4           | 2                  | index-of node ID (int16)       |
- * | 6           | 1                  | index-of fast flag             |
+ * | 6           | 1                  | index-of fast mask             |
  * | 7           | 4                  | matcher reference (int32)      |
  * | 11          | 2                  | successor count (uint16)       |
  * | 13          | 4 * successorCount | successor references (int32[]) |
@@ -92,6 +92,10 @@ public class DFAState extends DFAAbstractState {
     static final byte FLAG_GUARDED_ANCHORED_FINAL_STATE = 1 << 5;
     static final byte FLAG_INDEX_OF_MAY_HAVE_NO_SUCCESSOR = 1 << 6;
 
+    // Low bits select intrinsic searches by code range. The high bit also allows the
+    // interpreter to skip a single-transition loop using a scalar search.
+    private static final int INDEX_OF_SCALAR_IN_INTERPRETER = 1 << 7;
+
     private final byte flags;
     private final short loopTransitionIndex;
     private final short indexOfNodeId;
@@ -113,6 +117,17 @@ public class DFAState extends DFAAbstractState {
         this.indexOfIsFast = indexOfIsFast;
         this.matcherRef = matcherRef;
         this.anchoredFinalSuccessor = anchoredFinalSuccessor;
+    }
+
+    public static byte buildIndexOfMask(TruffleString.CodePointSet set, boolean allowScalar) {
+        int mask = allowScalar ? INDEX_OF_SCALAR_IN_INTERPRETER : 0;
+        for (TruffleString.CodeRange codeRange : TruffleString.CodeRange.values()) {
+            assert (1 << codeRange.ordinal()) < INDEX_OF_SCALAR_IN_INTERPRETER;
+            if (set.isIntrinsicCandidate(codeRange)) {
+                mask |= 1 << codeRange.ordinal();
+            }
+        }
+        return (byte) mask;
     }
 
     public static byte buildFlags(boolean finalState, boolean anchoredFinalState, boolean hasBackwardPrefixState, boolean utf16MustDecode, boolean guardedFinalState,
@@ -302,7 +317,11 @@ public class DFAState extends DFAAbstractState {
         int loopTransitionIndex = getLoopTransitionIndex(records, recordRef);
         int indexOfNodeId = getIndexOfNodeId(records, recordRef);
         int indexOfIsFast = getIndexOfIsFast(records, recordRef);
-        return loopTransitionIndex >= 0 && indexOfNodeId >= 0 && (indexOfIsFast & (1 << codeRange.ordinal())) != 0;
+        int mask = 1 << codeRange.ordinal();
+        if (CompilerDirectives.inInterpreter()) {
+            mask |= INDEX_OF_SCALAR_IN_INTERPRETER;
+        }
+        return loopTransitionIndex >= 0 && indexOfNodeId >= 0 && (indexOfIsFast & mask) != 0;
     }
 
     /**

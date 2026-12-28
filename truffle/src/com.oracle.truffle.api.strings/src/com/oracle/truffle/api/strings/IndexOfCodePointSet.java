@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2022, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -744,11 +744,39 @@ final class IndexOfCodePointSet {
         }
 
         @Override
-        boolean match(int c) {
-            return rangesContain(ranges, c);
+        int runSearch(Node location, byte[] arrayA, long offsetA, int lengthA, int strideA, int codeRangeA, int fromIndex, int toIndex, Encoding encoding) {
+            if (encoding != Encoding.UTF_16 || TSCodeRange.isFixedWidth(codeRangeA)) {
+                return super.runSearch(location, arrayA, offsetA, lengthA, strideA, codeRangeA, fromIndex, toIndex, encoding);
+            }
+            assert strideA == 1;
+            // Adjacent code points often fall in the same gap between ranges. Keep its bounds
+            // local to this scan to avoid a binary search per character in long runs.
+            int gapLo = 0;
+            int gapHi = -1;
+            for (int i = fromIndex, count = 1; i < toIndex; count++) {
+                TStringConstants.truffleSafePointPoll(location, count);
+                int c = TSCodeRange.isValid(codeRangeA) ? Encodings.utf16DecodeValid(arrayA, offsetA, lengthA, i)
+                                : Encodings.utf16DecodeBroken(arrayA, offsetA, lengthA, i, TruffleString.ErrorHandling.BEST_EFFORT);
+                if (c < gapLo || c > gapHi) {
+                    int gap = findGap(c);
+                    if (gap < 0) {
+                        return i;
+                    }
+                    gapLo = gap == 0 ? 0 : ranges[(gap << 1) - 1] + 1;
+                    gapHi = gap == (ranges.length >>> 1) ? Character.MAX_CODE_POINT : ranges[gap << 1] - 1;
+                }
+                i += Character.charCount(c);
+            }
+            return -1;
         }
 
-        static boolean rangesContain(int[] ranges, int c) {
+        @Override
+        boolean match(int c) {
+            return findGap(c) < 0;
+        }
+
+        /** Returns the insertion index on a miss, or -1 if c belongs to a range. */
+        private int findGap(int c) {
             int fromIndex = 0;
             int toIndex = (ranges.length >>> 1) - 1;
             while (fromIndex <= toIndex) {
@@ -758,10 +786,10 @@ final class IndexOfCodePointSet {
                 } else if (c > ranges[(mid << 1) + 1]) {
                     fromIndex = mid + 1;
                 } else {
-                    return true;
+                    return -1;
                 }
             }
-            return false;
+            return fromIndex;
         }
 
         @Override

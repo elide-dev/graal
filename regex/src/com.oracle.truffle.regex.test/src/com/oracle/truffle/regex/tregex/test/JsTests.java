@@ -505,6 +505,24 @@ public class JsTests extends RegexTestBase {
     }
 
     @Test
+    public void unicodeClassLoops() {
+        String supplementary = "\ud800\udc00";
+        String punctuation = "!?\u203d\ud800\udd00";
+        String mixed = "a\u0100" + supplementary + "\u3000";
+        test("^\\P{Surrogate}+$", "u", mixed, 0, true, 0, 5);
+        test("^\\P{Surrogate}+$", "u", mixed + "\ud800", 0, false);
+        test("^\\p{Surrogate}+$", "u", "\udc00\udc00\ud800", 0, true, 0, 3);
+        test("^\\p{Surrogate}+$", "u", "\udc00" + supplementary, 0, false);
+        test("^\\p{Punctuation}+$", "u", punctuation, 0, true, 0, 5);
+        test("^\\p{Punctuation}+$", "u", punctuation + "a", 0, false);
+        test("^(\\P{Punctuation}+)$", "u", mixed + "\udc00", 0, true, 0, 6, 0, 6);
+        test("(\\P{Punctuation}+)", "gu", punctuation + mixed + "!", 2, true, 5, 10, 5, 10);
+        test("(\\P{Surrogate}+)", "uy", mixed + "\udc00", 3, true, 2, 5, 2, 5);
+        test("^[^\\ud800]+$", "u", mixed, 0, true, 0, 5);
+        test("^[^\\udc00]+$", "u", mixed + "\udc00", 0, false);
+    }
+
+    @Test
     public void fromIndexInsideSurrogatePair() {
         // In unicode mode, a lastIndex pointing to the low surrogate of a valid pair refers to
         // the code point containing it, so the search starts at the pair's high surrogate.

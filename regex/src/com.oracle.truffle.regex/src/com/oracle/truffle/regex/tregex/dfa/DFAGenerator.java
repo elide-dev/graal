@@ -1745,9 +1745,17 @@ public final class DFAGenerator implements JsonConvertible {
                     loopToSelf = (short) i;
                     CodePointSet loopMB = t.getCodePointSet();
                     CodePointSet inverse = loopMB.createInverse(getEncoding());
-                    if (!loopMB.matchesEverything(getEncoding()) && !(getEncoding().isUTF16() && inverse.intersects(Constants.SURROGATES))) {
+                    /*
+                     * If the only outgoing edge is this loop, the first excluded code point ends
+                     * the run. In the interpreter even a scalar scan avoids re-entering the DFA on
+                     * every character. Compiled code can inline the DFA matcher instead.
+                     * Multi-value UTF-16 sets containing surrogates use a decoding search. A
+                     * singleton surrogate search would also find halves of valid pairs.
+                     */
+                    boolean scalarLoop = isForward() && getEncoding() == Encoding.UTF_16 && nSuccessors == 1 && !inverse.matchesSingleChar();
+                    if (!loopMB.matchesEverything(getEncoding()) && (scalarLoop || !(getEncoding().isUTF16() && inverse.intersects(Constants.SURROGATES)))) {
                         TruffleString.CodePointSet indexOfParam = TruffleString.CodePointSet.fromRanges(inverse.getRanges(), getEncoding().getTStringEncoding());
-                        indexOfIsFast = checkIndexOfIsFast(indexOfParam);
+                        indexOfIsFast = DFAState.buildIndexOfMask(indexOfParam, scalarLoop);
                         if (indexOfIsFast != 0) {
                             indexOfParams.add(indexOfParam);
                             assert indexOfParams.size() <= Short.MAX_VALUE;
@@ -1849,17 +1857,6 @@ public final class DFAGenerator implements JsonConvertible {
             iT += constraints.get(i).length();
         }
         return true;
-    }
-
-    private static byte checkIndexOfIsFast(TruffleString.CodePointSet indexOfParam) {
-        byte indexOfIsFast = 0;
-        for (TruffleString.CodeRange codeRange : TruffleString.CodeRange.values()) {
-            if (indexOfParam.isIntrinsicCandidate(codeRange)) {
-                assert codeRange.ordinal() < 8;
-                indexOfIsFast |= 1 << codeRange.ordinal();
-            }
-        }
-        return indexOfIsFast;
     }
 
     /**
