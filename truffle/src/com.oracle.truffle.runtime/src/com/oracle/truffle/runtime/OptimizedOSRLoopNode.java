@@ -82,7 +82,8 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
     private volatile SpeculationLog speculationLog;
 
     /**
-     * The current base loop count. Reset for each loop invocation in the interpreter.
+     * Backedges reported by nested loops. The current invocation's own backedges are local to
+     * profilingLoop because multiple threads can interpret this node at the same time.
      */
     private int baseLoopCount;
 
@@ -145,7 +146,7 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
                 }
             } finally {
                 if (firstTierBackedgeCounts && iterationsCompleted > 1) {
-                    LoopNode.reportLoopCount(this, toIntOrMaxInt(iterationsCompleted));
+                    LoopNode.reportLoopCount(getParent(), toIntOrMaxInt(iterationsCompleted));
                 }
             }
             return status;
@@ -169,14 +170,21 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
     private Object profilingLoop(VirtualFrame frame) {
         RepeatingNode loopBody = repeatingNode;
         long iterations = 0;
+        long threshold = osrThreshold;
         try {
             Object status;
             while (loopBody.shouldContinue(status = loopBody.executeRepeatingWithValue(frame))) {
-                // the baseLoopCount might be updated from a child loop during an iteration.
-                if (++iterations + baseLoopCount > osrThreshold && !compilationDisabled) {
-                    compileLoop(frame);
-                    // The status returned here is CONTINUE_LOOP_STATUS.
-                    return status;
+                // A child loop can update baseLoopCount during an iteration.
+                long count = ++iterations + baseLoopCount;
+                if (count > threshold && !compilationDisabled) {
+                    if (threshold == osrThreshold && compiledOSRLoop == null) {
+                        threshold += rootCompilationDelay();
+                    }
+                    if (count > threshold) {
+                        compileLoop(frame);
+                        // The status returned here is CONTINUE_LOOP_STATUS.
+                        return status;
+                    }
                 }
                 TruffleSafepoint.poll(this);
             }
@@ -190,12 +198,29 @@ public abstract class OptimizedOSRLoopNode extends AbstractOptimizedLoopNode imp
         }
     }
 
+    /**
+     * An invocation already in the interpreter cannot enter newly installed root code. Give a
+     * short loop a chance to finish without a second compilation, but always allow a long loop
+     * to request OSR. Consult the root only at the ordinary threshold, without creating a target.
+     */
+    private int rootCompilationDelay() {
+        RootNode root = getRootNode();
+        if (root != null && OptimizedRuntimeAccessor.NODES.getCallTargetWithoutInitialization(root) instanceof OptimizedCallTarget target) {
+            int delay = target.getOptionValue(OptimizedRuntimeOptions.OSRRootCompilationDelay);
+            if (delay > 0 && (target.isSubmittedForCompilation() || target.isValid())) {
+                return delay;
+            }
+        }
+        return 0;
+    }
+
     private void reportLoopIterations(long iterations) {
-        baseLoopCount = toIntOrMaxInt(baseLoopCount + iterations);
         if (iterations != 0) {
             profileCounted(iterations);
         }
-        LoopNode.reportLoopCount(this, toIntOrMaxInt(iterations));
+        // Start at the parent so this node cannot count its own completed iterations as
+        // child backedges while another thread is still executing the loop.
+        LoopNode.reportLoopCount(getParent(), toIntOrMaxInt(iterations));
     }
 
     final void reportChildLoopCount(int iterations) {

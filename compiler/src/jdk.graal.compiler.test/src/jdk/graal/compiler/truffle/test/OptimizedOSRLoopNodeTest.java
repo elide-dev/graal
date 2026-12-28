@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2016, 2025, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2016, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -31,8 +31,10 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -71,10 +73,12 @@ import com.oracle.truffle.api.nodes.Node;
 import com.oracle.truffle.api.nodes.RepeatingNode;
 import com.oracle.truffle.api.nodes.RootNode;
 import com.oracle.truffle.api.test.polyglot.ProxyLanguage;
+import com.oracle.truffle.runtime.AbstractCompilationTask;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 import com.oracle.truffle.runtime.OptimizedDirectCallNode;
 import com.oracle.truffle.runtime.OptimizedOSRLoopNode;
 import com.oracle.truffle.runtime.OptimizedTruffleRuntime;
+import com.oracle.truffle.runtime.OptimizedTruffleRuntimeListener;
 
 @RunWith(Theories.class)
 public class OptimizedOSRLoopNodeTest extends TestWithSynchronousCompiling {
@@ -118,6 +122,97 @@ public class OptimizedOSRLoopNodeTest extends TestWithSynchronousCompiling {
         target.call(2);
         assertCompiled(rootNode.getOSRTarget());
         Assert.assertTrue(rootNode.wasRepeatingCalledCompiled());
+    }
+
+    @Theory
+    public void testFirstTierBackedgesDoNotStartOSRInAnotherInvocation(OSRLoopFactory factory) {
+        setupContext("engine.MultiTier", "true", "engine.FirstTierBackedgeCounts", "true", "engine.LastTierCompilationThreshold", "100000000");
+        TestRootNode root = TestRootNode.create(osrThreshold, factory, new TestRepeatingNode());
+        OptimizedCallTarget target = (OptimizedCallTarget) root.getCallTarget();
+        target.call(1);
+        target.compile(false);
+        assertCompiled(target);
+        Assert.assertFalse(target.isValidLastTier());
+        int before = target.getCallAndLoopCount();
+        target.call(1024);
+        assertTrue(root.wasRepeatingCalledCompiled());
+        assertTrue(target.getCallAndLoopCount() >= before + 1024);
+
+        // The completed call should increase the root count without heating this active frame.
+        executeNoCallTarget(root, osrThreshold);
+        Assert.assertNull(root.getOSRTarget());
+    }
+
+    @Theory
+    public void testRootCompilationDelayBound(OSRLoopFactory factory) {
+        setupContext("engine.MultiTier", "false", "engine.OSRRootCompilationDelay", "32");
+        TestRootNode root = TestRootNode.create(osrThreshold, factory, new TestRepeatingNode());
+        OptimizedCallTarget target = (OptimizedCallTarget) root.getCallTarget();
+        target.call(1);
+        target.compile(true);
+        assertCompiled(target);
+
+        // Simulate an interpreter frame that was active when the root was installed.
+        executeNoCallTarget(root, osrThreshold + 32);
+        Assert.assertNull(root.getOSRTarget());
+        executeNoCallTarget(root, osrThreshold + 33);
+        assertCompiled(root.getOSRTarget());
+    }
+
+    @Theory
+    public void testRootCompilationDelayColdAndForced(OSRLoopFactory factory) {
+        setupContext("engine.MultiTier", "false", "engine.OSRRootCompilationDelay", Integer.toString(Integer.MAX_VALUE));
+        TestRootNode cold = TestRootNode.create(osrThreshold, factory, new TestRepeatingNode());
+        cold.getCallTarget().call(osrThreshold + 1);
+        assertCompiled(cold.getOSRTarget());
+
+        TestRootNode root = TestRootNode.create(osrThreshold, factory, new TestRepeatingNode());
+        OptimizedCallTarget target = (OptimizedCallTarget) root.getCallTarget();
+        target.call(1);
+        target.compile(true);
+        assertCompiled(target);
+        executeNoCallTarget(root, osrThreshold + 1);
+        Assert.assertNull(root.getOSRTarget());
+        root.forceOSR();
+        assertCompiled(root.getOSRTarget());
+    }
+
+    @Theory
+    public void testRootCompilationDelayPending(OSRLoopFactory factory) throws InterruptedException {
+        setupContext("engine.MultiTier", "false", "engine.BackgroundCompilation", "true", "engine.OSRRootCompilationDelay", "32");
+        TestRootNode root = TestRootNode.create(osrThreshold, factory, new TestRepeatingNode());
+        OptimizedCallTarget target = (OptimizedCallTarget) root.getCallTarget();
+        target.call(1);
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        OptimizedTruffleRuntimeListener listener = new OptimizedTruffleRuntimeListener() {
+            @Override
+            public void onCompilationStarted(OptimizedCallTarget compiling, AbstractCompilationTask task) {
+                if (compiling == target) {
+                    started.countDown();
+                    try {
+                        assertTrue(release.await(30, TimeUnit.SECONDS));
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(e);
+                    }
+                }
+            }
+        };
+        runtime.addListener(listener);
+        try {
+            target.compile(true);
+            assertTrue(started.await(30, TimeUnit.SECONDS));
+            assertTrue(target.isSubmittedForCompilation());
+            Assert.assertFalse(target.isValid());
+            executeNoCallTarget(root, osrThreshold + 1);
+            Assert.assertNull(root.getOSRTarget());
+        } finally {
+            release.countDown();
+            runtime.removeListener(listener);
+        }
+        waitForCompiled(target);
+        assertCompiled(target);
     }
 
     @Theory

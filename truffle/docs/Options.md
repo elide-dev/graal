@@ -92,6 +92,9 @@ The accepted values are:
 - `--engine.Mode=latency|throughput` : Configures the execution mode of the engine. Available modes are 'latency' and 'throughput'. The default value balances between the two.
 - `--engine.MultiTier=true|false` : Whether to use multiple Truffle compilation tiers by default. (default: true)
 - `--engine.OSR=true|false` : Enable automatic on-stack-replacement of loops (default: true).
+- `--engine.OSRRootCompilationDelay=[0, inf)` adds a bounded number of loop backedges before compiling an AST loop when its enclosing function is compiling or already compiled.
+  The default is `0`.
+  See [On-Stack Replacement](OnStackReplacement.md).
 - `--engine.PartialBlockCompilation=true|false` : Enable partial compilation for BlockNode (default: true).
 - `--engine.PartialBlockCompilationSize=[1, inf)` : Sets the target non-trivial Truffle node size for partial compilation of BlockNode nodes (default: 3000).
 - `--engine.PartialBlockMaximumSize=[1, inf)` : Sets the maximum non-trivial Truffle node size for partial compilation of BlockNode nodes (default: 10000).
