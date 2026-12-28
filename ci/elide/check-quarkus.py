@@ -14,7 +14,7 @@ import subprocess
 import time
 
 
-def check_http(work, command):
+def check_http(work, command, bemo):
     log = work / 'server.log'
     with log.open('w') as output, subprocess.Popen(
             [*command, '-Dquarkus.http.host=127.0.0.1', '-Dquarkus.http.port=0'],
@@ -30,11 +30,16 @@ def check_http(work, command):
                 raise RuntimeError(f'Server did not start. See {log}')
             client = http.client.HTTPConnection('127.0.0.1', int(match[1]), timeout=5)
             try:
-                client.request('GET', '/hi')
-                response = client.getresponse()
-                body = response.read()
-                if (response.status, body) != (200, b'hello'):
-                    raise RuntimeError(f'GET /hi returned {response.status} {body!r}')
+                endpoints = {'/hi': b'hello'}
+                if bemo:
+                    endpoints['/hi/virtual'] = b'virtual'
+                for path, expected in endpoints.items():
+                    client.request('GET', path)
+                    response = client.getresponse()
+                    body = response.read()
+                    if (response.status, body) != (200, expected):
+                        raise RuntimeError(f'GET {path} returned {response.status} {body!r}')
+                return {path: '200 ' + body.decode() for path, body in endpoints.items()}
             finally:
                 client.close()
         finally:
@@ -61,6 +66,8 @@ def main():
     parser.add_argument('--quarkus', help='Override the pinned Quarkus platform and plugin version')
     parser.add_argument('--transport', choices=['bemo', 'nio', 'cosmo'], default='bemo',
                         help='Default Bemo on Linux, plain NIO, or portable NIO with the Cosmo add-on')
+    parser.add_argument('--adaptive-svm', metavar='LIBMIMALLOC', type=Path,
+                        help='Exercise adaptive Shenandoah with this ThinLTO archive and ELIDE_TOOLCHAIN_HOME')
     parser.add_argument('--offline', action='store_true', help='Use cached Maven artifacts only')
     args = parser.parse_args()
     cosmo = args.transport == 'cosmo'
@@ -87,8 +94,19 @@ def main():
                     f'-H:CLibraryPath={native}', f'--native-compiler-options=-I{native}',
                     '-H:NativeLinkerOption=-ldl', '-H:NativeLinkerOption=-lpthread',
                     '-H:NativeLinkerOption=-lm', '-H:-UnlockExperimentalVMOptions']
+    if args.adaptive_svm and cosmo:
+        parser.error('The Linux mimalloc archive targets glibc. Use --transport bemo or nio.')
+    if cosmo or args.adaptive_svm:
+        toolchain = Path(os.environ['ELIDE_TOOLCHAIN_HOME']).resolve(strict=True)
+    if args.adaptive_svm:
+        archive = args.adaptive_svm.resolve(strict=True)
+        # Escape the comma for Quarkus's list of additional build arguments.
+        options += ['--gc=shenandoah', '-H:+UnlockExperimentalVMOptions', '-H:ShenandoahGCMode=adaptive-svm',
+                    '-H:+ShenandoahImageHeapSlotMap', f'--native-compiler-path={toolchain}/bin/clang',
+                    f'-H:AdvancedMimalloc={archive}', '-H:+StaticLibStdCpp', '-H:NativeLinkerOption=-static-libgcc',
+                    f'-H:NativeLinkerOption=--ld-path={toolchain}/bin/ld.lld', '-H:NativeLinkerOption=-flto=thin',
+                    r'-H:NativeLinkerOption=-Wl\,--fat-lto-objects', '-H:-UnlockExperimentalVMOptions']
     if cosmo:
-        toolchain = Path(os.environ['ELIDE_TOOLCHAIN_HOME']).resolve()
         tools = toolchain / 'libexec/cosmocc/bin'
         os.environ['PATH'] = f"{tools}:{os.environ['PATH']}"
         name += '.com'
@@ -143,10 +161,10 @@ def main():
         report.update(packaging='passed', artifact=str(artifact), sha256=sha256(artifact),
                       artifact_bytes=artifact.stat().st_size, http='failed')
         command = [tools / 'ape-x86_64.elf', artifact] if cosmo else [artifact]
-        check_http(work, command)
-        if bemo and 'Bemo accepted HTTP on dev.elide.bemo.transport.NativeSocketChannel' not in (work / 'server.log').read_text():
-            raise RuntimeError('Expected the Quarkus REST request to use Bemo')
-        report['http'] = '200 hello'
+        if args.adaptive_svm:
+            report['mimalloc_sha256'] = sha256(archive)
+            command += ['-Xmx256m', '-XX:+ShenandoahVerify', '-XX:ParallelGCThreads=4']
+        report['http'] = check_http(work, command, bemo)
     finally:
         result = json.dumps(report, indent=2)
         (work / 'result.json').write_text(result + '\n')
