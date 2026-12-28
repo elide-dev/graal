@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import time
 
@@ -39,15 +40,21 @@ def check_http(work, command, bemo):
                     body = response.read()
                     if (response.status, body) != (200, expected):
                         raise RuntimeError(f'GET {path} returned {response.status} {body!r}')
-                return {path: '200 ' + body.decode() for path, body in endpoints.items()}
             finally:
                 client.close()
+            if server.poll() is not None:
+                raise RuntimeError(f'Server exited unexpectedly with status {server.returncode}. See {log}')
         finally:
             server.terminate()
             try:
-                server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+                status = server.wait(timeout=5)
+            except subprocess.TimeoutExpired as exc:
                 server.kill()
+                server.wait()
+                raise RuntimeError(f'Server did not shut down. See {log}') from exc
+        if status not in (0, -signal.SIGTERM, 128 + signal.SIGTERM):
+            raise RuntimeError(f'Server shutdown returned {status}. See {log}')
+        return {path: '200 ' + body.decode() for path, body in endpoints.items()}
 
 
 def sha256(path):
