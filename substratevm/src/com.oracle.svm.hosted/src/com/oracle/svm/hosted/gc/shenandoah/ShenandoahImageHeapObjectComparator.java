@@ -46,13 +46,7 @@ public class ShenandoahImageHeapObjectComparator implements Comparator<ImageHeap
             return aIsHumongous == humongousObjectsFirst ? -1 : 1;
         }
 
-        boolean aIsDynamicHub = a.getObjectClass() == Class.class;
-        boolean bIsDynamicHub = b.getObjectClass() == Class.class;
-        if (aIsDynamicHub != bIsDynamicHub) {
-            /* Place DynamicHubs before other objects, regardless of size. */
-            return aIsDynamicHub ? -1 : 1;
-        }
-
-        return Long.signum(b.getSize() - a.getSize());
+        /* Leave hub placement and locality within each group to the image heap sorter. */
+        return 0;
     }
 }

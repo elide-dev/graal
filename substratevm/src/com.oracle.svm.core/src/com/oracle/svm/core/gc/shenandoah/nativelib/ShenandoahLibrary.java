@@ -100,6 +100,18 @@ public class ShenandoahLibrary {
     @CFunction(value = "svm_gc_detach_thread", transition = Transition.NO_TRANSITION)
     public static native void detachThread(IsolateThread thread);
 
+    @CFunction(value = "svm_gc_register_service_thread", transition = Transition.NO_TRANSITION)
+    public static native void registerServiceThread();
+
+    @CFunction(value = "svm_gc_notify_truffle_compilation", transition = Transition.NO_TRANSITION)
+    public static native void notifyTruffleCompilation();
+
+    @CFunction(value = "svm_gc_notify_truffle_compilation_finished", transition = Transition.NO_TRANSITION)
+    public static native void notifyTruffleCompilationFinished();
+
+    @CFunction(value = "svm_gc_defer_vm_thread", transition = Transition.NO_TRANSITION)
+    public static native void deferVMThread(boolean defer);
+
     @CFunction(value = "svm_gc_retire_tlab", transition = Transition.NO_TRANSITION)
     public static native void retireTlab();
 

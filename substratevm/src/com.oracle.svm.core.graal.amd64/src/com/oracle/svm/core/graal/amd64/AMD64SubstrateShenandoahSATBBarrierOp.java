@@ -37,6 +37,7 @@ import jdk.graal.compiler.asm.amd64.AMD64Address;
 import jdk.graal.compiler.asm.amd64.AMD64Assembler.ConditionFlag;
 import jdk.graal.compiler.asm.amd64.AMD64BaseAssembler.OperandSize;
 import jdk.graal.compiler.asm.amd64.AMD64MacroAssembler;
+import jdk.graal.compiler.core.common.CompressEncoding;
 import jdk.graal.compiler.core.common.Stride;
 import jdk.graal.compiler.core.common.spi.ForeignCallLinkage;
 import jdk.graal.compiler.lir.LIRInstructionClass;
@@ -54,11 +55,9 @@ import jdk.vm.ci.meta.Value;
  *
  * The barrier has an inlined fast-path that checks the per-thread {@code gc_state}: if concurrent
  * marking is not in progress, nothing needs to be done. When marking is active and the previous
- * field value is non-null, it enqueues that value into the thread's SATB mark queue buffer inline
- * (decrement the queue index, store the uncompressed oop into the buffer), mirroring HotSpot. Only
- * when the buffer is full does it fall through to an (uninterruptible, register-preserving) runtime
- * stub that flushes/refills the buffer and enqueues the value.
- * 
+ * field value is non-null, generated code enqueues it into the thread's SATB buffer. A full buffer
+ * or an unsupported compression encoding requires a call to the register-preserving runtime stub.
+ *
  * The code in this class is based on {@link jdk.graal.compiler.hotspot.amd64.shenandoah.AMD64HotSpotShenandoahSATBBarrierOp}.
  */
 @Opcode("SHENANDOAH_SATB_BARRIER")
@@ -69,10 +68,7 @@ public class AMD64SubstrateShenandoahSATBBarrierOp extends AMD64LIRInstruction {
     @Alive({COMPOSITE}) private AMD64AddressValue address;
 
     /** Scratch register for the SATB queue index or indirect call target. */
-    @Temp({REG, ILLEGAL}) private AllocatableValue tmp;
-
-    /** Scratch register holding the SATB queue buffer pointer for inline enqueues. */
-    @Temp({REG, ILLEGAL}) private AllocatableValue buf;
+    @Temp({REG}) private AllocatableValue tmp;
 
     /**
      * The pre-value to enqueue, when it is supplied by the caller: for a compare-and-swap / atomic
@@ -103,43 +99,48 @@ public class AMD64SubstrateShenandoahSATBBarrierOp extends AMD64LIRInstruction {
      */
     private final boolean loadWordSized;
 
-    /** Whether the field holds a compressed (narrow) reference that must be uncompressed. */
-    private final boolean narrow;
+    /** Null for a wide field or a caller-supplied pre-value, both already uncompressed. */
+    private final CompressEncoding narrowEncoding;
 
     /** If true, the previous value is known to be non-null, so no null-check is emitted. */
     private final boolean nonNull;
 
-    public AMD64SubstrateShenandoahSATBBarrierOp(AMD64AddressValue address, AllocatableValue tmp, AllocatableValue buf,
-                    AllocatableValue preValue, ForeignCallLinkage callTarget, AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall, boolean loadWordSized, boolean narrow,
+    public AMD64SubstrateShenandoahSATBBarrierOp(AMD64AddressValue address, AllocatableValue tmp,
+                    AllocatableValue preValue, ForeignCallLinkage callTarget, AMD64SubstrateShenandoahBarrierSetLIRGenerator.StubCall stubCall, boolean loadWordSized, CompressEncoding narrowEncoding,
                     boolean nonNull) {
         super(TYPE);
         this.address = address;
         this.tmp = tmp;
-        this.buf = buf;
         this.preValue = preValue;
         this.callArg = callTarget.getOutgoingCallingConvention().getArgument(0);
         this.stubCall = stubCall;
         this.loadWordSized = loadWordSized;
-        this.narrow = narrow;
+        this.narrowEncoding = narrowEncoding;
         this.nonNull = nonNull;
     }
 
     @Override
     public void emitCode(CompilationResultBuilder crb, AMD64MacroAssembler masm) {
         Register thread = ReservedRegisters.singleton().getThreadRegister();
-        Register rtmp = Value.ILLEGAL.equals(tmp) ? Register.None : asRegister(tmp);
-        // Load directly into the reserved stub argument. Decode it only on the inline path.
-        Register rpre = asRegister(callArg);
         AMD64Address fieldAddr = address.toAddress(masm);
-
         Label done = new Label();
-        Label runtime = new Label();
+        Label marking = new Label();
 
         AMD64SubstrateShenandoahBarrierSetLIRGenerator.skipIfUnattached(crb, masm, thread, done);
-
-        // Fast path: skip the barrier unless concurrent marking is in progress for this thread.
         AMD64SubstrateShenandoahBarrierSetLIRGenerator.testGCState(masm, thread, ShenandoahConstants.GC_STATE_MARKING);
-        masm.jcc(ConditionFlag.Zero, done);
+        masm.jcc(ConditionFlag.NotZero, marking);
+        masm.bind(done);
+
+        // Keep the enqueue sequence off the non-marking path, including the load of the old value.
+        crb.getLIR().addSlowPath(this, () -> {
+            masm.bind(marking);
+            emitEnqueue(crb, masm, thread, fieldAddr, done);
+        });
+    }
+
+    private void emitEnqueue(CompilationResultBuilder crb, AMD64MacroAssembler masm, Register thread, AMD64Address fieldAddr, Label done) {
+        Register rtmp = asRegister(tmp);
+        Register rpre = asRegister(callArg);
 
         // Obtain the previous value to enqueue. When the caller supplied it (a CAS/atomic expected
         // value or a reference-get referent) it is already a full-width oop, so use it directly;
@@ -169,45 +170,26 @@ public class AMD64SubstrateShenandoahSATBBarrierOp extends AMD64LIRInstruction {
             }
         }
 
-        // Inline the SATB enqueue: write the previous value into the thread's SATB mark queue buffer
-        // and only fall through to the runtime stub when the buffer is full. This sequence is adapted
-        // from the Graal compiler's own HotSpot AMD64 backend for this barrier (see
-        // {@link jdk.graal.compiler.hotspot.amd64.shenandoah.AMD64HotSpotShenandoahSATBBarrierOp}), i.e. it
-        // comes from Graal's HotSpot backend, not from HotSpot's C1/C2. The SubstrateVM-specific
-        // difference is the inline uncompression of a narrow (compressed) reference (an add of the
-        // heap-base register) before the store, because the SATB buffer holds uncompressed oops. We
-        // can only produce that oop with a plain add when the compression shift is zero (always the
-        // case on Graal CE); for a non-zero shift we always take the stub instead, which decodes.
-        if (!Value.ILLEGAL.equals(buf)) {
-            Register rbuf = asRegister(buf);
+        if (narrowEncoding == null || (narrowEncoding.hasBase() && AMD64Address.isScaleShiftSupported(narrowEncoding.getShift()))) {
+            Label runtime = new Label();
             AMD64Address indexAddr = new AMD64Address(thread, ShenandoahConstants.satbIndexOffset());
-            // rtmp := *index; if rtmp == 0 the buffer is full -> take the runtime stub.
             masm.movq(rtmp, indexAddr);
-            masm.testq(rtmp, rtmp);
-            masm.jcc(ConditionFlag.Equal, runtime);
-            // rtmp := rtmp - wordSize; *index := rtmp
-            masm.subq(rtmp, 8);
+            // The index counts free bytes. On underflow leave the index and raw stub argument intact.
+            masm.subq(rtmp, Long.BYTES);
+            masm.jccb(ConditionFlag.Below, runtime);
             masm.movq(indexAddr, rtmp);
-            masm.movq(rbuf, new AMD64Address(thread, ShenandoahConstants.satbBufferOffset()));
-            // The SATB buffer holds uncompressed oops. For a narrow (compressed, shift==0) reference
-            // the decoded oop is heapBase + previousValue; for a wide reference it is the value
-            // itself. Note the previous value is only decoded on this (non-overflow) path, so the
-            // slow path below still sees the raw value.
-            if (narrow) {
-                masm.addq(rpre, ReservedRegisters.singleton().getHeapBaseRegister());
-            }
-            masm.movq(new AMD64Address(rbuf, rtmp, Stride.S1), rpre);
-        } else {
-            masm.jmp(runtime);
-        }
-        masm.bind(done);
 
-        // Out-of-line slow path: buffer full (or narrow with a non-zero compression shift). Call the
-        // SATB enqueue stub with the raw previous value; it flushes/refills the buffer and enqueues.
-        crb.getLIR().addSlowPath(this, () -> {
-            masm.bind(runtime);
-            stubCall.emit(crb, masm, rtmp);
+            // Reuse the index register for the destination. The buffer always holds wide oops.
+            masm.addq(rtmp, new AMD64Address(thread, ShenandoahConstants.satbBufferOffset()));
+            if (narrowEncoding != null) {
+                Stride scale = Stride.fromLog2(narrowEncoding.getShift());
+                masm.leaq(rpre, new AMD64Address(ReservedRegisters.singleton().getHeapBaseRegister(), rpre, scale));
+            }
+            masm.movq(new AMD64Address(rtmp), rpre);
             masm.jmp(done);
-        });
+            masm.bind(runtime);
+        }
+        stubCall.emit(crb, masm, rtmp);
+        masm.jmp(done);
     }
 }

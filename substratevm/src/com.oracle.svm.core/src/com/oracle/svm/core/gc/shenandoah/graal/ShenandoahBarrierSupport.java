@@ -31,6 +31,7 @@ import org.graalvm.word.Pointer;
 
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
+import com.oracle.svm.core.heap.ReferenceAccess;
 import com.oracle.svm.core.snippets.SnippetRuntime;
 import com.oracle.svm.core.snippets.SnippetRuntime.SubstrateForeignCallDescriptor;
 import com.oracle.svm.guest.staging.snippets.SubstrateForeignCallTarget;
@@ -53,12 +54,14 @@ public final class ShenandoahBarrierSupport {
     public static final SubstrateForeignCallDescriptor PRE_WRITE_BARRIER_NARROW = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "preWriteBarrierNarrow", HAS_SIDE_EFFECT);
     public static final SubstrateForeignCallDescriptor PRE_WRITE_BARRIER_WIDE = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "preWriteBarrierWide", HAS_SIDE_EFFECT);
     public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrier", HAS_SIDE_EFFECT);
+    public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_NARROW = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierNarrow", HAS_SIDE_EFFECT);
     public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_WEAK = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierWeak", HAS_SIDE_EFFECT);
     public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_PHANTOM = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierPhantom", HAS_SIDE_EFFECT);
     public static final SubstrateForeignCallDescriptor LOAD_REFERENCE_BARRIER_HEAL = SnippetRuntime.findForeignCall(ShenandoahBarrierSupport.class, "loadReferenceBarrierHeal", HAS_SIDE_EFFECT);
 
     public static final SubstrateForeignCallDescriptor[] FOREIGN_CALLS = {
-                    PRE_WRITE_BARRIER_NARROW, PRE_WRITE_BARRIER_WIDE, LOAD_REFERENCE_BARRIER, LOAD_REFERENCE_BARRIER_WEAK, LOAD_REFERENCE_BARRIER_PHANTOM, LOAD_REFERENCE_BARRIER_HEAL};
+                    PRE_WRITE_BARRIER_NARROW, PRE_WRITE_BARRIER_WIDE, LOAD_REFERENCE_BARRIER, LOAD_REFERENCE_BARRIER_NARROW,
+                    LOAD_REFERENCE_BARRIER_WEAK, LOAD_REFERENCE_BARRIER_PHANTOM, LOAD_REFERENCE_BARRIER_HEAL};
 
     public static void registerForeignCalls(com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider foreignCalls) {
         foreignCalls.register(FOREIGN_CALLS);
@@ -98,6 +101,19 @@ public final class ShenandoahBarrierSupport {
     public static Object loadReferenceBarrier(Object obj, Word loadAddr) {
         Word resolved = ShenandoahLibrary.loadReferenceBarrierStub(Word.objectToUntrackedWord(obj), loadAddr);
         return ((Pointer) resolved).toObject();
+    }
+
+    /**
+     * Strong load of a 32-bit reference. Keep the conversion to the native barrier's full-width
+     * arguments here so that callers can pass and receive the encoded value directly.
+     */
+    @SubstrateForeignCallTarget(stubCallingConvention = true, fullyUninterruptible = true)
+    @Uninterruptible(reason = CALLED_FROM_UNINTERRUPTIBLE_CODE, mayBeInlined = true)
+    public static int loadReferenceBarrierNarrow(int narrowObj, Word loadAddr) {
+        ReferenceAccess access = ReferenceAccess.singleton();
+        Object obj = access.uncompressReference(Word.unsigned(narrowObj));
+        Word resolved = ShenandoahLibrary.loadReferenceBarrierStub(Word.objectToUntrackedWord(obj), loadAddr);
+        return (int) access.getCompressedRepresentation(((Pointer) resolved).toObject()).rawValue();
     }
 
     /**

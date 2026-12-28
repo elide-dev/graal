@@ -38,6 +38,7 @@ import org.graalvm.word.Pointer;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.guest.staging.core.UnmanagedMemoryUtil;
+import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.VMInspectionOptions;
 import com.oracle.svm.guest.staging.core.c.struct.PinnedObjectField;
 import com.oracle.svm.guest.staging.core.heap.GCCause;
@@ -177,6 +178,15 @@ public class HeapDumpSupportImpl extends HeapDumping {
     private HeapDumpError dumpHeap(RawFileDescriptor fd, boolean gcBefore) {
         if (!HeapDumpMetadata.ensureEncodedDataAvailable()) {
             return HeapDumpError.MetadataUnavailable;
+        }
+        /*
+         * Shenandoah needs the VM operation thread for the collection itself. A request from
+         * inside HeapDumpOperation can only queue a collection after the dump. Wait on the
+         * caller instead, unless this is already a nested VM operation.
+         */
+        if (gcBefore && SubstrateOptions.useShenandoahGC() && !VMOperation.isInProgress()) {
+            Heap.getHeap().getGC().collect(GCCause.HeapDump);
+            gcBefore = false;
         }
         /*
          * The VM operation uses stack-backed data until enqueue returns. Without a dedicated

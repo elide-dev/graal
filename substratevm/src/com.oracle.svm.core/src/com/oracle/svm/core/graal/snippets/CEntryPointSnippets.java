@@ -72,6 +72,8 @@ import com.oracle.svm.core.graal.nodes.CEntryPointLeaveNode;
 import com.oracle.svm.core.graal.nodes.CEntryPointUtilityNode;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.PhysicalMemory;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
+import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
 import com.oracle.svm.core.heap.ReferenceHandler;
 import com.oracle.svm.core.heap.ReferenceHandlerThread;
 import com.oracle.svm.core.heap.ReferenceInternals;
@@ -478,7 +480,11 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
          * The VM operation thread must be started early as no VM operations can be scheduled before
          * this thread is fully started. The isolate teardown may also use VM operations.
          */
-        if (VMOperationControl.useDedicatedVMOperationThread()) {
+        if (ShenandoahOptions.deferServiceThreads()) {
+            // The allocation stub must be able to retry before a GC can wait for the VM thread.
+            ReferenceInternals.initializeLocking();
+            ShenandoahLibrary.deferVMThread(true);
+        } else if (VMOperationControl.useDedicatedVMOperationThread()) {
             VMOperationControl.startVMOperationThread();
         }
 
@@ -513,7 +519,7 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
          * the GC publishes pending references but there is no thread to process them. This could
          * result in deadlocks if ReferenceInternals.waitForReferenceProcessing() is called.
          */
-        if (ReferenceHandler.useDedicatedThread()) {
+        if (ReferenceHandler.useDedicatedThread() && !ShenandoahOptions.deferServiceThreads()) {
             ReferenceInternals.initializeLocking();
             ReferenceHandlerThread.start();
         }
@@ -881,7 +887,7 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
     @Uninterruptible(reason = "Tear-down in progress - still safe to execute interruptible Java code.", callerMustBe = true, calleeMustBe = false)
     private static void initiateTearDownIsolateInterruptibly() {
         RuntimeSupport.executeTearDownHooks();
-        if (ReferenceHandler.useDedicatedThread()) {
+        if (ReferenceHandler.useDedicatedThread() && !ShenandoahOptions.deferServiceThreads()) {
             /* It is started without waiting for it, see ReferenceHandlerThread.start(). */
             ReferenceHandlerThread.waitUntilAttached();
         }
@@ -890,7 +896,9 @@ public final class CEntryPointSnippets extends SubstrateTemplates implements Sni
          * At this point, only the current thread, the VM operation thread, and the reference
          * handler thread are still running.
          */
-        if (ReferenceHandler.useDedicatedThread()) {
+        if (ReferenceHandler.useDedicatedThread() && (!ShenandoahOptions.deferServiceThreads() || VMOperationControl.serviceThreadsStarted())) {
+            // The last mutator to detach may have been the first to request a GC.
+            ReferenceHandlerThread.waitUntilAttached();
             ReferenceHandlerThread.initiateStop();
         }
 

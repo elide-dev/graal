@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.function.Consumer;
 
 import com.oracle.svm.guest.staging.option.RuntimeOptionKey;
+import com.oracle.svm.guest.staging.option.RuntimeOptionValidation;
 import org.graalvm.nativeimage.c.type.CCharPointer;
 
 import com.oracle.svm.guest.staging.SubstrateGCOptions;
@@ -66,6 +67,20 @@ public class ShenandoahOptions {
     @Option(help = "Specifies the debug level of the linked Shenandoah GC [product, fastdebug, or debug]", type = OptionType.Debug) //
     protected static final HostedOptionKey<String> ShenandoahDebugLevel = new ShenandoahHostedOptionKey<>("product", DoNotPassToNativeGC);
 
+    @Option(help = "Embed read-only reference slot maps for ordinary adaptive-svm image regions on Linux AMD64.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> ShenandoahImageHeapSlotMap = new ShenandoahHostedOptionKey<>(false, DoNotPassToNativeGC);
+
+    @Option(help = "Defer the VM operation and reference handler threads in single-generation mode until first use.", type = OptionType.Expert)//
+    public static final HostedOptionKey<Boolean> ShenandoahDeferServiceThreads = new ShenandoahHostedOptionKey<>(false, DoNotPassToNativeGC);
+
+    @Fold
+    public static boolean deferServiceThreads() {
+        if (!SubstrateOptions.useShenandoahGC() || isGenerational()) {
+            return false;
+        }
+        return ShenandoahDeferServiceThreads.hasBeenSet() ? ShenandoahDeferServiceThreads.getValue() : isAdaptiveSVM();
+    }
+
     @Fold
     public static NativeGCDebugLevel getDebugLevel() {
         NativeGCDebugLevel result = NativeGCDebugLevel.fromString(ShenandoahDebugLevel.getValue());
@@ -76,13 +91,15 @@ public class ShenandoahOptions {
     @Option(help = "Size of the Shenandoah heap regions in bytes. " + SUPPORTED_REGION_SIZES + ".", type = OptionType.User)//
     public static final HostedOptionKey<Integer> ShenandoahRegionSize = new ShenandoahHostedOptionKey<>(1 * M, ShenandoahOptions::validateRegionSize);
 
-    private static final String SUPPORTED_GC_MODES = "satb, passive, generational";
+    private static final String STW_EVACUATION_MODE = "satb-stw-evac";
+    private static final String ADAPTIVE_SVM_MODE = "adaptive-svm";
+    private static final String SUPPORTED_GC_MODES = "satb, " + STW_EVACUATION_MODE + ", " + ADAPTIVE_SVM_MODE + ", passive, generational";
 
     /**
      * The GC mode is a build-time decision because it determines which barriers are emitted into
-     * compiled code: passive needs no barriers at all, satb needs load-reference/SATB/CAS barriers,
-     * and generational additionally needs card-marking (post-write) barriers for its remembered
-     * set. Fixing the mode at image build time means every mode only pays for the barriers it
+     * compiled code. Stop-the-world modes need no barriers. SATB needs load-reference, pre-write, and CAS
+     * barriers. Restricting evacuation to pauses removes strong load barriers. Generational
+     * additionally needs card marking for the remembered set. Each mode pays for the barriers it
      * actually needs (see SubstrateShenandoahBarrierSet). The value is passed to the GC library as
      * a hosted argument and consumed by ShenandoahHeap::initialize_mode().
      */
@@ -102,6 +119,26 @@ public class ShenandoahOptions {
     }
 
     @Fold
+    public static boolean isSingleGenerationSATB() {
+        return "satb".equals(getGCMode()) || isSTWEvacuation();
+    }
+
+    @Fold
+    public static boolean isSTWEvacuation() {
+        return STW_EVACUATION_MODE.equals(getGCMode());
+    }
+
+    @Fold
+    public static boolean isAdaptiveSVM() {
+        return ADAPTIVE_SVM_MODE.equals(getGCMode());
+    }
+
+    @Fold
+    public static boolean isStopTheWorld() {
+        return isPassive() || isAdaptiveSVM();
+    }
+
+    @Fold
     public static boolean isGenerational() {
         return "generational".equals(getGCMode());
     }
@@ -110,6 +147,27 @@ public class ShenandoahOptions {
     public static boolean isPassive() {
         return "passive".equals(getGCMode());
     }
+
+    @Option(help = "Percentage of the heap reserved for evacuation, from 1 to 100.", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<Integer> ShenandoahEvacReserve = new ShenandoahRuntimeOptionKey<>(5, IsolateCreationOnly);
+
+    @Option(help = "Soft target in bytes for the mutable heap with adaptive-svm and adaptive heuristics. Zero uses the automatic allocation policy.", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<Long> ShenandoahActiveHeapTarget = new ShenandoahRuntimeOptionKey<>(0L, IsolateCreationOnly);
+
+    @Option(help = "Prefer low mutator regions with an explicit adaptive-svm active heap target on variable heaps.", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<Boolean> ShenandoahPreferLowRegions = new ShenandoahRuntimeOptionKey<>(false, IsolateCreationOnly);
+
+    @Option(help = "Skip verified file-backed image heap pages during adaptive-svm root scans on supported Linux systems.", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<Boolean> ShenandoahImageHeapPageFilter = new ShenandoahRuntimeOptionKey<>(false, IsolateCreationOnly);
+
+    @Option(help = "Request transparent huge pages for the initial mutable heap in adaptive-svm mode on Linux.", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<Boolean> ShenandoahInitialHeapTHP = new ShenandoahRuntimeOptionKey<>(false, IsolateCreationOnly);
+
+    @Option(help = "Return empty heap regions to the operating system when the heap can shrink.", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<Boolean> ShenandoahUncommit = new ShenandoahRuntimeOptionKey<>(true, IsolateCreationOnly);
+
+    @Option(help = "Milliseconds of low allocation before the controller attempts to return empty heap regions.", type = OptionType.Expert)//
+    public static final RuntimeOptionKey<Long> ShenandoahUncommitDelay = new ShenandoahRuntimeOptionKey<>(1000L, IsolateCreationOnly);
 
     @Option(help = "Enable internal verification. Catch many GC bugs but also stalls the collector which might hide other bugs", type = OptionType.Debug)//
     public static final RuntimeOptionKey<Boolean> ShenandoahVerify = new ShenandoahRuntimeOptionKey<>(false, IsolateCreationOnly);
@@ -140,20 +198,20 @@ public class ShenandoahOptions {
 
     private static void validateShenandoahOption(SubstrateOptionKey<?> optionKey) {
         if (optionKey.hasBeenSet() && !SubstrateOptions.useShenandoahGC()) {
-            throw UserError.abort("The option '%s' can only be used together with the Shenandoah garbage collector ('--gc=shenandoah').", optionKey.getName());
+            throw RuntimeOptionValidation.abort("The option '" + optionKey.getName() + "' can only be used together with the Shenandoah garbage collector ('--gc=shenandoah').");
         }
     }
 
     private static void validateGCMode(HostedOptionKey<String> optionKey) {
         String value = optionKey.getValue();
-        if (!"satb".equals(value) && !"passive".equals(value) && !"generational".equals(value)) {
+        if (!"satb".equals(value) && !STW_EVACUATION_MODE.equals(value) && !ADAPTIVE_SVM_MODE.equals(value) && !"passive".equals(value) && !"generational".equals(value)) {
             throw UserError.invalidOptionValue(ShenandoahGCMode, value, "Supported values are: " + SUPPORTED_GC_MODES);
         }
     }
 
     private static void validateRegionSize(HostedOptionKey<Integer> optionKey) {
         int value = optionKey.getValue();
-        if (value % M == 0 && SubstrateUtil.isPowerOf2(value / M) && value >= 256 * K && value <= 32 * M) {
+        if (value >= 256 * K && value <= 32 * M && SubstrateUtil.isPowerOf2(value)) {
             return;
         }
         throw UserError.invalidOptionValue(ShenandoahRegionSize, value, SUPPORTED_REGION_SIZES);

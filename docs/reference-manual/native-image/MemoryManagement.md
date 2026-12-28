@@ -162,6 +162,9 @@ native-image --gc=G1 -H:G1HeapRegionSize=2m -R:MaxGCPauseMillis=100 HelloWorld
 
 ## Shenandoah Startup in the Elide Distribution
 
+If you use the Graal compiler backend with concurrent Shenandoah, keep the default `-H:+UseCalleeSavedRegisters` setting.
+The collector's barrier stubs must preserve registers that contain live application values.
+
 Shenandoah delays starting the control thread, the periodic task thread, and the generational regulator until the isolate needs them.
 An allocation failure or an explicit collection such as `System.gc()` starts the threads immediately.
 Otherwise, when an application thread takes a new heap region, Shenandoah checks whether the isolate has allocated at least 64 MiB or one thirty-second of the soft maximum heap size, whichever is smaller, or has been running for more than one second.
@@ -171,24 +174,213 @@ The one-second check runs on region acquisition.
 If your isolate stops allocating before either condition holds, the default five-minute periodic collection cannot run until another region allocation or a direct collection request starts the threads.
 The `jvmstat` heap counters retain their initial values until the threads start.
 
+### Choosing a Shenandoah Mode
+
+Choose the mode when you build the executable because the mode determines which barriers the compiler emits.
+The default is `satb`.
+The Elide distribution also provides two experimental modes that require a matching collector library.
+
+* Use `-H:ShenandoahGCMode=adaptive-svm` to run marking, evacuation, and reference updates while application threads are paused.
+  Native Image omits the concurrent barriers and defers the VM operation and reference handler threads by default.
+  Measure pause latency as well as throughput, especially if your application retains many objects.
+* Use `-H:ShenandoahGCMode=satb-stw-evac` to mark concurrently and restrict evacuation to pauses.
+  The compiler keeps pre-write barriers and barriers for weak and phantom references.
+
+For example, you can build an executable for short runs with the following command.
+
+```shell
+native-image --gc=shenandoah -H:+UnlockExperimentalVMOptions -H:ShenandoahGCMode=adaptive-svm -H:-UnlockExperimentalVMOptions MyApplication
+```
+
+With `adaptive-svm`, you can choose a collection heuristic at isolate creation with `-XX:ShenandoahGCHeuristics`.
+The controller compares allocation since the previous collection with the estimated size of the retained objects.
+The default `adaptive` heuristic waits for allocation to exceed both that estimate and half the soft maximum heap size, with the latter threshold capped at 192 MiB.
+The `compact` heuristic uses one third of the soft maximum heap size, capped at 32 MiB, instead of the half-heap threshold.
+Both heuristics exclude the image heap and metaspace from the soft maximum and minimum sizes when making this comparison.
+These triggers apply above the minimum heap size and the controller checks them periodically, so they do not set a hard memory limit.
+The `static` heuristic skips this allocation trigger and can use substantially more memory.
+All three policies still handle allocation failures, explicit requests, periodic collections, and idle release.
+
+### Limiting the Active Heap
+
+With the default `adaptive` heuristic in `adaptive-svm`, try `-XX:ShenandoahActiveHeapTarget=128m` to encourage earlier reuse of mutable heap regions.
+This experimental option requires a matching collector library.
+Set it at isolate creation, independently of the initial and maximum heap sizes.
+The default value of zero preserves the automatic policy.
+A nonzero target must be at least one heap region.
+
+The collector counts retained regions toward the target and allows at least that much new allocation between collections.
+Above the minimum heap size, a thread requesting a new thread-local allocation buffer can wake the controller and briefly wait for collection.
+The target can be exceeded during a burst or when the live set grows.
+It does not limit total resident memory.
+Measure the effect on pause frequency, throughput, and request latency before reducing the target.
+
+When the heap can grow and shrink, you can also set `-XX:+ShenandoahPreferLowRegions` at isolate creation.
+This option requires a nonzero active heap target and is disabled by default.
+It directs ordinary allocations toward the low end of the heap after each collection.
+When moving surviving objects, the collector also tries to reuse empty, committed regions near that end.
+It keeps the usual evacuation reserve and uses the other end when needed.
+Reusing the same regions can reduce peak resident memory when evacuation would otherwise draw allocations to the opposite end of the heap.
+Measure throughput and fragmentation with the option enabled before adopting it for a service.
+
+### Filtering Image Heap Pages on Linux
+
+For `adaptive-svm` services, try `-XX:+ShenandoahImageHeapPageFilter` at isolate creation.
+This experimental option is disabled by default.
+It requires a matching collector library, a Linux x86-64 executable with compressed references, and support for the AVX-512 image root scan.
+The collector uses the Linux `PROCMAP_QUERY` and `PAGEMAP_SCAN` operations on its own process.
+Enable it only where the process can open its own maps and pagemap files and use those operations.
+
+After recording the reference layout, the collector can skip ordinary reference slots on pages still backed by the original executable.
+It checks the backing again for each stop-the-world root phase.
+If the mapping or page check fails, the collector uses the regular scan.
+The option can reduce memory traffic during frequent collections.
+By itself, this option leaves the initial image scan and the treatment of special objects unchanged.
+
+### Preparing Image Reference Maps at Build Time
+
+On Linux AMD64, use `-H:+ShenandoahImageHeapSlotMap` when building an `adaptive-svm` executable with compressed references to record the reference locations in ordinary image regions.
+This experimental option is disabled by default and requires a matching collector library.
+The map includes null slots so references installed after startup remain visible to the collector.
+The collector reads current values at each scan and uses its normal traversal for regions that need special handling.
+
+The map avoids discovering the layout at the first collection.
+It adds one bit per four bytes of open image heap plus eight bytes per region to the executable.
+You can combine it with `-XX:+ShenandoahImageHeapPageFilter`.
+Use `-XX:+ShenandoahVerify` in diagnostic runs to compare the generated map with a full traversal.
+
+### Requesting Transparent Huge Pages on Linux
+
+For allocation-intensive services built with `adaptive-svm`, you can try `-XX:+ShenandoahInitialHeapTHP` at isolate creation.
+This experimental option is disabled by default and requires a matching collector library.
+It asks Linux to use transparent huge pages for the initially committed part of the mutable heap.
+The request excludes the image heap and metaspace, does not pre-touch memory, and leaves the choice of page size to the kernel.
+The collector uses ordinary region commits when it grows the heap or reuses released regions.
+
+To evaluate a large initial mapping while allowing the heap to shrink, set the minimum separately, for example with `-XX:MinHeapSize=8m -XX:InitialHeapSize=192m -Xmx256m`.
+Compare the same sizes with the option enabled and disabled.
+Check minor faults, peak resident memory, and latency after an idle period.
+Large pages can increase resident memory when the application touches only part of each page.
+
+### Deferring Native Image Service Threads
+
+For short applications, build a SATB image with `-H:+ShenandoahDeferServiceThreads` to defer the VM operation and reference handler threads as well.
+This experimental option requires the matching Shenandoah library.
+It defaults to off in SATB mode and on in `adaptive-svm` mode.
+Use `-H:-ShenandoahDeferServiceThreads` to start these threads during initialization in `adaptive-svm` mode.
+The first VM operation, explicit GC request, or allocation requiring collector startup starts both threads.
+For example, requesting all thread stack traces can start the service threads before the first GC.
+In `adaptive-svm` mode, the entire size of each thread-local allocation buffer (TLAB) counts toward the controller startup threshold.
+While the controller is deferred, the `adaptive` and `compact` heuristics limit the target size of automatically sized TLABs to 256 KiB so parallel scripts can share a heap region.
+The minimum size required for an allocation still takes precedence.
+Normal sizing resumes when the controller starts.
+You can bypass the startup limit with a nonzero `-XX:TLABSize` or with `-XX:-ResizeTLAB`.
+Allocation failure and explicit collection requests can still start the controller earlier.
+The first such request pays the thread startup cost, so measure first-request latency as well as process startup.
+An isolate that never needs these threads can exit without starting them.
+Other collector modes keep their usual startup behavior.
+
+### Growing the Worker Pool
+
+In SATB and `adaptive-svm` modes, the default and compact policies normally start with one worker at the first collection.
+The controller doubles the worker pool between collections up to its configured maximum.
+An allocation failure, explicit worker counts, or an explicit adaptive policy requests the whole pool at the next collection.
+This does not start the controller earlier.
+Pre-touching the heap needs workers during initialization.
+
+### Truffle Compilation and Collection Timing
+
+For Truffle applications built with `adaptive-svm`, the controller samples compilation starts, completions, and code installations.
+Use a matching collector library that exports both `svm_gc_notify_truffle_compilation` and `svm_gc_notify_truffle_compilation_finished`.
+The runtime reports the end of each compilation attempt, including attempts that fail.
+The notifications do not start the controller or request a collection.
+If the controller observed a compilation start in the last 50 ms, it can start with two workers when the configured limit permits.
+
+After a burst, the controller can release memory earlier if all observed attempts have ended and it observed the last completion less than two seconds ago.
+It also requires a code installation in the same sample as the latest start or in a later sample.
+It waits for at least 100 ms without another completion or installation and at least 100 ms with less than 1 MiB of allocation.
+It can then collect once if the application allocated at least 16 MiB since the previous collection.
+For smaller bursts, it can release empty regions without collecting.
+With automatic worker counts and the default or compact policy, the controller estimates how much data survived the last collection to size this optional pause.
+During that pause, the collector can move survivors out of partially occupied regions even when it can already reclaim many empty regions.
+It considers this extra work only when the candidate regions contain more garbage than live data and the garbage exceeds the size of one region.
+This can lower idle memory use at the cost of a longer pause.
+Explicit worker counts still apply.
+
+Low allocation does not guarantee that guest execution has stopped.
+Measure latency both during computation and when work resumes.
+To keep the usual one-second interval, set `-XX:ShenandoahUncommitDelay=1000` explicitly.
+The earlier release also requires a variable heap size, enabled uncommit, and a policy other than `static`.
+
 ### Shenandoah Heap Footprint
 
-With the default single-generation collector, Shenandoah can start a collection early when the heap grows relative to the estimated live data and recent collections have been inexpensive.
+Set `-H:ShenandoahRegionSize` at image build time to a power of two between 256 KiB and 32 MiB.
+The default is 1 MiB.
+With a small heap, compare `-H:ShenandoahRegionSize=256k` with the default.
+Smaller regions give the collector finer control over which parts of the heap to reclaim, but increase the number of regions it must track.
+
+Use `-XX:ShenandoahEvacReserve` at isolate creation to set the percentage of heap capacity reserved for copying live objects during evacuation.
+The default is 5.
+The reserve must leave room for application allocations after accounting for the image heap and metaspace.
+A smaller reserve leaves more space for application allocations and can increase the risk of evacuation failure.
+In `adaptive-svm` mode, each worker limits the size of its private allocation buffer based on the reserve and the configured worker count.
+This reduces unused space in partially filled buffers when many workers copy objects in a small heap.
+The collector also limits the planned evacuation to the free space available when it selects regions.
+Measure pause times and allocation failures with a representative live set before changing this value.
+The Java heap limit excludes native allocations, so measure peak resident memory separately when sizing a container.
+In this implementation, Native Memory Tracking records Shenandoah heap reservations but does not track the regions the collector commits or releases.
+Use the heap memory usage reported by `MemoryMXBean` for committed Java heap size and operating system measurements for resident memory.
+
+In SATB mode, Shenandoah can start a collection early when the heap grows relative to the estimated live data and recent collections have been inexpensive.
 This lets the application reuse regions before it touches the entire heap.
 Large objects can leave unused space in their last heap region.
 When that space exceeds both the free-space reserve and the estimated space occupied by surviving objects, Shenandoah shortens the wait before the next early collection.
 Allocation bursts that reach three times the growth target also shorten the wait to one average collection cycle.
 The minimum heap check excludes the image heap and metaspace because the collector cannot reclaim them.
-To use the original adaptive triggers, pass `-XX:ShenandoahGCHeuristics=adaptive` at run time.
+For sustained allocation, pass `-XX:ShenandoahGCHeuristics=adaptive` at run time.
+This raises the minimum growth target to 256 MiB while retaining the ordinary allocation pressure triggers.
 Selecting another heuristic, using generational mode, or setting `-Xms` and `-Xmx` to the same size also disables the extra trigger.
 
 If you select `-XX:ShenandoahGCHeuristics=compact` with a variable heap size, the default allocation threshold is the smaller of 10% of the soft maximum and the estimated retained size with a 64 MiB floor.
 This limits how much garbage a short program can accumulate before a large heap triggers its first collection.
 A fixed-size heap keeps the percentage threshold.
 
+Except for the Truffle optimization described above, the controller in SATB and `adaptive-svm` modes looks for a one-second interval with less than 1 MiB of new allocation.
+It can collect once to reclaim a burst of at least 32 MiB since the last collection, then release empty regions.
+For smaller bursts it only releases regions that are already empty.
+If the initial heap reaches the maximum but the minimum is smaller, the controller can still release regions down to the minimum.
+Adjust the interval in milliseconds with `-XX:ShenandoahUncommitDelay=1000` or disable region release with `-XX:-ShenandoahUncommit`.
+These options require a matching Native Image runtime and collector library.
+
 After a successful explicit collection such as `System.gc()`, the control thread can return empty regions to the operating system in either mode.
 It preserves the minimum heap size specified by `-Xms`.
 The request can take longer when many regions are empty, and later allocations can recommit those regions.
+
+### Using mimalloc on Linux
+
+When you build a Linux executable that links glibc dynamically, use `-H:AdvancedMimalloc=/absolute/path/to/libmimalloc.a` to link a standalone mimalloc archive built with `MI_OVERRIDE=ON`.
+This experimental option works with both Serial and Shenandoah.
+It puts the archive before the C++ runtime and exports the C allocation functions so that shared libraries and the executable use the same allocator.
+Adding the archive with only `-H:NativeLinkerOption` can cause a crash when your application frees a buffer allocated by glibc.
+Use one allocator implementation per process and leave `-H:ExportedSymbolsVersion` unset.
+
+If your embedder supplies mimalloc, set `-H:AdvancedMimalloc=external`.
+For a Linux static library built with `--static-lib`, the embedder must link the collector and a single allocator implementation, export the C allocation functions, and pass `-Wl,-u,mi_collect` at the final link.
+When Native Image links a glibc executable directly, it requests the C exports and `mi_collect` for you.
+Supply the allocator and its C allocation functions as linker inputs in this case.
+
+For ThinLTO, use compatible Clang and LLD versions for the native libraries and final link, and pass `-H:NativeLinkerOption=-flto=thin` and `-H:NativeLinkerOption=-Wl,--fat-lto-objects` to consume embedded bitcode.
+
+If your executable links mimalloc and enables idle release, `adaptive-svm` also asks the controller and each existing GC worker to collect its own native allocations after the quiet interval.
+Application threads retain responsibility for their own native allocations.
+A fixed-size Java heap disables idle release.
+Measure how long it takes to resume after idle because the operating system may need to back the released pages again.
+
+If one application thread allocates native buffers and another uses them, measure where you free them.
+A dedicated consumer can free each buffer directly after its last use.
+If each worker both produces and consumes buffers, compare that approach with returning completed batches to the allocating worker for release.
+Bound the return queue, free directly if it fills, and drain outstanding batches before the workers exit.
+Measure throughput, CPU time per request, and resident memory after the queue drains.
 
 ### Shenandoah Under Allocation Pressure
 

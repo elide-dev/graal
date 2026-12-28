@@ -107,19 +107,19 @@ public class ShenandoahImageHeapLayouter implements ImageHeapLayouter {
         /* Closed image heap regions. */
         regions.setDefaultRegionType(ShenandoahRegionType.ClosedImageHeap);
 
-        regions.allocate(closedImageHeapReadOnly, humongousObjectsFirst);
+        regions.allocate(closedImageHeapReadOnly, objectSorter, humongousObjectsFirst);
         regions.endPartition(closedImageHeapReadOnly, objectAlignment);
 
-        regions.allocate(closedImageHeapRelocatable, humongousObjectsLast);
+        regions.allocate(closedImageHeapRelocatable, objectSorter, humongousObjectsLast);
         regions.endPartition(closedImageHeapRelocatable, objectAlignment);
 
-        regions.allocate(closedImageHeapWritable, humongousObjectsLast);
+        regions.allocate(closedImageHeapWritable, objectSorter, humongousObjectsLast);
         regions.endPartition(closedImageHeapWritable, regionSize);
 
         /* Open image heap regions. */
         regions.setDefaultRegionType(ShenandoahRegionType.OpenImageHeap);
 
-        regions.allocate(openImageHeap, humongousObjectsFirst);
+        regions.allocate(openImageHeap, objectSorter, humongousObjectsFirst);
         ShenandoahImageHeapInfo imageHeapInfo = initializeImageHeapInfo(imageHeap, regions);
         regions.endPartition(openImageHeap, regionSize);
         /* Done with the layouting, no further objects may be added to the image heap. */
@@ -195,8 +195,8 @@ public class ShenandoahImageHeapLayouter implements ImageHeapLayouter {
         }
 
         /*
-         * Any arbitrary object in the partition could have the lowest offset as we use first fit
-         * decreasing bin packing and place multiple partitions in one image heap region.
+         * First-fit placement can fill a gap in an earlier region, so the first object in
+         * the sorted list need not have the lowest offset.
          */
         long minOffset = Long.MAX_VALUE;
         for (ImageHeapObject o : objects) {

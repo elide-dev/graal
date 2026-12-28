@@ -48,6 +48,7 @@ import com.oracle.svm.core.BuildDirectoryProvider;
 import com.oracle.svm.core.LinkerInvocation;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.shared.c.libc.BionicLibC;
+import com.oracle.svm.shared.c.libc.GLibC;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.core.hub.registry.ClassRegistries;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
@@ -79,6 +80,13 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
 
         @Option(help = "Assign the specified ELF symbol version to all exported image symbols.", type = OptionType.Expert)//
         public static final HostedOptionKey<String> ExportedSymbolsVersion = new HostedOptionKey<>(null, Options::validateExportedSymbolsVersion);
+
+        @Option(help = "Use a mimalloc archive or 'external' for allocator symbols supplied by the embedder at final link.", type = OptionType.Expert)//
+        public static final HostedOptionKey<String> AdvancedMimalloc = new HostedOptionKey<>(null);
+
+        private static boolean externalMimalloc() {
+            return "external".equals(AdvancedMimalloc.getValue());
+        }
 
         private static void validateExportedSymbolsVersion(HostedOptionKey<String> optionKey) {
             String value = optionKey.getValue();
@@ -348,7 +356,21 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
                 }
                 exportedSymbols.append("{\n");
                 /* Only exported symbols are global ... */
-                Set<String> globalSymbols = Stream.concat(getImageSymbols(true).stream(), JNILibraryLinkagePlan.getShimLibrarySymbols()).collect(Collectors.toSet());
+                Stream<String> exports = Stream.concat(getImageSymbols(true).stream(), JNILibraryLinkagePlan.getShimLibrarySymbols());
+                if (Options.AdvancedMimalloc.hasBeenSet()) {
+                    /*
+                     * libc and other DSOs return allocations to the executable (e.g. getline).
+                     * A local malloc override would send those allocations to a different free.
+                     * Keep the mi_* implementation private and interpose the whole C family.
+                     */
+                    exports = Stream.concat(exports, Stream.of("malloc", "calloc", "realloc", "free", "reallocarray", "memalign", "posix_memalign",
+                                    "aligned_alloc", "valloc", "pvalloc", "cfree", "malloc_usable_size"));
+                    if (!Options.externalMimalloc()) {
+                        exports = Stream.concat(exports, Stream.of("free_sized", "free_aligned_sized"));
+                    }
+                    additionalPreOptions.add("-Wl,-u,mi_collect");
+                }
+                Set<String> globalSymbols = exports.collect(Collectors.toSet());
                 if (!globalSymbols.isEmpty()) {
                     exportedSymbols.append("global:\n");
                     globalSymbols.forEach(symbol -> exportedSymbols.append('\"').append(symbol).append("\";\n"));
@@ -735,6 +757,25 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
     static LinkerInvocation getLinkerInvocation(AbstractImage.NativeImageKind imageKind, NativeLibraries nativeLibs, Path[] inputFiles,
                     Path outputDirectory, Path tempDirectory, String imageName, List<ObjectFile.Symbol> symbols) {
         CCLinkerInvocation inv;
+        Path mimalloc = null;
+        if (Options.AdvancedMimalloc.hasBeenSet()) {
+            String value = Options.AdvancedMimalloc.getValue();
+            /* An embedded image leaves the entire allocator ABI to the final executable. */
+            boolean embedded = imageKind == AbstractImage.NativeImageKind.STATIC_LIBRARY && Options.externalMimalloc();
+            boolean executable = imageKind == AbstractImage.NativeImageKind.EXECUTABLE && LibCBase.targetLibCIs(GLibC.class);
+            if (!Platform.includedIn(Platform.LINUX.class) || !(embedded || executable)) {
+                throw UserError.invalidOptionValue(Options.AdvancedMimalloc, value, "Use a Linux glibc executable or 'external' with a Linux static library");
+            }
+            if (Options.ExportedSymbolsVersion.getValue() != null) {
+                throw UserError.invalidOptionValue(Options.AdvancedMimalloc, value, "The C allocator must be exported without a custom symbol version");
+            }
+            if (!Options.externalMimalloc()) {
+                mimalloc = Path.of(value).toAbsolutePath();
+                if (!Files.isRegularFile(mimalloc) || !value.endsWith(".a")) {
+                    throw UserError.invalidOptionValue(Options.AdvancedMimalloc, value, "Specify 'external' or a mimalloc static archive built with MI_OVERRIDE");
+                }
+            }
+        }
 
         if (imageKind == AbstractImage.NativeImageKind.STATIC_LIBRARY) {
             inv = new StaticLibraryInvocation(nativeLibs, symbols);
@@ -769,6 +810,10 @@ public abstract class CCLinkerInvocation implements LinkerInvocation {
             inv.addInputFile(filename);
         }
 
+        if (mimalloc != null) {
+            // Resolve the overrides before a static C++ runtime can supply new and delete.
+            inv.addInputFile(mimalloc);
+        }
         for (Path staticLibraryPath : nativeLibs.getStaticLibraries()) {
             inv.addInputFile(staticLibraryPath);
         }

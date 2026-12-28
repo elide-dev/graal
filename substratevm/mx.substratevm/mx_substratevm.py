@@ -1246,14 +1246,23 @@ def shenandoah_ristretto_test(args):
         build_args = ['--gc=shenandoah'] + svm_experimental_options(mode_args + [
             '-H:+RuntimeClassLoading', '-H:+GraalJITCompileAtRuntime', '-H:MaxMetaspaceSize=64m'])
         image = native_image(build_args + args + ['-cp', classes_dir, '-o', join(output_dir, 'ristretto-test'), 'RuntimeMetaspaceProbe'])
+        # Require both explicit options so an unsupported configuration fails at image build
+        # time instead of silently exercising virtual threads bound to platform threads.
+        switches = {arg[4:]: arg[3] == '+' for arg in args if arg.startswith(('-H:+', '-H:-'))}
+        virtual_threads = switches.get('VMContinuations') and switches.get('VMContinuationsWithRuntimeCompilation')
+        probe_args = [join(payload_dir, 'RuntimeLoadedPayload.class'), 'pressure']
+        if virtual_threads:
+            runtime_args += ['-Djdk.virtualThreadScheduler.parallelism=1', '-Djdk.virtualThreadScheduler.maxPoolSize=1']
+            probe_args.append('virtual-threads')
         captured = mx.OutputCapture()
         mx.run([image, '-Xms64m', '-Xmx256m', '-XX:-UsePerfData'] + runtime_args + [
                 '-XX:+JITXBatch', '-XX:JITCompileOnly=RuntimeLoadedPayload.applyAsInt',
-                '-XX:+JITTraceCompilation', '-XX:+JITTraceCodeInstallations', '-XX:+PrintGC',
-                join(payload_dir, 'RuntimeLoadedPayload.class'), 'pressure'],
+                '-XX:+JITTraceCompilation', '-XX:+JITTraceCodeInstallations', '-XX:+PrintGC'] + probe_args,
                out=mx.TeeOutputCapture(captured), err=mx.TeeOutputCapture(captured), timeout=120)
         if '[Ristretto CodeMap] method=RuntimeLoadedPayload.applyAsInt(int)' not in captured.data:
             mx.abort('The runtime-loaded payload was not JIT compiled; an interpreter-only run does not validate code roots.')
+        if virtual_threads and 'Runtime-loaded virtual thread markers verified' not in captured.data:
+            mx.abort('The runtime-loaded virtual thread check did not complete.')
 
 
 @mx.command(suite.name, 'shenandoah-code-roots-test', '[native-image options]')
@@ -1274,8 +1283,18 @@ def shenandoah_code_roots_test(args):
         mode_args, runtime_args = _shenandoah_runtime_test_defaults(args)
         build_args += svm_experimental_options(mode_args + ['-H:-SupportCompileInIsolates'])
         image = native_image(build_args + args + ['-cp', classes_dir + os.pathsep + runtime_classpath, '-o', join(output_dir, 'truffle-test'), 'shenandoah.TruffleCodeRootsProbe'])
-        mx.run([image, '-Xms128m', '-Xmx512m', '-XX:-UsePerfData',
-                '-Dpolyglot.engine.BackgroundCompilation=false', '-Dpolyglot.engine.CompilationFailureAction=Throw'] + runtime_args, timeout=180)
+        command = [image, '-Xms128m', '-Xmx512m', '-XX:-UsePerfData',
+                   '-Dpolyglot.engine.BackgroundCompilation=false', '-Dpolyglot.engine.CompilationFailureAction=Throw'] + runtime_args
+        mode = next((arg for arg in reversed(args) if arg.startswith('-H:ShenandoahGCMode=')), None)
+        if mode == '-H:ShenandoahGCMode=adaptive-svm':
+            captured = mx.OutputCapture()
+            mx.run(command + ['-XX:+VerboseGC', 'check-activity'], out=mx.TeeOutputCapture(captured), timeout=180)
+            # Starts and finishes are sampled independently. Only the final sample must balance.
+            samples = re.findall(r'Truffle activity: (\d+) started, (\d+) finished', captured.data)
+            if not samples or samples[-1][0] == '0' or samples[-1][0] != samples[-1][1]:
+                mx.abort('Expected all synchronous Truffle compilations to report completion.')
+        else:
+            mx.run(command, timeout=180)
 
 
 

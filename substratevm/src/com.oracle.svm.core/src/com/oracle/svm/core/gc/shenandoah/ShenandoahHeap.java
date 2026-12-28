@@ -877,6 +877,7 @@ final class Target_java_lang_Runtime {
 
     @Substitute
     private void gc() {
+        VMOperationControl.ensureServiceThreads();
         ShenandoahLibrary.collect(GCCause.JavaLangSystemGC.getId());
     }
 }

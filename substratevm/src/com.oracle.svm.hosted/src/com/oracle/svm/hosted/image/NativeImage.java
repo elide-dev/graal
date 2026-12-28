@@ -51,6 +51,7 @@ import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import org.graalvm.collections.EconomicSet;
 import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.ImageSingletons;
+import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.c.CHeader;
 import org.graalvm.nativeimage.c.CHeader.Header;
 import org.graalvm.nativeimage.c.function.CEntryPoint.Publish;
@@ -84,6 +85,7 @@ import com.oracle.svm.core.c.function.GraalIsolateHeader;
 import com.oracle.svm.hosted.TemporaryBuildDirectoryProvider;
 import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 import com.oracle.svm.core.graal.code.CGlobalDataBasePointer;
 import com.oracle.svm.core.graal.code.CGlobalDataDirectReference;
 import com.oracle.svm.core.graal.code.CGlobalDataInfo;
@@ -113,6 +115,7 @@ import com.oracle.svm.hosted.c.codegen.CSourceCodeWriter;
 import com.oracle.svm.hosted.code.CEntryPointCallStubMethod;
 import com.oracle.svm.hosted.code.CEntryPointCallStubSupport;
 import com.oracle.svm.hosted.code.CEntryPointData;
+import com.oracle.svm.hosted.gc.shenandoah.ShenandoahImageHeapSlots;
 import com.oracle.svm.hosted.image.NativeImageHeap.ObjectInfo;
 import com.oracle.svm.hosted.image.RelocatableBuffer.Info;
 import com.oracle.svm.hosted.imagelayer.HostedDynamicLayerInfo;
@@ -594,6 +597,20 @@ public abstract class NativeImage extends AbstractImage {
             assert ImageLayerBuildingSupport.buildingSharedLayer() || heapLayout.getWritablePatchedSize() == 0 : "The writable patched section is used only in shared layers";
 
             defineDataSymbol(Isolates.IMAGE_HEAP_BEGIN_SYMBOL_NAME, heapSection, 0);
+            if (imageKind.isExecutable && Platform.includedIn(Platform.LINUX.class) && Platform.includedIn(Platform.AMD64.class) &&
+                            SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM()) {
+                // Let the collector check the template file offset without changing the binding
+                // of the regular heap symbol. Its native declaration makes this alias hidden.
+                objectFile.createDefinedSymbol("__svm_shenandoah_image_template", heapSection, 0, wordSize, false, true, false);
+                if (ShenandoahOptions.ShenandoahImageHeapSlotMap.getValue() && heap.objectLayout.getReferenceSize() == Integer.BYTES) {
+                    byte[] slots = ShenandoahImageHeapSlots.encode(heap, heapLayout, heapSectionBuffer.getByteBuffer());
+                    if (slots.length > 0) {
+                        var section = objectFile.newProgbitsSection(".rodata.svm_image_slots", Long.BYTES, false, false, new BasicProgbitsSectionImpl(slots));
+                        objectFile.createDefinedSymbol("__svm_shenandoah_slots", section, 0, slots.length, false, true, false);
+                        objectFile.createDefinedSymbol("__svm_shenandoah_slots_end", section, slots.length, 0, false, true, false);
+                    }
+                }
+            }
             defineDataSymbol(Isolates.IMAGE_HEAP_END_SYMBOL_NAME, heapSection, imageHeapSize);
             defineDataSymbol(Isolates.IMAGE_HEAP_RELOCATABLE_BEGIN_SYMBOL_NAME, heapSection, heapLayout.getReadOnlyRelocatableOffset() - heapLayout.getStartOffset());
             defineDataSymbol(Isolates.IMAGE_HEAP_RELOCATABLE_END_SYMBOL_NAME, heapSection,

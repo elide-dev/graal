@@ -245,6 +245,9 @@ public final class OptimizedRuntimeOptions {
     // Note: default value is a multiple of the bytecode OSR polling interval.
     public static final OptionKey<Integer> OSRCompilationThreshold = new OptionKey<>(100352);
 
+    @Option(help = "Additional backedges before compiling an AST loop if its enclosing function is compiling or has compiled code. (default: 0)", usageSyntax = "[0, inf)", category = OptionCategory.EXPERT) //
+    public static final OptionKey<Integer> OSRRootCompilationDelay = new OptionKey<>(0);
+
     @Option(help = "Number of compilation re-attempts before bailing out of OSR compilation for a given method (default 30). This number is an approximation of the acceptable number of deopts.", //
                     usageSyntax = "[0, inf)", category = OptionCategory.INTERNAL) //
     public static final OptionKey<Integer> OSRMaxCompilationReAttempts = new OptionKey<>(30);

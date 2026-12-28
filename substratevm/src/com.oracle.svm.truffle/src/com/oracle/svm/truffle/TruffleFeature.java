@@ -122,12 +122,15 @@ import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.UninterruptibleAnnotationUtils;
 import com.oracle.svm.core.UninterruptibleGuestValue;
 import com.oracle.svm.core.annotate.Alias;
+import com.oracle.svm.core.annotate.KeepOriginal;
 import com.oracle.svm.core.annotate.RecomputeFieldValue;
 import com.oracle.svm.core.annotate.Substitute;
 import com.oracle.svm.core.annotate.TargetClass;
 import com.oracle.svm.core.annotate.TargetElement;
 import com.oracle.svm.core.deopt.Deoptimizer;
 import com.oracle.svm.core.feature.InternalFeature;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
+import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
 import com.oracle.svm.core.graal.meta.RuntimeConfiguration;
 import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.snippets.NodeLoweringProvider;
@@ -191,6 +194,7 @@ import com.oracle.truffle.api.impl.DefaultTruffleRuntime;
 import com.oracle.truffle.api.nodes.BytecodeOSRNode;
 import com.oracle.truffle.api.nodes.ExplodeLoop;
 import com.oracle.truffle.api.nodes.RootNode;
+import com.oracle.truffle.runtime.AbstractCompilationTask;
 import com.oracle.truffle.runtime.OptimizedCallTarget;
 import com.oracle.truffle.runtime.TruffleCallBoundary;
 
@@ -271,6 +275,13 @@ public class TruffleFeature implements InternalFeature {
         @Override
         public boolean getAsBoolean() {
             return ImageSingletons.contains(TruffleFeature.class);
+        }
+    }
+
+    public static final class IsAdaptiveSVM implements BooleanSupplier {
+        @Override
+        public boolean getAsBoolean() {
+            return SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM();
         }
     }
 
@@ -1402,6 +1413,29 @@ final class HasStackSpaceCheck implements Predicate<Class<?>> {
             return true;
         } catch (NoSuchMethodException nsm) {
             return false;
+        }
+    }
+}
+
+@TargetClass(className = "com.oracle.truffle.runtime.OptimizedTruffleRuntime", onlyWith = {TruffleFeature.IsEnabled.class, TruffleFeature.IsAdaptiveSVM.class})
+final class Target_com_oracle_truffle_runtime_OptimizedTruffleRuntime {
+    @Alias
+    @KeepOriginal
+    @TargetElement(name = "compileImpl")
+    private native void compileImplOriginal(OptimizedCallTarget callTarget, AbstractCompilationTask task);
+
+    /*
+     * Scope the collector's hint to the thread executing each compilation attempt. Truffle can
+     * compile synchronously on an application thread, and a failed attempt can exit without
+     * installing code. Keep Truffle's original compiler and failure handling in both cases.
+     */
+    @Substitute
+    private void compileImpl(OptimizedCallTarget callTarget, AbstractCompilationTask task) {
+        ShenandoahLibrary.notifyTruffleCompilation();
+        try {
+            compileImplOriginal(callTarget, task);
+        } finally {
+            ShenandoahLibrary.notifyTruffleCompilationFinished();
         }
     }
 }

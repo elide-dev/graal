@@ -300,6 +300,10 @@ public class ShenandoahFeature implements InternalFeature {
         verifyOptionEnabled(SubstrateOptions.ConcealedOptions.UseDedicatedVMOperationThread);
         verifyOptionEnabled(SubstrateOptions.ConcealedOptions.AutomaticReferenceHandling);
         verifyOptionEnabled(SubstrateOptions.UseNullRegion);
+        if (SubstrateOptions.useLIRBackend() && !ShenandoahOptions.isStopTheWorld()) {
+            // The barrier ops only declare their argument and result registers as clobbered.
+            verifyOptionEnabled(SubstrateOptions.UseCalleeSavedRegisters);
+        }
         if (SubstrateOptions.useCompressedReferences()) {
             verifyOptionEnabled(SubstrateOptions.ConcealedOptions.UseCompressedReferenceShift);
         }

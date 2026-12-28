@@ -463,6 +463,13 @@ bool CgroupSubsystemFactory::determine_type(CgroupInfo* cg_infos,
   bool cgroupv2_mount_point_found = false;
   bool any_cgroup_mounts_found = false;
   while ((p = fgets(buf, MAXPATHLEN, mntinfo)) != nullptr) {
+#ifdef NATIVE_IMAGE
+    // Only the cgroup and cgroup2 filesystem types can match below.
+    // Avoid parsing unrelated mounts on every Native Image startup.
+    if (strstr(p, "cgroup") == nullptr) {
+      continue;
+    }
+#endif // NATIVE_IMAGE
     char tmp_fs_type[MAXPATHLEN+1];
     char tmproot[MAXPATHLEN+1];
     char tmpmount[MAXPATHLEN+1];
@@ -494,6 +501,10 @@ bool CgroupSubsystemFactory::determine_type(CgroupInfo* cg_infos,
         for (int i = 0; i < CG_INFO_LENGTH; i++) {
           set_controller_paths(cg_infos, i, "(cg2, unified)", tmpmount, tmproot, ro_option);
         }
+#ifdef NATIVE_IMAGE
+        // A cgroup2 mount cannot also be a cgroup v1 mount.
+        continue;
+#endif // NATIVE_IMAGE
       }
     }
 

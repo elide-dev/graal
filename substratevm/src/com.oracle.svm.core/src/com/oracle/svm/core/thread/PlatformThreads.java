@@ -71,6 +71,8 @@ import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.core.heap.ReferenceHandler;
 import com.oracle.svm.core.heap.ReferenceHandlerThread;
 import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
+import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
 import com.oracle.svm.core.heap.VMOperationInfos;
 import com.oracle.svm.core.jdk.StackTraceUtils;
 import com.oracle.svm.guest.staging.core.jdk.UninterruptibleUtils;
@@ -859,7 +861,15 @@ public abstract class PlatformThreads {
         }
     }
 
+    static boolean isDeferredServiceThread(Thread thread) {
+        return VMOperationControl.getDedicatedVMOperationThread().owns(thread) || ReferenceHandlerThread.isReferenceHandlerThread(thread);
+    }
+
     public static boolean isVMInternalThread(IsolateThread thread) {
+        if (ShenandoahOptions.deferServiceThreads() && !VMOperationControl.serviceThreadsStarted()) {
+            // An attaching daemon may not have entered run() yet.
+            return isDeferredServiceThread(fromVMThreadUnsafe(thread));
+        }
         return VMOperationControl.isDedicatedVMOperationThread(thread) || ReferenceHandlerThread.isReferenceHandlerThread(thread);
     }
 
@@ -1030,7 +1040,13 @@ public abstract class PlatformThreads {
     @SuppressFBWarnings(value = "Ru", justification = "We really want to call Thread.run and not Thread.start because we are in the low-level thread start routine")
     protected static void threadStartRoutine0(Thread thread) {
         try {
-            if (VMThreads.isTearingDown()) {
+            boolean serviceThread = ShenandoahOptions.deferServiceThreads() && isDeferredServiceThread(thread);
+            if (serviceThread) {
+                // Naming the thread and notifying listeners may allocate before the VM thread runs.
+                // Only the attaching daemons can bypass the collector's startup threshold.
+                ShenandoahLibrary.registerServiceThread();
+            }
+            if (VMThreads.isTearingDown() && !serviceThread) {
                 /*
                  * As a newly started thread, we might not have been interrupted like the Java
                  * threads that existed when initiating the tear-down, so we self-interrupt.
@@ -1056,6 +1072,12 @@ public abstract class PlatformThreads {
      * support thread names the implementation can remain empty.
      */
     protected abstract void setNativeName(Thread thread, String name);
+
+    /** Start a preallocated VM daemon after the caller has exclusively claimed startup. */
+    @RestrictHeapAccess(reason = "Can be called on allocation failure.", access = NO_ALLOCATION)
+    public static void startInternalThread(Thread thread) {
+        VMError.guarantee(singleton().startThread(toTarget(thread)), "Cannot start deferred VM service thread");
+    }
 
     protected abstract void yieldCurrent();
 

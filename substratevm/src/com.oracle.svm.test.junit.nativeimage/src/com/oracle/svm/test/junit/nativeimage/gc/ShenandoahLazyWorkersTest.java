@@ -27,6 +27,8 @@ package com.oracle.svm.test.junit.nativeimage.gc;
 import java.io.IOException;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
@@ -39,6 +41,7 @@ import org.junit.Assume;
 import org.junit.Test;
 
 import com.oracle.svm.core.SubstrateOptions;
+import com.oracle.svm.core.gc.shenandoah.ShenandoahOptions;
 
 /**
  * Short-running isolates can exit without starting the controller, periodic tasks or GC workers.
@@ -73,10 +76,103 @@ public class ShenandoahLazyWorkersTest {
     }
 
     @Test
+    public void parallelStartupBuffers() throws Exception {
+        Assume.assumeTrue(SubstrateOptions.useShenandoahGC() && ShenandoahOptions.isAdaptiveSVM());
+        Assume.assumeFalse("Requires ergonomic startup buffers", ManagementFactory.getRuntimeMXBean().getInputArguments().stream().anyMatch(
+                        arg -> arg.startsWith("-XX:TLABSize=") || arg.startsWith("-XX:MinTLABSize=") || arg.equals("-XX:-ResizeTLAB") || arg.equals("-XX:ShenandoahGCHeuristics=static")));
+        if (!freshIsolate("parallelStartupBuffers")) {
+            return;
+        }
+
+        // A full default region per thread would exhaust the 16 MiB startup allowance.
+        // Keep references from each thread across its exit and the first collection.
+        Runtime runtime = Runtime.getRuntime();
+        long before = runtime.totalMemory() - runtime.freeMemory();
+        Thread[] threads = new Thread[24];
+        byte[][] results = new byte[threads.length][];
+        for (int i = 0; i < threads.length; i++) {
+            int index = i;
+            threads[i] = new Thread(() -> {
+                byte[] bytes = new byte[index == 0 ? 320 * 1024 : 8192];
+                bytes[bytes.length - 1] = (byte) (index + 1);
+                results[index] = bytes;
+            });
+            threads[i].start();
+        }
+        for (Thread thread : threads) {
+            thread.join();
+        }
+        // On a slow host even a small allocation can start the controller after one second.
+        // Sample the counters first so the deadline cannot expire between the check and the read.
+        long growth = runtime.totalMemory() - runtime.freeMemory() - before;
+        long controllers = countThreads(CONTROLLER);
+        long collections = collectionCount();
+        if (ManagementFactory.getRuntimeMXBean().getUptime() < 1000) {
+            // A failed TLAB refill can fall back to a shared allocation and leave the controller
+            // deferred. Check the actual allocation charge as well, allowing twice the target.
+            Assert.assertTrue("startup heap growth in bytes: " + growth, growth < threads.length * 512L * 1024);
+            Assert.assertEquals("controller after short thread allocations", 0, controllers);
+            Assert.assertEquals("collection during startup", 0, collections);
+        }
+        System.gc();
+        assertStarted();
+        for (int i = 0; i < results.length; i++) {
+            Assert.assertEquals(i + 1, results[i][results[i].length - 1]);
+        }
+    }
+
+    @Test
+    public void deferredServiceThreads() throws Exception {
+        Assume.assumeTrue(ShenandoahOptions.deferServiceThreads());
+        if (freshIsolate("deferredServiceThreads")) {
+            assertServiceThreads(0);
+            Thread.getAllStackTraces();
+            assertServiceThreads(1);
+            Assert.assertEquals(0, collectionCount());
+            ReferenceQueue<Object> queue = new ReferenceQueue<>();
+            WeakReference<Object> reference = new WeakReference<>(new Object(), queue);
+            System.gc();
+            Assert.assertSame(reference, queue.remove(5000));
+            assertServiceThreads(1);
+        }
+    }
+
+    private static void assertServiceThreads(long expected) throws IOException {
+        // Native Image uses the last 15 characters for these Linux names.
+        Assert.assertEquals("VM operation thread", expected, countThreads("OperationThread"));
+        Assert.assertEquals("reference handler", expected, countThreads("ference Handler"));
+    }
+
+    @Test
+    public void deferredAfterStartupDeadline() throws Exception {
+        Assume.assumeTrue(ShenandoahOptions.deferServiceThreads());
+        if (freshIsolate("deferredAfterStartupDeadline")) {
+            // Native thread naming itself can allocate after the controller startup deadline.
+            Thread.sleep(1200);
+            System.gc();
+            assertStarted();
+        }
+    }
+
+    @Test
     public void workersStartWithTheFirstGC() throws Exception {
         if (freshIsolate("workersStartWithTheFirstGC")) {
             System.gc();
             assertStarted();
+        }
+    }
+
+    @Test
+    public void gradualWorkers() throws Exception {
+        Assume.assumeTrue("Requires controller support", SubstrateOptions.useShenandoahGC() && (ShenandoahOptions.isSingleGenerationSATB() || ShenandoahOptions.isAdaptiveSVM()));
+        Assume.assumeFalse("Requires ergonomic workers", ManagementFactory.getRuntimeMXBean().getInputArguments().stream().anyMatch(
+                        arg -> arg.startsWith("-XX:ParallelGCThreads=") || arg.startsWith("-XX:ConcGCThreads=") || arg.startsWith("-XX:ShenandoahGCHeuristics=")));
+        if (freshIsolate("gradualWorkers")) {
+            System.gc();
+            Assert.assertEquals("first collection", 1, countThreads(GC_WORKER));
+            System.gc();
+            long workers = countThreads(GC_WORKER);
+            Assert.assertTrue("second collection", workers >= 1 && workers <= 2);
         }
     }
 
@@ -139,6 +235,9 @@ public class ShenandoahLazyWorkersTest {
     }
 
     private static void assertStarted() throws IOException {
+        if (ShenandoahOptions.deferServiceThreads()) {
+            assertServiceThreads(1);
+        }
         Assert.assertEquals("controller after a GC", 1, countThreads(CONTROLLER));
         Assert.assertEquals("watcher after a GC", 1, countThreads(WATCHER));
         Assert.assertTrue("no GC workers after a GC", countThreads(GC_WORKER) > 0);

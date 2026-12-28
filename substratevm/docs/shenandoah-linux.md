@@ -82,7 +82,7 @@ The test command disables isolated compilation and the unimplemented Shenandoah 
 
 ## Test Runtime Class Loading
 
-Build with matching native collector interface version `250600` and enable `-H:+RuntimeClassLoading`.
+Build with matching native collector interface version `250700` and enable `-H:+RuntimeClassLoading`.
 Use `-H:MaxMetaspaceSize=<size>m` to bound the permanent metadata reservation.
 Garbage collection scans outgoing metadata references, but does not unload classes.
 
@@ -97,17 +97,30 @@ mx shenandoah-code-roots-test
 The tests cover concurrent class definition, metadata allocation and exhaustion, runtime compilation, and compiled code roots under collection.
 The existing `shenandoah-truffle-test` command also checks Truffle compilation and option validation.
 
+To exercise runtime-loaded methods on parked virtual threads with `adaptive-svm`, enable both continuation options and lazy deoptimization.
+
+```shell
+mx shenandoah-ristretto-test -H:+UnlockExperimentalVMOptions \
+  -H:ShenandoahGCMode=adaptive-svm -H:+LazyDeoptimization \
+  -H:+VMContinuationsWithRuntimeCompilation -H:+VMContinuations -H:-UnlockExperimentalVMOptions
+```
+
+The test parks eight virtual threads inside a callback from the runtime-loaded method.
+A ninth virtual thread must finish on the single carrier before the test requests garbage collection.
+After the parked threads resume, the test checks each marker's value and identity.
+Explicitly enabling `VMContinuations` makes the image build fail if the configuration cannot unmount virtual threads.
+
 ## Current Limitations
 
 - On Linux/AMD64, disabling compressed references with `-H:-UseCompressedReferences` can trigger an existing JNI trampoline startup failure, also reproducible with serial GC.
   Use the default compressed-reference configuration.
 
 - The native GC supports one isolate per process.
-- Runtime class loading requires matching Java and native collector interface version `250600`.
+- Runtime class loading requires matching Java and native collector interface version `250700`.
   Metaspace is bounded and permanent; class unloading is not supported.
 
 - Shenandoah performance counters are not implemented.
   If you include JVMStat monitoring, disable those counters with `-XX:-UsePerfData` at run time.
 
-On the 25.6 line, runtime metadata supports `long[]` interface tables and PEXT interface hashing.
-Build the Java sources and native collector libraries together with interface version `250600`.
+Build the Java sources and native collector libraries from matching revisions.
+The 25.7 interface version alone does not check that a library includes the experimental `adaptive-svm` entry points.

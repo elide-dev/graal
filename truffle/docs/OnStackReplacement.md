@@ -161,10 +161,20 @@ Bytecode-based OSR can be tricky to implement. Some debugging tips:
 
 See the `BytecodeOSRNode` [javadoc](https://www.graalvm.org/truffle/javadoc/com/oracle/truffle/api/nodes/BytecodeOSRNode.html) for more details.
 
-## Command-line options
-There are two (experimental) options which can be used to configure OSR:
+## Command-Line Options
+
+Use these experimental options to configure OSR.
+
 - `engine.OSR`: whether to perform OSR (default: `true`)
 - `engine.OSRCompilationThreshold`: the number of loop iterations/back-edges required to trigger OSR compilation (default: `100,352`).
+- `engine.OSRRootCompilationDelay` specifies the number of additional backedges to allow for an AST loop when its enclosing function is queued for compilation, compiling, or already compiled.
+  The default is `0`.
+
+Truffle checks the enclosing function when an interpreted loop exceeds its normal threshold.
+For example, setting `engine.OSRRootCompilationDelay=65536` with the default threshold lets such a loop run for up to 165,888 counted backedges before requesting OSR.
+This can avoid compiling the same code twice when a short invocation is about to return and the next invocation can use the compiled function.
+Already active interpreter frames still need OSR to enter compiled code, so measure long-running loops before increasing the delay.
+The delay leaves cold functions without a pending compilation, explicit OSR requests, and bytecode interpreters unchanged.
 
 ## Debugging
 OSR compilation targets are marked with `<OSR>` (or `<OSR@n>` where `n` is the dispatch target, in the case of bytecode OSR).
