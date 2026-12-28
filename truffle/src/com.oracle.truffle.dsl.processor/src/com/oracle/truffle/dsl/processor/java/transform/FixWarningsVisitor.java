@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2012, 2024, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2012, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -42,23 +42,30 @@ package com.oracle.truffle.dsl.processor.java.transform;
 
 import java.io.Serializable;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.StringTokenizer;
 
 import javax.lang.model.element.AnnotationMirror;
 import javax.lang.model.element.Element;
+import javax.lang.model.element.ExecutableElement;
 import javax.lang.model.element.Modifier;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.element.VariableElement;
+import javax.lang.model.type.ArrayType;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
+import javax.lang.model.util.ElementFilter;
 
+import com.oracle.truffle.dsl.processor.TruffleSuppressedWarnings;
 import com.oracle.truffle.dsl.processor.generator.GeneratorUtils;
 import com.oracle.truffle.dsl.processor.java.ElementUtils;
 import com.oracle.truffle.dsl.processor.java.model.CodeElementScanner;
 import com.oracle.truffle.dsl.processor.java.model.CodeExecutableElement;
 import com.oracle.truffle.dsl.processor.java.model.CodeTree;
+import com.oracle.truffle.dsl.processor.java.model.CodeTreeKind;
 import com.oracle.truffle.dsl.processor.java.model.CodeTypeElement;
 import com.oracle.truffle.dsl.processor.java.model.CodeVariableElement;
 
@@ -68,9 +75,10 @@ public class FixWarningsVisitor extends CodeElementScanner<Void, Void> {
 
     private final DeclaredType overrideType;
 
-    private Set<String> suppressedWarnings = new HashSet<>();
+    private final Set<String> suppressedWarnings = new LinkedHashSet<>();
     private boolean computeSymbols = false;
     private boolean seenDeprecatedElement = false;
+    private boolean seenRemovalElement = false;
 
     public FixWarningsVisitor(DeclaredType overrideType) {
         this.overrideType = overrideType;
@@ -81,16 +89,22 @@ public class FixWarningsVisitor extends CodeElementScanner<Void, Void> {
         boolean rootType = e.getEnclosingClass() == null;
         if (rootType) {
             suppressedWarnings.clear();
+            seenDeprecatedElement = false;
+            seenRemovalElement = false;
         }
 
         List<TypeElement> superTypes = ElementUtils.getSuperTypes(e);
+        boolean checkedSerial = false;
         for (TypeElement type : superTypes) {
-            String qualifiedName = ElementUtils.getQualifiedName(type);
-            if (qualifiedName.equals(Serializable.class.getCanonicalName())) {
-                if (!e.containsField("serialVersionUID")) {
-                    suppressedWarnings.add("serial");
+            checkDeprecated(type);
+            if (!checkedSerial) {
+                String qualifiedName = ElementUtils.getQualifiedName(type);
+                if (qualifiedName.equals(Serializable.class.getCanonicalName())) {
+                    if (!e.containsField("serialVersionUID")) {
+                        suppressedWarnings.add("serial");
+                    }
+                    checkedSerial = true;
                 }
-                break;
             }
         }
 
@@ -107,6 +121,10 @@ public class FixWarningsVisitor extends CodeElementScanner<Void, Void> {
             suppressedWarnings.add("deprecation");
         }
 
+        if (seenRemovalElement && rootType) {
+            suppressedWarnings.add("removal");
+        }
+
         if (rootType && !suppressedWarnings.isEmpty()) {
             GeneratorUtils.mergeSuppressWarnings(e, suppressedWarnings.toArray(new String[0]));
         }
@@ -121,6 +139,7 @@ public class FixWarningsVisitor extends CodeElementScanner<Void, Void> {
                 suppressedWarnings.add("javadoc");
             }
         }
+        checkDeprecated(e.asType());
         return super.visitVariable(e, p);
     }
 
@@ -139,6 +158,15 @@ public class FixWarningsVisitor extends CodeElementScanner<Void, Void> {
             suppressedWarnings.add("javadoc");
         }
 
+        Set<String> existingWarnings = TruffleSuppressedWarnings.getWarnings(e);
+        if (existingWarnings.contains("deprecation")) {
+            seenDeprecatedElement = true;
+        }
+        if (existingWarnings.contains("removal")) {
+            seenDeprecatedElement = true;
+            seenRemovalElement = true;
+        }
+
         symbolsUsed.clear();
         computeSymbols = checkIgnored;
 
@@ -147,6 +175,9 @@ public class FixWarningsVisitor extends CodeElementScanner<Void, Void> {
         checkDeprecated(e.getReturnType());
         for (VariableElement parameter : e.getParameters()) {
             checkDeprecated(parameter.asType());
+        }
+        for (TypeMirror thrownType : e.getThrownTypes()) {
+            checkDeprecated(thrownType);
         }
 
         if (checkIgnored) {
@@ -161,8 +192,23 @@ public class FixWarningsVisitor extends CodeElementScanner<Void, Void> {
     }
 
     private void checkDeprecated(TypeMirror mirror) {
-        if (ElementUtils.isDeprecated(mirror)) {
+        TypeMirror current = mirror;
+        while (current instanceof ArrayType arrayType) {
+            current = arrayType.getComponentType();
+        }
+        if (current instanceof DeclaredType declaredType && current.getKind() == TypeKind.DECLARED) {
+            checkDeprecated(declaredType.asElement());
+        }
+    }
+
+    private void checkDeprecated(Element element) {
+        if (element != null && ElementUtils.isDeprecated(element)) {
             seenDeprecatedElement = true;
+            // Generated compatibility checks (e.g. ThreadDeath) need the distinct
+            // JDK removal category; ordinary deprecation does not suppress it.
+            if (ElementUtils.isDeprecatedForRemoval(element)) {
+                seenRemovalElement = true;
+            }
         }
     }
 
@@ -182,8 +228,44 @@ public class FixWarningsVisitor extends CodeElementScanner<Void, Void> {
         }
         if (e.getType() != null) {
             checkDeprecated(e.getType());
+            if (e.getString() != null && e.getType() instanceof DeclaredType declaredType && e.getType().getKind() == TypeKind.DECLARED) {
+                Element owner = declaredType.asElement();
+                if (e.getCodeKind() == CodeTreeKind.STATIC_FIELD_REFERENCE) {
+                    checkDeprecated(ElementUtils.findVariableElement(owner, e.getString()));
+                } else if (e.getCodeKind() == CodeTreeKind.STATIC_METHOD_REFERENCE) {
+                    checkStaticMethodReference(owner, e.getString());
+                }
+            }
         }
         super.visitTree(e, p, enclosingElement);
+    }
+
+    private void checkStaticMethodReference(Element owner, String methodName) {
+        if (owner == null) {
+            return;
+        }
+        boolean matched = false;
+        boolean allDeprecated = true;
+        boolean allForRemoval = true;
+        for (ExecutableElement method : ElementFilter.methodsIn(owner.getEnclosedElements())) {
+            if (method.getModifiers().contains(Modifier.STATIC) && method.getSimpleName().contentEquals(methodName)) {
+                matched = true;
+                if (!ElementUtils.isDeprecated(method)) {
+                    allDeprecated = false;
+                    allForRemoval = false;
+                    break;
+                }
+                if (!ElementUtils.isDeprecatedForRemoval(method)) {
+                    allForRemoval = false;
+                }
+            }
+        }
+        if (matched && allDeprecated) {
+            seenDeprecatedElement = true;
+            if (allForRemoval) {
+                seenRemovalElement = true;
+            }
+        }
     }
 
     private void computeSymbols(String s) {
