@@ -243,6 +243,7 @@ public final class RistrettoFeature implements InternalFeature {
             int stubSize = 0;
             int invokePreparedSize = 0;
             int transferLeafSize = 0;
+            int barrierSize = 0;
             var compilations = accessImpl.getCompilations();
             var stubDataType = accessImpl.getMetaAccess().lookupJavaType(InterpreterAccessStubData.class);
             for (var compilation : compilations.entrySet()) {
@@ -266,6 +267,9 @@ public final class RistrettoFeature implements InternalFeature {
                 if (isOSRTransferLeaf(holder, name, isStubAccessor)) {
                     transferLeafSize = Math.max(transferLeafSize, size);
                 }
+                if (OSRTransferStackVerifier.isCollectorBarrier(method)) {
+                    barrierSize = Math.max(barrierSize, size);
+                }
             }
             VMError.guarantee(leaveSize > 0 && stubSize > 0, "Missing OSR transfer frame sizes");
             /*
@@ -275,6 +279,8 @@ public final class RistrettoFeature implements InternalFeature {
              */
             int transferSize = Math.addExact(leaveSize, stubSize);
             transferSize = Math.addExact(Math.addExact(transferSize, invokePreparedSize), Math.multiplyExact(2, transferLeafSize));
+            // A reference access in the innermost frame can call a collector barrier slow path.
+            transferSize = Math.addExact(transferSize, barrierSize);
             var metaAccess = accessImpl.getMetaAccess();
             var transfer = metaAccess.lookupJavaMethod(ReflectionUtil.lookupMethod(RistrettoOSRSupport.class, "transferOSR",
                             InterpreterResolvedJavaMethod.class, InterpreterFrame.class, RistrettoInstalledCode.class));

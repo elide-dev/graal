@@ -31,6 +31,7 @@ import java.util.function.Function;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
 
+import com.oracle.svm.core.gc.shenandoah.graal.ShenandoahBarrierSupport;
 import com.oracle.svm.core.snippets.ImplicitExceptions;
 import com.oracle.svm.interpreter.InterpreterStubSection;
 import com.oracle.svm.shared.util.VMError;
@@ -77,10 +78,22 @@ public final class OSRTransferStackVerifier {
             VMError.guarantee(calleeResult != null, "Missing compilation for the OSR transfer path: %s -> %s", path, callee);
             int calleeRemaining = remaining - calleeResult.getTotalFrameSize();
             VMError.guarantee(calleeRemaining >= 0, "OSR transfer exceeds its fixed stack budget by %s bytes: %s -> %s", -calleeRemaining, path, callee);
+            if (isCollectorBarrier(callee)) {
+                /*
+                 * The slow path's own frame is part of the budget. It calls into the native
+                 * collector library, which runs on the reserved stack zones like any C call.
+                 */
+                continue;
+            }
             reachesLeaveStub |= verifyCalls(callee, calleeResult, leaveStub, calleeRemaining, compilations, path);
         }
         path.remove(method);
         return reachesLeaveStub;
+    }
+
+    /** Out-of-line slow path of a collector barrier, which any reference access can call. */
+    public static boolean isCollectorBarrier(ResolvedJavaMethod method) {
+        return method.getDeclaringClass().toJavaName().equals(ShenandoahBarrierSupport.class.getName());
     }
 
     private static boolean hasSeparateStackHandling(ResolvedJavaMethod callee) {
