@@ -263,6 +263,7 @@ class Tags(set):
         raise AttributeError
 
 GraalTags = Tags([
+    'codecompression_smoketest',
     'helloworld',
     'terminus',
     'debuginfotest',
@@ -646,6 +647,18 @@ def svm_gate_body(args, tasks):
                         helloworld(svm_experimental_options(['-H:CFI=HW', '-H:CLibraryPath=' + cet_static_libs]) + args.extra_image_builder_arguments)
                     else:
                         helloworld(['--build-only'] + svm_experimental_options(['-H:CFI=HW', '-H:+ExitAfterRelocatableImageWrite']) + args.extra_image_builder_arguments)
+
+    if platform_name() in ('linux-amd64', 'linux-aarch64'):
+        with Task('Code Compression and PLT/GOT HelloWorld', tasks, tags=[GraalTags.codecompression_smoketest]) as t:
+            if t:
+                # Test basic PLT/GOT functionality first
+                helloworld(['--output-path', join(svmbuild_dir(suite), 'pltgot-smoketest-helloworld')]
+                           + IMAGE_ASSERTION_FLAGS + args.extra_image_builder_arguments
+                           + ['--features=com.oracle.svm.hosted.pltgot.IdentityMethodAddressResolverFeature']
+                           + svm_experimental_options(['-H:+EnablePLTGOT']))
+                helloworld(['--output-path', join(svmbuild_dir(suite), 'codecompression-smoketest-helloworld')]
+                           + IMAGE_ASSERTION_FLAGS + args.extra_image_builder_arguments
+                           + svm_experimental_options(['-H:+EnableCodeCompression']))
 
     with Task('terminus helloworld', tasks, tags=[GraalTags.terminus]) as t:
         if t: _run_terminus_gate(args)
