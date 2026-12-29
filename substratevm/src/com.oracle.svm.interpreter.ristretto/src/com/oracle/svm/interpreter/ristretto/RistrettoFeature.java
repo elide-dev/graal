@@ -76,7 +76,6 @@ import com.oracle.svm.interpreter.ristretto.compile.RistrettoGraphBuilderPlugins
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoMethodHandleLinkagePhase;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoInstalledCode;
 import jdk.graal.compiler.nodes.extended.OSRStartNode;
-import com.oracle.svm.interpreter.ristretto.meta.RistrettoMethod;
 import com.oracle.svm.interpreter.ristretto.profile.RistrettoCompilationManager;
 import com.oracle.svm.shared.feature.AutomaticallyRegisteredFeature;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
