@@ -30,6 +30,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Suite;
 
 import com.oracle.svm.hosted.webimage.test.unit.MoveResolverTest;
+import com.oracle.svm.hosted.webimage.test.unit.SingleThreadedAtomicsTest;
 import com.oracle.svm.hosted.webimage.test.unit.WasmActiveDataTest;
 import com.oracle.svm.hosted.webimage.test.unit.WasmGCSingleThreadedAtomicsTest;
 import com.oracle.svm.hosted.webimage.test.unit.WasmLMSingleThreadedAtomicsTest;
@@ -39,6 +40,7 @@ import junit.framework.TestSuite;
 @RunWith(Suite.class)
 @Suite.SuiteClasses({
                 MoveResolverTest.class,
+                SingleThreadedAtomicsTest.class,
                 WasmActiveDataTest.class,
                 WasmGCSingleThreadedAtomicsTest.class,
                 WasmLMSingleThreadedAtomicsTest.class

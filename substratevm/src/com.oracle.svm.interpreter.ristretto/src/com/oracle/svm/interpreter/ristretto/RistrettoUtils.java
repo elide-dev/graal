@@ -37,6 +37,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 import org.graalvm.collections.EconomicMap;
@@ -74,13 +75,13 @@ import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaMethod;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedJavaType;
 import com.oracle.svm.interpreter.metadata.InterpreterResolvedObjectType;
 import com.oracle.svm.interpreter.metadata.RuntimeLoadedClassHierarchy;
+import com.oracle.svm.interpreter.ristretto.compile.OSRTransitionNode;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoGraphBuilderPhase;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoGraphBuilderPlugins;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoInstalledCode;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoMethodHandleLinkagePhase;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoMethodHandleWithExceptionPlugin;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoNoDeoptPhase;
-import com.oracle.svm.interpreter.ristretto.compile.RistrettoOSRLocalLoweringPhase;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoOnStackReplacementPhase;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoSpeculationLog;
 import com.oracle.svm.interpreter.ristretto.compile.RistrettoSpeculationLog.CompilationSpeculationLog;
@@ -123,13 +124,11 @@ import jdk.graal.compiler.phases.BasePhase;
 import jdk.graal.compiler.phases.OptimisticOptimizations;
 import jdk.graal.compiler.phases.Phase;
 import jdk.graal.compiler.phases.PhaseSuite;
-import jdk.graal.compiler.phases.common.FrameStateAssignmentPhase;
 import jdk.graal.compiler.phases.common.HighTierLoweringPhase;
 import jdk.graal.compiler.phases.common.LowTierLoweringPhase;
 import jdk.graal.compiler.phases.common.LoweringPhase;
 import jdk.graal.compiler.phases.common.MidTierLoweringPhase;
 import jdk.graal.compiler.phases.tiers.HighTierContext;
-import jdk.graal.compiler.phases.tiers.MidTierContext;
 import jdk.graal.compiler.phases.tiers.Suites;
 import jdk.graal.compiler.phases.util.Providers;
 import jdk.graal.compiler.printer.GraalDebugHandlersFactory;
@@ -143,7 +142,6 @@ import jdk.vm.ci.meta.Assumptions.ConcreteMethod;
 import jdk.vm.ci.meta.Assumptions.ConcreteSubtype;
 import jdk.vm.ci.meta.Assumptions.CallSiteTargetValue;
 import jdk.vm.ci.meta.Assumptions.LeafType;
-
 import jdk.vm.ci.meta.ResolvedJavaField;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
@@ -388,7 +386,11 @@ public class RistrettoUtils {
         SnippetReflectionProvider snippetReflection = runtimeConfiguration.getProviders().getSnippetReflection();
         Assumption[] runtimeAssumptions = useDeoptimization ? copyRuntimeAssumptions(compilationResult, snippetReflection) : new Assumption[0];
         EconomicMap<Integer, Infopoint> relativeIpToInfopoint = collectInfopointsForDeopt(rMethod, compilationResult);
-        RistrettoInstalledCode installedCode = new RistrettoInstalledCode(rMethod, relativeIpToInfopoint, methodSpeculationLog);
+        SubstrateCompilationResult substrateResult = (SubstrateCompilationResult) compilationResult;
+        int osrMonitorCount = substrateResult.getOSRMonitorCount();
+        GraalError.guarantee(entryBCI < 0 || osrMonitorCount >= 0, "Missing OSR monitor count before installation");
+        RistrettoInstalledCode installedCode = new RistrettoInstalledCode(rMethod, entryBCI, compilationResult.getTotalFrameSize(), osrMonitorCount, relativeIpToInfopoint,
+                        methodSpeculationLog);
         if (compilationSpeculationLog.hasFailedSpeculation()) {
             return logDiscardedCompiledCode(rMethod, "because a speculation failed before installation");
         }
@@ -772,6 +774,13 @@ public class RistrettoUtils {
                     if (profileReplay != null && !hasUnsupportedRuntimeAssumption(result)) {
                         profileReplay.profileReplayEpilogue(debug, result, graph, profileProvider, compilationId, entryBCI, method);
                     }
+                    if (entryBCI >= 0 && RistrettoOptions.useDeoptimization()) {
+                        var transitions = graph.getNodes(OSRTransitionNode.TYPE);
+                        GraalError.guarantee(transitions.count() == 1, "Expected one OSR completion for stack admission");
+                        int monitorCount = transitions.first().getExpectedMonitorCount();
+                        GraalError.guarantee(monitorCount >= 0, "Missing OSR monitor count");
+                        result.setOSRMonitorCount(monitorCount);
+                    }
                     return result;
                 }
             }
@@ -899,14 +908,6 @@ public class RistrettoUtils {
         GraalError.guarantee(beforeHighTierLowering != null, "Ristretto suites have no high-tier lowering phase");
         beforeHighTierLowering.previous();
         beforeHighTierLowering.add(new RistrettoMethodHandleLinkagePhase());
-        /*
-         * OSR locals are loaded from the interpreter frame at the front of the graph once every
-         * deoptimization point is fixed and has its frame state, so that no deoptimization can
-         * precede the loads (see RistrettoOSRLocalLoweringPhase).
-         */
-        ListIterator<BasePhase<? super MidTierContext>> afterFrameStateAssignment = effectiveSuites.getMidTier().findPhase(FrameStateAssignmentPhase.class, true);
-        GraalError.guarantee(afterFrameStateAssignment != null, "Ristretto suites have no frame state assignment phase");
-        afterFrameStateAssignment.add(new RistrettoOSRLocalLoweringPhase());
         assert assertVerifyRistrettoJVMCI(effectiveSuites);
         return effectiveSuites;
     }
@@ -1025,6 +1026,9 @@ public class RistrettoUtils {
         /** Counts actual injections, excluding the assumptions-disabled retry. */
         public static final ThreadLocal<Integer> ForcedAssumptionInjectionCount = ThreadLocal.withInitial(() -> 0);
 
+        /** Adds test phases to the private compiler suites when graph preservation is enabled. */
+        public static final ThreadLocal<Consumer<Suites>> CustomizeCompilerSuites = new ThreadLocal<>();
+
         public static boolean shouldRememberGraph() {
             String prop = System.getProperty("com.oracle.svm.interpreter.ristretto.RistrettoUtils.PreserveLastCompiledGraph", "false");
             return Boolean.parseBoolean(prop);
@@ -1092,6 +1096,10 @@ public class RistrettoUtils {
                     TestingBackdoor.LastCompiledGraphAfterLowTierLowering.set((StructuredGraph) graph.copy(graph.getDebug()));
                 }
             });
+            Consumer<Suites> customizer = CustomizeCompilerSuites.get();
+            if (customizer != null) {
+                customizer.accept(suites);
+            }
         }
     }
 

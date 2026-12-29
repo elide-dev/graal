@@ -13,7 +13,7 @@ suite = {
             {
                 "name" : "build-sandbox-llvm",
                 "subdir" : True,
-                "version" : "3711a202a431d1417eddc824b1bf1a0780b731bd",
+                "version" : "eafa088f571ff83f8dcc375c384623a3f9f7137f",
                 "urls" : [
                     {"url" : "https://github.com/graalvm/llvm-project.git", "kind" : "git"},
                 ],
@@ -1286,15 +1286,6 @@ suite = {
                 ],
                 "./toolchains/sysroot/x86_64-unknown-linux-musl/lib/cmake/Modules/": [
                     "file:src/scripts/cmake/Modules/GraalOSToolchainPaths.cmake",
-                ],
-                "./toolchains/sysroot/x86_64-unknown-linux-musl_swcfi/lib/cmake/Modules/Platform/": [
-                    "file:src/scripts/cmake/Modules/Platform/Generic-Clang-C-x86_64-GraalOS.cmake",
-                ],
-                "./toolchains/sysroot/x86_64-unknown-linux-musl_hwcfi/lib/cmake/Modules/Platform/": [
-                    "file:src/scripts/cmake/Modules/Platform/Generic-Clang-C-x86_64-GraalOS.cmake",
-                ],
-                "./toolchains/sysroot/x86_64-unknown-linux-musl/lib/cmake/Modules/Platform/": [
-                    "file:src/scripts/cmake/Modules/Platform/Generic-Clang-C-x86_64-GraalOS.cmake",
                 ],
 
                 # some tools insist on <sysroot>/usr/... instead of just <sysroot>/...

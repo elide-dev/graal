@@ -876,7 +876,7 @@ final class CompilationGraphFingerprint {
                             target.isCompiledInPriorLayer() || !writeMethod(out, target)) {
                 return false;
             }
-            out.writeBoolean(pointer.pointer().permitsRewriteToPLT());
+            out.writeBoolean(pointer.getMethodRef().permitsRewriteToPLT());
             bindings.methodPointers.add(pointer);
         } else if (value instanceof SubstrateMethodRefStamp stamp) {
             out.writeBoolean(stamp.isOffset());

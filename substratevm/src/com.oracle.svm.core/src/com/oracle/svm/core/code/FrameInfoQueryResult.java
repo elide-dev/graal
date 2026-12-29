@@ -35,9 +35,10 @@ import com.oracle.svm.core.code.CodeInfoEncoder.Encoders;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.log.Log;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
-import com.oracle.svm.guest.staging.core.code.CodeInfo;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.util.SubstrateUtil;
+import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
 
 import jdk.graal.compiler.core.common.SuppressFBWarnings;
 import jdk.graal.compiler.nodes.FrameState;
@@ -276,9 +277,9 @@ public class FrameInfoQueryResult extends FrameSourceInfo {
 
     /**
      * Returns the encoded relative IP of the deoptimization target method in
-     * {@link #deoptMethodImageCodeInfo}. For uncompressed code this is the same as the offset
+     * {@link #deoptMethodImageCodeInfo}. For non-compressed code this is the same as the offset
      * relative to {@link CodeInfoAccess#getCodeStart code start}; compressed code adds the
-     * {@link CodeInfoAccess#relativeIP relative IP} bias used by code-info encodings. Together with
+     * {@link CodeInfoAccess#relativeIP relative IP} displacement used by code-info encodings. Together with
      * the BCI it is used to find the corresponding bytecode frame in the target method. Note that
      * there is no inlining in target methods, so the method + BCI is unique.
      */

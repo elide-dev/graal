@@ -1401,6 +1401,7 @@ suite = {
                 ],
                 "jdk.internal.vm.ci": [
                     "jdk.vm.ci.code",
+                    "jdk.vm.ci.code.site",
                     "jdk.vm.ci.meta",
                     "jdk.vm.ci.meta.annotation",
                 ]
@@ -2255,7 +2256,6 @@ suite = {
             "sourceDirs": ["src"],
             "dependencies": [
                 "com.oracle.svm.interpreter.metadata",
-                "com.oracle.svm.core.graal.aarch64",
                 "com.oracle.svm.graal",
             ],
             "requires" : [
@@ -2283,11 +2283,43 @@ suite = {
             "jacoco": "exclude",
         },
 
+        "com.oracle.svm.interpreter.hosted": {
+            "subDir": "src",
+            "sourceDirs": ["src"],
+            "dependencies": [
+                "com.oracle.svm.core.graal.aarch64",
+                "com.oracle.svm.interpreter",
+            ],
+            "requires" : [
+                "java.base"
+            ],
+            "requiresConcealed" : {
+                "jdk.internal.vm.ci" : [
+                    "jdk.vm.ci.amd64",
+                    "jdk.vm.ci.meta",
+                    "jdk.vm.ci.meta.annotation",
+                    "jdk.vm.ci.code",
+                    "jdk.vm.ci.code.site",
+                ],
+                "java.base" : [
+                    "jdk.internal.misc", # Unsafe
+                ],
+            },
+            "checkstyle": "com.oracle.svm.interpreter",
+            "javaCompliance": "24+",
+            "annotationProcessors": [
+                "compiler:GRAAL_PROCESSOR",
+                "substratevm:SVM_PROCESSOR",
+            ],
+            "workingSets": "SVM",
+            "jacoco": "exclude",
+        },
+
         "com.oracle.svm.interpreter.ristretto": {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.interpreter",
+                "com.oracle.svm.interpreter.hosted",
                 "compiler:GRAAL",
             ],
             "requires" : [
@@ -2366,7 +2398,7 @@ suite = {
             "subDir": "src",
             "sourceDirs": ["src"],
             "dependencies": [
-                "com.oracle.svm.interpreter",
+                "com.oracle.svm.interpreter.hosted",
                 "com.oracle.svm.jdwp.bridge",
             ],
             "requiresConcealed" : {

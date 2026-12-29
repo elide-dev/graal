@@ -28,11 +28,10 @@ import static jdk.graal.compiler.phases.common.DeadCodeEliminationPhase.Optional
 
 import java.util.Optional;
 
-import com.oracle.svm.interpreter.ristretto.RistrettoOSRSupport;
 import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.interpreter.ristretto.RistrettoOptions;
 
 import jdk.graal.compiler.core.common.PermanentBailoutException;
-import jdk.graal.compiler.core.common.type.Stamp;
 import jdk.graal.compiler.core.common.type.StampFactory;
 import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.graph.iterators.NodeIterable;
@@ -41,31 +40,33 @@ import jdk.graal.compiler.nodes.EntryMarkerNode;
 import jdk.graal.compiler.nodes.EntryProxyNode;
 import jdk.graal.compiler.nodes.FixedNode;
 import jdk.graal.compiler.nodes.FrameState;
-import jdk.graal.compiler.nodes.NodeView;
 import jdk.graal.compiler.nodes.ParameterNode;
 import jdk.graal.compiler.nodes.StartNode;
 import jdk.graal.compiler.nodes.StructuredGraph;
-import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.debug.ControlFlowAnchored;
 import jdk.graal.compiler.nodes.loop.Loop;
+import jdk.graal.compiler.nodes.extended.OSRLocalNode;
+import jdk.graal.compiler.nodes.extended.OSRLockNode;
+import jdk.graal.compiler.nodes.extended.OSRStartNode;
 import jdk.graal.compiler.nodes.util.GraphUtil;
 import jdk.graal.compiler.phases.BasePhase;
 import jdk.graal.compiler.phases.common.DeadCodeEliminationPhase;
 import jdk.graal.compiler.phases.common.util.OnStackReplacementUtils;
 import jdk.graal.compiler.phases.tiers.HighTierContext;
-import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
  * Rewrites a parsed Ristretto OSR graph so execution starts at the bytecode backedge target.
  *
  * HotSpot OSR reads locals and locks from VM-managed OSR buffer nodes. Ristretto enters compiled code
- * from the Java interpreter instead, and the compiled graph reads the live state from the interpreter
- * frame that {@link RistrettoOSRSupport} records in a thread local before the entry:
+ * from the Java interpreter instead. Mid-tier lowering restores live locals and locks before an {@link OSRTransitionNode}
+ * completion boundary, using the thread-local frame prepared by
+ * {@link com.oracle.svm.interpreter.ristretto.RistrettoOSRSupport}:
  *
  * <ol>
  * <li>Peel containing loops until the entry marker is reachable from the graph start.</li>
  * <li>Replace the old start with an OSR start at the entry marker.</li>
- * <li>Replace local and lock entry proxies with {@link RistrettoOSRLocalNode}s.</li>
+ * <li>Replace local and lock entry proxies with logical OSR values at the new start.</li>
  * <li>Remove the old invocation-entry CFG.</li>
  * </ol>
  *
@@ -87,10 +88,14 @@ import jdk.vm.ci.meta.JavaKind;
  * clones one loop iteration so the graph has a legal preheader immediately before the loop body.
  *
  * After the start rewrite, the code before the loop is no longer part of the compiled entry path. The
- * rewritten graph instead starts at a synthetic OSR entry whose frame state holds the live state:
+ * logical OSR start holds the bytecode state through guard lowering. Mid-tier lowering then
+ * inserts the loads before the first fixed body instruction:
  *
  * <pre>
- * nativeOSREntryPoint();   // state: i = osrLocal(1), sum = osrLocal(2)
+ * nativeOSREntryPoint();
+ * restoreLiveLocalsAndLocks();
+ * int i = restoredLocal(1);
+ * int sum = restoredLocal(2);
  * peeledOsrEntryMarker();
  * while (i < limit) {
  *     sum += i;
@@ -99,12 +104,8 @@ import jdk.vm.ci.meta.JavaKind;
  * return sum;
  * </pre>
  *
- * The OSR locals stay floating until {@link RistrettoOSRLocalLoweringPhase} loads them from the
- * interpreter frame at the front of the graph, after all deoptimization points are fixed. So the
- * entry state and every state derived from it name the transferred values, and a deoptimization
- * anywhere in the compiled code, even one that an optimization moved up to the entry, resumes the
- * interpreter with the locals it had (elide-dev/graal#129). The loop peeling and start replacement
- * mirror HotSpot's {@code OnStackReplacementPhase}.
+ * The loop peeling and start replacement mirror HotSpot's {@code OnStackReplacementPhase}, but the
+ * value materialization contract is Ristretto-specific because there is no HotSpot OSR buffer.
  */
 public final class RistrettoOnStackReplacementPhase extends BasePhase<HighTierContext> {
     @Override
@@ -120,6 +121,9 @@ public final class RistrettoOnStackReplacementPhase extends BasePhase<HighTierCo
         if (!graph.isOSR()) {
             return;
         }
+        if (!RistrettoOptions.useDeoptimization()) {
+            throw new PermanentBailoutException("Ristretto OSR requires deoptimization");
+        }
 
         EntryMarkerNode osr = OnStackReplacementUtils.peelEntryLoops(graph, context.getLoopsDataProvider(), () -> getEntryMarker(graph),
                         RistrettoOnStackReplacementPhase::ensurePeelableRistrettoOSRLoop, (iterations, maxIterations) -> {
@@ -128,36 +132,29 @@ public final class RistrettoOnStackReplacementPhase extends BasePhase<HighTierCo
         stripPlaceholderOuterFrameStates(graph);
         osr = getEntryMarker(graph);
         FrameState osrState = osr.stateAfter();
+        ResolvedJavaMethod callerMethod = graph.method();
+        if (osrState == null || osrState.getCode() == null || osrState.getMethod() == null || callerMethod == null || !callerMethod.equals(osrState.getMethod())) {
+            throw new PermanentBailoutException("Ristretto OSR entry has no matching caller method/code metadata.");
+        }
         if (osrState.stackSize() != 0) {
             throw new PermanentBailoutException("Ristretto OSR currently supports only empty expression stacks.");
         }
 
         StartNode oldStart = graph.start();
-        StartNode osrStart = replaceStartAtOSREntry(graph, osr, osrState);
-        replaceEntryProxies(graph, osrState);
-        osr.replaceAtUsages(osrStart, InputType.Guard);
-        osr.replaceAtUsages(osrStart, InputType.Anchor);
-        GraphUtil.killCFG(oldStart);
-        new DeadCodeEliminationPhase(Required).apply(graph);
-        verifyEntryRewrite(graph);
-    }
-
-    /**
-     * Replaces the invocation-entry start with a new start immediately before the OSR entry marker.
-     *
-     * The parsed graph still contains the normal method-entry control flow. Ristretto OSR needs a graph
-     * start at the peeled loop header instead, so this method detaches the entry marker and gives the
-     * new start the marker's frame state. The old start is left for the caller to delete.
-     */
-    private static StartNode replaceStartAtOSREntry(StructuredGraph graph, EntryMarkerNode osr, FrameState osrState) {
-        StartNode osrStart = graph.add(new StartNode());
+        OSRStartNode osrStart = graph.add(new OSRStartNode());
         FixedNode next = osr.next();
         osr.setStateAfter(null);
         osr.setNext(null);
         osrStart.setNext(next);
-        osrStart.setStateAfter(osrState);
         graph.setStart(osrStart);
-        return osrStart;
+        osrStart.setStateAfter(osrState);
+        replaceEntryProxies(graph, osrState);
+        verifyOSREntryProxiesReplaced(osrState);
+        osr.replaceAtUsages(osrStart, InputType.Guard);
+        osr.replaceAtUsages(osrStart, InputType.Anchor);
+        GraphUtil.killCFG(oldStart);
+        new DeadCodeEliminationPhase(Required).apply(graph);
+        verifyNoMethodParametersRemain(graph);
     }
 
     private static void ensurePeelableRistrettoOSRLoop(Loop loop) {
@@ -169,37 +166,41 @@ public final class RistrettoOnStackReplacementPhase extends BasePhase<HighTierCo
     }
 
     /**
-     * Replaces each local and lock entry proxy of the entry state with an OSR local node.
-     *
-     * The stamp of a proxy may be too precise for the values the interpreter transfers (a branch
-     * that assigns the local may not have been parsed, for example), so the OSR locals get the
-     * unrestricted stamp of their kind, as in HotSpot.
+     * Replaces each proxy once in all usages, including aliased locals and monitor slots. Locals
+     * precede locks so a shared local/monitor proxy retains one restored object identity.
      */
-    private static void replaceEntryProxies(StructuredGraph graph, FrameState osrState) {
-        for (int i = 0; i < osrState.localsSize(); i++) {
-            if (osrState.localAt(i) instanceof EntryProxyNode proxy) {
-                proxy.replaceAndDelete(createOSRLocal(graph, i, proxy, false));
+    private static void replaceEntryProxies(StructuredGraph graph, FrameState state) {
+        for (int slot = 0; slot < state.localsSize(); slot++) {
+            if (state.localAt(slot) instanceof EntryProxyNode proxy) {
+                if (slot >= graph.method().getMaxLocals()) {
+                    throw new PermanentBailoutException("OSR local slot outside max locals: %d", slot);
+                }
+                proxy.replaceAndDelete(graph.unique(new OSRLocalNode(slot, StampFactory.forKind(proxy.getStackKind()))));
             }
         }
-        for (int i = 0; i < osrState.locksSize(); i++) {
-            if (osrState.lockAt(i) instanceof EntryProxyNode proxy) {
-                proxy.replaceAndDelete(createOSRLocal(graph, i, proxy, true));
+        for (int depth = 0; depth < state.locksSize(); depth++) {
+            if (state.lockAt(depth) instanceof EntryProxyNode proxy) {
+                proxy.replaceAndDelete(graph.unique(new OSRLockNode(depth, StampFactory.object())));
             }
         }
     }
 
-    private static ValueNode createOSRLocal(StructuredGraph graph, int index, EntryProxyNode proxy, boolean lock) {
-        JavaKind kind = lock ? JavaKind.Object : proxy.getStackKind();
-        Stamp stamp = kind == JavaKind.Object ? proxy.stamp(NodeView.DEFAULT).unrestricted() : StampFactory.forKind(kind);
-        return graph.addOrUnique(new RistrettoOSRLocalNode(index, kind, lock, stamp));
-    }
-
-    private static void verifyEntryRewrite(StructuredGraph graph) {
+    private static void verifyNoMethodParametersRemain(StructuredGraph graph) {
         if (graph.getNodes(ParameterNode.TYPE).count() != 0) {
             throw new PermanentBailoutException("Ristretto OSR graph still references Java method parameters after entry rewrite.");
         }
-        if (graph.getNodes().filter(EntryProxyNode.class).isNotEmpty()) {
-            throw new PermanentBailoutException("Ristretto OSR graph still references entry proxies after entry rewrite.");
+    }
+
+    private static void verifyOSREntryProxiesReplaced(FrameState osrState) {
+        for (int i = 0; i < osrState.localsSize(); i++) {
+            if (osrState.localAt(i) instanceof EntryProxyNode) {
+                throw new PermanentBailoutException("Ristretto OSR graph still references entry proxy for local %d after entry rewrite.", i);
+            }
+        }
+        for (int i = 0; i < osrState.locksSize(); i++) {
+            if (osrState.lockAt(i) instanceof EntryProxyNode) {
+                throw new PermanentBailoutException("Ristretto OSR graph still references entry proxy for lock %d after entry rewrite.", i);
+            }
         }
     }
 

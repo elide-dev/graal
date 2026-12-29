@@ -35,7 +35,7 @@ import org.graalvm.nativeimage.ProcessProperties;
 import org.graalvm.word.impl.Word;
 
 import com.oracle.svm.core.OS;
-import com.oracle.svm.core.code.InstalledCodeObserver;
+import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
 import com.oracle.svm.core.code.InstalledCodeObserverSupport;
 import com.oracle.svm.core.debug.SubstrateDebugInfoInstaller;
 import com.oracle.svm.core.debug.SubstrateDebugInfoProvider;
@@ -122,7 +122,7 @@ public final class PerfMapWriter implements SubstrateDebugInfoWriter {
     }
 
     @Override
-    public InstalledCodeObserver.InstalledCodeObserverHandle writeDebugInfo(DebugContext debug, SubstrateDebugInfoProvider provider) {
+    public InstalledCodeObserverHandle writeDebugInfo(DebugContext debug, SubstrateDebugInfoProvider provider) {
         String symbol = provider.getCodeLoadSymbolName().replace('\n', ' ').replace('\r', ' ').replace('\0', ' ');
         String line = Long.toHexString(provider.getCodeAddress()) + " " + Integer.toHexString(provider.getCompilation().getTargetCodeSize()) + " " + symbol + "\n";
         byte[] record = line.getBytes(StandardCharsets.UTF_8);

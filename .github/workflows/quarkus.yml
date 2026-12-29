@@ -54,4 +54,6 @@ permissions:
 
 jobs:
   call-template:
+    # Upstream's framework and metadata tests run only in oracle/graal.
+    if: github.repository == 'oracle/graal'
     uses: './.github/workflows/quarkus-template.yml'

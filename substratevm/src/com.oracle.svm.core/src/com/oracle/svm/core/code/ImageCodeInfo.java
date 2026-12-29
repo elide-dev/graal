@@ -46,6 +46,8 @@ import com.oracle.svm.guest.staging.core.heap.UnknownObjectField;
 import com.oracle.svm.guest.staging.core.heap.UnknownPrimitiveField;
 import com.oracle.svm.guest.staging.core.nmt.NmtCategory;
 import com.oracle.svm.guest.staging.core.code.CodeInfo;
+import com.oracle.svm.guest.staging.core.code.CodeInfoImpl;
+import com.oracle.svm.guest.staging.core.code.InstalledCodeObserverHandle;
 import com.oracle.svm.shared.BuildPhaseProvider.AfterCompilation;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.singletons.MultiLayeredImageSingleton;
@@ -231,6 +233,24 @@ public class ImageCodeInfo {
         infoImpl.setMethodCount(imageCodeInfo.methodTableEntryCount);
         infoImpl.setIsAOTImageCode(true);
         infoImpl.setNextImageCodeInfo(next);
+    }
+
+    @Platforms(Platform.HOSTED_ONLY.class)
+    public void setSharedEncodingFrom(ImageCodeInfo source) {
+        assert codeInfoIndex == null : "already initialized";
+        codeInfoIndex = source.codeInfoIndex;
+        codeInfoEncodings = source.codeInfoEncodings;
+        codeInfoIndexEntriesPerBlock = source.codeInfoIndexEntriesPerBlock;
+        codeInfoDefaultFrameInfoIndexes = source.codeInfoDefaultFrameInfoIndexes;
+        referenceMapEncoding = source.referenceMapEncoding;
+        frameInfoEncodings = source.frameInfoEncodings;
+        objectConstants = source.objectConstants;
+        classes = source.classes;
+        memberNames = source.memberNames;
+        otherStrings = source.otherStrings;
+        methodTable = source.methodTable;
+        methodTableFirstId = source.methodTableFirstId;
+        methodTableEntryCount = source.methodTableEntryCount;
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
@@ -685,12 +705,12 @@ public class ImageCodeInfo {
         }
 
         @Override
-        public NonmovableArray<InstalledCodeObserver.InstalledCodeObserverHandle> getCodeObserverHandles() {
+        public NonmovableArray<InstalledCodeObserverHandle> getCodeObserverHandles() {
             throw VMError.shouldNotReachHere("not supported for image code");
         }
 
         @Override
-        public void setCodeObserverHandles(NonmovableArray<InstalledCodeObserver.InstalledCodeObserverHandle> handles) {
+        public void setCodeObserverHandles(NonmovableArray<InstalledCodeObserverHandle> handles) {
             throw VMError.shouldNotReachHere("not supported for image code");
         }
 

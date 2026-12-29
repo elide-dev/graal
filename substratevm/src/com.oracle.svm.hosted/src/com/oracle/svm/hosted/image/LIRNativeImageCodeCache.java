@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
+import com.oracle.svm.core.code.DynamicMethodAddressResolutionHeapSupport;
 import org.graalvm.collections.Pair;
 import org.graalvm.nativeimage.Platform;
 
@@ -39,13 +40,17 @@ import com.oracle.graal.pointsto.BigBang;
 import com.oracle.objectfile.ObjectFile;
 import com.oracle.svm.core.SubstrateOptions;
 import com.oracle.svm.core.SubstrateTarget;
+import com.oracle.svm.core.graal.code.MethodRefPLTOffsetCodeAnnotation;
 import com.oracle.svm.core.graal.code.SharedCompilationResult;
+import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.hosted.DeadlockWatchdog;
 import com.oracle.svm.hosted.code.BOLTLayout;
 import com.oracle.svm.hosted.code.HostedDirectCallTrampolineSupport;
 import com.oracle.svm.hosted.code.HostedImageHeapConstantPatch;
 import com.oracle.svm.hosted.code.HostedPatcher;
 import com.oracle.svm.hosted.meta.HostedMethod;
+import com.oracle.svm.hosted.pltgot.HostedPLTGOTConfiguration;
+import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.shared.util.VMError;
 
 import jdk.graal.compiler.code.CompilationResult;
@@ -320,51 +325,28 @@ public class LIRNativeImageCodeCache extends NativeImageCodeCache {
     }
 
     /**
-     * Apply patches to compiled code, e.g., for image-heap accesses, direct calls, or references to
-     * the data section. This can add relocations to the provided code buffer.
-     *
-     * @param codeBuffer code buffer to which relocations can be added
+     * Patches compilation code for image-heap references, direct calls, data references, and method
+     * references, and records relocations for PC-relative data references between code and data sections.
      */
-    protected void patchMethods(DebugContext debug, RelocatableBuffer codeBuffer, List<Pair<HostedMethod, CompilationResult>> methodCompilations) {
-        /*
-         * Patch instructions which reference code or data by address.
-         *
-         * Note that the image we write happens to be naturally position-independent on x86-64,
-         * since both code and data references are PC-relative.
-         *
-         * So not only can we definitively fix up the all code--code and code--data references as
-         * soon as we have assigned all our addresses, but also, the resulting blob can be loaded at
-         * any address without relocation (and therefore potentially shared between many processes).
-         * (This is true for shared library output only, not relocatable code.)
-         *
-         * These properties may change. Once the code includes references to external symbols, we
-         * will either no longer have a position-independent image (if we stick with the current
-         * load-time relocation approach) or will require us to implement a PLT (for
-         * {code,data}->code references) and GOT (for code->data references).
-         *
-         * Splitting text from rodata is straightforward when generating shared libraries or
-         * executables, since even in the case where the loader has to pick a different virtual
-         * address range than the one preassigned in the object file, it will preserve the offsets
-         * between the vaddrs. So, if we're generating a shared library or executable (i.e.
-         * something with vaddrs), we always know the offset of our data from our code (and
-         * vice-versa). BUT if we're generating relocatable code, we don't know that yet. In that
-         * case, relocation records are generated instead.
-         */
-        DeadlockWatchdog watchdog = DeadlockWatchdog.singleton();
-        for (Pair<HostedMethod, CompilationResult> entry : methodCompilations) {
-            watchdog.recordActivity();
-            HostedMethod method = entry.getLeft();
-            CompilationResult compilation = entry.getRight();
-            patchMethod(debug, codeBuffer, method, compilation);
-        }
-    }
-
-    private void patchMethod(DebugContext debug, RelocatableBuffer relocs, HostedMethod method, CompilationResult compilation) {
+    protected final void patchMethodCode(DebugContext debug, RelocatableBuffer codeBuffer, HostedMethod method, CompilationResult compilation, boolean dynamicMethodResolutionEnabled) {
         Map<Integer, HostedPatcher> patches = mapPatchingLocations(compilation);
         processImageHeapConstantsReferences(compilation, patches);
         processDirectCallSites(method, compilation, patches);
-        processDataReferences(relocs, method, compilation, patches);
+        processDataReferences(codeBuffer, method, compilation, patches);
+        if (dynamicMethodResolutionEnabled) {
+            processPLTMethodRefs(compilation);
+        }
         verifyAllPatchesApplied(debug, method, compilation, patches);
+    }
+
+    private void processPLTMethodRefs(CompilationResult compilation) {
+        for (CodeAnnotation annotation : compilation.getCodeAnnotations()) {
+            if (annotation instanceof MethodRefPLTOffsetCodeAnnotation methodRefAnnotation) {
+                SharedMethod targetMethod = (SharedMethod) MethodRefSupport.getMethod(methodRefAnnotation.getMethodRef());
+                int pltOffset = HostedPLTGOTConfiguration.singleton().getPLTSupport().getMethodPLTStubEntryOffset(targetMethod, getCodeCacheSize());
+                methodRefAnnotation.patch(pltOffset, compilation.getTargetCode());
+            }
+        }
     }
 
     /**
@@ -391,10 +373,9 @@ public class LIRNativeImageCodeCache extends NativeImageCodeCache {
         int compStart = method.getCodeAddressOffset();
         for (Infopoint infopoint : compilation.getInfopointsForCodeEmission()) {
             if (infopoint instanceof Call call && call.direct) {
-                // NOTE that for the moment, we don't make static calls to external
-                // (e.g. native) functions. So every static call site has a target
-                // which is also in the code cache (a.k.a. a section-local call).
-                // This will change, and we will have to case-split here... but not yet.
+                // Calls between non-compressed methods can remain direct.
+                // Calls to or from compression candidate methods use PLT/GOT
+                // (if that is not possible, it prevents compression).
                 HostedMethod callTarget = (HostedMethod) call.target;
                 VMError.guarantee(!callTarget.isCompiledInPriorLayer(), "Unexpected direct call to base layer method %s. These calls are currently lowered to indirect calls.", callTarget);
                 int callTargetStart = callTarget.getCodeAddressOffset();
@@ -419,8 +400,7 @@ public class LIRNativeImageCodeCache extends NativeImageCodeCache {
             /*
              * Constants are (1) allocated offsets in a separate space, which can be emitted as
              * read-only (.rodata) section, or (2) method pointers that are computed relative to the
-             * PC, or (3) directly patched accesses to other sections via base address located in
-             * the image heap.
+             * PC, or (3) heap-based CGlobalData accesses whose offsets are patched directly.
              */
             processDataPatch(codeBuffer, method, compilation, dataPatch, patcher);
         }
@@ -465,11 +445,12 @@ public class LIRNativeImageCodeCache extends NativeImageCodeCache {
     protected void patchAndWriteCode(DebugContext debug, RelocatableBuffer buffer, List<Pair<HostedMethod, CompilationResult>> methodCompilations, boolean releaseCodeEmissionState) {
         ByteBuffer bufferBytes = buffer.getByteBuffer();
         int startPos = bufferBytes.position();
+        boolean dynamicMethodResolutionEnabled = DynamicMethodAddressResolutionHeapSupport.isEnabled();
         for (Pair<HostedMethod, CompilationResult> compilationPair : methodCompilations) {
             DeadlockWatchdog.singleton().recordActivity();
             HostedMethod method = compilationPair.getLeft();
             CompilationResult compilation = compilationPair.getRight();
-            patchMethod(debug, buffer, method, compilation);
+            patchMethodCode(debug, buffer, method, compilation, dynamicMethodResolutionEnabled);
             writeCompilationCode(bufferBytes, startPos, method, compilation);
             if (releaseCodeEmissionState) {
                 /* Final bytes and relocations now reside in the buffer; no late readers remain. */

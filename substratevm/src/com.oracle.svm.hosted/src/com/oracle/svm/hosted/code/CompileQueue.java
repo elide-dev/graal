@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.code;
 
-import com.oracle.svm.hosted.RestrictHeapAccessGuestValue;
 import static com.oracle.svm.hosted.code.SubstrateCompilationDirectives.DEOPT_TARGET_METHOD;
 
 import java.io.File;
@@ -47,6 +46,8 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.nativeimage.ImageSingletons;
 
+import com.oracle.svm.core.graal.code.MethodRefPLTOffsetCodeAnnotation;
+import com.oracle.svm.core.meta.SubstrateMethodRefConstant;
 import com.oracle.graal.pointsto.api.PointstoOptions;
 import com.oracle.graal.pointsto.flow.AnalysisParsedGraph;
 import com.oracle.graal.pointsto.meta.HostedProviders;
@@ -66,21 +67,21 @@ import com.oracle.svm.core.graal.meta.SubstrateForeignCallsProvider;
 import com.oracle.svm.core.graal.nodes.DeoptEntryNode;
 import com.oracle.svm.core.graal.phases.DeadStoreRemovalPhase;
 import com.oracle.svm.core.graal.phases.OptimizeExceptionPathsPhase;
-import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.core.heap.RestrictHeapAccessCallees;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.core.imagelayer.LayeredImageOptions;
+import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
-import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
 import com.oracle.svm.core.util.InterruptImageBuilding;
+import com.oracle.svm.guest.staging.core.heap.RestrictHeapAccess;
 import com.oracle.svm.hosted.FeatureHandler;
 import com.oracle.svm.hosted.HostedConfiguration;
 import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.NativeImageOptions;
 import com.oracle.svm.hosted.ProgressReporter;
+import com.oracle.svm.hosted.RestrictHeapAccessGuestValue;
 import com.oracle.svm.hosted.SubstrateBytecodeHandlerStub;
 import com.oracle.svm.hosted.diagnostic.HostedHeapDumpHandler;
 import com.oracle.svm.hosted.imagelayer.HostedImageLayerBuildingSupport;
@@ -110,6 +111,7 @@ import jdk.graal.compiler.core.common.CompilationIdentifier.Verbosity;
 import jdk.graal.compiler.core.common.GraalOptions;
 import jdk.graal.compiler.core.common.util.CompilationAlarm;
 import jdk.graal.compiler.core.phases.EconomyMarkFixReadsPhase;
+import jdk.graal.compiler.core.phases.MidTier;
 import jdk.graal.compiler.debug.DebugCloseable;
 import jdk.graal.compiler.debug.DebugContext;
 import jdk.graal.compiler.debug.DebugContext.Description;
@@ -129,11 +131,10 @@ import jdk.graal.compiler.lir.asm.DataBuilder;
 import jdk.graal.compiler.lir.asm.FrameContext;
 import jdk.graal.compiler.lir.framemap.FrameMap;
 import jdk.graal.compiler.lir.phases.LIRSuites;
-import jdk.graal.compiler.core.phases.MidTier;
 import jdk.graal.compiler.loop.phases.AggressivePartialUnrollPhase;
 import jdk.graal.compiler.loop.phases.SimpleLoopPartialUnrollPhase;
-import jdk.graal.compiler.loop.phases.NonCountedStripMiningPhase;
 import jdk.graal.compiler.loop.phases.LoopRotationPhase;
+import jdk.graal.compiler.loop.phases.NonCountedStripMiningPhase;
 import jdk.graal.compiler.nodes.CallTargetNode;
 import jdk.graal.compiler.nodes.ConstantNode;
 import jdk.graal.compiler.nodes.EncodedGraph;
@@ -185,7 +186,6 @@ import jdk.vm.ci.code.site.Infopoint;
 import jdk.vm.ci.meta.MetaAccessProvider;
 import jdk.vm.ci.meta.ResolvedJavaMethod;
 import jdk.vm.ci.meta.ResolvedJavaType;
-import jdk.vm.ci.meta.VMConstant;
 
 public class CompileQueue {
 
@@ -1060,7 +1060,7 @@ public class CompileQueue {
             assert callee.isCompiledInPriorLayer() || callee.wrapped.isDelayed() : method;
             return null;
         }
-        if (InterpreterSupport.isEnabled() && InterpreterSupport.singleton().isInterpreterBytecodeHandlerStub(method) && isBytecodeHandlerStubTarget(method, callee)) {
+        if (InterpreterSupport.isEnabled() && InterpreterHostedSupport.singleton().isInterpreterBytecodeHandlerStub(method) && isBytecodeHandlerStubTarget(method, callee)) {
             VMError.guarantee(callee.canBeInlined(), "Bytecode handler target must be inlinable into its generated stub: %s", callee);
             return inlinee;
         }
@@ -1381,7 +1381,7 @@ public class CompileQueue {
         if (!InterpreterSupport.isEnabled()) {
             return false;
         }
-        InterpreterSupport interpreter = InterpreterSupport.singleton();
+        InterpreterHostedSupport interpreter = InterpreterHostedSupport.singleton();
         /* Quick builds also leave the virtual operand stack materialized in the dispatch loop. */
         return interpreter.isInterpreterBytecodeHandlerStub(method) || (SubstrateOptions.useEconomyCompilerConfig() && interpreter.isInterpreterBytecodeRoot(method));
     }
@@ -1992,19 +1992,21 @@ public class CompileQueue {
     protected final void ensureCompiledForMethodRefConstants(HostedMethod method, CompileReason reason, CompilationResult result) {
         for (DataPatch dataPatch : result.getDataPatches()) {
             if (dataPatch.reference instanceof ConstantReference constantRef) {
-                VMConstant constant = constantRef.getConstant();
-                MethodRef ref = null;
-                if (constant instanceof SubstrateMethodPointerConstant pointerConstant) {
-                    ref = pointerConstant.pointer();
-                } else if (constant instanceof SubstrateMethodOffsetConstant offsetConstant) {
-                    ref = offsetConstant.offset();
-                }
-                if (ref != null) {
-                    HostedMethod referencedMethod = (HostedMethod) MethodRefSupport.getMethod(ref);
-                    ensureCompiled(referencedMethod, new MethodRefConstantReason(method, referencedMethod, reason));
+                if (constantRef.getConstant() instanceof SubstrateMethodRefConstant constant) {
+                    ensureCompiledForMethodRefConstant(method, reason, constant.getMethodRef());
                 }
             }
         }
+        for (CompilationResult.CodeAnnotation annotation : result.getCodeAnnotations()) {
+            if (annotation instanceof MethodRefPLTOffsetCodeAnnotation methodRefAnnotation) {
+                ensureCompiledForMethodRefConstant(method, reason, methodRefAnnotation.getMethodRef());
+            }
+        }
+    }
+
+    private void ensureCompiledForMethodRefConstant(HostedMethod method, CompileReason reason, MethodRef ref) {
+        HostedMethod referencedMethod = (HostedMethod) MethodRefSupport.getMethod(ref);
+        ensureCompiled(referencedMethod, new MethodRefConstantReason(method, referencedMethod, reason));
     }
 
     public Map<HostedMethod, CompilationResult> getCompilationResults() {
