@@ -109,7 +109,7 @@ final class RoteMethodPointers {
         public void relocate(Reference ref, RelocatableBuffer codeBuffer, int compStart) {
             // Match AMD64HostedPatcher's RIP-relative relocation for a method pointer.
             var constant = (SubstrateMethodPointerConstant) ((ConstantReference) ref).getConstant();
-            codeBuffer.addRelocationWithAddend(compStart + getPosition() + 3, RelocationKind.getPCRelative(4), -4, constant.pointer());
+            codeBuffer.addRelocationWithAddend(compStart + getPosition() + 3, RelocationKind.getPCRelative(4), -4, constant.getMethodRef());
         }
 
         @Override
