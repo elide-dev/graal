@@ -83,8 +83,8 @@ def compile_image(work, jdk, lang, args, stock, repo, *, training_case=None):
     work = work.resolve()
     llvm = Path(os.environ['ELIDE_TOOLCHAIN_HOME']).resolve() / 'bin'
     version = subprocess.check_output([llvm / 'clang', '--version'], text=True).splitlines()[0]
-    if not re.search(r'clang version 23\.1\.6\b', version):
-        raise ValueError('Expected Elide toolchain 2026.12.3 (LLVM 23.1.6)')
+    if not re.search(r'clang version 23\.1\.8\b', version):
+        raise ValueError('Expected Elide toolchain 2026.12.5 (LLVM 23.1.8)')
     options = [*FLAGS, *image_flags(lang, stock), '--native-compiler-path=' + str(llvm / 'clang')]
     commands = []
     durations = {}

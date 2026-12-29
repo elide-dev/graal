@@ -15,7 +15,7 @@ The dashboard checks for a new published version before calling this workflow an
 
 ## Build the Zen 5 profile
 
-Use a Zen 5 capable Linux amd64 host with GNU binutils, a C compiler and the Elide 2026.12.3 toolchain in ELIDE_TOOLCHAIN_HOME.
+Use a Zen 5 capable Linux amd64 host with GNU binutils, a C compiler and the Elide 2026.12.5 toolchain in ELIDE_TOOLCHAIN_HOME.
 Check this on the regular CI builder before enabling release publication.
 Both CE builders lack instrumented profile-guided optimization (PGO).
 The stock lock identifies Oracle GraalVM for the corresponding stable release.

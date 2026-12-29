@@ -96,7 +96,7 @@ class SessionTest(unittest.TestCase):
             with patch.dict(os.environ, ELIDE_TOOLCHAIN_HOME=str(self.root)), \
                     patch('training_record.event', return_value=('cycles:u', 10007)), \
                     patch('training_record.collector_symbols', return_value=symbols), \
-                    patch('peak_samples.subprocess.check_output', side_effect=['clang version 23.1.6', b'', b'', b'']), \
+                    patch('peak_samples.subprocess.check_output', side_effect=['clang version 23.1.8', b'', b'', b'']), \
                     patch('peak_samples.subprocess.run', side_effect=command), patch('peak_samples.print'):
                 evidence = peak_samples.compile_image(work, self.root, name, args, False, self.root,
                                                       training_case=([], b''))

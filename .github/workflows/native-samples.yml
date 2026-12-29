@@ -31,9 +31,9 @@ jobs:
           ref: elide-25.7.x
           sparse-checkout: ci/elide
           persist-credentials: false
-      - uses: elide-dev/toolchain/action@d488c080074f4ee8d14a7b1daf18d266d42b93c6
+      - uses: elide-dev/toolchain/action@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6
         with:
-          version: '2026.12.3'
+          version: '2026.12.5'
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
