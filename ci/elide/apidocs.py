@@ -61,6 +61,8 @@ SITE_MODULES = {
 
 POM = "{http://maven.apache.org/POM/4.0.0}"
 ASSET_LIMIT = 25 * 1024 * 1024
+# A version's archive is stored in parts of this size once it is larger, well under the asset limit.
+ARCHIVE_PART = 20 * 1024 * 1024
 
 
 # Python's default User-Agent (Python-urllib/<version>) gets HTTP 403 from Cloudflare's bot
@@ -383,6 +385,40 @@ def cmd_fetch(args):
     log(f"{args.version}: {len(fetched)} modules in {out}")
 
 
+def download_archive(url, archive):
+    """One file, or the numbered parts that split_archive wrote for a large archive."""
+    with open(archive, "wb") as f:
+        try:
+            with urlopen(url, timeout=300) as r:
+                shutil.copyfileobj(r, f)
+            return
+        except urllib.error.HTTPError:
+            pass
+        part = 0
+        while True:
+            try:
+                with urlopen(f"{url}.{part:03d}", timeout=300) as r:
+                    shutil.copyfileobj(r, f)
+            except urllib.error.HTTPError:
+                if part == 0:
+                    raise
+                return
+            part += 1
+
+
+def split_archive(archive):
+    """Workers static assets take files of at most 25 MiB: keep a larger archive as numbered parts."""
+    if os.path.getsize(archive) <= ARCHIVE_PART:
+        return
+    with open(archive, "rb") as f:
+        part = 0
+        while chunk := f.read(ARCHIVE_PART):
+            with open(f"{archive}.{part:03d}", "wb") as out:
+                out.write(chunk)
+            part += 1
+    os.remove(archive)
+
+
 def cmd_fetch_site(args):
     """Each version the live catalog lists, from its _archive/, else from the Maven javadoc jars."""
     out = os.path.abspath(args.out)
@@ -403,9 +439,7 @@ def cmd_fetch_site(args):
         target = os.path.join(out, version)
         archive = os.path.join(out, f"{version}.tar.gz")
         try:
-            with urlopen(f"{args.url.rstrip('/')}/_archive/{version}.tar.gz", timeout=300) as r, \
-                    open(archive, "wb") as f:
-                shutil.copyfileobj(r, f)
+            download_archive(f"{args.url.rstrip('/')}/_archive/{version}.tar.gz", archive)
             with tarfile.open(archive) as tar:
                 tar.extractall(target, filter="data")
             os.remove(archive)
@@ -467,8 +501,9 @@ def cmd_site(args):
                 info = tarfile.TarInfo("modules.json")
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
-    # Workers static assets take files of at most 25 MiB. The archives come closest: with the
-    # doclet's link-preview images (0.6.0), one version's archive is about 24.3 MiB.
+            split_archive(os.path.join(archive_dir, f"{v['id']}.tar.gz"))
+    # Workers static assets take files of at most 25 MiB. The archives come closest, so the large
+    # ones are split (the link-preview images of one version are over 20 MiB by themselves).
     for dirpath, _, files in os.walk(args.out):
         for name in files:
             path = os.path.join(dirpath, name)

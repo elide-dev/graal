@@ -6,7 +6,7 @@
 
 1. `mx maven-deploy` writes the artifacts to a local directory.
 2. `apidocs.py jars` renders each documented artifact from its `-sources.jar`. It uses the packages that mx documented (from the `element-list` of mx's javadoc jar), `--snippet-path` set to the suites' source roots, and links to the JDK and to sibling modules.
-3. `apidocs.py fetch-site` downloads every version listed in the live site's `versions.json`, from the site's own `_archive/<version>.tar.gz`. A version with no archive falls back to the doclet-rendered javadoc jars on maven.elide.dev.
+3. `apidocs.py fetch-site` downloads every version listed in the live site's `versions.json`, from the site's own `_archive/<version>.tar.gz` (numbered `.000`, `.001` parts when the archive is over 20 MiB). A version with no archive falls back to the doclet-rendered javadoc jars on maven.elide.dev.
 4. `apidocs.py site --archive` builds the catalog (`dev.elide.apidocs.render.Catalog`) into a new directory, with `_archive/` for the next build.
 5. `wrangler deploy --assets <site>` deploys it from this directory. The Worker is `graal-apidocs` on the Elide account, with the custom domain `graalvm.elide.help`.
 
