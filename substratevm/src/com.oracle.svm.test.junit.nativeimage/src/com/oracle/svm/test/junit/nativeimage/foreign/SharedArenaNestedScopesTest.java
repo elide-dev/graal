@@ -28,7 +28,7 @@ package com.oracle.svm.test.junit.nativeimage.foreign;
 import org.junit.Assert;
 import org.junit.Test;
 
-import com.oracle.svm.core.ForeignSupport;
+import com.oracle.svm.shared.ScopedMemoryAccessSubstitution;
 import com.oracle.svm.shared.AlwaysInline;
 import com.oracle.svm.shared.NeverInline;
 
@@ -59,13 +59,13 @@ public class SharedArenaNestedScopesTest {
     static final class NestedScopes {
 
         @NeverInline("Compile the nested scopes in a graph of their own.")
-        @ForeignSupport.Scoped
+        @ScopedMemoryAccessSubstitution
         static int outerThrowOnTrue(boolean fail) {
             return innerThrowOnTrue(fail);
         }
 
         @AlwaysInline("Nest the inner scope in the outer one.")
-        @ForeignSupport.Scoped
+        @ScopedMemoryAccessSubstitution
         static int innerThrowOnTrue(boolean fail) {
             if (fail) {
                 throw new IllegalStateException();
@@ -74,13 +74,13 @@ public class SharedArenaNestedScopesTest {
         }
 
         @NeverInline("Compile the nested scopes in a graph of their own.")
-        @ForeignSupport.Scoped
+        @ScopedMemoryAccessSubstitution
         static int outerThrowOnFalse(boolean succeed) {
             return innerThrowOnFalse(succeed);
         }
 
         @AlwaysInline("Nest the inner scope in the outer one.")
-        @ForeignSupport.Scoped
+        @ScopedMemoryAccessSubstitution
         static int innerThrowOnFalse(boolean succeed) {
             if (!succeed) {
                 throw new IllegalStateException();
