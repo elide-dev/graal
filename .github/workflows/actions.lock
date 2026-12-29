@@ -87,6 +87,7 @@ workflows:
         - 'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd'
     '.github/workflows/shenandoah-truffle.yml':
         - 'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd'
+        - 'elide-dev/toolchain@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6'
     '.github/workflows/spring-future-defaults.yml': []
     '.github/workflows/spring-template.yml':
         - 'actions/checkout@v7.0.1'
