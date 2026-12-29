@@ -453,10 +453,11 @@ public class FrameInfoQueryResult extends FrameSourceInfo {
 
     public Log log(Log log) {
         fillSourceFieldsIfMissing();
-        String className = (sourceClass != null) ? sourceClass.getName() : "";
         String methodName = (sourceMethodName != null) ? sourceMethodName : "";
-        log.string(className);
-        if (!(className.isEmpty() || methodName.isEmpty())) {
+        if (sourceClass != null) {
+            log.className(sourceClass);
+        }
+        if (!(sourceClass == null || methodName.isEmpty())) {
             log.string(".");
         }
         log.string(methodName);

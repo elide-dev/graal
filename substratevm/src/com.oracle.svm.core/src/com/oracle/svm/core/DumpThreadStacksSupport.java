@@ -66,7 +66,7 @@ public class DumpThreadStacksSupport {
                 try {
                     dumpStack(log, vmThread);
                 } catch (Exception e) {
-                    log.string("Exception during dumpStack: ").string(e.getClass().getName()).newline();
+                    log.string("Exception during dumpStack: ").className(e.getClass()).newline();
                     log.string(e.getMessage()).newline();
                 }
             }

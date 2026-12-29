@@ -255,7 +255,7 @@ public class DebugHelper {
         @CEntryPointOptions(prologue = InitializeReservedRegistersPrologue.class, epilogue = NoEpilogue.class)
         public static void printHub(@SuppressWarnings("unused") IsolateThread thread, Pointer hubPtr) {
             DynamicHub hub = (DynamicHub) hubPtr.toObject();
-            Log.log().string(hub.getName()).newline();
+            Log.log().className(DynamicHub.toClass(hub)).newline();
         }
 
         @Uninterruptible(reason = "Called with a raw object pointer.", calleeMustBe = false)

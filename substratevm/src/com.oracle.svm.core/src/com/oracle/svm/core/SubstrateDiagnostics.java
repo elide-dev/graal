@@ -175,7 +175,7 @@ public class SubstrateDiagnostics {
     public static void printObjectInfo(Log log, Object obj) {
         if (obj instanceof DynamicHub hub) {
             // The object itself is a dynamic hub, so print some information about the hub.
-            log.string("is the hub of ").string(hub.getName());
+            log.string("is the hub of ").className(DynamicHub.toClass(hub));
             return;
         }
 
@@ -185,7 +185,7 @@ public class SubstrateDiagnostics {
         if (obj instanceof Throwable e) {
             log.exception(e, 2);
         } else {
-            log.string(obj.getClass().getName());
+            log.className(obj.getClass());
 
             if (obj instanceof String s) {
                 log.string(": \"").string(s, 60).string("\"");
@@ -380,11 +380,11 @@ public class SubstrateDiagnostics {
     }
 
     private static void dumpException(Log log, DiagnosticThunk thunk, Throwable e) {
-        dumpException(log, thunk.getClass().getName(), e);
+        dumpException(log, DynamicHub.fromClass(thunk.getClass()).getNameNoAllocation(), e);
     }
 
     private static void dumpException(Log log, String currentDumper, Throwable e) {
-        log.newline().string("[!!! Exception while executing ").string(currentDumper).string(": ").string(e.getClass().getName()).string("]");
+        log.newline().string("[!!! Exception while executing ").string(currentDumper).string(": ").className(e.getClass()).string("]");
         log.resetIndentation().newline();
     }
 

@@ -224,6 +224,10 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     @Platforms(Platform.HOSTED_ONLY.class) //
     private final Class<?> hostedJavaClass;
 
+    /** The name during the image build, also when the image stores it in the {@link ClassNamePool}. */
+    @Platforms(Platform.HOSTED_ONLY.class) //
+    private final String hostedName;
+
     /**
      * The name of the class this hub is representing, as defined in {@link Class#getName()}.
      *
@@ -508,7 +512,8 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
                     Class<?> nestHost, String simpleBinaryName, Object declaringClass, String signature, int layerId) {
         this.hostedJavaClass = hostedJavaClass;
         /* Class names must be interned strings according to the Java specification. */
-        this.name = name.intern();
+        this.hostedName = name.intern();
+        this.name = ClassNamePool.isPooledHosted(hostedName) ? null : hostedName;
         this.hubType = hubType;
         this.referenceType = referenceType.getValue();
         this.componentType = componentHub;
@@ -1276,9 +1281,37 @@ public final class DynamicHub implements AnnotatedElement, java.lang.reflect.Typ
     }
 
     @Substitute
-    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
     public String getName() {
-        return name;
+        if (SubstrateUtil.HOSTED) {
+            return hostedName;
+        }
+        String result = getNameIfPresent();
+        if (result == null) {
+            /* A benign race: the names of all threads are the same interned string. */
+            result = ClassNamePool.materialize(this);
+            companion.lazyName = result;
+        }
+        return result;
+    }
+
+    /**
+     * The name of this class, or null if the image stores it in the {@link ClassNamePool} and
+     * {@link #getName} did not create it yet.
+     */
+    /**
+     * Prototype limitation: a reader that must not allocate and has no byte-oriented path yet
+     * (heap dumps, JFR, stack traces in logs) gets a placeholder for a name that was not created.
+     */
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public String getNameNoAllocation() {
+        String result = getNameIfPresent();
+        return (result != null) ? result : "<pooled class name>";
+    }
+
+    @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)
+    public String getNameIfPresent() {
+        String result = name;
+        return (result != null) ? result : companion.lazyName;
     }
 
     @Uninterruptible(reason = "Called from uninterruptible code.", mayBeInlined = true)

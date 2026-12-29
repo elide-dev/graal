@@ -581,7 +581,7 @@ public final class ShenandoahHeap extends Heap {
         if (objectHeader.isEncodedObjectHeader((Word) value)) {
             log.string("is the encoded object header for an object of type ");
             DynamicHub hub = objectHeader.dynamicHubFromObjectHeader((Word) value);
-            log.string(hub.getName());
+            log.className(DynamicHub.toClass(hub));
             return true;
         }
 

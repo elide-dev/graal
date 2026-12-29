@@ -367,7 +367,7 @@ public final class CardTable {
         if (toYoung || requiresFullScan && entry != OLD_ONLY_ENTRY) {
             Pointer cardTableAddress = cardTableStart.add(cardTableIndex);
             Log log = Log.log();
-            log.string("Object ").zhex(Word.objectToUntrackedPointer(parentObject)).string(" (").string(parentObject.getClass().getName()).character(')');
+            log.string("Object ").zhex(Word.objectToUntrackedPointer(parentObject)).string(" (").className(parentObject.getClass()).character(')');
             if (fromImageHeap) {
                 log.string(", which is in the image heap, ");
             } else if (fromMetaspace) {
@@ -377,7 +377,7 @@ public final class CardTable {
             }
 
             log.string("has an object reference at ")
-                            .zhex(reference).string(" that points to ").zhex(referencedObject).string(" (").string(obj.getClass().getName()).string("), ")
+                            .zhex(reference).string(" that points to ").zhex(referencedObject).string(" (").className(obj.getClass()).string("), ")
                             .string("which is in the ").string(requiresFullScan ? "runtime heap" : "young generation").string(". ")
                             .string("However, the card table at ").zhex(cardTableAddress).string(" has state ").signed(entry).string(".").newline();
             return false;

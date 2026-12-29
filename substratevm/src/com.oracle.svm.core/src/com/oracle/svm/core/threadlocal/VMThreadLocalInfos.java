@@ -127,7 +127,7 @@ public class VMThreadLocalInfos {
                     log.redent(false);
                 }
             } else {
-                log.string("unknown class ").string(info.threadLocalClass.getName());
+                log.string("unknown class ").className(info.threadLocalClass);
             }
             log.newline();
         }

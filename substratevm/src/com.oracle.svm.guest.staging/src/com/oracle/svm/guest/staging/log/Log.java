@@ -27,11 +27,15 @@ package com.oracle.svm.guest.staging.log;
 import java.io.PrintStream;
 
 import org.graalvm.nativeimage.c.type.CCharPointer;
+import org.graalvm.word.Pointer;
 import org.graalvm.word.PointerBase;
 import org.graalvm.word.UnsignedWord;
 import org.graalvm.word.WordBase;
 
 import com.oracle.svm.guest.staging.GuestStagingDependencyBridge;
+import com.oracle.svm.guest.staging.core.graal.stackvalue.UnsafeStackValue;
+import com.oracle.svm.guest.staging.core.hub.ClassNamePool;
+import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.shared.Uninterruptible;
 import com.oracle.svm.shared.meta.GuestFold;
 
@@ -110,6 +114,23 @@ public interface Log {
      * Prints all characters in the array, without any platform- or charset-depending conversions.
      */
     Log string(char[] value);
+
+    /**
+     * Prints the name of a class. Unlike {@code string(clazz.getName())}, this never allocates:
+     * the image can store class names in the {@link ClassNamePool} without a {@link String}.
+     */
+    default Log className(Class<?> clazz) {
+        if (clazz == null) {
+            return string("null");
+        }
+        DynamicHub hub = DynamicHub.fromClass(clazz);
+        String name = hub.getNameIfPresent();
+        if (name != null) {
+            return string(name);
+        }
+        CCharPointer buffer = UnsafeStackValue.get(ClassNamePool.LOG_BUFFER_SIZE);
+        return string(buffer, ClassNamePool.decodeTo(hub, (Pointer) buffer, ClassNamePool.LOG_BUFFER_SIZE));
+    }
 
     /**
      * Prints all bytes in the array, without any platform- or charset-depending conversions.
