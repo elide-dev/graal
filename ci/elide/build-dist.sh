@@ -101,6 +101,11 @@ elif [ -n "${ROTE_PLATFORM_PRODUCER:-}" ]; then
   "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/platform-facts.py" "${staged_home}" "${WORKSPACE}/${ROTE_PLATFORM_PRODUCER}"
 fi
 
+if [ "${PLATFORM}" = linux-amd64 ]; then
+  # Keep both regular-file lookup paths. Tar stores each hard-linked payload once.
+  "${MX_PYTHON:-python3}" "${WORKSPACE}/graal/ci/elide/deduplicate-clibraries.py" "${staged_home}"
+fi
+
 case "${PLATFORM}" in
   windows-*)
     ARCHIVE="${NAME}.zip"

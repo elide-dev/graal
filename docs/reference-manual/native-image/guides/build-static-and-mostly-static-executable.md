@@ -89,7 +89,9 @@ With the requirements set up, create the demo.
 The Elide build supports Cosmopolitan 5.1.0 on Linux x64.
 This target uses headless JDK static libraries and produces a single-architecture Actually Portable Executable (APE).
 This build omits the desktop modules and does not implement Linux `epoll`, `eventfd`, `inotify`, or multicast socket operations.
-Use the Elide toolchain 2026.12.3 with its Cosmo add-on.
+By default, `Selector.open()` uses the JDK's `poll` implementation on this target.
+Native Image preserves providers selected at build time through the `java.nio.channels.spi.SelectorProvider` system property or a service configuration.
+Use the Elide toolchain 2026.12.5 with its Cosmo add-on.
 Set `ELIDE_TOOLCHAIN_HOME` to the installed toolchain.
 If you have the Elide Linux x64 distribution with Cosmo support, you can skip the source build.
 Set `GRAALVM_HOME` to the extracted distribution and put the add-on's compiler on your path.
@@ -121,6 +123,28 @@ Truffle NFI can call host functions and pass callbacks.
 Native Image prepares each Cosmo callback in its own writable mapping, then switches the mapping to read-only and executable before exposing it to the host.
 The host C library maintains its own `errno`.
 Applications that use this feature depend on the host libraries they load.
+
+### Package a Cosmopolitan Executable with Quarkus
+
+For a Quarkus 3.33.5.1 Maven project on Linux x64, set `JAVA_HOME` to the GraalVM distribution and put the Cosmo add-on on your path as shown above.
+Use the following options for the portable build only.
+
+```shell
+export JAVA_HOME="$GRAALVM_HOME"
+export PATH="$JAVA_HOME/bin:$PATH"
+mvn -B -DskipTests -Dquarkus.native.enabled=true \
+    -Dquarkus.native.container-build=false \
+    -Dquarkus.native.graalvm-home="$JAVA_HOME" \
+    -Dquarkus.native.additional-build-args=--libc=cosmo,-march=compatibility \
+    -Dquarkus.package.runner-suffix=-runner.com \
+    -Dquarkus.native.debug.enabled=true package
+```
+
+The runner suffix makes Maven look for the same _.com_ file that Native Image produces.
+Enabling debug information prevents Quarkus from running the Linux `objcopy --strip-debug` command on the APE file.
+Allow additional build time and disk space for the separate _.com.dbg_ file.
+Deploy the _target/\*-runner.com_ executable alone.
+For example, if the project name is `simple` and the version is `1`, run `ape-x86_64.elf ./target/simple-1-runner.com`.
 
 ### Build Native Image with Cosmopolitan Support from Source
 

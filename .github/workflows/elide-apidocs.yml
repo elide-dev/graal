@@ -152,7 +152,7 @@ jobs:
         shell: bash
         working-directory: tooling
         env:
-          GRAAL_BUILDBUDDY_API_KEY: ${{ secrets.GRAAL_BUILDBUDDY_API_KEY }}
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
           GRAAL_SOURCE: ${{ github.workspace }}/graal
           GRAAL_VERSION: ${{ steps.meta.outputs.version }}
         run: |

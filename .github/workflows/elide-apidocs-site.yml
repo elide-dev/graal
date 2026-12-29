@@ -9,7 +9,7 @@
 # The job builds the sdk and truffle suites of the tagged commit with mx, deploys their Maven
 # artifacts to a local directory and renders each module from its sources jar
 # (ci/elide/apidocs.py jars, the same step that renders the release's -javadoc.jar files). Older
-# versions come from the live catalog's _archive/ (ci/elide/apidocs.py fetch-site), so every page
+# versions come from their archives in R2 (ci/elide/apidocs.py fetch-site), so every page
 # lists every release.
 #
 # Triggers:
@@ -54,6 +54,9 @@ env:
   DOCLET_SHA256: 4427993424cb80956065d0fb9521d0804206794df6457d194d0f455698893cc1
   WRANGLER_VERSION: 4.169.1
   SITE_URL: https://graalvm.elide.help
+  # Version archives: https://static.elideusercontent.com/graalvm/apidocs-archive/<version>.tar.gz
+  R2_BUCKET: elide-userdata-public
+  R2_ARCHIVE_ROOT: graalvm/apidocs-archive
 
 jobs:
   site:
@@ -218,7 +221,8 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           mapfile -t older < out/versions.txt
-          python3 graal/ci/elide/apidocs.py site --archive --out out/site --doclet "${DOCLET_JAR}" \
+          python3 graal/ci/elide/apidocs.py site --out out/site --doclet "${DOCLET_JAR}" \
+            --archive-out out/archive --archive-replace "${VERSION}" \
             "${VERSION}=out/modules/${VERSION}" "${older[@]}"
           {
             echo "### Catalog"
@@ -235,6 +239,18 @@ jobs:
           name: apidocs-site-${{ steps.meta.outputs.version }}
           path: out/apidocs-site.tar.gz
           retention-days: 14
+
+      # Later builds read each version's rendered modules from here (apidocs.py fetch-site).
+      - name: Upload the version archives to R2
+        if: steps.meta.outputs.deploy == 'true'
+        uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
+        with:
+          path: out/archive
+          target: ${{ env.R2_ARCHIVE_ROOT }}
+          bucket: ${{ env.R2_BUCKET }}
+          account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          access-key-id: ${{ secrets.R2_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SECRET_ACCESS_KEY }}
 
       - name: Deploy to graalvm.elide.help
         if: steps.meta.outputs.deploy == 'true'

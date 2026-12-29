@@ -25,6 +25,8 @@
  */
 package com.oracle.svm.core.posix.cosmo;
 
+import java.nio.channels.spi.SelectorProvider;
+
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -48,6 +50,7 @@ import com.oracle.svm.shared.singletons.traits.BuiltinTraits.AllAccess;
 import com.oracle.svm.shared.singletons.traits.BuiltinTraits.NoLayeredCallbacks;
 import com.oracle.svm.shared.singletons.traits.SingletonLayeredInstallationKind.Duplicable;
 import com.oracle.svm.shared.singletons.traits.SingletonTraits;
+import com.oracle.svm.shared.util.ReflectionUtil;
 
 @AutomaticallyRegisteredFeature
 class CosmoNativeLibraryFeature implements InternalFeature {
@@ -59,6 +62,22 @@ class CosmoNativeLibraryFeature implements InternalFeature {
     @Override
     public void afterRegistration(AfterRegistrationAccess access) {
         CosmoNativeLibrarySupport.initialize();
+    }
+
+    @Override
+    public void duringSetup(DuringSetupAccess access) {
+        /*
+         * Native Image captures the builder's selector provider in the image heap. Cosmopolitan's
+         * libnio implements poll, but its epoll entry points return ENOSYS. Replace only the JDK
+         * default singleton so a provider chosen by property or service keeps its identity, even
+         * when the user explicitly selects the same class as the host default.
+         */
+        Class<?> defaults = ReflectionUtil.lookupClass("sun.nio.ch.DefaultSelectorProvider");
+        SelectorProvider hostDefault = ReflectionUtil.invokeMethod(ReflectionUtil.lookupMethod(defaults, "get"), null);
+        if (hostDefault.getClass().getName().equals("sun.nio.ch.EPollSelectorProvider")) {
+            SelectorProvider portable = (SelectorProvider) ReflectionUtil.newInstance(ReflectionUtil.lookupClass("sun.nio.ch.PollSelectorProvider"));
+            access.registerObjectReplacer(object -> object == hostDefault ? portable : object);
+        }
     }
 }
 

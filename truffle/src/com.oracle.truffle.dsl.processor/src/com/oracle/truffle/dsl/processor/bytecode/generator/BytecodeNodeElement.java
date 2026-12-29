@@ -1739,6 +1739,9 @@ final class BytecodeNodeElement extends AbstractElement {
             b.startAssign("bci").startStaticCall(types.CompilerDirectives, "mergeExplodeKey").string("bci").end(2);
         }
         b.string("loop: ").startWhile().string("true").end().startBlock();
+        // A compiled loop poll can deoptimize and rethrow at the loop header. Dispatch that
+        // exception at the current bytecode just like an exception from the instruction itself.
+        b.startTryBlock();
         if (tier.isCached()) {
             b.lineComment("Detect if a tier-down occurred.");
             b.startIf().string("wasCompiled && ").startStaticCall(types.CompilerDirectives, "inInterpreter").end().end().startBlock();
@@ -1772,7 +1775,6 @@ final class BytecodeNodeElement extends AbstractElement {
             op = BytecodeRootNodeElement.readInstruction("bc", "bci");
         }
 
-        b.startTryBlock();
         b.startSwitch();
 
         if (parent.model.enableThreadedSwitch) {

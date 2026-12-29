@@ -59,6 +59,7 @@ public final class TruffleSafepointInsertionPhase extends Phase {
 
     private final Providers providers;
     private final ResolvedJavaType nodeType;
+    private final ResolvedJavaType bytecodeNodeType;
     private final ResolvedJavaType rootNodeType;
     private final ResolvedJavaType osrRootNodeType;
     private final ResolvedJavaType callTargetClass;
@@ -70,6 +71,7 @@ public final class TruffleSafepointInsertionPhase extends Phase {
     public TruffleSafepointInsertionPhase(KnownTruffleTypes types, Providers providers) {
         this.providers = providers;
         this.nodeType = types.Node;
+        this.bytecodeNodeType = types.BytecodeNode;
         this.rootNodeType = types.RootNode;
         this.osrRootNodeType = types.BaseOSRRootNode;
         this.callTargetClass = types.OptimizedCallTarget;
@@ -225,6 +227,11 @@ public final class TruffleSafepointInsertionPhase extends Phase {
             if (rootNode == null) {
                 return null;
             }
+            // A bytecode index in a guest frame belongs to this executing interpreter. Its
+            // root may already point to another bytecode version after instrumentation.
+            if (bytecodeNodeType != null && bytecodeNodeType.isAssignableFrom(javaType)) {
+                return ConstantNode.forConstant(javaConstant, providers.getMetaAccess());
+            }
         } else {
             // we did not find a truffle node but we arrived at executeRootNode of the call target
             // this is common if the truffle safepoint was inserted into a method end.
@@ -239,6 +246,9 @@ public final class TruffleSafepointInsertionPhase extends Phase {
             JavaConstant loopNode = providers.getConstantReflection().readFieldValue(loopNodeField, rootNode);
             if (loopNode.isNull()) {
                 throw GraalError.shouldNotReachHere(String.format("%s must never be null but is for node %s.", loopNodeField.toString(), rootNode)); // ExcludeFromJacocoGeneratedReport
+            }
+            if (bytecodeNodeType != null && bytecodeNodeType.isAssignableFrom(providers.getMetaAccess().lookupJavaType(loopNode))) {
+                return loopNode;
             }
             return getRootNode(loopNode);
         }

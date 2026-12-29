@@ -38,6 +38,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
@@ -426,9 +427,30 @@ public class GCMXBeanTest {
         if (!GCTestSupport.runInChild(getClass(), "explicitGCReclaimsGarbage", VM_OPTIONS)) {
             return;
         }
+        AtomicBoolean stop = new AtomicBoolean();
+        /*
+         * Start the busy threads before the baseline. A thread that starts while a cycle is
+         * running leaves a mostly empty allocation buffer region in use for the next cycles
+         * (elide-dev/graal#507). With one such region per processor, these regions alone can
+         * exceed the margin of the assertion below.
+         */
+        List<Thread> spinners = new ArrayList<>();
+        CountDownLatch spinning = new CountDownLatch(Runtime.getRuntime().availableProcessors());
+        for (int i = 0; i < Runtime.getRuntime().availableProcessors(); i++) {
+            Thread spinner = new Thread(() -> {
+                spinning.countDown();
+                long count = 0;
+                while (!stop.get()) {
+                    count++;
+                }
+                spinCount += count;
+            });
+            spinner.start();
+            spinners.add(spinner);
+        }
+        spinning.await();
         System.gc();
         long baseline = sumUsed(heapPools(), MemoryPoolMXBean::getUsage);
-        AtomicBoolean stop = new AtomicBoolean();
         Thread requester = new Thread(() -> {
             while (!stop.get()) {
                 System.gc();
@@ -441,18 +463,6 @@ public class GCMXBeanTest {
             }
         });
         requester.start();
-        List<Thread> spinners = new ArrayList<>();
-        for (int i = 0; i < Runtime.getRuntime().availableProcessors(); i++) {
-            Thread spinner = new Thread(() -> {
-                long count = 0;
-                while (!stop.get()) {
-                    count++;
-                }
-                spinCount += count;
-            });
-            spinner.start();
-            spinners.add(spinner);
-        }
         try {
             for (int i = 0; i < 25; i++) {
                 sink = allocateLive();

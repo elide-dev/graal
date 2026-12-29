@@ -10,6 +10,12 @@ work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 cd "$work"
 cat >CosmoProbe.java <<'JAVA'
+import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -36,6 +42,41 @@ public class CosmoProbe {
         }
         if (sum != -32640) {
             throw new AssertionError("incorrect checksum " + sum);
+        }
+    }
+
+    private static void checkSelector() throws Exception {
+        try (var server = ServerSocketChannel.open()) {
+            server.bind(new InetSocketAddress("127.0.0.1", 0));
+            var selector = Selector.open();
+            try (selector; var client = SocketChannel.open(server.getLocalAddress()); var peer = server.accept()) {
+                peer.configureBlocking(false);
+                var key = peer.register(selector, SelectionKey.OP_READ);
+                long start = System.nanoTime();
+                if (selector.select(50) != 0 || System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(10)) {
+                    throw new AssertionError("selector did not wait on an idle socket");
+                }
+
+                // Wakeup must work whether the other thread has entered select yet or not.
+                var waiting = new FutureTask<Integer>(() -> selector.select(10000));
+                Thread.ofPlatform().start(waiting);
+                selector.wakeup();
+                if (waiting.get(5, TimeUnit.SECONDS) != 0 || selector.selectNow() != 0) {
+                    throw new AssertionError("unexpected readiness after wakeup");
+                }
+
+                client.write(ByteBuffer.wrap(new byte[]{42}));
+                if (selector.select(5000) != 1 || !selector.selectedKeys().contains(key) || !key.isReadable()) {
+                    throw new AssertionError("missing socket read readiness");
+                }
+                var data = ByteBuffer.allocate(1);
+                if (peer.read(data) != 1 || data.get(0) != 42) {
+                    throw new AssertionError("incorrect socket data");
+                }
+            }
+            if (selector.isOpen()) {
+                throw new AssertionError("selector did not close");
+            }
         }
     }
 
@@ -72,6 +113,7 @@ public class CosmoProbe {
         if (add(20, 22) != 42) {
             throw new AssertionError("JNI_OnLoad or native call failed");
         }
+        checkSelector();
         checkCollection();
         System.out.println("Cosmo probe passed");
     }

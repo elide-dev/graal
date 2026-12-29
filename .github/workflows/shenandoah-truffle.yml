@@ -66,6 +66,19 @@ jobs:
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -q
           apt-get install -y -q --no-install-recommends build-essential zlib1g-dev libssl-dev git curl ca-certificates python3 unzip zip xz-utils cmake ninja-build pkg-config
+      # Releases build the collector with this clang. Tests must link the same compiler's code:
+      # GCC-built archives skip the clang-only paths (elide-dev/labs-openjdk#29).
+      - name: Install Elide toolchain (Linux AMD64)
+        if: matrix.runtime
+        uses: elide-dev/toolchain/action@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6  # v2026.12.5
+        with:
+          version: "2026.12.5"
+          target: x86_64-unknown-linux-gnu
+      - name: Build static libraries with the release compiler (Linux AMD64)
+        if: matrix.runtime
+        run: |
+          "${ELIDE_TOOLCHAIN_HOME}/bin/clang" --version
+          echo "SVM_LTO_CC=${ELIDE_TOOLCHAIN_HOME}/bin/clang" >> "${GITHUB_ENV}"
       - name: Check native build tools (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -80,7 +93,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: elide-dev/labs-openjdk
-          ref: a375ac59b5170968a83400df67b4888ff35c7fdb # 25.7-b28, ABI 250700, adaptive-svm and Truffle activity hooks
+          ref: 77647f14b44b6e75634324d79e4dadf685967c96 # 25.7-b28, ABI 250700, wide image root scan fix, clang-built debug archives, aged regions in global cycles
           path: labs-openjdk
       - name: Determine mx version
         run: echo "MX_VERSION=$(python3 -c "import json; print(json.load(open('graal/common.json'))['mx_version'])")" >> "${GITHUB_ENV}"

@@ -28,19 +28,19 @@ mise exec -- bazel test @graal//truffle:sl.test.Fibonacci
 ```
 
 You can also run `bazelisk` directly with the same arguments.
-Both commands select native [Banda 9.3.3 with TruffleStar Preview 4](https://github.com/elide-dev/banda/releases/tag/v9.3.3-trufflestar.4).
+Both commands select native [Banda 9.4.0 with TruffleStar Preview 9](https://github.com/elide-dev/banda/releases/tag/v9.4.0-trufflestar.9).
 The launcher downloads a pinned [rules_mx](https://github.com/elide-dev/rules_mx) workspace and generates Bazel targets from your working tree, including local edits.
 Set `BAZEL_OUTPUT_USER_ROOT` to choose a cache directory with room for the toolchains and generated files.
 Use `mx` for the full distribution and suite-specific gates.
 
 ### BuildBuddy
 
-**All [GraalVM BuildBuddy](https://graalvm.buildbuddy.io) invocations are public.**
+**All GraalVM invocations in the elide-dev [BuildBuddy](https://app.buildbuddy.io) organization are public.**
 Anyone with the link can see build output, source metadata, timing profiles, and compact execution logs.
 Keep private values out of action arguments and environments.
 Use `GRAAL_BAZEL_REMOTE=off` for private work.
 
-To enable BuildBuddy, set `GRAAL_BUILDBUDDY_API_KEY` or point this Git clone at your project credentials.
+To enable BuildBuddy, set `BUILDBUDDY_API_KEY` to an elide-dev organization key or point this Git clone at your credentials.
 
 ```shell
 git config --local graal.buildbuddyConfig /path/to/your/bazelrc
@@ -51,10 +51,11 @@ It uses the key for both the build event service and remote execution.
 Keep the file private.
 
 ```bazelrc
-common --remote_header=x-buildbuddy-api-key=<project-key>
+common --remote_header=x-buildbuddy-api-key=<organization-key>
 ```
 
-On Linux x86-64, the launcher uses up to 32 concurrent actions on BuildBuddy's shared executors.
+On Linux x86-64, the launcher uses up to 100 concurrent actions on Elide's self-hosted executors (pool _bb-native-standard_) through the `rbe.elide.dev` gateway.
+Add `--config=bb-direct` to bypass the gateway.
 Linux ARM64 and macOS ARM64 use the remote cache with local execution.
 Without a project key, builds run locally.
 You can override automatic selection with `GRAAL_BAZEL_REMOTE=rbe`, `cache`, or `off`.

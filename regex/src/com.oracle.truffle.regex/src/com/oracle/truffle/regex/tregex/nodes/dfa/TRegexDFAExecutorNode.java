@@ -753,9 +753,15 @@ public final class TRegexDFAExecutorNode extends TRegexExecutorNode {
                             if (isUTF16()) {
                                 boolean mustDecode = codeRange.isSupersetOf(TruffleString.CodeRange.VALID) && DFAState.utf16MustDecode(dfaRecords, stateRef);
                                 CompilerAsserts.partialEvaluationConstant(mustDecode);
+                                // An interpreter-only scan bypasses these branches. Speculating on
+                                // their profiles would repeatedly deoptimize the compiled loop.
+                                boolean profile = !DFAState.usesScalarIndexOfInInterpreter(dfaRecords, stateRef);
+                                CompilerAsserts.partialEvaluationConstant(profile);
                                 if (mustDecode && injectBranchProbability(ASTRAL_PROBABILITY, inputUTF16IsHighSurrogate(c)) &&
                                                 (isCodeRangeValid || injectBranchProbability(LIKELY_PROBABILITY, inputHasNext(locals, locals.getNextIndex())))) {
-                                    getAstralProfile().enter();
+                                    if (profile) {
+                                        getAstralProfile().enter();
+                                    }
                                     int c2 = inputReadRaw(locals, locals.getNextIndex());
                                     if (isCodeRangeValid || injectBranchProbability(LIKELY_PROBABILITY, inputUTF16IsLowSurrogate(c2))) {
                                         assert inputUTF16IsLowSurrogate(c2);
@@ -782,7 +788,9 @@ public final class TRegexDFAExecutorNode extends TRegexExecutorNode {
                                         }
                                     }
                                 } else if (bmpRefs != SequentialMatchers.NO_LANE && codeRange.isSupersetOf(TruffleString.CodeRange.BMP)) {
-                                    getBMPProfile().enter();
+                                    if (profile) {
+                                        getBMPProfile().enter();
+                                    }
                                     for (int i = 0; i < transitionCount; i++) {
                                         if (match(encodedMatchers, sequentialMatcherRecords, bmpRefs, i, c)) {
                                             ip = DFAState.getSuccessor(dfaRecords, stateRef, i);

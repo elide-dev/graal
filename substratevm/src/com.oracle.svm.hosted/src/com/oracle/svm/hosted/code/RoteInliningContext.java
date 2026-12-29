@@ -69,12 +69,12 @@ public final class RoteInliningContext extends HighTierContext {
     }
 
     /**
-     * Analysis discovers callees concurrently. Order equally likely synthetic targets before
-     * either hosted inliner sees them, so inlining decisions and the archived graph agree.
-     * Preserve the original order for ordinary builds and never reorder measured profiles.
+     * Analysis discovers callees concurrently. The inliner may consider only a prefix of the
+     * targets, so order equally likely synthetic callees even when no archive is requested.
+     * This keeps ordinary builds and archived graphs consistent. Measured profiles are separate.
      */
     public static Comparator<JavaMethodProfile.ProfiledMethod> syntheticMethodOrder() {
-        if (!RoteCompilationCache.DEPENDENCIES || !RoteCompilationCache.supportsCodeArchives()) {
+        if (!RoteCompilationCache.supportsCodeArchives()) {
             return null;
         }
         return (a, b) -> HostedUniverse.METHOD_COMPARATOR.compare((HostedMethod) a.getMethod(), (HostedMethod) b.getMethod());

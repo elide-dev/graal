@@ -15,6 +15,7 @@ workflows:
         - 'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd'
         - 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1'
         - 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+        - 'elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff'
     '.github/workflows/elide-apidocs.yml':
         - 'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd'
         - 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
@@ -86,6 +87,7 @@ workflows:
         - 'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd'
     '.github/workflows/shenandoah-truffle.yml':
         - 'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd'
+        - 'elide-dev/toolchain@acef6ee8dc25b591ec77ed81ff1a9837ad5ecfa6'
     '.github/workflows/spring-future-defaults.yml': []
     '.github/workflows/spring-template.yml':
         - 'actions/checkout@v7.0.1'

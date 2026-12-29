@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2023, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -44,6 +44,7 @@ package com.oracle.truffle.api.strings.test.ops;
 import static com.oracle.truffle.api.strings.TruffleString.Encoding.BYTES;
 import static com.oracle.truffle.api.strings.TruffleString.Encoding.ISO_8859_1;
 import static com.oracle.truffle.api.strings.TruffleString.Encoding.US_ASCII;
+import static com.oracle.truffle.api.strings.TruffleString.Encoding.UTF_16;
 import static com.oracle.truffle.api.strings.TruffleString.Encoding.UTF_16BE;
 import static com.oracle.truffle.api.strings.TruffleString.Encoding.UTF_16LE;
 import static com.oracle.truffle.api.strings.TruffleString.Encoding.UTF_32;
@@ -231,6 +232,20 @@ public class TStringByteIndexOfCodePointSetTest extends TStringTestBase {
             }
         }
         return -1;
+    }
+
+    @Test
+    public void testUtf16RangeGaps() {
+        TruffleString.CodePointSet set = TruffleString.CodePointSet.fromRanges(new int[]{'d', 'f', 0xd800, 0xdfff, 0x10002, 0x10004}, UTF_16);
+        String pair = "\ud800\udc00";
+        String prefix = "abcgh" + pair + "\ud800\udc01\ud800\udc05" + pair + "c";
+        int end = prefix.length() * 2;
+        for (String match : new String[]{"d", "f", "\ud800", "\udfff", "\ud800\udc02", "\ud800\udc04"}) {
+            TruffleString s = TruffleString.fromJavaStringUncached(prefix + match + prefix, UTF_16);
+            checkEqual(-1, node.execute(s, 0, end, set));
+            checkEqual(end, node.execute(s, 2, s.byteLength(UTF_16), set));
+            checkEqual(-1, node.execute(s, end + match.length() * 2, s.byteLength(UTF_16), set));
+        }
     }
 
     @Test

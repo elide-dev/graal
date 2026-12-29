@@ -97,6 +97,7 @@ import com.oracle.truffle.api.TruffleLogger;
 import com.oracle.truffle.api.TruffleOptions;
 import com.oracle.truffle.api.TruffleRuntime;
 import com.oracle.truffle.api.TruffleSafepoint;
+import com.oracle.truffle.api.bytecode.BytecodeNode;
 import com.oracle.truffle.api.dsl.InlineSupport;
 import com.oracle.truffle.api.dsl.Specialization;
 import com.oracle.truffle.api.frame.FrameDescriptor;
@@ -416,6 +417,7 @@ public abstract class OptimizedTruffleRuntime implements TruffleRuntime, Truffle
                         ConditionProfile.class,
                         Objects.class,
                         TruffleSafepoint.class,
+                        BytecodeNode.class,
                         BaseOSRRootNode.class,
                         TruffleString.class,
                         AbstractTruffleString.class,
