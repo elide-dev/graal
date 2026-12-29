@@ -54,5 +54,6 @@ permissions:
 
 jobs:
   call-template:
-    if: github.event_name != 'schedule' || github.repository == 'oracle/graal'
+    # Upstream's framework and metadata tests run only in oracle/graal.
+    if: github.repository == 'oracle/graal'
     uses: './.github/workflows/spring-template.yml'
