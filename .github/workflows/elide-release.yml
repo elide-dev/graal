@@ -1115,6 +1115,13 @@ jobs:
           for repo in graaljs graalpython replay; do
             python3 graal-ci/check-maven-closure.py "stage/${repo}/${VERSION}"
           done
+      - name: Write SHA-256 and SHA-512 checksums for every Maven file
+        shell: bash
+        run: |
+          # mx maven-deploy writes only MD5 and SHA-1. This runs after the last step that
+          # changes the repositories, and covers the component repositories too.
+          python3 graal-ci/write-maven-checksums.py "stage/${VERSION}" \
+            "stage/graaljs/${VERSION}" "stage/graalpython/${VERSION}" "stage/replay/${VERSION}"
       - name: Upload graaljs to R2
         if: needs.meta.outputs.publish == 'true'
         uses: elide-tools/r2-upload-action@b59314040b32715ae31337cdbb7418582ade7cff  # main
@@ -1173,6 +1180,11 @@ jobs:
               for root in "${VERSION}" "${repo}/${VERSION}"; do
                 curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}" -o "${RUNNER_TEMP}/published${suffix}"
                 cmp "stage/${VERSION}/${file}" "${RUNNER_TEMP}/published${suffix}"
+                for algorithm in sha256 sha512; do
+                  published=$(curl --retry 4 --retry-all-errors -fsSL "${PUBLIC_BASE}/${root}/${file}.${algorithm}")
+                  actual=$("${algorithm}sum" "${RUNNER_TEMP}/published${suffix}" | cut -d' ' -f1)
+                  [ "${published}" = "${actual}" ] || { echo "::error::${root}/${file}.${algorithm} does not match the published file"; exit 1; }
+                done
               done
             done
           done
