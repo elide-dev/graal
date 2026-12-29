@@ -52,6 +52,8 @@ import com.oracle.svm.guest.staging.core.headers.LibCSupport;
 import com.oracle.svm.guest.staging.core.headers.LibMSupport;
 import com.oracle.svm.guest.staging.core.headers.WindowsAPIsSupport;
 import com.oracle.svm.guest.staging.core.heap.GCCauseSupport;
+import com.oracle.svm.guest.staging.core.locks.PlatformLockingSupport;
+import com.oracle.svm.guest.staging.core.locks.VMLockSupport;
 import com.oracle.svm.guest.staging.core.log.StdErrWriter;
 import com.oracle.svm.guest.staging.core.stack.StackOverflowCheck;
 import com.oracle.svm.guest.staging.core.thread.ThreadCpuTimeSupport;
@@ -135,12 +137,17 @@ final class GuestImageGeneratorSupport {
      * their own registrations (for example, Web Image's stack bounds implementation).
      */
     static void installPlatformRuntimeSupport() {
+        if (ImageLayerBuildingSupport.firstImageBuild()) {
+            GuestImageSingletonSupport.add(VMLockSupport.class, JVMCIReflectionUtil.newInstance(GuestAccess.get().lookupType(VMLockSupport.class)));
+        }
         if (Platform.includedIn(Platform.LINUX.class) || Platform.includedIn(Platform.DARWIN.class)) {
             boolean cosmo = CosmoLibC.NAME.equals(SubstrateOptions.UseLibC.getValue());
             if (cosmo) {
+                installPlatformSingleton(PlatformLockingSupport.class, "com.oracle.svm.core.posix.cosmo.CosmoLockingSupport");
                 installPlatformSingleton(StackOverflowCheck.PlatformSupport.class, "com.oracle.svm.core.posix.cosmo.CosmoStackOverflowSupport");
                 installPlatformSingleton(ThreadCpuTimeSupport.class, "com.oracle.svm.core.posix.cosmo.CosmoThreadCpuTimeSupport");
             } else if (Platform.includedIn(Platform.LINUX.class)) {
+                installPlatformSingleton(PlatformLockingSupport.class, "com.oracle.svm.guest.staging.core.posix.linux.LinuxLockingSupport");
                 installPlatformSingleton(StackOverflowCheck.PlatformSupport.class, "com.oracle.svm.guest.staging.core.posix.linux.LinuxStackOverflowSupport");
                 installPlatformSingleton(ThreadCpuTimeSupport.class, "com.oracle.svm.guest.staging.core.posix.linux.LinuxThreadCpuTimeSupport", type -> {
                     GuestAccess access = GuestAccess.get();
@@ -148,6 +155,7 @@ final class GuestImageGeneratorSupport {
                     return access.invoke(ctor, null, JavaConstant.forBoolean(!SubstrateOptions.GraalOS.getValue()));
                 });
             } else {
+                installPlatformSingleton(PlatformLockingSupport.class, "com.oracle.svm.guest.staging.core.posix.darwin.DarwinLockingSupport");
                 installPlatformSingleton(StackOverflowCheck.PlatformSupport.class, "com.oracle.svm.guest.staging.core.posix.darwin.DarwinStackOverflowSupport");
                 installPlatformSingleton(ThreadCpuTimeSupport.class, "com.oracle.svm.guest.staging.core.posix.darwin.DarwinThreadCpuTimeSupport");
             }
@@ -155,6 +163,7 @@ final class GuestImageGeneratorSupport {
             installPlatformSingleton(LibMSupport.class, "com.oracle.svm.guest.staging.core.posix.PosixLibMSupport");
             installPlatformSingleton(PlatformTimeUtils.class, cosmo ? "com.oracle.svm.core.posix.cosmo.CosmoPlatformTimeUtils" : "com.oracle.svm.guest.staging.core.posix.PosixPlatformTimeUtils");
         } else if (Platform.includedIn(Platform.WINDOWS.class)) {
+            installPlatformSingleton(PlatformLockingSupport.class, "com.oracle.svm.guest.staging.core.windows.WindowsLockingSupport");
             installPlatformSingleton(StackOverflowCheck.PlatformSupport.class, "com.oracle.svm.guest.staging.core.windows.WindowsStackOverflowSupport");
             installPlatformSingleton(ThreadCpuTimeSupport.class, "com.oracle.svm.guest.staging.core.windows.WindowsThreadCpuTimeSupport");
             installPlatformSingleton(WindowsAPIsSupport.class, "com.oracle.svm.guest.staging.core.windows.WindowsAPIsSupport");

@@ -47,8 +47,8 @@ import com.oracle.svm.core.gc.shared.NativeGCVMOperationSupport.NativeGCVMOperat
 import com.oracle.svm.core.gc.shenandoah.nativelib.ShenandoahLibrary;
 import com.oracle.svm.core.heap.VMOperationInfo;
 import com.oracle.svm.core.heap.VMOperationInfos;
-import com.oracle.svm.core.locks.VMCondition;
-import com.oracle.svm.core.locks.VMMutex;
+import com.oracle.svm.guest.staging.core.locks.VMCondition;
+import com.oracle.svm.guest.staging.core.locks.VMMutex;
 import com.oracle.svm.core.thread.ThreadStatusTransition;
 import com.oracle.svm.core.thread.VMOperationControl;
 
