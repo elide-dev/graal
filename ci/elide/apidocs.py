@@ -4,7 +4,7 @@
   apidocs.py jars  --repo <maven-repo> --version <v> --doclet <elide-doclet.jar> --out <dir> [...]
   apidocs.py fetch --maven-url <url> --version <v> --out <dir> [--module ...]
   apidocs.py fetch-site --out <dir> [--url https://graalvm.elide.help] [--skip <v>]
-  apidocs.py site  --out <dir> --doclet <jar> [--archive] <v>=<modules-dir> [<v>=<modules-dir> ...]
+  apidocs.py site  --out <dir> --doclet <jar> [--archive-out <dir>] <v>=<modules-dir> [<v>=<modules-dir> ...]
 
 `jars` regenerates every real `-javadoc.jar` that `mx maven-deploy` wrote into a Maven repository
 directory with the doclet: same packages (mx's element-list), sources from the artifact's
@@ -16,7 +16,7 @@ document keeps mx's standard javadoc jar, with a warning; `--strict` makes that 
 Maven repository and unpacks the ones the doclet rendered (they carry api.json).
 
 `fetch-site` downloads every version the live catalog lists (versions.json) from the catalog's
-own _archive/<v>.tar.gz, falling back to `fetch`, and prints VERSION=DIR lines for `site`.
+archive in R2 (or the catalog's own _archive/<v>.tar.gz), falling back to `fetch`, and prints VERSION=DIR lines for `site`.
 
 `site` builds the versioned catalog (dev.elide.apidocs.render.Catalog) from per-version module
 directories, newest version first.
@@ -61,8 +61,9 @@ SITE_MODULES = {
 
 POM = "{http://maven.apache.org/POM/4.0.0}"
 ASSET_LIMIT = 25 * 1024 * 1024
-# A version's archive is stored in parts of this size once it is larger, well under the asset limit.
-ARCHIVE_PART = 20 * 1024 * 1024
+# Each version's rendered modules, as input for later catalog builds: objects in the R2 bucket
+# behind static.elideusercontent.com (elide-userdata-public, prefix graalvm/apidocs-archive).
+ARCHIVE_URL = "https://static.elideusercontent.com/graalvm/apidocs-archive"
 
 
 # Python's default User-Agent (Python-urllib/<version>) gets HTTP 403 from Cloudflare's bot
@@ -70,8 +71,9 @@ ARCHIVE_PART = 20 * 1024 * 1024
 USER_AGENT = "elide-apidocs/1.0"
 
 
-def urlopen(url, timeout):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=timeout)
+def urlopen(url, timeout, method="GET"):
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method=method)
+    return urllib.request.urlopen(request, timeout=timeout)
 
 
 def log(message):
@@ -385,42 +387,23 @@ def cmd_fetch(args):
     log(f"{args.version}: {len(fetched)} modules in {out}")
 
 
-def download_archive(url, archive):
-    """One file, or the numbered parts that split_archive wrote for a large archive."""
-    with open(archive, "wb") as f:
-        try:
-            with urlopen(url, timeout=300) as r:
-                shutil.copyfileobj(r, f)
-            return
-        except urllib.error.HTTPError:
-            pass
-        part = 0
-        while True:
-            try:
-                with urlopen(f"{url}.{part:03d}", timeout=300) as r:
-                    shutil.copyfileobj(r, f)
-            except urllib.error.HTTPError:
-                if part == 0:
-                    raise
-                return
-            part += 1
+def download(url, path):
+    with urlopen(url, timeout=300) as r, open(path, "wb") as f:
+        shutil.copyfileobj(r, f)
 
 
-def split_archive(archive):
-    """Workers static assets take files of at most 25 MiB: keep a larger archive as numbered parts."""
-    if os.path.getsize(archive) <= ARCHIVE_PART:
-        return
-    with open(archive, "rb") as f:
-        part = 0
-        while chunk := f.read(ARCHIVE_PART):
-            with open(f"{archive}.{part:03d}", "wb") as out:
-                out.write(chunk)
-            part += 1
-    os.remove(archive)
+def published(url):
+    try:
+        with urlopen(url, timeout=60, method="HEAD"):
+            return True
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
 
 
 def cmd_fetch_site(args):
-    """Each version the live catalog lists, from its _archive/, else from the Maven javadoc jars."""
+    """Each version the live catalog lists, from its archive, else from the Maven javadoc jars."""
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     try:
@@ -439,12 +422,16 @@ def cmd_fetch_site(args):
         target = os.path.join(out, version)
         archive = os.path.join(out, f"{version}.tar.gz")
         try:
-            download_archive(f"{args.url.rstrip('/')}/_archive/{version}.tar.gz", archive)
+            try:
+                download(f"{args.archive_url.rstrip('/')}/{version}.tar.gz", archive)
+            except urllib.error.HTTPError:
+                # Versions published before the archives moved to R2 are still on the site.
+                download(f"{args.url.rstrip('/')}/_archive/{version}.tar.gz", archive)
             with tarfile.open(archive) as tar:
                 tar.extractall(target, filter="data")
             os.remove(archive)
         except urllib.error.HTTPError:
-            warn(f"{version}: no archive on {args.url}; trying the Maven javadoc jars")
+            warn(f"{version}: no archive on {args.archive_url} or {args.url}; trying the Maven javadoc jars")
             cmd_fetch(argparse.Namespace(maven_url=args.maven_url, version=version, out=target, module=None))
         with open(os.path.join(target, "modules.json")) as f:
             if json.load(f):
@@ -486,12 +473,17 @@ def cmd_site(args):
                        check=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    if args.archive:
+    if args.archive_out:
         # The catalog rewrites every page, so the next build needs each version's rendered modules
-        # as the doclet wrote them: the site keeps them under _archive/ (see fetch-site).
-        archive_dir = os.path.join(args.out, "_archive")
+        # as the doclet wrote them. They go to R2 (ARCHIVE_URL), not into the site: one archive is
+        # about as large as a Workers static asset may be. Write the ones R2 lacks, and the ones
+        # this build rendered again.
+        archive_dir = os.path.abspath(args.archive_out)
         os.makedirs(archive_dir, exist_ok=True)
         for v in versions:
+            if v["id"] not in (args.archive_replace or []) and \
+                    published(f"{args.archive_url.rstrip('/')}/{v['id']}.tar.gz"):
+                continue
             with tarfile.open(os.path.join(archive_dir, f"{v['id']}.tar.gz"), "w:gz") as tar:
                 for module, directory in v["modules"].items():
                     artifact = SITE_MODULES[module].split(":")[1]
@@ -501,9 +493,7 @@ def cmd_site(args):
                 info = tarfile.TarInfo("modules.json")
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
-            split_archive(os.path.join(archive_dir, f"{v['id']}.tar.gz"))
-    # Workers static assets take files of at most 25 MiB. The archives come closest, so the large
-    # ones are split (the link-preview images of one version are over 20 MiB by themselves).
+    # Workers static assets take files of at most 25 MiB.
     for dirpath, _, files in os.walk(args.out):
         for name in files:
             path = os.path.join(dirpath, name)
@@ -550,12 +540,15 @@ def main():
     site.add_argument("--doclet", required=True)
     site.add_argument("--title", default="Elide GraalVM API reference")
     site.add_argument("--latest")
-    site.add_argument("--archive", action="store_true", help="keep each version's modules under _archive/")
+    site.add_argument("--archive-out", help="write the version archives that R2 lacks to this directory, for upload")
+    site.add_argument("--archive-url", default=ARCHIVE_URL)
+    site.add_argument("--archive-replace", action="append", help="a version to archive even if R2 has it")
     site.add_argument("versions", nargs="+", metavar="VERSION=DIR")
     site.set_defaults(func=cmd_site)
 
     fetch_site = sub.add_parser("fetch-site", help="download the versions the live catalog lists")
     fetch_site.add_argument("--url", default=SITE_URL)
+    fetch_site.add_argument("--archive-url", default=ARCHIVE_URL)
     fetch_site.add_argument("--maven-url", default="https://maven.elide.dev/gvm-elide")
     fetch_site.add_argument("--out", required=True)
     fetch_site.add_argument("--skip", action="append", help="a version not to fetch (the one being built)")
