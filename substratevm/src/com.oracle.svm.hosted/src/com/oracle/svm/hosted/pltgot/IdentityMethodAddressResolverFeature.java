@@ -52,7 +52,7 @@ import com.oracle.svm.shared.singletons.traits.SingletonTraits;
  * An example dynamic method address resolver implementation.
  *
  * The code of all reachable methods is located in the text section of the generated image. This
- * resolver introduces another section ('.svm_methodtable') that contains absolute addresses of
+ * resolver introduces another section ({@link #SVM_METHODTABLE}) that contains absolute addresses of
  * methods whose address is dynamically resolved. The methodtable section is the same size as the
  * GOT, and the index of any method is the same in both. This feature registers the
  * {@link IdentityMethodAddressResolver} resolver that, when a method is called for the first time,
@@ -70,13 +70,13 @@ public class IdentityMethodAddressResolverFeature implements InternalFeature {
 
     protected class IdentityMethodAddressResolverSupport implements MethodAddressResolutionSupport {
         @Override
-        public boolean shouldCallViaPLTGOT(@SuppressWarnings("unused") SharedMethod caller, SharedMethod callee) {
-            return HostedPLTGOTConfiguration.canBeCalledViaPLTGOT(callee);
+        public boolean shouldRewriteImageHeapRefViaPLTGOT(SharedMethod callee) {
+            return HostedPLTGOTConfiguration.canCallViaPLTGOT(callee);
         }
 
         @Override
-        public boolean shouldCallViaPLTGOT(SharedMethod callee) {
-            return HostedPLTGOTConfiguration.canBeCalledViaPLTGOT(callee);
+        public boolean shouldCallViaPLTGOT(@SuppressWarnings("unused") SharedMethod compilationRoot, SharedMethod callee) {
+            return HostedPLTGOTConfiguration.canCallViaPLTGOT(callee);
         }
 
         @Override
@@ -134,7 +134,7 @@ public class IdentityMethodAddressResolverFeature implements InternalFeature {
              * targets. MethodRef objects only describe original methods, so emit symbol relocations
              * directly instead of representing these internal code addresses as MethodPointers.
              */
-            HostedMethod target = NativeImage.getMethodRefTargetMethod(image.getHeap().hMetaAccess, (HostedMethod) got[gotEntryNo]);
+            HostedMethod target = NativeImage.replaceMethodRefTargetIfNotCompiled(image.getHeap().hMetaAccess, (HostedMethod) got[gotEntryNo]);
             offsetsSectionBufferImpl.markRelocationSite(gotEntryNo * wordSize, relocationKind, NativeImage.localSymbolNameForMethod(target), 0);
         }
     }
