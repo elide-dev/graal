@@ -51,28 +51,13 @@ public final class IdentitySymbolEncoder implements SymbolEncoder {
     }
 
     @Override
-    public String encodeSourceFile(String sourceFileName, Class<?> clazz) {
-        return sourceFileName;
-    }
-
-    @Override
     public String encodeSourceFile(String sourceFileName, ResolvedJavaType type) {
         return sourceFileName;
     }
 
     @Override
-    public String encodeMethod(String methodName, Class<?> clazz) {
-        return methodName;
-    }
-
-    @Override
     public String encodeMethod(String methodName, ResolvedJavaType type) {
         return methodName;
-    }
-
-    @Override
-    public String encodeField(String fieldName, Class<?> clazz) {
-        return fieldName;
     }
 
     @Override
