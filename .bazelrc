@@ -24,12 +24,12 @@ test --test_output=errors
 test --nozip_undeclared_test_outputs
 test --remote_download_regex=.*/testlogs/.*
 
-# Use the GraalVM tenant for all services. Never select the rules_mx tenant or a private pool.
-build:graal-cache --bes_results_url=https://graalvm.buildbuddy.io/invocation/
-build:graal-cache --bes_backend=grpcs://graalvm.buildbuddy.io
-build:graal-cache --remote_cache=grpcs://graalvm.buildbuddy.io
+# Use the elide-dev BuildBuddy organization for all services, like elide-dev/truffledata. The API key selects it.
+build:graal-cache --bes_results_url=https://app.buildbuddy.io/invocation/
+build:graal-cache --bes_backend=grpcs://remote.buildbuddy.io
+build:graal-cache --remote_cache=grpcs://remote.buildbuddy.io
 build:graal-cache --remote_instance_name=elide-dev/graal
-build:graal-cache --experimental_remote_downloader=grpcs://graalvm.buildbuddy.io
+build:graal-cache --experimental_remote_downloader=grpcs://remote.buildbuddy.io
 build:graal-cache --experimental_remote_downloader_local_fallback
 build:graal-cache --remote_cache_compression
 build:graal-cache --experimental_remote_cache_chunking
@@ -40,9 +40,14 @@ build:graal-cache --remote_download_outputs=minimal
 # rules_mx supplies the pinned Linux AMD64 platform and local execution for host-only actions.
 build:remote --config=graal-cache
 build:remote --config=rbe
-build:remote --remote_executor=grpcs://graalvm.buildbuddy.io
-build:remote --remote_exec_header=x-buildbuddy-platform.use-self-hosted-executors=false
-build:remote --jobs=32
+# Route actions through the Elide gateway to the self-hosted Linux AMD64 pool, like elide-dev/truffledata.
+# Request the pool explicitly, independent of the BuildBuddy organization default.
+build:remote --remote_executor=grpcs://rbe.elide.dev
+build:remote --remote_exec_header=x-buildbuddy-platform.use-self-hosted-executors=true
+build:remote --remote_exec_header=x-buildbuddy-platform.Pool=bb-native-standard
+build:remote --jobs=100
+# Apply after the remote profile to bypass the gateway while keeping self-hosted execution.
+build:bb-direct --remote_executor=grpcs://remote.buildbuddy.io
 build:remote --experimental_remote_mark_tool_inputs
 build:remote --experimental_inmemory_jdeps_files
 build:remote --experimental_inmemory_dotd_files

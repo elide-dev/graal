@@ -39,7 +39,7 @@ class BazelLauncherTest(unittest.TestCase):
             rc = Path(directory) / "user.bazelrc"
             with patch.dict(key.__globals__, ROOT=rc.parent), patch("subprocess.run") as config:
                 config.return_value.stdout = ""
-                os.environ["BUILDBUDDY_API_KEY"] = "other-organization"
+                os.environ["GRAAL_BUILDBUDDY_API_KEY"] = "other-organization"
                 self.assertEqual(key(), "")
                 for prefix in ("", "x-buildbuddy-api-key="):
                     rc.write_text(f"common --remote_header={prefix}project-key\n")
@@ -65,11 +65,11 @@ class BazelLauncherTest(unittest.TestCase):
             work = Path(directory)
             rc = work / "user.bazelrc"
             env = dict(BAZEL_REAL="/bin/bazel", BAZEL_OUTPUT_USER_ROOT=directory,
-                       GRAAL_BAZEL_REMOTE="rbe", GRAAL_BUILDBUDDY_API_KEY="test-key", CI="true")
+                       GRAAL_BAZEL_REMOTE="rbe", BUILDBUDDY_API_KEY="test-key", CI="true")
 
             def run(args, cwd):
                 self.assertEqual(cwd, work)
-                self.assertNotIn("GRAAL_BUILDBUDDY_API_KEY", os.environ)
+                self.assertNotIn("BUILDBUDDY_API_KEY", os.environ)
                 self.assertEqual(os.environ["USE_BAZEL_VERSION"], env["BAZEL_REAL"])
                 self.assertNotIn("test-key", str(args))
                 options = rc.read_text()
@@ -80,10 +80,12 @@ class BazelLauncherTest(unittest.TestCase):
                                        if line.startswith("import ")]
                 defaults = settings.read_text()
                 self.assertIn("build --build_metadata=VISIBILITY=PUBLIC", defaults.splitlines())
-                self.assertIn("build:remote --remote_executor=grpcs://graalvm.buildbuddy.io", defaults)
-                self.assertIn("build:remote --jobs=32", defaults)
-                self.assertIn("x-buildbuddy-platform.use-self-hosted-executors=false", defaults)
-                self.assertNotIn("elide-dev.buildbuddy.io", defaults)
+                self.assertIn("build:remote --remote_executor=grpcs://rbe.elide.dev", defaults)
+                self.assertIn("build:remote --jobs=100", defaults)
+                self.assertIn("x-buildbuddy-platform.use-self-hosted-executors=true", defaults)
+                self.assertIn("x-buildbuddy-platform.Pool=bb-native-standard", defaults)
+                self.assertIn("build:graal-cache --remote_cache=grpcs://remote.buildbuddy.io", defaults)
+                self.assertNotIn("graalvm.buildbuddy.io", defaults)
                 self.assertEqual(self.auth.stat().st_mode & 0o077, 0)
                 self.assertEqual(self.auth.read_text().count("test-key"), 2)
                 return 1
