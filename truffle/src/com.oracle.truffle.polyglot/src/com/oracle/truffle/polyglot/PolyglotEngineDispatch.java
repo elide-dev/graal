@@ -47,6 +47,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -179,11 +180,27 @@ final class PolyglotEngineDispatch extends AbstractEngineDispatch {
                     Map<String, String> options, Map<String, String[]> arguments, String[] onlyLanguages, Object ioAccess, Object logHandler, boolean allowCreateProcess,
                     ProcessHandler processHandler, Consumer<PolyglotException> exceptionHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl,
                     String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, boolean allowValueSharing, boolean useSystemExit, boolean registerInActiveContexts) {
+        return createContext(oreceiver, engineApi, sandboxPolicy, out, err, in, allowHostLookup, hostAccess, polyglotAccess, allowNativeAccess, allowCreateThread,
+                        allowHostClassLoading, allowInnerContextOptions, allowExperimentalOptions, classFilter, options, arguments, onlyLanguages, ioAccess, logHandler,
+                        allowCreateProcess, processHandler, exceptionHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir,
+                        hostClassLoader, Collections.emptyMap(), allowValueSharing, useSystemExit, registerInActiveContexts);
+    }
+
+    @Override
+    public Context createContext(Object oreceiver, Engine engineApi, SandboxPolicy sandboxPolicy, OutputStream out, OutputStream err, InputStream in,
+                    boolean allowHostLookup,
+                    Object hostAccess, Object polyglotAccess, boolean allowNativeAccess,
+                    boolean allowCreateThread, boolean allowHostClassLoading, boolean allowInnerContextOptions,
+                    boolean allowExperimentalOptions, Predicate<String> classFilter,
+                    Map<String, String> options, Map<String, String[]> arguments, String[] onlyLanguages, Object ioAccess, Object logHandler, boolean allowCreateProcess,
+                    ProcessHandler processHandler, Consumer<PolyglotException> exceptionHandler, Object environmentAccess, Map<String, String> environment, ZoneId zone, Object limitsImpl,
+                    String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit,
+                    boolean registerInActiveContexts) {
         PolyglotEngineImpl receiver = (PolyglotEngineImpl) oreceiver;
         return receiver.createContext(engineApi, sandboxPolicy, out, err, in, allowHostLookup, hostAccess, polyglotAccess, allowNativeAccess, allowCreateThread, null,
                         allowHostClassLoading, allowInnerContextOptions, allowExperimentalOptions, classFilter, options, arguments, onlyLanguages, ioAccess, logHandler, allowCreateProcess,
-                        processHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir, hostClassLoader, allowValueSharing, useSystemExit,
-                        registerInActiveContexts, exceptionHandler);
+                        processHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir, hostClassLoader, preloadedHostClasses, allowValueSharing,
+                        useSystemExit, registerInActiveContexts, exceptionHandler);
     }
 
     @Override

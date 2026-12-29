@@ -198,6 +198,22 @@ abstract class ForeignEngineDispatch extends AbstractEngineDispatch {
                     Object polyglotAccess, boolean allowNativeAccess, boolean allowCreateThread, boolean allowHostClassLoading, boolean allowInnerContextOptions,
                     boolean allowExperimentalOptions, Predicate<String> classFilter, Map<String, String> options, Map<String, String[]> arguments, String[] onlyLanguages,
                     Object ioAccess, Object logHandler, boolean allowCreateProcess, ProcessHandler processHandler, Consumer<PolyglotException> exceptionHandler, Object environmentAccess,
+                    Map<String, String> environment, ZoneId zone, Object limitsImpl, String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader,
+                    Map<String, Class<?>> preloadedHostClasses, boolean allowValueSharing, boolean useSystemExit, boolean registerInActiveContexts) {
+        if (preloadedHostClasses != null && !preloadedHostClasses.isEmpty()) {
+            throw new IllegalArgumentException("Context.Builder.allowPreloadedHostClasses is not supported in a spawned isolate.");
+        }
+        return createContext(receiver, engineApi, sandboxPolicy, out, err, in, allowHostAccess, hostAccess, polyglotAccess, allowNativeAccess, allowCreateThread,
+                        allowHostClassLoading, allowInnerContextOptions, allowExperimentalOptions, classFilter, options, arguments, onlyLanguages, ioAccess, logHandler,
+                        allowCreateProcess, processHandler, exceptionHandler, environmentAccess, environment, zone, limitsImpl, currentWorkingDirectory, tmpDir,
+                        hostClassLoader, allowValueSharing, useSystemExit, registerInActiveContexts);
+    }
+
+    @Override
+    public final Context createContext(Object receiver, Engine engineApi, SandboxPolicy sandboxPolicy, OutputStream out, OutputStream err, InputStream in, boolean allowHostAccess, Object hostAccess,
+                    Object polyglotAccess, boolean allowNativeAccess, boolean allowCreateThread, boolean allowHostClassLoading, boolean allowInnerContextOptions,
+                    boolean allowExperimentalOptions, Predicate<String> classFilter, Map<String, String> options, Map<String, String[]> arguments, String[] onlyLanguages,
+                    Object ioAccess, Object logHandler, boolean allowCreateProcess, ProcessHandler processHandler, Consumer<PolyglotException> exceptionHandler, Object environmentAccess,
                     Map<String, String> environment, ZoneId zone, Object limitsImpl, String currentWorkingDirectory, String tmpDir, ClassLoader hostClassLoader, boolean allowValueSharing,
                     boolean useSystemExit, boolean registerInActiveContexts) {
         ForeignEngine foreignEngine = (ForeignEngine) receiver;

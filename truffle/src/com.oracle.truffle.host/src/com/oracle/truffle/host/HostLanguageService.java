@@ -41,6 +41,8 @@
 package com.oracle.truffle.host;
 
 import java.lang.reflect.Type;
+import java.util.Collections;
+import java.util.Map;
 import java.util.function.Predicate;
 
 import org.graalvm.polyglot.HostAccess.MutableTargetMapping;
@@ -76,13 +78,20 @@ public class HostLanguageService extends AbstractHostLanguageService {
 
     @Override
     public void initializeHostContext(Object internalContext, Object receiver, Object hostAccess, ClassLoader cl, Predicate<String> clFilter, boolean hostCLAllowed, boolean hostLookupAllowed) {
+        initializeHostContext(internalContext, receiver, hostAccess, cl, clFilter, hostCLAllowed, hostLookupAllowed, Collections.emptyMap());
+    }
+
+    @Override
+    public void initializeHostContext(Object internalContext, Object receiver, Object hostAccess, ClassLoader cl, Predicate<String> clFilter, boolean hostCLAllowed, boolean hostLookupAllowed,
+                    Map<String, Class<?>> preloadedClasses) {
         HostContext context = (HostContext) receiver;
         ClassLoader useCl = cl;
         if (useCl == null) {
             useCl = TruffleOptions.AOT ? null : Thread.currentThread().getContextClassLoader();
         }
         language.initializeHostAccess(hostAccess);
-        context.initialize(internalContext, useCl, clFilter, hostCLAllowed, hostLookupAllowed, hostAccess != null ? api.getMutableTargetMappings(hostAccess) : new MutableTargetMapping[0]);
+        context.initialize(internalContext, useCl, clFilter, hostCLAllowed, hostLookupAllowed, preloadedClasses,
+                        hostAccess != null ? api.getMutableTargetMappings(hostAccess) : new MutableTargetMapping[0]);
     }
 
     @Override
@@ -110,6 +119,16 @@ public class HostLanguageService extends AbstractHostLanguageService {
     public Object findStaticClass(Object receiver, String classValue) {
         HostContext context = (HostContext) receiver;
         Class<?> found = context.findClass(classValue);
+        if (found == null) {
+            return null;
+        }
+        return HostObject.forStaticClass(found, context);
+    }
+
+    @Override
+    public Object findPreloadedStaticClass(Object receiver, String classValue) {
+        HostContext context = (HostContext) receiver;
+        Class<?> found = context.findPreloadedClass(classValue);
         if (found == null) {
             return null;
         }

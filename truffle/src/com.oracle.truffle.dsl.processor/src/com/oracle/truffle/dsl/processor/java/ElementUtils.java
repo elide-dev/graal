@@ -1056,6 +1056,29 @@ public class ElementUtils {
         return ElementUtils.findAnnotationMirror(baseType.getAnnotationMirrors(), deprecated) != null;
     }
 
+    public static boolean isDeprecatedForRemoval(TypeMirror baseType) {
+        TypeMirror current = baseType;
+        while (current instanceof ArrayType arrayType) {
+            current = arrayType.getComponentType();
+        }
+        if (current instanceof DeclaredType declaredType && current.getKind() == TypeKind.DECLARED) {
+            return isDeprecatedForRemoval(declaredType.asElement());
+        }
+        return false;
+    }
+
+    public static boolean isDeprecatedForRemoval(Element element) {
+        if (element == null) {
+            return false;
+        }
+        DeclaredType deprecated = ProcessorContext.getInstance().getDeclaredType(Deprecated.class);
+        AnnotationMirror mirror = ElementUtils.findAnnotationMirror(element.getAnnotationMirrors(), deprecated);
+        if (mirror == null) {
+            return false;
+        }
+        return Boolean.TRUE.equals(ElementUtils.getAnnotationValue(Boolean.class, mirror, "forRemoval"));
+    }
+
     public static boolean isPackageDeprecated(TypeElement baseType) {
         DeclaredType deprecated = ProcessorContext.getInstance().getDeclaredType(Deprecated.class);
         List<TypeElement> superTypes = getSuperTypes(baseType);

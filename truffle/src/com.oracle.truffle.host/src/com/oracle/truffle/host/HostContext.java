@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, 2023, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * The Universal Permissive License (UPL), Version 1.0
@@ -43,9 +43,11 @@ package com.oracle.truffle.host;
 import java.io.IOException;
 import java.lang.reflect.Array;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
@@ -91,6 +93,7 @@ final class HostContext {
     private Predicate<String> classFilter;
     private boolean hostClassLoadingAllowed;
     private boolean hostLookupAllowed;
+    private Map<String, Class<?>> preloadedClasses = Collections.emptyMap();
     private EconomicSet<MutableTargetMapping> mutableTargetMappings;
     final TruffleLanguage.Env env;
     final AbstractHostAccess access;
@@ -121,8 +124,9 @@ final class HostContext {
      * preinitialization.
      */
     @SuppressWarnings("hiding")
-    void initialize(Object internalContext, ClassLoader cl, Predicate<String> clFilter, boolean hostCLAllowed, boolean hostLookupAllowed, MutableTargetMapping... mutableTargetMappings) {
-        if (classloader != null && this.classFilter != null || this.hostClassLoadingAllowed || this.hostLookupAllowed) {
+    void initialize(Object internalContext, ClassLoader cl, Predicate<String> clFilter, boolean hostCLAllowed, boolean hostLookupAllowed,
+                    Map<String, Class<?>> preloadedClasses, MutableTargetMapping... mutableTargetMappings) {
+        if (classloader != null && this.classFilter != null || this.hostClassLoadingAllowed || this.hostLookupAllowed || !this.preloadedClasses.isEmpty()) {
             throw new AssertionError("must not be used during context preinitialization");
         }
         this.internalContext = internalContext;
@@ -131,6 +135,7 @@ final class HostContext {
         this.classFilter = clFilter;
         this.hostClassLoadingAllowed = hostCLAllowed;
         this.hostLookupAllowed = hostLookupAllowed;
+        this.preloadedClasses = preloadedClasses != null ? preloadedClasses : Collections.emptyMap();
         if (mutableTargetMappings != null) {
             this.mutableTargetMappings = EconomicSet.create(mutableTargetMappings.length);
             for (MutableTargetMapping m : mutableTargetMappings) {
@@ -174,6 +179,38 @@ final class HostContext {
         }
     }
 
+    @TruffleBoundary
+    Class<?> findPreloadedClass(String className) {
+        Objects.requireNonNull(className);
+        if (preloadedClasses.isEmpty()) {
+            throw new HostLanguageException("Preloaded host class access is not allowed.");
+        }
+        if (hostLookupAllowed) {
+            validateClass(className);
+        }
+        return findPreloadedClassImpl(className);
+    }
+
+    private Class<?> findPreloadedClassImpl(String className) {
+        if (className.endsWith("[]")) {
+            Class<?> componentType = findPreloadedClassImpl(className.substring(0, className.length() - 2));
+            return Array.newInstance(componentType, 0).getClass();
+        }
+        Class<?> preloaded = preloadedClasses.get(className);
+        if (preloaded == null) {
+            throw throwClassLoadException(className);
+        }
+        return accessPreloadedClass(preloaded);
+    }
+
+    private Class<?> accessPreloadedClass(Class<?> clazz) {
+        HostClassCache cache = getHostClassCache();
+        if (cache.apiAccess.isTypeExcluded(cache.hostAccess, clazz)) {
+            throw throwClassLoadException(clazz.getName());
+        }
+        return accessClass(clazz);
+    }
+
     HostClassLoader getClassloader() {
         if (classloader == null) {
             ClassLoader parentClassLoader = contextClassLoader;
@@ -191,6 +228,10 @@ final class HostContext {
         Class<?> primitiveType = getPrimitiveTypeByName(className);
         if (primitiveType != null) {
             return primitiveType;
+        }
+        Class<?> preloaded = preloadedClasses.get(className);
+        if (preloaded != null) {
+            return accessPreloadedClass(preloaded);
         }
         try {
             if (getHostClassCache().hasCustomNamedLookup()) {

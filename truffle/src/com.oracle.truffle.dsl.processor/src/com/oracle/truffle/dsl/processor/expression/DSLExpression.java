@@ -264,7 +264,8 @@ public abstract class DSLExpression {
         try {
             expression.accept(resolver);
             List<Element> deprecatedElements = expression.findBoundDeprecatedElements();
-            if (!deprecatedElements.isEmpty() && !TruffleSuppressedWarnings.isSuppressed(container.getMessageElement(), TruffleSuppressedWarnings.DEPRECATION, "deprecated")) {
+            if (!deprecatedElements.isEmpty() &&
+                            !TruffleSuppressedWarnings.isSuppressed(container.getMessageElement(), TruffleSuppressedWarnings.DEPRECATION, TruffleSuppressedWarnings.REMOVAL, "deprecated")) {
                 AnnotationMirror mirror = container.getMessageAnnotation();
                 AnnotationValue value = null;
                 if (mirror != null && annotationValueName != null) {

@@ -573,8 +573,11 @@ public final class HostAccess {
     }
 
     private boolean isAccessExcluded(AnnotatedElement member) {
+        return isTypeExcluded(getDeclaringClass(member));
+    }
+
+    boolean isTypeExcluded(Class<?> owner) {
         if (excludeTypes != null) {
-            Class<?> owner = getDeclaringClass(member);
             MapCursor<Class<?>, Boolean> cursor = excludeTypes.getEntries();
             while (cursor.advance()) {
                 Class<?> ban = cursor.getKey();

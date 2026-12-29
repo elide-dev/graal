@@ -2203,6 +2203,59 @@ public abstract class TruffleLanguage<C> {
         }
 
         /**
+         * Returns {@code true} if preloaded host class lookup is allowed for this context. If this
+         * method returns {@code false} then {@link #lookupPreloadedHostSymbol(String)} will always
+         * fail. Preloaded host class lookup is allowed when the embedder registered preloaded host
+         * classes with
+         * {@link org.graalvm.polyglot.Context.Builder#allowPreloadedHostClasses(Class[])} (or
+         * {@link org.graalvm.polyglot.Context.Builder#allowPreloadedHostClasses(java.util.Collection)})
+         * without disabling host access via {@link org.graalvm.polyglot.HostAccess#NONE} or a
+         * {@code null}
+         * {@link org.graalvm.polyglot.Context.Builder#allowHostClassLookup(java.util.function.Predicate)
+         * host class filter}.
+         *
+         * @see #lookupPreloadedHostSymbol(String)
+         * @since 25.7
+         */
+        @TruffleBoundary
+        public boolean isPreloadedHostLookupAllowed() {
+            try {
+                return LanguageAccessor.engineAccess().isPreloadedHostAccessAllowed(polyglotLanguageContext, this);
+            } catch (Throwable t) {
+                throw engineToLanguageException(t);
+            }
+        }
+
+        /**
+         * Looks up a preloaded Java host class registered for this context without consulting a
+         * host class loader. Throws an error if preloaded host lookup is not allowed, if
+         * {@code symbolName} is not among the registered preloaded host classes, if the class is
+         * not accessible under the configured {@link org.graalvm.polyglot.HostAccess} policy, or if
+         * an explicit
+         * {@link org.graalvm.polyglot.Context.Builder#allowHostClassLookup(java.util.function.Predicate)
+         * host class filter} rejects {@code symbolName}. The returned object is always a
+         * {@code TruffleObject} that represents the class symbol, as returned by
+         * {@link #lookupHostSymbol(String)}.
+         *
+         * @param symbolName the qualified class name in the host language (optionally suffixed with
+         *            {@code []} for array types of registered preloaded classes)
+         * @return the host class symbol as a {@code TruffleObject}
+         * @throws NullPointerException if {@code symbolName} is {@code null}
+         * @see #isPreloadedHostLookupAllowed()
+         * @see #lookupHostSymbol(String)
+         * @since 25.7
+         */
+        @TruffleBoundary
+        public Object lookupPreloadedHostSymbol(String symbolName) {
+            Objects.requireNonNull(symbolName);
+            try {
+                return LanguageAccessor.engineAccess().lookupPreloadedHostSymbol(polyglotLanguageContext, this, symbolName);
+            } catch (Throwable t) {
+                throw engineToLanguageException(t);
+            }
+        }
+
+        /**
          * Returns <code>true</code> if the argument is Java host language object wrapped using
          * Truffle interop.
          *

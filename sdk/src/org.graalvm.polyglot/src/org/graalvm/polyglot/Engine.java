@@ -1700,6 +1700,11 @@ public final class Engine implements AutoCloseable {
         }
 
         @Override
+        public boolean isTypeExcluded(Object access, Class<?> type) {
+            return ((HostAccess) access).isTypeExcluded(type);
+        }
+
+        @Override
         public void setHostAccessImpl(Object access, Object impl) {
             ((HostAccess) access).impl = impl;
         }

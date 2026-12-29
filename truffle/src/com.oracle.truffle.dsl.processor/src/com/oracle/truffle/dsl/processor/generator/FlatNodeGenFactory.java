@@ -3884,6 +3884,7 @@ public class FlatNodeGenFactory {
     private static CodeTree callMethod(FrameState frameState, CodeTree receiver, ExecutableElement method, CodeTree... boundValues) {
         if (frameState != null) {
             frameState.addThrownExceptions(method);
+            suppressDeprecatedElement(frameState, method);
         }
 
         CodeTreeBuilder builder = CodeTreeBuilder.createBuilder();
@@ -4207,7 +4208,7 @@ public class FlatNodeGenFactory {
 
         Set<String> suppressed = TruffleSuppressedWarnings.getWarnings(specialization.getMethod());
         if (!suppressed.isEmpty()) {
-            suppressed.retainAll(Arrays.asList("deprecated", "all"));
+            suppressed.retainAll(Arrays.asList("deprecated", "deprecation", "removal", "all"));
             GeneratorUtils.mergeSuppressWarnings(frameState.method, suppressed.toArray(new String[suppressed.size()]));
         }
 
@@ -5405,14 +5406,27 @@ public class FlatNodeGenFactory {
         return triples;
     }
 
+    private static void suppressDeprecatedElement(FrameState frameState, Element element) {
+        if (frameState != null && frameState.method != null && element != null && ElementUtils.isDeprecated(element)) {
+            if (ElementUtils.isDeprecatedForRemoval(element)) {
+                GeneratorUtils.mergeSuppressWarnings(frameState.method, "deprecation", "removal");
+            } else {
+                GeneratorUtils.mergeSuppressWarnings(frameState.method, "deprecation");
+            }
+        }
+    }
+
     private CodeTree writeExpression(FrameState frameState, SpecializationData specialization, DSLExpression expression) throws AssertionError {
         expression.accept(new AbstractDSLExpressionVisitor() {
             @Override
             public void visitCall(Call binary) {
                 frameState.addThrownExceptions(binary.getResolvedMethod());
-                if (ElementUtils.isDeprecated(binary.getResolvedMethod())) {
-                    GeneratorUtils.mergeSuppressWarnings(frameState.method, "deprecation");
-                }
+                suppressDeprecatedElement(frameState, binary.getResolvedMethod());
+            }
+
+            @Override
+            public void visitVariable(Variable variable) {
+                suppressDeprecatedElement(frameState, variable.getResolvedVariable());
             }
 
         });
