@@ -185,9 +185,11 @@ public class SnippetRuntime {
         }
 
         public ResolvedJavaMethod findMethod(MetaAccessProvider metaAccess) {
-            for (Method method : declaringClass.getDeclaredMethods()) {
+            // Descriptor construction already requires a unique method name. Resolve that name
+            // in the active universe without requiring reflection metadata in the generator.
+            for (ResolvedJavaMethod method : metaAccess.lookupJavaType(declaringClass).getDeclaredMethods(false)) {
                 if (method.getName().equals(methodName)) {
-                    return metaAccess.lookupJavaMethod(method);
+                    return method;
                 }
             }
             throw VMError.shouldNotReachHere("method " + methodName + " not found");
