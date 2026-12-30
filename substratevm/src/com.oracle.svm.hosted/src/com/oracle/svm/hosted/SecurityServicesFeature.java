@@ -26,8 +26,6 @@ package com.oracle.svm.hosted;
 
 import static com.oracle.graal.pointsto.ObjectScanner.OtherReason;
 import static com.oracle.graal.pointsto.ObjectScanner.ScanReason;
-import static com.oracle.svm.hosted.SecurityServicesFeature.SecurityServicesPrinter.dedent;
-import static com.oracle.svm.hosted.SecurityServicesFeature.SecurityServicesPrinter.indent;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -215,6 +213,8 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
     /** Providers marked as used by the user. */
     private final EconomicSet<String> manuallyMarkedUsedProviderClassNames = EconomicSet.create();
 
+    // The bootstrap and each application build have independent trace options and reports.
+    private final SecurityServicesPrinter printer = new SecurityServicesPrinter();
     private SecurityProviderCache providerCache;
     private JavaConstant guestProviderRegistrations;
     private ResolvedJavaField oidTableField;
@@ -233,6 +233,9 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
 
     @Override
     public void duringSetup(DuringSetupAccess a) {
+        if (Options.TraceSecurityServices.getValue()) {
+            printer.startTracing();
+        }
         DuringSetupAccessImpl access = (DuringSetupAccessImpl) a;
         JVMCIRuntimeClassInitializationSupport rci = JVMCIRuntimeClassInitializationSupport.singleton();
         GuestAccess guest = GuestAccess.get();
@@ -377,7 +380,7 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         if (!FutureDefaultsOptions.securityProvidersInitializedAtRunTime()) {
             var substitutions = ((Inflation) access.getBigBang()).getAnnotationSubstitutionProcessor();
             providerCache = new SecurityProviderCache(access, type -> !substitutions.isDeleted(type) && manuallyMarkedUsedProviderClassNames.contains(type.toJavaName()),
-                            Options.TraceSecurityServices.getValue() ? SecurityServicesFeature::traceRemovedProviders : null);
+                            printer.enabled() ? this::traceRemovedProviders : null);
         }
     }
 
@@ -393,19 +396,19 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         }
     }
 
-    private static void traceRemovedProviders(List<JavaConstant> removedProviders) {
+    private void traceRemovedProviders(List<JavaConstant> removedProviders) {
         if (removedProviders == null || removedProviders.isEmpty()) {
             trace("No security providers have been removed.");
         } else {
             trace("The following security providers were deemed to be unused and removed:");
-            SecurityServicesPrinter.indent();
+            printer.indent();
             trace("ProviderName - ProviderClass");
             GuestAccess guest = GuestAccess.get();
             var getName = guest.lookupMethod(guest.lookupType(Provider.class), "getName");
             for (JavaConstant provider : removedProviders) {
                 trace("%s - %s", guest.asHostString(guest.invoke(getName, provider)), guest.getProviders().getMetaAccess().lookupJavaType(provider).toJavaName());
             }
-            SecurityServicesPrinter.dedent();
+            printer.dedent();
         }
     }
 
@@ -737,6 +740,9 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         guest.invoke(guest.lookupMethod(providerType, "entrySet"), provider);
         var verify = guest.lookupMethod(guest.lookupType("javax.crypto.JceSecurity"), "getVerificationResult", Provider.class);
         JavaConstant result = guest.invokeStatic(verify, provider);
+        if (printer.enabled()) {
+            trace("JCE verification of %s %s", implementation.toClassName(), result.isNull() ? "succeeded" : "failed");
+        }
         if (providerCache != null) {
             providerCache.registerUsed(provider);
             return;
@@ -807,7 +813,7 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
      * JavaKeyStore$DualFormatJKS, i.e., the KeyStore.JKS implementation class in the SUN provider,
      * and dynamically allocated by sun.security.provider.KeyStoreDelegator.engineLoad().
      */
-    private static void registerJks(ImageClassLoader loader) {
+    private void registerJks(ImageClassLoader loader) {
         ResolvedJavaType javaKeyStoreJks = loader.guestTypes.findType("sun.security.provider.JavaKeyStore$JKS").getOrFail();
         registerForReflection(javaKeyStoreJks);
         trace("Registered KeyStore.JKS implementation class: %s", javaKeyStoreJks.toClassName());
@@ -847,8 +853,8 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
     }
 
     @Override
-    public void afterHeapLayout(AfterHeapLayoutAccess access) {
-        SecurityServicesPrinter.endTracing();
+    public void cleanup() {
+        printer.endTracing();
     }
 
     private static void registerForReflection(ResolvedJavaType type) {
@@ -869,8 +875,8 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         return emptyStringArray;
     }
 
-    private static void trace(String format, Object... args) {
-        SecurityServicesPrinter.trace((indent) -> indent + String.format(format + "%n", args));
+    private void trace(String format, Object... args) {
+        printer.trace((indent) -> indent + String.format(format + "%n", args));
     }
 
     abstract static class TracingAutoCloseable implements AutoCloseable {
@@ -879,25 +885,25 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         public abstract void close();
     }
 
-    private static TracingAutoCloseable trace(GuestService service) {
+    private TracingAutoCloseable trace(GuestService service) {
         return new TracingAutoCloseable() {
             {
-                SecurityServicesPrinter.trace((indent) -> String.format("%s%s%n", indent, asString(service)));
-                indent();
+                printer.trace((indent) -> String.format("%s%s%n", indent, asString(service)));
+                printer.indent();
             }
 
             @Override
             public void close() {
-                dedent();
+                printer.dedent();
             }
         };
     }
 
-    private static TracingAutoCloseable trace(DuringAnalysisAccess a, ResolvedJavaMethod trigger, String serviceType) {
+    private TracingAutoCloseable trace(DuringAnalysisAccess a, ResolvedJavaMethod trigger, String serviceType) {
         return new TracingAutoCloseable() {
             {
-                indent();
-                SecurityServicesPrinter.trace((indent) -> {
+                printer.indent();
+                printer.trace((indent) -> {
                     DuringAnalysisAccessImpl access = (DuringAnalysisAccessImpl) a;
                     AnalysisMethod analysisMethod = access.asAnalysisMethod(trigger);
                     String msg = String.format("Service factory method %s is reachable.%n", analysisMethod.asStackTraceElement(0));
@@ -905,13 +911,13 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
                     msg += String.format("%sReachability of %s service type API triggers registration of following services:%n", indent, serviceType);
                     return msg;
                 });
-                indent();
+                printer.indent();
             }
 
             @Override
             public void close() {
-                dedent();
-                dedent();
+                printer.dedent();
+                printer.dedent();
                 trace("");
             }
         };
@@ -929,15 +935,17 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
         return str;
     }
 
-    static class SecurityServicesPrinter {
+    private static final class SecurityServicesPrinter {
         private static final int INDENT = 4;
-        private static final boolean enabled = Options.TraceSecurityServices.getValue();
-        private static final SecurityServicesPrinter instance = enabled ? new SecurityServicesPrinter() : null;
+        private PrintWriter writer;
+        // Reachability callbacks on different analysis workers can overlap.
+        private final ThreadLocal<Integer> indentation = ThreadLocal.withInitial(() -> 0);
 
-        private final PrintWriter writer;
-        private int indent = 0;
+        boolean enabled() {
+            return writer != null;
+        }
 
-        SecurityServicesPrinter() {
+        void startTracing() {
             File reportFile = reportFile(SubstrateOptions.reportsPath());
             System.out.println("# Printing security services automatic registration to: " + reportFile);
             try {
@@ -947,31 +955,28 @@ public class SecurityServicesFeature extends JNIRegistrationUtil implements Inte
             }
         }
 
-        static void trace(Function<String, String> strFunction) {
-            if (enabled) {
-                String indent = "";
-                if (instance.indent > 0) {
-                    indent = String.format("%" + instance.indent + "s", " ");
-                }
-                instance.writer.print(strFunction.apply(indent));
+        void trace(Function<String, String> strFunction) {
+            if (enabled()) {
+                writer.print(strFunction.apply(" ".repeat(indentation.get())));
             }
         }
 
-        static void indent() {
-            if (enabled) {
-                instance.indent += INDENT;
+        void indent() {
+            if (enabled()) {
+                indentation.set(indentation.get() + INDENT);
             }
         }
 
-        static void dedent() {
-            if (enabled) {
-                instance.indent -= INDENT;
+        void dedent() {
+            if (enabled()) {
+                indentation.set(indentation.get() - INDENT);
             }
         }
 
-        static void endTracing() {
-            if (enabled) {
-                instance.writer.close();
+        void endTracing() {
+            if (enabled()) {
+                writer.close();
+                writer = null;
             }
         }
 
