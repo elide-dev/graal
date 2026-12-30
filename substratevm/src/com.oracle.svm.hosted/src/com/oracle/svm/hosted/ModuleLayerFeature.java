@@ -661,6 +661,16 @@ public class ModuleLayerFeature implements InternalFeature {
         return Stream.concat(Stream.of(m.getName()), requiredModules);
     }
 
+    /**
+     * A compiled builder's boot layer also contains its own dynamic modules. Their names (for
+     * example jdk.proxy2) are local to that VM. Only modules in the configuration can be matched
+     * by name across VMs. Dynamic modules must use their guest descriptor and defining loader.
+     */
+    static boolean hasModuleReference(Module module) {
+        ModuleLayer layer = module.getLayer();
+        return layer != null && layer.configuration().findModule(module.getName()).isPresent();
+    }
+
     private Set<String> candidateModuleNames(ModuleLayer layer, ImageClassLoader loader) {
         if (isolated != null) {
             return new HashSet<>(loader.guestImageModules.keySet());
@@ -1266,9 +1276,14 @@ public class ModuleLayerFeature implements InternalFeature {
             }
         }
 
+        private Optional<Module> findHostedModule(String name) {
+            Optional<Module> hosted = imageClassLoader.findModule(name);
+            return isolated == null ? hosted : hosted.filter(ModuleLayerFeature::hasModuleReference);
+        }
+
         /** Use prototypes for guest path modules and system modules absent from the builder. */
         private Optional<Module> findImageModule(String name) {
-            Optional<Module> hosted = imageClassLoader.findModule(name);
+            Optional<Module> hosted = findHostedModule(name);
             if (isolated != null && imageClassLoader.guestImageModules.containsKey(name) && (hosted.isEmpty() || imageClassLoader.guestModules.find(name).isPresent())) {
                 ClassLoader loader = getClassLoaderForModuleInModuleLayer(ModuleLayer.boot(), name);
                 return Optional.ofNullable(getRuntimeModuleForHostedModule(loader, name, true));
@@ -1329,7 +1344,7 @@ public class ModuleLayerFeature implements InternalFeature {
             ModuleDescriptor descriptor = null;
             if (name != null) {
                 descriptor = imageClassLoader.guestModules.find(name).map(ModuleReference::descriptor)
-                                .or(() -> imageClassLoader.findModule(name).map(Module::getDescriptor))
+                                .or(() -> findHostedModule(name).map(Module::getDescriptor))
                                 // A system module resolved by the guest need not occur in the builder's boot layer.
                                 .or(() -> imageClassLoader.classLoaderSupport.upgradeAndSystemModuleFinder.find(name).map(ModuleReference::descriptor))
                                 .orElseGet(() -> {
@@ -1891,7 +1906,7 @@ public class ModuleLayerFeature implements InternalFeature {
 
         ClassLoader getClassLoaderForModuleInModuleLayer(ModuleLayer hostedModuleLayer, String name) {
             Optional<Module> module = hostedModuleLayer.findModule(name);
-            if (module.isPresent()) {
+            if (module.isPresent() && (isolated == null || hasModuleReference(module.get()))) {
                 return module.get().getClassLoader();
             }
             if (ModuleLoaderMap.bootModules().contains(name)) {
