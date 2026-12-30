@@ -71,6 +71,7 @@ import org.graalvm.nativeimage.c.struct.RawPointerTo;
 import org.graalvm.nativeimage.c.struct.RawStructure;
 import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.Feature.OnAnalysisExitAccess;
+import org.graalvm.nativeimage.hosted.RuntimeReflection;
 import org.graalvm.nativeimage.impl.AnnotationExtractor;
 import org.graalvm.nativeimage.impl.CConstantValueSupport;
 import org.graalvm.nativeimage.impl.ImageSingletonsSupport;
@@ -277,6 +278,8 @@ import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl;
 import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl.HostedManagement;
 import com.oracle.svm.shared.singletons.LayeredImageSingletonSupport;
+import com.oracle.svm.shared.singletons.traits.SingletonAccessSupplier;
+import com.oracle.svm.shared.singletons.traits.SingletonTraitsSupplier;
 import com.oracle.svm.shared.util.ClassUtil;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.ReflectionUtil.ReflectionUtilError;
@@ -637,14 +640,23 @@ public class NativeImageGenerator {
         }
     }
 
+    private static boolean inBuildtimeContext() {
+        if (ImageInfo.inImageRuntimeCode()) {
+            // ImageInfo is folded to runtime in the executable. The application runs in the guest.
+            GuestAccess guest = GuestAccess.get();
+            return guest.isFullyIsolated() && guest.invokeStatic(guest.lookupMethod(guest.lookupType(ImageInfo.class), "inImageBuildtimeCode")).asBoolean();
+        }
+        return ImageInfo.inImageBuildtimeCode();
+    }
+
     protected static void setSystemPropertiesForImageEarly() {
-        VMError.guarantee(ImageInfo.inImageBuildtimeCode(), "Expected ImageInfo.inImageBuildtimeCode() to return true");
-        VMError.guarantee(NativeImageSupport.inBuildtimeCode(),
+        VMError.guarantee(inBuildtimeContext(), "Expected the application VM to be in image build-time code");
+        VMError.guarantee(NativeImageSupport.inBuildtimeCode() == ImageInfo.inImageBuildtimeCode(),
                         "ImageInfo.inImageBuildtimeCode() and NativeImageSupport.inBuildtimeCode() are not in sync");
     }
 
     private static void setSystemPropertiesForImageLate(NativeImageKind imageKind) {
-        VMError.guarantee(ImageInfo.inImageBuildtimeCode(), "System property to indicate image build time is set earlier, before listing classes");
+        VMError.guarantee(inBuildtimeContext(), "System property to indicate image build time is set earlier, before listing classes");
         if (imageKind.isExecutable) {
             setSystemPropertiesForImageLate(ImageInfo.PROPERTY_IMAGE_KIND_VALUE_EXECUTABLE);
         } else {
@@ -2211,6 +2223,15 @@ public class NativeImageGenerator {
         @Override
         public void beforeAnalysis(BeforeAnalysisAccess access) {
             UserError.guarantee(enabled(), "BuilderFeature requires the Native Image generator module and entry point");
+            // Single-image builds instantiate access and other trait suppliers, without layer callbacks.
+            ImageClassLoader loader = ((BeforeAnalysisAccessImpl) access).getImageClassLoader();
+            for (Class<?> supplier : List.of(SingletonAccessSupplier.class, SingletonTraitsSupplier.class)) {
+                for (Class<?> implementation : loader.findSubclasses(supplier, true)) {
+                    if (!Modifier.isAbstract(GuestAccess.get().lookupType(implementation).getModifiers())) {
+                        RuntimeReflection.register(ReflectionUtil.lookupConstructor(implementation));
+                    }
+                }
+            }
             reset(access, HostedManagement.class, "singletonDuringImageBuild");
             reset(access, GuestAccess.class, "singleton");
             reset(access, GuestAccess.class, "providersInit");
