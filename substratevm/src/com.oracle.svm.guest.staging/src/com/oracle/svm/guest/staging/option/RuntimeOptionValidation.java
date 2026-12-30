@@ -53,17 +53,14 @@ public final class RuntimeOptionValidation {
             throw new RuntimeOptionValidationException("Invalid option '" + argument + "'. " + reason + ".");
         }
 
-        throw new IllegalArgumentException("Invalid option '" + optionKey.getName() + "=" + value + "'. " + reason + ".");
+        throw new RuntimeOptionValidationException("Invalid option '" + optionKey.getName() + "=" + value + "'. " + reason + ".");
     }
 
     public static RuntimeException abort(String message) {
-        if (SubstrateUtil.HOSTED) {
-            if (userErrorReportingAvailable()) {
-                throw UserError.abort("%s", message);
-            }
-            throw new RuntimeOptionValidationException(message);
+        if (SubstrateUtil.HOSTED && userErrorReportingAvailable()) {
+            throw UserError.abort("%s", message);
         }
-        throw new IllegalArgumentException(message);
+        throw new RuntimeOptionValidationException(message);
     }
 
     @Platforms(Platform.HOSTED_ONLY.class)
