@@ -317,7 +317,7 @@ public class SubstrateReplacements extends ReplacementsImpl {
             graphDecoder.decode(method);
 
             // Delayed plugins must consume builder metadata before the snippet is transplanted.
-            if (args != null) {
+            if (SubstrateUtil.HOSTED && args != null) {
                 for (ConstantNode node : result.getNodes().filter(ConstantNode.class)) {
                     VMError.guarantee(!(node.getValue() instanceof SnippetObjectConstant) || node.hasNoUsages(), "Compiler constant escaped decoding of %s: %s", method, node);
                 }
