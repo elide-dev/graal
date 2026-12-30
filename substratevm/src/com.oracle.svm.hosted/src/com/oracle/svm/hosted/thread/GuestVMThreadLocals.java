@@ -71,7 +71,7 @@ final class GuestVMThreadLocals {
     private final ResolvedJavaMethod fromKey = JVMCIReflectionUtil.getDeclaredConstructor(entryType, keyType);
     private final Map<FastThreadLocal, JavaConstant> guestKeys = new HashMap<>();
     private final Map<JavaConstant, FastThreadLocal> builderKeys = new HashMap<>();
-    private final Map<JavaConstant, VMThreadLocalInfo> guestOnly = new ConcurrentHashMap<>();
+    private final Map<JavaConstant, VMThreadLocalInfo> infosByKey = new ConcurrentHashMap<>();
     private final Map<VMThreadLocalInfo, ResolvedJavaType> valueTypes = new ConcurrentHashMap<>();
     private final ObservableMap<VMThreadLocalInfo, JavaConstant> entries = new ObservableMap<>();
 
@@ -123,22 +123,23 @@ final class GuestVMThreadLocals {
         entries.addObserver((_, entry) -> scanner.rescanConstant((JavaConstant) entry, reason));
     }
 
-    void addBuilderKey(FastThreadLocal key, VMThreadLocalInfo info) {
+    VMThreadLocalInfo forBuilderKey(VMThreadLocalCollector collector, FastThreadLocal key) {
         JavaConstant guestKey = guestKeys.get(key);
         /*
          * A fabricated guest key would give a shared local two different offsets. For example,
          * stack checks in a method prologue must read the boundary set by the guest thread.
          */
-        VMError.guarantee(guestKey != null, "Missing guest field binding for compiler thread local %s", info.name);
-        entries.put(info, guest.invoke(fromKey, null, guestKey));
+        VMError.guarantee(guestKey != null, "Missing guest field binding for compiler thread local %s", key.getName());
+        return forKey(collector, guestKey, key);
     }
 
     VMThreadLocalInfo forGuestKey(VMThreadLocalCollector collector, JavaConstant key) {
         FastThreadLocal builderKey = builderKeys.get(key);
-        if (builderKey != null) {
-            return collector.forFastThreadLocal(builderKey);
-        }
-        VMThreadLocalInfo existing = guestOnly.get(key);
+        return builderKey == null ? forKey(collector, key, null) : collector.forFastThreadLocal(builderKey);
+    }
+
+    private VMThreadLocalInfo forKey(VMThreadLocalCollector collector, JavaConstant key, FastThreadLocal builderKey) {
+        VMThreadLocalInfo existing = infosByKey.get(key);
         if (existing != null) {
             return existing;
         }
@@ -153,12 +154,15 @@ final class GuestVMThreadLocals {
             ResolvedJavaMethod getSize = JVMCIReflectionUtil.getUniqueDeclaredMethod(guest.lookupType(IntSupplier.class), "getAsInt");
             sizeSupplier = () -> guest.invoke(getSize, supplier).asInt();
         }
-        VMThreadLocalInfo info = new VMThreadLocalInfo(localClass, readName(key), maxOffset, floating, sizeSupplier);
+        // A compiled builder's own keys have lost their hosted-only fields. Resolve layout and
+        // value types from the actual guest key, including for locals shared with snippets.
+        VMThreadLocalInfo info = builderKey == null ? new VMThreadLocalInfo(localClass, readName(key), maxOffset, floating, sizeSupplier)
+                        : new VMThreadLocalInfo(builderKey, maxOffset, floating, sizeSupplier, null);
         if (localClass == FastThreadLocalObject.class) {
             JavaConstant valueClass = JVMCIReflectionUtil.readInstanceField(key, type, "valueClass");
             valueTypes.put(info, guest.getProviders().getConstantReflection().asJavaType(valueClass));
         }
-        existing = guestOnly.putIfAbsent(key, info);
+        existing = infosByKey.putIfAbsent(key, info);
         if (existing != null) {
             valueTypes.remove(info);
             return existing;
