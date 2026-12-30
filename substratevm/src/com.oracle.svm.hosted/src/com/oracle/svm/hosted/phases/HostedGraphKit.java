@@ -35,7 +35,7 @@ import com.oracle.svm.core.classinitialization.EnsureClassInitializedNode;
 import com.oracle.svm.core.graal.code.SubstrateCompilationIdentifier;
 import com.oracle.svm.core.graal.replacements.SubstrateGraphKit;
 import com.oracle.svm.guest.staging.c.BoxedRelocatedPointer;
-import com.oracle.svm.shared.util.VMError;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.hosted.classinitialization.ClassInitializationSupport;
 
 import jdk.graal.compiler.core.common.type.StampFactory;
@@ -91,12 +91,9 @@ public class HostedGraphKit extends SubstrateGraphKit {
     }
 
     public LoadFieldNode createLoadFieldNode(ConstantNode receiver, Class<BoxedRelocatedPointer> clazz, String fieldName) {
-        try {
-            var field = getMetaAccess().lookupJavaField(clazz.getDeclaredField(fieldName));
-            return LoadFieldNode.createOverrideStamp(StampPair.createSingle(wordStamp(field.getType())), receiver, field);
-        } catch (NoSuchFieldException e) {
-            throw VMError.shouldNotReachHere(e);
-        }
+        var original = JVMCIReflectionUtil.getUniqueDeclaredField(getMetaAccess().getWrapped(), clazz, fieldName);
+        var field = getMetaAccess().getUniverse().lookup(original);
+        return LoadFieldNode.createOverrideStamp(StampPair.createSingle(wordStamp(field.getType())), receiver, field);
     }
 
     public GuardingNode createCheckThrowingBytecodeException(LogicNode condition, boolean failOnTrue, BytecodeExceptionNode.BytecodeExceptionKind exceptionKind, ValueNode... arguments) {
