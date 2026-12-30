@@ -27,6 +27,7 @@ package com.oracle.svm.hosted.ameta;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.c.function.RelocatedPointer;
 import org.graalvm.nativeimage.impl.CEntryPointLiteralCodePointer;
 import org.graalvm.word.WordBase;
@@ -129,7 +130,8 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
         if (valueType == null || !GuestAccess.elements().WordBase.isAssignableFrom(valueType)) {
             return value;
         }
-        if (guestWordRawValue != null) {
+        if (ImageInfo.inImageRuntimeCode() || guestWordRawValue != null) {
+            VMError.guarantee(guestWordRawValue != null, "The native builder requires an isolated guest");
             // The symbolic base pointer is unique within a layer. Never read its raw bits.
             if (valueType.equals(guest.lookupType(CGlobalDataBasePointer.class))) {
                 VMError.guarantee(value.equals(JVMCIReflectionUtil.readStaticField(valueType, "INSTANCE")));

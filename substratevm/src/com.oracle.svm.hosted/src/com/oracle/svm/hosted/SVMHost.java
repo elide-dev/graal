@@ -213,6 +213,7 @@ public class SVMHost extends HostVM {
 
     private final Map<String, Set<UsageKind>> forbiddenTypes;
     private final Platform platform;
+    private final boolean buildingNativeImageRunner;
     private final ImageClassLoader loader;
     private final ClassInitializationSupport classInitializationSupport;
     private final LinkAtBuildTimeSupport linkAtBuildTimeSupport;
@@ -296,6 +297,7 @@ public class SVMHost extends HostVM {
                     MissingRegistrationSupport missingRegistrationSupport) {
         super(options, loader.getClassLoader());
         this.loader = loader;
+        buildingNativeImageRunner = NativeImageGenerator.BuilderFeature.enabled(options);
         this.classInitializationSupport = classInitializationSupport;
         this.annotationSubstitutions = annotationSubstitutions;
         this.missingRegistrationSupport = missingRegistrationSupport;
@@ -1255,7 +1257,28 @@ public class SVMHost extends HostVM {
 
     @Override
     public boolean platformSupported(Annotated element) {
-        return loader.isPlatformSupported(element, platform) == ImageClassLoader.PlatformSupportResult.YES;
+        ImageClassLoader.PlatformSupportResult support = loader.isPlatformSupported(element, platform);
+        if (support != ImageClassLoader.PlatformSupportResult.HOSTED || !buildingNativeImageRunner) {
+            return support == ImageClassLoader.PlatformSupportResult.YES;
+        }
+
+        // The generator itself is the application. Keep hosted instance fields out of the
+        // runtime heap, in particular the bootstrap VM's code metadata in ImageCodeInfo.
+        ResolvedJavaType owner;
+        if (element instanceof ResolvedJavaType type) {
+            owner = type;
+        } else if (element instanceof ResolvedJavaMethod method) {
+            owner = method.getDeclaringClass();
+        } else if (element instanceof ResolvedJavaField field) {
+            owner = field.getDeclaringClass();
+            if (!field.isStatic() && !owner.equals(lookupOriginalType(PredefinedClassesSupport.class)) && !owner.toClassName().equals("com.oracle.svm.graal.meta.SubstrateType")) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        String module = JVMCIReflectionUtil.getModule(owner).getName();
+        return module != null && (module.equals("org.graalvm.nativeimage") || module.startsWith(NativeImageGeneratorRunner.NATIVE_IMAGE_MODULE_PREFIX));
     }
 
     /**
