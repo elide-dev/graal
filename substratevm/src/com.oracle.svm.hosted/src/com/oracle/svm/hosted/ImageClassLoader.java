@@ -29,6 +29,8 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.lang.annotation.Annotation;
 import java.lang.annotation.AnnotationFormatError;
+import java.lang.classfile.Attributes;
+import java.lang.classfile.ClassFile;
 import java.lang.module.ModuleFinder;
 import java.lang.module.ModuleReference;
 import java.lang.reflect.AnnotatedElement;
@@ -280,11 +282,24 @@ public final class ImageClassLoader {
      * Register a class with multiple annotations only once.
      */
     private void registerRuntimeTypes() {
+        // The compiled builder has already substituted some of these classes and cannot
+        // enumerate the original declarations. Inspect the same archive the guest loads.
         var annotations = List.of(TargetClass.class, CContext.class, CEnum.class, CHeader.class, CLibrary.class, CPointerTo.class, CStruct.class, RawPointerTo.class, RawStructure.class);
-        for (Class<?> type : builderClasses) {
-            if (hasGuestRuntimeBytecodes(type) && annotations.stream().anyMatch(annotation -> AnnotationAccess.isAnnotationPresent(type, annotation))) {
-                guestTypes.registerBuilderType(GuestAccess.get().lookupType(type));
+        Set<String> descriptors = annotations.stream().map(Class::descriptorString).collect(Collectors.toSet());
+        var classFile = ClassFile.of();
+        try (var reader = runtimeBytecodes.open()) {
+            for (String name : guestRuntimeClasses) {
+                String resource = name.replace('.', '/') + ".class";
+                try (var stream = reader.open(resource).orElseThrow()) {
+                    var model = classFile.parse(stream.readAllBytes());
+                    var visible = model.findAttribute(Attributes.runtimeVisibleAnnotations());
+                    if (visible.isPresent() && visible.get().annotations().stream().anyMatch(annotation -> descriptors.contains(annotation.className().stringValue()))) {
+                        guestTypes.registerBuilderType(GuestAccess.get().lookupType(name));
+                    }
+                }
             }
+        } catch (IOException ex) {
+            throw VMError.shouldNotReachHere("Cannot inspect Native Image runtime types", ex);
         }
     }
 
