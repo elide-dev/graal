@@ -57,6 +57,7 @@ public class Hello {
         "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
     constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
+                    "org.graalvm.nativeimage.Platform$LINUX_AMD64",
                     loader + "$NativeImageForkJoinWorkerThreadFactory",
                     "com.oracle.svm.hosted.CommonPoolUncaughtExceptionHandler"]
     reflection = [{"name": name, "allDeclaredConstructors": True} for name in constructors]
@@ -64,6 +65,17 @@ public class Hello {
     module_methods = ("implAddReadsAllUnnamed", "implAddEnableNativeAccess", "implAddEnableNativeAccessToAllUnnamed")
     reflection.append({"name": "java.lang.Module", "methods": [
         {"name": name, "parameterTypes": []} for name in module_methods]})
+    # Espresso matches the guest singleton interfaces to these public host methods.
+    reflection.extend([
+        {"name": "com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport", "allPublicMethods": True},
+        {"name": "com.oracle.svm.core.BuildPhaseProviderImpl", "allPublicMethods": True},
+        {"name": "com.oracle.svm.core.util.UserErrorSupportImpl", "allPublicMethods": True},
+        {"name": "com.oracle.svm.core.FutureDefaultsOptions$FutureDefaultsOptionsSupportImpl", "allPublicMethods": True},
+        {"name": "com.oracle.svm.hosted.AnnotationExtractorProxyTarget", "allPublicMethods": True},
+        {"name": "com.oracle.svm.hosted.classinitialization.ClassInitializationSupport", "allPublicMethods": True},
+        {"name": "com.oracle.svm.core.c.ProjectHeaderFile$HeaderResolversRegistry", "allPublicMethods": True},
+        {"name": "com.oracle.svm.hosted.c.SizeOfSupportImpl", "allPublicMethods": True},
+    ])
     (work / "reflect.json").write_text(json.dumps(reflection))
     print("Building the CE runner with JIT disabled", flush=True)
     run(driver, "-Ob", "-J-Dtruffle.UseFallbackRuntime=true",
@@ -82,7 +94,8 @@ public class Hello {
     # Skip the bootstrap process's keepalive argument. Its PID is already gone.
     print("Compiling Hello with the native runner", flush=True)
     # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
-    run("./builder", f"-Djava.home={home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen", *properties, *args[args.index("-imagecp"):])
+    run("./builder", f"-Djava.home={home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen",
+        "-Dsvm.platform=org.graalvm.nativeimage.Platform$LINUX_AMD64", *properties, *args[args.index("-imagecp"):])
     run("./hello")
 
 
