@@ -25,10 +25,9 @@
 package com.oracle.svm.core.graal.code;
 
 import com.oracle.svm.core.SubstrateOptions;
-import com.oracle.svm.core.meta.MethodRefSupport;
+import com.oracle.svm.core.graal.meta.SharedRuntimeMethod;
 import com.oracle.svm.core.meta.SubstrateMethodRefConstant;
 import com.oracle.svm.core.pltgot.PLTGOTConfiguration;
-import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.jvmci.shared.meta.SharedMethod;
 import com.oracle.svm.shared.util.SubstrateUtil;
 import com.oracle.svm.shared.util.VMError;
@@ -58,10 +57,13 @@ public final class MethodRefCodeConstantPLTLoadUtil {
      */
     public static boolean shouldLoadPLTStubRelativeToCodeBase(SharedMethod compilationRoot, SubstrateMethodRefConstant targetMethodConstant) {
         if (!SubstrateUtil.HOSTED) {
-            throw VMError.shouldNotReachHere("Method reference constants must not be emitted for runtime-compiled code.");
+            if (compilationRoot == null || compilationRoot instanceof SharedRuntimeMethod) {
+                throw VMError.shouldNotReachHere("Method reference constants must not be emitted for runtime-compiled code.");
+            }
+            // The native builder emits direct relocations for the application.
+            return false;
         }
-        MethodRef methodRef = targetMethodConstant.getMethodRef();
-        if (!methodRef.permitsRewriteToPLT()) {
+        if (!targetMethodConstant.permitsRewriteToPLT()) {
             return false;
         }
         if (!PLTGOTConfiguration.isEnabled()) {
@@ -71,7 +73,7 @@ public final class MethodRefCodeConstantPLTLoadUtil {
             return false;
         }
         PLTGOTConfiguration configuration = PLTGOTConfiguration.singleton();
-        SharedMethod target = (SharedMethod) MethodRefSupport.getMethod(methodRef);
+        SharedMethod target = (SharedMethod) targetMethodConstant.getMethod();
         if (!configuration.shouldCallViaPLTGOT(compilationRoot, target)) {
             return false;
         }

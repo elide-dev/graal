@@ -101,9 +101,9 @@ import com.oracle.svm.core.interpreter.InterpreterHostedSupport;
 import com.oracle.svm.core.interpreter.InterpreterSupport;
 import com.oracle.svm.core.jni.CallVariant;
 import com.oracle.svm.core.meta.CompressedNullConstant;
-import com.oracle.svm.core.meta.MethodRefSupport;
 import com.oracle.svm.core.meta.SubstrateMethodOffsetConstant;
 import com.oracle.svm.core.meta.SubstrateMethodPointerConstant;
+import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.core.meta.SubstrateMethodRefConstant;
 import com.oracle.svm.core.meta.SubstrateObjectConstant;
 import com.oracle.svm.core.nodes.SafepointCheckNode;
@@ -1626,6 +1626,9 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             if (deoptSlotDispatch == null) {
                 return;
             }
+            if (!SubstrateUtil.HOSTED && !DeoptimizationSupport.enabled()) {
+                throw VMError.shouldNotReachHere("Deoptimization slot without deoptimization support");
+            }
             AMD64MacroAssembler asm = (AMD64MacroAssembler) crb.asm;
             asm.bind(deoptSlotDispatch);
             AMD64Address slot = new AMD64Address(rsp, 0);
@@ -2312,7 +2315,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
 
         private static AMD64LIRInstruction createLoadMethodRefConstant(AllocatableValue dst, SharedMethod compilationRoot, SubstrateMethodRefConstant targetMethodConstant) {
             if (SubstrateUtil.HOSTED && ImageLayerBuildingSupport.buildingExtensionLayer()) {
-                var target = MethodRefSupport.getMethod(targetMethodConstant.getMethodRef());
+                var target = targetMethodConstant.getMethod();
                 if (target instanceof SharedMethod targetMethod && targetMethod.forceIndirectCall()) {
                     DynamicImageLayerInfo dynamicImageLayerInfo = DynamicImageLayerInfo.singleton();
                     boolean isOffset = targetMethodConstant instanceof SubstrateMethodOffsetConstant;
@@ -2984,7 +2987,7 @@ public class SubstrateAMD64Backend extends SubstrateBackendWithAssembler<AMD64Ma
             // Negative method IDs encode InterpreterResolvedJavaMethod instances.
             asm.testq(methodIdArg.getRegister(), methodIdArg.getRegister());
             asm.jccb(AMD64Assembler.ConditionFlag.GreaterEqual, nonInterpreterMethodId);
-            result.recordDataPatch(asm.position(), new ConstantReference(new SubstrateMethodPointerConstant(MethodRefSupport.createMethodPointer(interpreterData.wrapperMethod()))));
+            result.recordDataPatch(asm.position(), new ConstantReference(new SubstrateMethodPointerConstant(interpreterData.wrapperMethod(), MethodPointer.DEFAULT_PERMIT_REWRITE_TO_PLT)));
             asm.leaq(jumpTargetRegister, asm.getPlaceholder(asm.position()));
             asm.jmp(jumpTargetRegister);
             asm.bind(nonInterpreterMethodId);
