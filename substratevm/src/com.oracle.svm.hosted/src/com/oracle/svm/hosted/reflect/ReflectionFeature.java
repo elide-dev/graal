@@ -65,6 +65,7 @@ import com.oracle.svm.guest.staging.reflect.ReflectionAccessorHolder;
 import com.oracle.svm.guest.staging.reflect.SubstrateAccessor;
 import com.oracle.svm.guest.staging.reflect.SubstrateConstructorAccessor;
 import com.oracle.svm.guest.staging.reflect.SubstrateMethodAccessor;
+import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.DeleteGuestValue;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.FeatureImpl.BeforeCompilationAccessImpl;
@@ -94,10 +95,12 @@ import com.oracle.svm.shared.util.ModuleSupport;
 import com.oracle.svm.shared.util.ReflectionUtil;
 import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.GuestAnnotationAccess;
 import com.oracle.svm.util.JVMCIReflectionUtil;
 import com.oracle.svm.util.OriginalClassProvider;
 import com.oracle.svm.util.OriginalMethodProvider;
 
+import jdk.graal.compiler.api.replacements.Snippet;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration.Plugins;
 import jdk.graal.compiler.options.Option;
 import jdk.graal.compiler.options.OptionType;
@@ -173,6 +176,10 @@ public class ReflectionFeature implements InternalFeature, ReflectionSubstitutio
 
     @Override
     public JavaConstant getOrCreateAccessor(ResolvedJavaType targetClass, ResolvedJavaMethod member) {
+        // Compiler snippets are templates. Their reflective mirrors do not represent callable Java bodies.
+        if (NativeImageGenerator.BuilderFeature.enabled() && GuestAnnotationAccess.isAnnotationPresent(member, Snippet.class)) {
+            return JavaConstant.NULL_POINTER;
+        }
         ResolvedJavaMethod originalMember = Objects.requireNonNull(OriginalMethodProvider.getOriginalMethod(member));
         ResolvedJavaType originalTargetClass = OriginalClassProvider.getOriginalType(targetClass);
         AccessorKey key = new AccessorKey(originalMember, originalTargetClass);

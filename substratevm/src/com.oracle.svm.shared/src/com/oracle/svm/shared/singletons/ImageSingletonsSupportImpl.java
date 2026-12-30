@@ -555,6 +555,15 @@ public final class ImageSingletonsSupportImpl extends ImageSingletonsSupport imp
             return key.cast(singleton);
         }
 
+        public boolean isBuildTimeOnly(Class<?> key) {
+            SingletonInfo info = configObjects.get(key);
+            if (info == null) {
+                SingletonTraits annotation = extractor.extractAnnotation(key, SingletonTraits.class);
+                return annotation != null && annotation.access() == BuildtimeAccessOnly.class;
+            }
+            return info.buildtimeAccessAllowed && !info.runtimeAccessAllowed;
+        }
+
         boolean doContains(Class<?> key) {
             checkKey(key);
             var value = configObjects.get(key);

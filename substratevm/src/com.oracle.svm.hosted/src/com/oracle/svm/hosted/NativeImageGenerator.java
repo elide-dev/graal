@@ -73,6 +73,7 @@ import org.graalvm.nativeimage.hosted.Feature;
 import org.graalvm.nativeimage.hosted.Feature.OnAnalysisExitAccess;
 import org.graalvm.nativeimage.impl.AnnotationExtractor;
 import org.graalvm.nativeimage.impl.CConstantValueSupport;
+import org.graalvm.nativeimage.impl.ImageSingletonsSupport;
 import org.graalvm.nativeimage.impl.RuntimeSerializationSupport;
 import org.graalvm.nativeimage.impl.RuntimeStateSupport;
 import org.graalvm.nativeimage.impl.VMRuntimeSupport;
@@ -127,6 +128,7 @@ import com.oracle.svm.core.SubstrateTarget;
 import com.oracle.svm.core.c.struct.BuilderSizeOfSupport;
 import com.oracle.svm.core.c.struct.OffsetOf;
 import com.oracle.svm.core.cpufeature.RuntimeCPUFeatureCheck;
+import com.oracle.svm.core.feature.InternalFeature;
 import com.oracle.svm.core.graal.EconomyGraalConfiguration;
 import com.oracle.svm.core.graal.GraalConfiguration;
 import com.oracle.svm.core.graal.code.SubstrateBackend;
@@ -163,6 +165,7 @@ import com.oracle.svm.core.util.InterruptImageBuilding;
 import com.oracle.svm.core.util.UserError;
 import com.oracle.svm.core.util.UserErrorSupportImpl;
 import com.oracle.svm.guest.staging.core.util.ArrayUtil;
+import com.oracle.svm.guest.staging.feature.FeatureHandlerBase;
 import com.oracle.svm.guest.staging.jdk.RuntimeSupport;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
@@ -268,6 +271,7 @@ import com.oracle.svm.hosted.util.CPUTypeRISCV64;
 import com.oracle.svm.shared.ImageLayerBuildingSupportProvider;
 import com.oracle.svm.shared.c.libc.LibCBase;
 import com.oracle.svm.shared.c.libc.NoLibC;
+import com.oracle.svm.shared.option.HostedOptionKey;
 import com.oracle.svm.shared.option.HostedOptionValues;
 import com.oracle.svm.shared.option.SubstrateOptionsParser;
 import com.oracle.svm.shared.singletons.ImageSingletonsSupportImpl;
@@ -282,6 +286,7 @@ import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.ImageBuildStatistics;
 import com.oracle.svm.util.JVMCIRuntimeClassInitializationSupport;
+import com.oracle.svm.util.OriginalClassProvider;
 
 import jdk.graal.compiler.api.replacements.SnippetReflectionProvider;
 import jdk.graal.compiler.core.common.GraalOptions;
@@ -297,11 +302,14 @@ import jdk.graal.compiler.graph.Node;
 import jdk.graal.compiler.java.BciBlockMapping;
 import jdk.graal.compiler.lir.phases.LIRSuites;
 import jdk.graal.compiler.loop.phases.ConvertDeoptimizeToGuardPhase;
+import jdk.graal.compiler.nodes.CallTargetNode.InvokeKind;
 import jdk.graal.compiler.nodes.GraphEncoder;
+import jdk.graal.compiler.nodes.ValueNode;
 import jdk.graal.compiler.nodes.gc.BarrierSet;
 import jdk.graal.compiler.nodes.graphbuilderconf.ClassInitializationPlugin;
 import jdk.graal.compiler.nodes.graphbuilderconf.GeneratedPluginFactory;
 import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderConfiguration;
+import jdk.graal.compiler.nodes.graphbuilderconf.GraphBuilderContext;
 import jdk.graal.compiler.nodes.graphbuilderconf.InvocationPlugins;
 import jdk.graal.compiler.nodes.graphbuilderconf.NodePlugin;
 import jdk.graal.compiler.nodes.spi.CoreProviders;
@@ -1690,6 +1698,9 @@ public class NativeImageGenerator {
         plugins.appendNodePlugin(new InjectedAccessorsPlugin());
         plugins.appendNodePlugin(new EarlyConstantFoldLoadFieldPlugin(providers.getMetaAccess()));
         plugins.appendNodePlugin(new ConstantFoldLoadFieldPlugin(reason));
+        if (BuilderFeature.enabled()) {
+            plugins.appendNodePlugin(new BuilderFeature.BuilderCalls(loader));
+        }
         plugins.appendNodePlugin(new GuestFoldInvocationPlugin());
         plugins.appendNodePlugin(new CInterfaceInvocationPlugin(providers.getMetaAccess(), nativeLibs));
         plugins.appendNodePlugin(new LocalizationFeature.CharsetNodePlugin());
@@ -2179,5 +2190,90 @@ public class NativeImageGenerator {
             }
         }
         return result;
+    }
+
+    /**
+     * Experimental bootstrap of the generator as an executable. The outer build owns its own
+     * VMAccess and registry. The executable must install fresh state when it builds an application.
+     */
+    public static final class BuilderFeature implements InternalFeature {
+        static boolean enabled(OptionValues options) {
+            return NativeImageGeneratorRunner.class.getName().equals(SubstrateOptions.Class.getValue(options)) &&
+                            "org.graalvm.nativeimage.builder".equals(SubstrateOptions.Module.getValue(options)) &&
+                            FeatureHandler.Options.Features.getValue(options).values().contains(BuilderFeature.class.getName());
+        }
+
+        public static boolean enabled() {
+            return enabled(HostedOptionValues.singleton().get());
+        }
+
+        @Override
+        public void beforeAnalysis(BeforeAnalysisAccess access) {
+            UserError.guarantee(enabled(), "BuilderFeature requires the Native Image generator module and entry point");
+            reset(access, HostedManagement.class, "singletonDuringImageBuild");
+            reset(access, GuestAccess.class, "singleton");
+            reset(access, GuestAccess.class, "providersInit");
+        }
+
+        private static void reset(BeforeAnalysisAccess access, Class<?> owner, String field) {
+            access.registerFieldValueTransformer(ReflectionUtil.lookupField(owner, field), (receiver, original) -> null);
+        }
+
+        /** Intercept builder operations before the ordinary application plugins fold them. */
+        static final class BuilderCalls implements NodePlugin {
+            private final ImageClassLoader loader;
+
+            BuilderCalls(ImageClassLoader loader) {
+                this.loader = loader;
+            }
+
+            @Override
+            public boolean handleInvoke(GraphBuilderContext b, ResolvedJavaMethod target, ValueNode[] args) {
+                String name = target.getName();
+                Class<?> parameter;
+                if ((name.equals("lookup") || name.equals("contains")) && target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(ImageSingletons.class))) {
+                    if (!isHostedCaller(b)) {
+                        if (!args[0].isJavaConstant()) {
+                            return false;
+                        }
+                        var key = b.getConstantReflection().asJavaType(args[0].asJavaConstant());
+                        if (key == null || !HostedManagement.get().isBuildTimeOnly(OriginalClassProvider.getJavaClass(key))) {
+                            return false;
+                        }
+                    }
+                    parameter = Class.class;
+                } else if ((name.equals("getValue") || name.equals("hasBeenSet")) && args.length == 1 &&
+                                target.getDeclaringClass().equals(b.getMetaAccess().lookupJavaType(HostedOptionKey.class)) && isHostedCaller(b)) {
+                    parameter = HostedOptionKey.class;
+                } else {
+                    return false;
+                }
+                var wrapper = b.getMetaAccess().lookupJavaMethod(ReflectionUtil.lookupMethod(BuilderCalls.class, name, parameter));
+                b.handleReplacedInvoke(InvokeKind.Static, wrapper, args, false);
+                return true;
+            }
+
+            private boolean isHostedCaller(GraphBuilderContext b) {
+                var owner = OriginalClassProvider.getOriginalType(b.getGraph().method().getDeclaringClass());
+                // FeatureHandlerBase registers explicit application features under dynamic keys.
+                return owner.toClassName().equals(FeatureHandlerBase.class.getName()) || loader.isPlatformSupported(owner, loader.platform) == ImageClassLoader.PlatformSupportResult.HOSTED;
+            }
+
+            static Object lookup(Class<?> key) {
+                return ImageSingletonsSupport.get().lookup(key);
+            }
+
+            static boolean contains(Class<?> key) {
+                return ImageSingletonsSupport.get().contains(key);
+            }
+
+            static Object getValue(HostedOptionKey<?> key) {
+                return key.getValue(HostedOptionValues.singleton().get());
+            }
+
+            static boolean hasBeenSet(HostedOptionKey<?> key) {
+                return key.hasBeenSet(HostedOptionValues.singleton().get());
+            }
+        }
     }
 }

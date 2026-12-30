@@ -933,7 +933,7 @@ public class NativeImageGeneratorRunner {
 
     public static void printCPUFeatures(Platform platform) {
         StringBuilder message = new StringBuilder();
-        Architecture arch = JVMCI.getRuntime().getHostJVMCIBackend().getTarget().arch;
+        Architecture arch = ImageInfo.inImageRuntimeCode() ? GuestAccess.get().getTarget().arch : JVMCI.getRuntime().getHostJVMCIBackend().getTarget().arch;
         if (NativeImageGenerator.includedIn(platform, Platform.AMD64.class)) {
             message.append("All AMD64 CPUFeatures: ").append(Arrays.toString(AMD64.CPUFeature.values()));
             if (arch instanceof AMD64) {

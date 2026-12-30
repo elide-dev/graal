@@ -50,6 +50,7 @@ import com.oracle.svm.guest.staging.c.CGlobalData;
 import com.oracle.svm.guest.staging.c.CGlobalDataFactory;
 import com.oracle.svm.guest.staging.option.RuntimeOptionSetup;
 import com.oracle.svm.guest.staging.option.RuntimeOptionValues.Origin;
+import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.FeatureImpl;
 import com.oracle.svm.hosted.ImageClassLoader;
 import com.oracle.svm.hosted.c.AppLayerCGlobalTracking;
@@ -124,7 +125,9 @@ public class RuntimeOptionFeature implements InternalFeature, IsolateArgumentPar
         GuestAccess guest = GuestAccess.get();
         if (ImageLayerBuildingSupport.firstImageBuild()) {
             var collect = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "collectOptionKey", OptionKey.class);
-            access.registerObjectReachabilityHandler(key -> guest.invokeStatic(collect, key), guest.elements.jdk_graal_compiler_options_OptionKey);
+            // The builder also carries compiler keys without runtime argument descriptors.
+            var keyType = NativeImageGenerator.BuilderFeature.enabled() ? guest.lookupType(RuntimeOptionKey.class) : guest.elements.jdk_graal_compiler_options_OptionKey;
+            access.registerObjectReachabilityHandler(key -> guest.invokeStatic(collect, key), keyType);
         } else {
             var shared = guest.lookupMethod(guest.lookupType(RuntimeOptionSetup.class), "requiresSharedKey", OptionKey.class);
             access.registerObjectReachableCallback((analysisAccess, key, reason) -> {
