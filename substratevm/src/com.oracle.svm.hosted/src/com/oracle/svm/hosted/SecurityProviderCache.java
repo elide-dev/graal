@@ -26,7 +26,6 @@ package com.oracle.svm.hosted;
 
 import java.lang.ref.Reference;
 import java.security.Provider;
-import java.security.Security;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -39,7 +38,6 @@ import com.oracle.graal.pointsto.meta.AnalysisField;
 import com.oracle.svm.hosted.FeatureImpl.BeforeAnalysisAccessImpl;
 import com.oracle.svm.hosted.FeatureImpl.DuringAnalysisAccessImpl;
 import com.oracle.svm.shared.BuildPhaseProvider;
-import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 import com.oracle.svm.util.GuestCollectionHelper;
 import com.oracle.svm.util.JVMCIFieldValueTransformer;
@@ -109,19 +107,9 @@ final class SecurityProviderCache {
         }
     }
 
-    /** Use an explicit instance for JDK providers outside the registered provider list. */
-    void registerUsed(Provider provider, JavaConstant explicitInstance) {
-        if (!guest.isFullyIsolated()) {
-            used.add(guest.getSnippetReflection().forObject(provider));
-            return;
-        }
-        JavaConstant instance = explicitInstance != null ? explicitInstance
-                        : guest.invokeStatic(guest.lookupMethod(guest.lookupType(Security.class), "getProvider", String.class), guest.asGuestString(provider.getName()));
-        VMError.guarantee(!instance.isNull() && guest.lookupType(provider.getClass()).equals(typeOf(instance)), "Guest provider differs from the selected provider %s", provider.getName());
-        /* Initialize the lazy entries and let this VM's JDK perform its own verification. */
-        guest.invoke(guest.lookupMethod(providerType, "entrySet"), instance);
-        guest.invokeStatic(guest.lookupMethod(verificationResults.getDeclaringClass(), "getVerificationResult", Provider.class), instance);
-        used.add(instance);
+    /** Keep the exact guest instance whose verification result was populated by the feature. */
+    void registerUsed(JavaConstant provider) {
+        used.add(provider);
     }
 
     private ResolvedJavaType typeOf(JavaConstant provider) {
