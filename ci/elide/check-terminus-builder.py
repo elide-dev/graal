@@ -41,6 +41,8 @@ import java.security.Security;
 import javax.crypto.Cipher;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.w3c.dom.DOMException;
 
 class TrustStores {
     public static void main(String[] paths) throws Exception {
@@ -65,6 +67,16 @@ public class TrustCheck {
     public static void main(String[] args) throws Exception {
         if (!"guest".equals(Security.getProperty("terminus.probe.origin"))) {
             throw new AssertionError("Missing application security properties");
+        }
+        // Exercise a platform message bundle discovered through reachability in java.xml.
+        var document = DocumentBuilderFactory.newDefaultInstance().newDocumentBuilder().newDocument();
+        try {
+            document.createElement("1");
+            throw new AssertionError("Expected an invalid XML element name");
+        } catch (DOMException ex) {
+            if (ex.code != DOMException.INVALID_CHARACTER_ERR || ex.getMessage() == null || ex.getMessage().isBlank()) {
+                throw ex;
+            }
         }
         // Resolve an actual JCE implementation in the executable, after removing the input JARs.
         var provider = Cipher.getInstance("AES/GCM/NoPadding", "SunJCE").getProvider();
