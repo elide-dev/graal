@@ -240,7 +240,7 @@ public final class CEntryPointCallStubMethod extends EntryPointCallStubMethod {
 
                 /* Generate the default bailout logic if no custom bailout logic was registered. */
                 boolean createdReturnNode = false;
-                if (bailoutCustomizer.equals(CEntryPointData.AUTOMATIC_PROLOGUE_BAILOUT)) {
+                if (bailoutCustomizer.equals(CEntryPointData.automaticPrologueBailout())) {
                     if (targetMethodReturnKind == JavaKind.Int) {
                         /* Directly return the error code that was returned from the prologue. */
                         kit.createReturn(invokePrologue, JavaKind.Int);
@@ -329,11 +329,11 @@ public final class CEntryPointCallStubMethod extends EntryPointCallStubMethod {
         HostedGraphKit kit = new HostedGraphKit(debug, providers, method);
         AnalysisMethod aTargetMethod = kit.getMetaAccess().getUniverse().lookup(targetMethod);
 
-        UserError.guarantee(entryPointData.getPrologue().equals(CEntryPointData.AUTOMATIC_PROLOGUE),
+        UserError.guarantee(entryPointData.getPrologue().equals(CEntryPointData.automaticPrologue()),
                         "@%s method declared as built-in must not have a custom prologue: %s", CEntryPoint.class.getSimpleName(), aTargetMethod);
-        UserError.guarantee(entryPointData.getEpilogue().equals(CEntryPointData.DEFAULT_EPILOGUE),
+        UserError.guarantee(entryPointData.getEpilogue().equals(CEntryPointData.defaultEpilogue()),
                         "@%s method declared as built-in must not have a custom epilogue: %s", CEntryPoint.class.getSimpleName(), aTargetMethod);
-        UserError.guarantee(entryPointData.getExceptionHandler().equals(CEntryPointData.FATAL_EXCEPTION_HANDLER),
+        UserError.guarantee(entryPointData.getExceptionHandler().equals(CEntryPointData.fatalExceptionHandler()),
                         "@%s method declared as built-in must not have a custom exception handler: %s", CEntryPoint.class.getSimpleName(), aTargetMethod);
 
         if (ImageSingletons.contains(CInterfaceWrapper.class)) {
@@ -473,14 +473,14 @@ public final class CEntryPointCallStubMethod extends EntryPointCallStubMethod {
 
     private InvokeWithExceptionNode generatePrologue(HostedGraphKit kit, List<AnalysisType> parameterTypes, List<List<AnnotationValue>> parameterAnnotations, ValueNode[] args) {
         ResolvedJavaType prologueClass = entryPointData.getPrologue();
-        if (prologueClass.equals(CEntryPointData.NO_PROLOGUE)) {
+        if (prologueClass.equals(CEntryPointData.noPrologue())) {
             UserError.guarantee(isUninterruptible(targetMethod), "%s.%s is allowed only for methods annotated with @%s: %s",
                             CEntryPointOptions.class.getSimpleName(), NoPrologue.class.getSimpleName(), GuestAccess.elements().Uninterruptible.toJavaName(false), targetMethod);
             return null;
         }
 
         /* Generate a call to a custom prologue method, if one is registered. */
-        if (!prologueClass.equals(CEntryPointData.AUTOMATIC_PROLOGUE)) {
+        if (!prologueClass.equals(CEntryPointData.automaticPrologue())) {
             AnalysisType prologue = kit.getMetaAccess().getUniverse().lookup(prologueClass);
             AnalysisMethod[] prologueMethods = prologue.getDeclaredMethods(false);
             UserError.guarantee(prologueMethods.length == 1 && prologueMethods[0].isStatic(), "Prologue class must declare exactly one static method: %s -> %s", targetMethod, prologue);
@@ -602,7 +602,7 @@ public final class CEntryPointCallStubMethod extends EntryPointCallStubMethod {
     }
 
     private void generateExceptionHandler(ResolvedJavaMethod method, HostedGraphKit kit, ExceptionObjectNode exception, JavaKind returnKind) {
-        if (entryPointData.getExceptionHandler().equals(CEntryPointData.FATAL_EXCEPTION_HANDLER)) {
+        if (entryPointData.getExceptionHandler().equals(CEntryPointData.fatalExceptionHandler())) {
             /* Exceptions are fatal errors by default. */
             CEntryPointLeaveNode leave = new CEntryPointLeaveNode(LeaveAction.ExceptionAbort, exception);
             kit.append(leave);
@@ -680,7 +680,7 @@ public final class CEntryPointCallStubMethod extends EntryPointCallStubMethod {
 
     private void generateEpilogue(HostedGraphKit kit) {
         ResolvedJavaType epilogueClass = entryPointData.getEpilogue();
-        if (epilogueClass.equals(CEntryPointData.NO_EPILOGUE)) {
+        if (epilogueClass.equals(CEntryPointData.noEpilogue())) {
             UserError.guarantee(isUninterruptible(targetMethod), "%s.%s is allowed only for methods annotated with @%s: %s",
                             CEntryPointOptions.class.getSimpleName(), NoEpilogue.class.getSimpleName(), GuestAccess.elements().Uninterruptible.toJavaName(false), targetMethod);
             return;

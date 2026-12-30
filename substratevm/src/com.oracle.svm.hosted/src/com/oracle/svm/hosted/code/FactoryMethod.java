@@ -72,11 +72,11 @@ public final class FactoryMethod extends NonBytecodeMethod {
      * machine code for allocations is large. Note that this does not preclude later inlining of the
      * method as part of the regular AOT compilation pipeline.
      */
-    private static final List<AnnotationValue> INJECTED_ANNOTATIONS = List.of(newAnnotationValue(NeverInlineTrivial.class, "reason", "FactoryMethod"));
+    private final List<AnnotationValue> injectedAnnotations = List.of(newAnnotationValue(NeverInlineTrivial.class, "reason", "FactoryMethod"));
 
     @Override
     public List<AnnotationValue> getInjectedAnnotations() {
-        return INJECTED_ANNOTATIONS;
+        return injectedAnnotations;
     }
 
     @Override
