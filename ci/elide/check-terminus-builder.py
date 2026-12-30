@@ -165,6 +165,8 @@ module terminus.probe {
 """)
         resource["module"] = "terminus.probe"
         resources.append({"module": "jdk.httpserver", "glob": "com/sun/net/httpserver/HttpServer.class"})
+    else:
+        resources.append({"glob": "META-INF/services/probe.Greeting"})
     if override:
         add_trust_probe(inputs)
     classes = inputs / "classes"
