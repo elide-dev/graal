@@ -233,11 +233,11 @@ public final class NativeImageHeapWriter {
      * heap can miss the transformation to {@link MethodPointer} because this transformation can
      * only happen late, during compilation.
      */
-    private WordBase prepareRelocatable(ObjectInfo info, PatchedWordConstant constant) {
+    private Object prepareRelocatable(ObjectInfo info, PatchedWordConstant constant) {
         try {
             JavaConstant replacedConstant = heap.aUniverse.replaceConstantWithOrdinaryReplacers(constant);
             VMError.guarantee(replacedConstant instanceof PatchedWordConstant, "Expected a patched word replacement, found %s", replacedConstant);
-            return ((PatchedWordConstant) replacedConstant).getWord();
+            return ((PatchedWordConstant) replacedConstant).getRelocation();
         } catch (AnalysisError.TypeNotFoundError ex) {
             throw heap.reportIllegalType(ex.getType(), reasonSupport.reasonForInfo(info));
         }
@@ -259,7 +259,7 @@ public final class NativeImageHeapWriter {
 
         HostedMetaAccess metaAccess = heap.hMetaAccess;
         if (constant instanceof PatchedWordConstant pwc) {
-            if (pwc.getWord() instanceof MethodOffset methodOffset) {
+            if (pwc.getRelocation() instanceof MethodOffset methodOffset) {
                 ResolvedJavaMethod method = MethodRefSupport.getMethod(methodOffset);
                 HostedMethod hMethod = (method instanceof HostedMethod hm) ? hm : metaAccess.getUniverse().lookup(method);
                 if (imageLayer && (NativeImage.isInjectedNotCompiled(hMethod) || NativeImage.needsPriorCodeSectionRelocation(hMethod))) {
@@ -329,9 +329,10 @@ public final class NativeImageHeapWriter {
         }
     }
 
-    private void addWordConstantRelocation(RelocatableBuffer buffer, int index, WordBase word) {
+    private void addWordConstantRelocation(RelocatableBuffer buffer, int index, Object word) {
         mustBeReferenceAligned(index);
-        assert word instanceof MethodRef || word instanceof CGlobalDataBasePointer : "unknown relocatable " + word;
+        assert word instanceof PatchedWordConstant.MethodAddress || word == PatchedWordConstant.GlobalData.BASE || word instanceof MethodRef ||
+                        word instanceof CGlobalDataBasePointer : "unknown relocatable " + word;
         int pointerSize = wordKind.getByteCount();
         addDirectRelocationWithoutAddend(buffer, index, pointerSize, word);
     }

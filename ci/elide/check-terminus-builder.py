@@ -56,14 +56,19 @@ public class Hello {
         "-Dorg.graalvm.nativeimage.vmaccess.", "-Dcom.oracle.svm.provided=",
         "-Dorg.graalvm.language.java.home=", "-Dorg.graalvm.version=", "-Dsubstratevm.HostLibC="))]
     loader = "com.oracle.svm.hosted.NativeImageSystemClassLoader"
-    constructors = [loader, loader + "$NativeImageForkJoinWorkerThreadFactory",
+    constructors = [loader, "com.oracle.truffle.espresso.vmaccess.EspressoExternalVMAccessBuilder",
+                    loader + "$NativeImageForkJoinWorkerThreadFactory",
                     "com.oracle.svm.hosted.CommonPoolUncaughtExceptionHandler"]
-    (work / "reflect.json").write_text(json.dumps(
-        [{"name": name, "allDeclaredConstructors": True} for name in constructors]))
+    reflection = [{"name": name, "allDeclaredConstructors": True} for name in constructors]
+    # NativeImageClassLoaderSupport resolves these three no-argument methods at startup.
+    module_methods = ("implAddReadsAllUnnamed", "implAddEnableNativeAccess", "implAddEnableNativeAccessToAllUnnamed")
+    reflection.append({"name": "java.lang.Module", "methods": [
+        {"name": name, "parameterTypes": []} for name in module_methods]})
+    (work / "reflect.json").write_text(json.dumps(reflection))
     print("Building the CE runner with JIT disabled", flush=True)
     run(driver, "-Ob", "-J-Dtruffle.UseFallbackRuntime=true",
         "-H:+UnlockExperimentalVMOptions", "-H:-GraalJITCompileAtRuntime",
-        "-H:+RuntimeClassLoading", "-H:+AllowJRTFileSystem",
+        "-H:+RuntimeClassLoading", "-H:+StrictRuntimeJavaOptions", "-H:+AllowFoldMethods", "-H:+AllowJRTFileSystem",
         "-H:ReflectionConfigurationFiles=reflect.json",
         "-H:ServiceLoaderFeatureExcludeServiceProviders=jdk.graal.compiler.hostvmaccess.HostVMAccessBuilder",
         "-H:ServiceLoaderFeatureExcludeServices=jdk.graal.compiler.nodes.graphbuilderconf.GeneratedPluginFactory",
@@ -76,7 +81,8 @@ public class Hello {
         "-m", "org.graalvm.nativeimage.builder/com.oracle.svm.hosted.NativeImageGeneratorRunner")
     # Skip the bootstrap process's keepalive argument. Its PID is already gone.
     print("Compiling Hello with the native runner", flush=True)
-    run("./builder", f"-Djava.home={home}", *properties, *args[args.index("-imagecp"):])
+    # Keep guest libjvm symbols separate from the native runner's own JVM entry points.
+    run("./builder", f"-Djava.home={home}", "-Dpolyglot.java.NativeBackend=nfi-dlmopen", *properties, *args[args.index("-imagecp"):])
     run("./hello")
 
 
@@ -87,4 +93,6 @@ if __name__ == "__main__":
         try:
             check(parser.parse_args().home.resolve(), Path(tmp))
         except subprocess.CalledProcessError as error:
+            if error.stdout:
+                print(error.stdout)
             raise SystemExit(error.returncode) from None

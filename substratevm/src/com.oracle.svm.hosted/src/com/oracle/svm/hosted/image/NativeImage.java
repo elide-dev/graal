@@ -115,6 +115,7 @@ import com.oracle.svm.hosted.meta.HostedMetaAccess;
 import com.oracle.svm.hosted.meta.HostedMethod;
 import com.oracle.svm.hosted.meta.HostedType;
 import com.oracle.svm.hosted.meta.HostedUniverse;
+import com.oracle.svm.hosted.meta.PatchedWordConstant;
 import com.oracle.svm.hosted.pltgot.HostedPLTGOTConfiguration;
 import com.oracle.svm.hosted.pltgot.PLTSupport;
 import com.oracle.svm.hosted.util.CPUTypeAMD64;
@@ -583,12 +584,19 @@ public abstract class NativeImage extends AbstractImage {
             assert targetDescription.arch instanceof AArch64 || checkEmbeddedOffset(sectionImpl, offset, info);
 
             Object target = info.getTargetObject();
-            if (target instanceof CFunctionPointer || target instanceof MethodOffset) {
+            if (target instanceof PatchedWordConstant.MethodAddress symbol) {
+                VMError.guarantee(!ImageLayerBuildingSupport.buildingImageLayer() && methodRefTargetProvider.getClass() == MethodRefTargetProvider.class,
+                                "Symbolic method addresses require the default single-image relocation provider");
+                ResolvedJavaMethod method = symbol.method();
+                HostedMethod hosted = method instanceof HostedMethod h ? h : heap.hUniverse.lookup(method);
+                HostedMethod targetMethod = replaceMethodRefTargetIfNotCompiled(metaAccess, hosted);
+                methodRefTargetProvider.markMethodPointerRelocation(sectionImpl, offset, info.getRelocationKind(), targetMethod, info.getAddend(), null, isInjectedNotCompiled(hosted));
+            } else if (target instanceof CFunctionPointer || target instanceof MethodOffset) {
                 markSiteOfRelocationToCode(sectionImpl, offset, info);
             } else {
                 if (sectionImpl.getElement() == textSection) {
                     markDataRelocationSiteFromText(buffer, sectionImpl, offset, info);
-                } else if (target instanceof CGlobalDataBasePointer) {
+                } else if (target == PatchedWordConstant.GlobalData.BASE || target instanceof CGlobalDataBasePointer) {
                     assert info.getAddend() == 0 : "addressing from base not intended";
                     sectionImpl.markRelocationSite(offset, info.getRelocationKind(), rwDataSection.getName(), RWDATA_CGLOBALS_PARTITION_OFFSET);
                 } else {

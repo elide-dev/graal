@@ -35,6 +35,7 @@ import com.oracle.svm.core.meta.MethodRefSupport;
 
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
+import jdk.vm.ci.meta.ResolvedJavaMethod;
 
 /**
  * Wraps words for which the value is not known during analysis.
@@ -49,7 +50,21 @@ import jdk.vm.ci.meta.JavaKind;
  */
 public class PatchedWordConstant implements JavaConstant, TypedConstant {
 
-    private final WordBase word;
+    /** A native builder cannot use a WordBase instance as a hosted Java object. */
+    public sealed interface Symbol {
+    }
+
+    public record MethodAddress(ResolvedJavaMethod method) implements Symbol {
+    }
+
+    public record EntryPoint(JavaConstant literal) implements Symbol {
+    }
+
+    public enum GlobalData implements Symbol {
+        BASE
+    }
+
+    private final Object word;
     private final AnalysisType type;
 
     public PatchedWordConstant(WordBase word, AnalysisType type) {
@@ -57,7 +72,17 @@ public class PatchedWordConstant implements JavaConstant, TypedConstant {
         this.type = type;
     }
 
+    public PatchedWordConstant(Symbol word, AnalysisType type) {
+        this.word = word;
+        this.type = type;
+    }
+
     public WordBase getWord() {
+        return (WordBase) word;
+    }
+
+    /** Either a word from the hosting JVM or an unresolved guest address. */
+    public Object getRelocation() {
         return word;
     }
 
@@ -126,6 +151,9 @@ public class PatchedWordConstant implements JavaConstant, TypedConstant {
 
     @Override
     public String toValueString() {
+        if (org.graalvm.nativeimage.ImageInfo.inImageRuntimeCode()) {
+            return "symbolic address: " + word;
+        }
         if (word instanceof MethodPointer mp) {
             return "relocatable method pointer: " + MethodRefSupport.getMethod(mp).format("%H.%n(%p)") + ", permitsRewriteToPLT: " + mp.permitsRewriteToPLT();
         } else if (word instanceof MethodOffset mo) {

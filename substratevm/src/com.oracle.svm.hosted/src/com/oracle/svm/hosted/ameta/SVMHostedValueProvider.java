@@ -64,7 +64,7 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
 
     private final FieldValueInterceptionSupport fieldValueInterceptionSupport = FieldValueInterceptionSupport.singleton();
     private final ResolvedJavaMethod guestWordRawValue;
-    private final ConcurrentHashMap<JavaConstant, PatchedWordConstant> entryPointLiterals = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<JavaConstant, PatchedWordConstant> guestAddresses = new ConcurrentHashMap<>();
 
     public SVMHostedValueProvider(AnalysisMetaAccess metaAccess, AnalysisUniverse universe) {
         super(metaAccess, universe);
@@ -135,12 +135,21 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
             // The symbolic base pointer is unique within a layer. Never read its raw bits.
             if (valueType.equals(guest.lookupType(CGlobalDataBasePointer.class))) {
                 VMError.guarantee(value.equals(JVMCIReflectionUtil.readStaticField(valueType, "INSTANCE")));
-                return new PatchedWordConstant(CGlobalDataBasePointer.INSTANCE, metaAccess.getUniverse().lookup(valueType));
+                var type = metaAccess.getUniverse().lookup(valueType);
+                return ImageInfo.inImageRuntimeCode() ? new PatchedWordConstant(PatchedWordConstant.GlobalData.BASE, type) : new PatchedWordConstant(CGlobalDataBasePointer.INSTANCE, type);
             }
             if (valueType.equals(guest.lookupType(CEntryPointLiteralCodePointer.class))) {
-                return entryPointLiterals.computeIfAbsent(value, key -> new PatchedWordConstant(new CEntryPointLiteralFeature.GuestLiteral(key), metaAccess.getUniverse().lookup(valueType)));
+                return guestAddresses.computeIfAbsent(value, key -> {
+                    var type = metaAccess.getUniverse().lookup(valueType);
+                    return ImageInfo.inImageRuntimeCode() ? new PatchedWordConstant(new PatchedWordConstant.EntryPoint(key), type)
+                                    : new PatchedWordConstant(new CEntryPointLiteralFeature.GuestLiteral(key), type);
+                });
             }
             if (guest.lookupType(MethodRef.class).isAssignableFrom(valueType)) {
+                if (ImageInfo.inImageRuntimeCode()) {
+                    return guestAddresses.computeIfAbsent(value, key -> new PatchedWordConstant(new PatchedWordConstant.MethodAddress(MethodRefSupport.guestTarget(key)), metaAccess.getUniverse()
+                                    .lookup(valueType)));
+                }
                 return new PatchedWordConstant(MethodRefSupport.getRelocation(value), metaAccess.getUniverse().lookup(valueType));
             }
             // Only the SDK's concrete Word stores raw bits. Symbolic pointers require relocation.
@@ -198,7 +207,7 @@ public class SVMHostedValueProvider extends HostedValuesProvider {
     @Override
     public <T> T asObject(Class<T> type, JavaConstant constant) {
         if (constant instanceof PatchedWordConstant pwc) {
-            return type.cast(pwc.getWord());
+            return type.cast(pwc.getRelocation());
         }
         return super.asObject(type, constant);
     }
