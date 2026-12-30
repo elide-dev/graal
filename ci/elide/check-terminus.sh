@@ -45,11 +45,27 @@ public class Guest {
 }
 JAVA
 
-"$home/bin/javac" --add-modules org.graalvm.nativeimage Guest.java
+mkdir classes
+"$home/bin/javac" --add-modules org.graalvm.nativeimage -d classes Guest.java
 build() {
     "$home/bin/native-image" -Ob -march=compatibility -Dorg.graalvm.nativeimage.vmaccess.name=espresso \
-        --initialize-at-build-time=Guest "$@" -cp . -o guest Guest
+        --initialize-at-build-time=Guest "$@" -cp classes -o guest Guest
 }
+
+# Only the isolated builder should see the private modules.
+"$home/bin/native-image" --verbose --dry-run -cp classes Guest >host.log 2>&1
+if grep -Fq "$modules/" host.log; then
+    echo "Espresso modules on the default builder path" >&2
+    exit 1
+fi
+build --verbose --dry-run >espresso.log 2>&1
+grep -Fq "$modules/espresso-vmaccess.jar" espresso.log
+awk '/^-image(cp|mp) / { getline; print }' espresso.log >application-paths
+test -s application-paths
+if grep -Fq "$modules/" application-paths; then
+    echo "Espresso builder modules on the application path" >&2
+    exit 1
+fi
 
 build
 ./guest
