@@ -568,7 +568,7 @@ local devkits = graal_common.devkits;
     timelimit: "1:00:00"
   },
 
-  deploy_graalvm_standalones(java_version, record_file_sizes=false): vm.check_structure + graal_common.deps.graalnodejs + {
+  deploy_graalvm_standalones(java_version, record_file_sizes=false): vm.check_structure + {
     build_deps:: '{MAVEN_TAG_DISTRIBUTIONS:standalone}',
 
     tags:: 'standalone',

@@ -1135,7 +1135,6 @@ class DeliverableStandaloneArchive(DeliverableArchiveSuper):
         # TODO: remove this when language_id is set in those suites
         mapping = {
             'graal-js': 'js',
-            'graal-nodejs': 'nodejs',
             'graalpython': 'python',
         }
         if not language_id and suite.name in mapping:
