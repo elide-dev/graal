@@ -32,6 +32,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.stream.Stream;
 
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.impl.CEntryPointLiteralCodePointer;
 import org.graalvm.word.WordBase;
@@ -50,14 +51,14 @@ import com.oracle.svm.shared.config.ObjectLayout;
 import com.oracle.svm.core.config.ObjectLayoutCompilerSupport;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
-import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
+import com.oracle.svm.guest.staging.core.identityhashcode.IdentityHashCodeRuntime;
 import com.oracle.svm.core.image.ImageHeapLayoutInfo;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.meta.MethodOffset;
 import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.guest.staging.meta.MethodRef;
 import com.oracle.svm.core.meta.MethodRefSupport;
-import com.oracle.svm.guest.staging.util.HostedByteBufferPointer;
+
 import com.oracle.svm.hosted.DeadlockWatchdog;
 import com.oracle.svm.hosted.code.CEntryPointLiteralFeature;
 import com.oracle.svm.hosted.config.DynamicHubLayout;
@@ -94,10 +95,9 @@ public final class NativeImageHeapWriter {
 
     private final NativeImageHeap heap;
     private final ImageHeapLayoutInfo heapLayout;
-    private final boolean imageLayer = ImageLayerBuildingSupport.buildingImageLayer();
-    private final LayeredImageHooks layerHooks = imageLayer ? LayeredImageHooks.singleton() : null;
-    private final LayeredFieldValueTransformerSupport layeredFieldSupport = imageLayer ? LayeredFieldValueTransformerSupport.singleton() : null;
-    private final CrossLayerConstantRegistryFeature layerConstantRegistry = imageLayer ? CrossLayerConstantRegistryFeature.singleton() : null;
+    private final LayeredImageHooks layerHooks = ImageLayerBuildingSupport.buildingImageLayer() ? LayeredImageHooks.singleton() : null;
+    private final LayeredFieldValueTransformerSupport layeredFieldSupport = ImageLayerBuildingSupport.buildingImageLayer() ? LayeredFieldValueTransformerSupport.singleton() : null;
+    private final CrossLayerConstantRegistryFeature layerConstantRegistry = ImageLayerBuildingSupport.buildingImageLayer() ? CrossLayerConstantRegistryFeature.singleton() : null;
     private final ImageHeapReasonSupport reasonSupport;
     private final MethodRefTargetProvider methodRefTargetProvider;
     private final JavaKind wordKind = SubstrateTarget.getWordKind();
@@ -259,10 +259,10 @@ public final class NativeImageHeapWriter {
 
         HostedMetaAccess metaAccess = heap.hMetaAccess;
         if (constant instanceof PatchedWordConstant pwc) {
-            if (pwc.getRelocation() instanceof MethodOffset methodOffset) {
+            if (!ImageInfo.inImageRuntimeCode() && pwc.getRelocation() instanceof MethodOffset methodOffset) {
                 ResolvedJavaMethod method = MethodRefSupport.getMethod(methodOffset);
                 HostedMethod hMethod = (method instanceof HostedMethod hm) ? hm : metaAccess.getUniverse().lookup(method);
-                if (imageLayer && (NativeImage.isInjectedNotCompiled(hMethod) || NativeImage.needsPriorCodeSectionRelocation(hMethod))) {
+                if (ImageLayerBuildingSupport.buildingImageLayer() && (NativeImage.isInjectedNotCompiled(hMethod) || NativeImage.needsPriorCodeSectionRelocation(hMethod))) {
                     // Resolve to an absolute address before runtime converts it to a code-base offset.
                     addWordConstantRelocation(buffer, index, methodOffset);
                 } else {
@@ -273,7 +273,7 @@ public final class NativeImageHeapWriter {
             } else {
                 addWordConstantRelocation(buffer, index, prepareRelocatable(info, pwc));
             }
-            if (imageLayer) {
+            if (ImageLayerBuildingSupport.buildingImageLayer()) {
                 layerHooks.processPatchedWordWritten(pwc.getWord(), offsetInHeap, heapLayout);
             }
             return;
@@ -281,8 +281,14 @@ public final class NativeImageHeapWriter {
 
         final JavaConstant con;
         if (metaAccess.isInstanceOf(constant, WordBase.class)) {
-            Object value = snippetReflection().asObject(Object.class, constant);
-            con = JavaConstant.forIntegerKind(wordKind, ((WordBase) value).rawValue());
+            if (ImageInfo.inImageRuntimeCode()) {
+                JavaConstant raw = constant instanceof ImageHeapConstant ihc ? ihc.getHostedObject() : constant;
+                con = heap.aUniverse.getHostedValuesProvider().canonicalizeConstant(raw);
+                VMError.guarantee(con.getJavaKind() == wordKind);
+            } else {
+                Object value = snippetReflection().asObject(Object.class, constant);
+                con = JavaConstant.forIntegerKind(wordKind, ((WordBase) value).rawValue());
+            }
         } else if (constant.isNull() && kind == wordKind) {
             con = JavaConstant.forIntegerKind(wordKind, 0);
         } else {
@@ -495,8 +501,8 @@ public final class NativeImageHeapWriter {
                 /* No slot: the identity hash code is derived from the value at run time. */
                 VMError.guarantee(idHashOffset >= info.getSize(), "Identity hash code slot must be outside of the object: %s", info);
             } else {
-                HostedByteBufferPointer identityHashPtr = new HostedByteBufferPointer(bufferBytes, getIndexInBuffer(info, idHashOffset));
-                IdentityHashCodeSupport.writeIdentityHashCodeToImageHeap(identityHashPtr, info.getIdentityHashCode());
+                int hashIndex = getIndexInBuffer(info, idHashOffset);
+                IdentityHashCodeRuntime.writeIdentityHashCodeToImageHeap(bufferBytes, hashIndex, info.getIdentityHashCode());
             }
         } else if (clazz.isArray()) {
 
@@ -510,8 +516,8 @@ public final class NativeImageHeapWriter {
                 VMError.guarantee(ObjectLayoutCompilerSupport.getArrayIdentityHashOffset(objectLayout, kind, length) >= info.getSize(), "Identity hash code slot must be outside of the array: %s",
                                 info);
             } else {
-                HostedByteBufferPointer identityHashPtr = getHashCodePtr(info, bufferBytes, objectLayout, kind, length);
-                IdentityHashCodeSupport.writeIdentityHashCodeToImageHeap(identityHashPtr, info.getIdentityHashCode());
+                int hashIndex = getIndexInBuffer(info, ObjectLayoutCompilerSupport.getArrayIdentityHashOffset(objectLayout, kind, length));
+                IdentityHashCodeRuntime.writeIdentityHashCodeToImageHeap(bufferBytes, hashIndex, info.getIdentityHashCode());
             }
 
             if (clazz.getComponentType().isPrimitive()) {
@@ -527,10 +533,6 @@ public final class NativeImageHeapWriter {
         } else {
             throw shouldNotReachHereUnexpectedInput(clazz); // ExcludeFromJacocoGeneratedReport
         }
-    }
-
-    private HostedByteBufferPointer getHashCodePtr(ObjectInfo info, ByteBuffer bufferBytes, ObjectLayout objectLayout, JavaKind kind, int length) {
-        return new HostedByteBufferPointer(bufferBytes, getIndexInBuffer(info, ObjectLayoutCompilerSupport.getArrayIdentityHashOffset(objectLayout, kind, length)));
     }
 
     private int getIndexInBuffer(ObjectInfo objInfo, long offset) {

@@ -1136,11 +1136,13 @@ public class FrameInfoEncoder {
     }
 
     byte[] encodeAll(Runnable recordActivity) {
-        return NonmovableArrays.heapCopyOfByteArray(encodeFrameDatas(recordActivity));
+        return encodeFrameDatas(recordActivity).toArray();
     }
 
     protected void encodeAllAndInstall(CodeInfo target, Runnable recordActivity) {
-        NonmovableArray<Byte> frameInfoEncodings = encodeFrameDatas(recordActivity);
+        UnsafeArrayTypeWriter encodingBuffer = encodeFrameDatas(recordActivity);
+        NonmovableArray<Byte> frameInfoEncodings = NonmovableArrays.createByteArray(TypeConversion.asS4(encodingBuffer.getBytesWritten()), NmtCategory.Code);
+        encodingBuffer.toByteBuffer(NonmovableArrays.asByteBuffer(frameInfoEncodings));
         install(target, frameInfoEncodings);
     }
 
@@ -1200,7 +1202,7 @@ public class FrameInfoEncoder {
         return NumUtil.safeToInt(deoptOnlyStart);
     }
 
-    private NonmovableArray<Byte> encodeFrameDatas(Runnable recordActivity) {
+    private UnsafeArrayTypeWriter encodeFrameDatas(Runnable recordActivity) {
         UnsafeArrayTypeWriter encodingBuffer = UnsafeArrayTypeWriter.create(ByteArrayReader.supportsUnalignedMemoryAccess());
         frameMetadata.encodeCompressedData(recordActivity, encodingBuffer, encoders);
         compactEnd = encodingBuffer.getBytesWritten();
@@ -1222,9 +1224,7 @@ public class FrameInfoEncoder {
             encodeFrameData(data, encodingBuffer);
             recordActivity.run();
         }
-        NonmovableArray<Byte> frameInfoEncodings = NonmovableArrays.createByteArray(TypeConversion.asS4(encodingBuffer.getBytesWritten()), NmtCategory.Code);
-        encodingBuffer.toByteBuffer(NonmovableArrays.asByteBuffer(frameInfoEncodings));
-        return frameInfoEncodings;
+        return encodingBuffer;
     }
 
     private void encodeFrameData(FrameData data, UnsafeArrayTypeWriter encodingBuffer) {
