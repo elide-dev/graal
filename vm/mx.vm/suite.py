@@ -31,15 +31,6 @@ suite = {
             },
             # Dynamic imports for components:
             {
-                "name": "graal-nodejs",
-                "subdir": True,
-                "dynamic": True,
-                "version": "86e6ac75253305216b40b1b2664443447bd5e1fe",
-                "urls" : [
-                    {"url" : "https://github.com/graalvm/graaljs.git", "kind" : "git"},
-                ]
-            },
-            {
                 "name": "graal-js",
                 "subdir": True,
                 "dynamic": True,

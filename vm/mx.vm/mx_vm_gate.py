@@ -65,7 +65,6 @@ class VmGateTasks:
     graal_js_all = 'graal-js'
     graal_js_tests = 'graal-js-tests'
     graal_js_tests_compiled = 'graal-js-tests-compiled'
-    graal_nodejs = 'graal-nodejs'
     python = 'python'
     integration = 'integration'
     tools = 'tools'
