@@ -29,6 +29,7 @@ import java.util.Objects;
 
 import org.graalvm.collections.EconomicMap;
 import org.graalvm.collections.Equivalence;
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.Platform;
 import org.graalvm.nativeimage.Platforms;
@@ -69,6 +70,8 @@ public final class MethodRefSupport {
     private final EconomicMap<MethodRef, JavaConstant> guestReferences = EconomicMap.create(Equivalence.IDENTITY_WITH_SYSTEM_HASHCODE);
     private final EconomicMap<JavaConstant, MethodRef> relocations = EconomicMap.create();
 
+    private final EconomicMap<JavaConstant, ResolvedJavaMethod> guestTargets = EconomicMap.create();
+
     MethodRefSupport() {
     }
 
@@ -90,6 +93,29 @@ public final class MethodRefSupport {
 
     public static ResolvedJavaMethod getMethod(MethodRef methodRef) {
         return singleton().resolve(methodRef);
+    }
+
+    /**
+     * Keep the initializer symbolic until the image heap requires a relocation. A native
+     * builder cannot carry a nullable machine word through the analysis object graph.
+     */
+    public static JavaConstant createGuestMethodPointer(ResolvedJavaMethod method) {
+        if (method == null) {
+            return JavaConstant.NULL_POINTER;
+        }
+        GuestAccess guest = GuestAccess.get();
+        if (!ImageInfo.inImageRuntimeCode()) {
+            return asGuestReference(createMethodPointer(method));
+        }
+        VMError.guarantee(guest.isFullyIsolated() && MethodVariant.isOriginalMethod(method));
+        ResolvedJavaType type = guest.lookupType(MethodPointer.class);
+        ResolvedJavaMethod constructor = JVMCIReflectionUtil.getDeclaredConstructor(type, guest.elements.primitiveBoolean);
+        JavaConstant constant = guest.invoke(constructor, null, JavaConstant.forBoolean(MethodPointer.DEFAULT_PERMIT_REWRITE_TO_PLT));
+        MethodRefSupport support = singleton();
+        synchronized (support) {
+            support.guestTargets.put(constant, method);
+        }
+        return constant;
     }
 
     public static JavaConstant asGuestReference(MethodRef reference) {
@@ -120,6 +146,10 @@ public final class MethodRefSupport {
     public static MethodRef getRelocation(JavaConstant constant) {
         MethodRefSupport support = singleton();
         synchronized (support) {
+            ResolvedJavaMethod target = support.guestTargets.removeKey(constant);
+            if (target != null) {
+                support.relocations.put(constant, createMethodPointer(target));
+            }
             MethodRef reference = support.relocations.get(constant);
             VMError.guarantee(reference != null, "Unregistered guest method reference");
             return reference;

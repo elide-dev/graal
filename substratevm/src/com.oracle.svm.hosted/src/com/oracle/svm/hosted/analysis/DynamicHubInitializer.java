@@ -55,7 +55,6 @@ import com.oracle.svm.guest.staging.core.classinitialization.ClassInitialization
 import com.oracle.svm.guest.staging.core.classinitialization.ClassInitializationInfo.InitState;
 import com.oracle.svm.guest.staging.core.hub.DynamicHub;
 import com.oracle.svm.guest.staging.core.hub.DynamicHubCompanion;
-import com.oracle.svm.guest.staging.meta.MethodPointer;
 import com.oracle.svm.hosted.BootLoaderSupport;
 import com.oracle.svm.hosted.ClassLoaderFeature;
 import com.oracle.svm.hosted.ExceptionSynthesizer;
@@ -327,8 +326,8 @@ public class DynamicHubInitializer {
         return guest.invokeStatic(buildTimeInfo, initState, JavaConstant.forBoolean(hasInitializer), JavaConstant.forBoolean(tracked));
     }
 
-    private JavaConstant runtimeInitializationInfo(MethodPointer initializer, boolean tracked) {
-        return guest.invokeStatic(runtimeInfo, MethodRefSupport.asGuestReference(initializer), JavaConstant.forBoolean(tracked));
+    private JavaConstant runtimeInitializationInfo(AnalysisMethod initializer, boolean tracked) {
+        return guest.invokeStatic(runtimeInfo, MethodRefSupport.createGuestMethodPointer(initializer), JavaConstant.forBoolean(tracked));
     }
 
     private JavaConstant buildRuntimeInitializationInfo(AnalysisType type, boolean hasInitializer, boolean typeReachedTracked) {
@@ -343,7 +342,7 @@ public class DynamicHubInitializer {
             /* Synthesize a VerifyError to be thrown at run time. */
             AnalysisMethod throwVerifyError = metaAccess.lookupJavaMethod(ExceptionSynthesizer.throwExceptionMethod(VerifyError.class));
             bb.addRootMethod(throwVerifyError, true, "Class initialization error, registered in " + DynamicHubInitializer.class);
-            return runtimeInitializationInfo(MethodRefSupport.createMethodPointer(throwVerifyError), typeReachedTracked);
+            return runtimeInitializationInfo(throwVerifyError, typeReachedTracked);
         } catch (Throwable t) {
             /*
              * All other linking errors will be reported as NoClassDefFoundError when initialization
@@ -357,14 +356,12 @@ public class DynamicHubInitializer {
          * information.
          */
         assert type.isLinked();
-        MethodPointer classInitializerFunction = null;
         AnalysisMethod classInitializer = type.getClassInitializer();
         if (classInitializer != null) {
             assert classInitializer.getCode() != null;
             bb.addRootMethod(classInitializer, true, "Class initialization, registered in " + DynamicHubInitializer.class);
-            classInitializerFunction = MethodRefSupport.createMethodPointer(classInitializer);
         }
-        return runtimeInitializationInfo(classInitializerFunction, typeReachedTracked);
+        return runtimeInitializationInfo(classInitializer, typeReachedTracked);
     }
 
     class InterfacesEncodingKey {

@@ -24,12 +24,14 @@
  */
 package com.oracle.svm.hosted.analysis;
 
+import com.oracle.svm.hosted.NativeImageGenerator;
 import com.oracle.svm.hosted.SuppressSVMWarningsGuestValue;
 import java.util.regex.Pattern;
 
 import com.oracle.graal.pointsto.BigBang;
 import com.oracle.graal.pointsto.meta.AnalysisMethod;
 import com.oracle.graal.pointsto.meta.AnalysisType;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 import jdk.vm.ci.code.BytecodePosition;
 
@@ -69,6 +71,10 @@ public class CallChecker {
         if (illegalCalleesPattern.matcher(calleeName).find()) {
             String callerName = caller.getQualifiedName();
             if (targetCallersPattern.matcher(callerName).find()) {
+                // The points-to engine and its reports run as builder code, outside the runtime compiler.
+                if (NativeImageGenerator.BuilderFeature.enabled() && "org.graalvm.nativeimage.pointsto".equals(JVMCIReflectionUtil.getModule(caller.getDeclaringClass()).getName())) {
+                    return true;
+                }
                 SuppressSVMWarningsGuestValue suppress = SuppressSVMWarningsGuestValue.get(caller);
                 AnalysisType callerType = caller.getDeclaringClass();
                 while (suppress == null && callerType != null) {
