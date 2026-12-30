@@ -2235,6 +2235,7 @@ public class NativeImageGenerator {
             UserError.guarantee(enabled(), "BuilderFeature requires the Native Image generator module and entry point");
             ImageClassLoader loader = ((BeforeAnalysisAccessImpl) access).getImageClassLoader();
             AutomaticallyRegisteredImageSingletonHandler.prepareNativeBuilder(loader, access);
+            FeatureHandler.prepareNativeBuilder(loader, access);
             // Single-image builds instantiate access and other trait suppliers, without layer callbacks.
             for (Class<?> supplier : List.of(SingletonAccessSupplier.class, SingletonTraitsSupplier.class)) {
                 for (Class<?> implementation : loader.findSubclasses(supplier, true)) {

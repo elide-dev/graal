@@ -36,8 +36,11 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.graalvm.nativeimage.AnnotationAccess;
+import org.graalvm.nativeimage.ImageInfo;
 import org.graalvm.nativeimage.ImageSingletons;
 import org.graalvm.nativeimage.hosted.Feature;
+import org.graalvm.nativeimage.hosted.RuntimeReflection;
 
 import com.oracle.graal.pointsto.reports.ReportUtils;
 import com.oracle.svm.core.ClassLoaderSupport;
@@ -74,6 +77,30 @@ import jdk.vm.ci.meta.MetaAccessProvider;
 public class FeatureHandler extends FeatureHandlerBase {
     private GuestFeatureDispatchFeature guestFeatureDispatch;
 
+    // Only the bootstrap VM has the builder module path. Preserve discovery order and the
+    // entire hierarchy. The application build must still evaluate each feature's configuration.
+    private static Class<?>[] builderCandidates;
+
+    private static LinkedHashSet<Class<?>> discover(ImageClassLoader loader) {
+        AutomaticallyRegisteredFeatureLoader featureLoader = new AutomaticallyRegisteredFeatureLoader(loader);
+        LinkedHashSet<Class<?>> candidates = featureLoader.loadRegisteredClasses();
+        featureLoader.verifyGeneratedRegistrations(candidates);
+        return candidates;
+    }
+
+    static void prepareNativeBuilder(ImageClassLoader loader, Feature.BeforeAnalysisAccess access) {
+        Class<?>[] candidates = discover(loader).toArray(Class<?>[]::new);
+        // LayeredAnnotationProcessor emits both the feature and its registration. These
+        // generated features still need constructors to evaluate isInConfiguration, even
+        // for single-image builds. Handwritten hooks are enabled separately as they are ported.
+        for (Class<?> candidate : candidates) {
+            if (!AnnotationAccess.getAnnotation(candidate, AutomaticallyRegisteredFeature.class).generateRegistration()) {
+                RuntimeReflection.registerForReflectiveInstantiation(candidate);
+            }
+        }
+        access.registerFieldValueTransformer(ReflectionUtil.lookupField(FeatureHandler.class, "builderCandidates"), (receiver, original) -> candidates);
+    }
+
     public static class Options {
         @APIOption(name = "features") //
         @Option(help = "A comma-separated list of fully qualified Feature implementation classes")//
@@ -101,9 +128,7 @@ public class FeatureHandler extends FeatureHandlerBase {
         IsInConfigurationAccessImpl access = new IsInConfigurationAccessImpl(this, loader, originalMetaAccess, debug);
         OnRegistrationAccessImpl onRegistrationAccess = new OnRegistrationAccessImpl(this, loader, originalMetaAccess, debug);
 
-        AutomaticallyRegisteredFeatureLoader automaticFeatureLoader = new AutomaticallyRegisteredFeatureLoader(loader);
-        LinkedHashSet<Class<?>> automaticFeatures = automaticFeatureLoader.loadRegisteredClasses();
-        automaticFeatureLoader.verifyGeneratedRegistrations(automaticFeatures);
+        LinkedHashSet<Class<?>> automaticFeatures = ImageInfo.inImageRuntimeCode() ? new LinkedHashSet<>(List.of(builderCandidates)) : discover(loader);
 
         Map<Class<?>, Class<?>> specificAutomaticFeatures = new HashMap<>();
         for (Class<?> automaticFeature : automaticFeatures) {
