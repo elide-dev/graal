@@ -172,7 +172,6 @@ public class VerifyReflectionUsage extends VerifyReflectionUsageBase {
                     clazz("com.oracle.svm.core.reflect.proxy.DynamicProxySupport"),
                     clazz("com.oracle.svm.core.reflect.serialize.MissingSerializationRegistrationUtils"),
                     clazz("com.oracle.svm.core.snippets.SnippetRuntime"),
-                    clazz("com.oracle.svm.core.snippets.SnippetRuntime$SubstrateForeignCallDescriptor"),
                     clazz("com.oracle.svm.driver.APIOptionHandler"),
                     clazz("com.oracle.svm.driver.BundleSupport"),
                     clazz("com.oracle.svm.driver.launcher.BundleLauncher"),
