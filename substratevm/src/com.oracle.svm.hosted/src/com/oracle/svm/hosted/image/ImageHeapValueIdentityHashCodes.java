@@ -30,14 +30,12 @@ import com.oracle.svm.core.identityhashcode.IdentityHashCodeSupport;
 import com.oracle.svm.core.imagelayer.ImageLayerBuildingSupport;
 import com.oracle.svm.guest.staging.core.heap.Heap;
 import com.oracle.svm.guest.staging.core.heap.ObjectHeader;
-import com.oracle.svm.shared.util.VMError;
 import com.oracle.svm.util.GuestAccess;
 
 import jdk.graal.compiler.core.common.type.CompressibleConstant;
 import jdk.vm.ci.meta.ConstantReflectionProvider;
 import jdk.vm.ci.meta.JavaConstant;
 import jdk.vm.ci.meta.JavaKind;
-import jdk.vm.ci.meta.ResolvedJavaField;
 
 /**
  * Image heap objects whose identity hash code is derived from their immutable value, so that they
@@ -108,30 +106,12 @@ public final class ImageHeapValueIdentityHashCodes {
             if (valueHash != 0) {
                 constantReflection.makeIdentityHashCode(uncompressed, IdentityHashCodeSupport.identityHashCodeFromValueHash(valueHash));
             }
-            JavaConstant value = constantReflection.readFieldValue(stringValueField(access), uncompressed);
+            JavaConstant value = constantReflection.readFieldValue(access.elements.java_lang_String_value, uncompressed);
             if (value != null && value.getJavaKind() == JavaKind.Object && !value.isNull()) {
                 byte[] array = access.asHostObject(byte[].class, value);
                 constantReflection.makeIdentityHashCode(value, byteArrayIdentityHashCode(array));
             }
         }
-    }
-
-    private static volatile ResolvedJavaField stringValueField;
-
-    private static ResolvedJavaField stringValueField(GuestAccess access) {
-        ResolvedJavaField field = stringValueField;
-        if (field == null) {
-            for (ResolvedJavaField f : access.lookupType(String.class).getInstanceFields(false)) {
-                if (f.getName().equals("value")) {
-                    field = f;
-                }
-            }
-            if (field == null) {
-                throw VMError.shouldNotReachHere("java.lang.String.value not found");
-            }
-            stringValueField = field;
-        }
-        return field;
     }
 
     /** The value-derived identity hash code of a byte array with the given contents. */
