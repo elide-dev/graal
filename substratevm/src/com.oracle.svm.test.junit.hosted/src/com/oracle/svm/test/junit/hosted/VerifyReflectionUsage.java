@@ -202,7 +202,6 @@ public class VerifyReflectionUsage extends VerifyReflectionUsageBase {
                     clazz("com.oracle.svm.hosted.ClassNewInstanceFeature"),
                     clazz("com.oracle.svm.hosted.ClassPredefinitionFeature"),
                     clazz("com.oracle.svm.hosted.code.AnalysisToHostedGraphTransplanter"),
-                    clazz("com.oracle.svm.hosted.code.RestrictHeapAccessCalleesFeature"),
                     clazz("com.oracle.svm.hosted.dynamicaccessinference.ConstantExpressionAnalyzer"),
                     clazz("com.oracle.svm.hosted.dynamicaccessinference.ConstantExpressionAnalyzer$CompileTimeArrayConstant"),
                     clazz("com.oracle.svm.hosted.dynamicaccessinference.ConstantExpressionRegistry"),
