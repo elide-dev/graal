@@ -24,7 +24,6 @@
  */
 package com.oracle.svm.hosted.meta;
 
-import java.lang.reflect.Method;
 import java.util.List;
 
 import org.graalvm.nativeimage.ImageSingletons;
@@ -44,8 +43,10 @@ import com.oracle.svm.hosted.FeatureImpl.BeforeCompilationAccessImpl;
 import com.oracle.svm.hosted.c.info.AccessorInfo;
 import com.oracle.svm.hosted.c.info.StructFieldInfo;
 import com.oracle.svm.hosted.config.DynamicHubLayout;
+import com.oracle.svm.hosted.reflect.GuestClassQueries;
 import com.oracle.svm.hosted.thread.VMThreadFeature;
-import com.oracle.svm.shared.util.ReflectionUtil;
+import com.oracle.svm.util.GuestAccess;
+import com.oracle.svm.util.JVMCIReflectionUtil;
 
 @AutomaticallyRegisteredFeature
 @Platforms(InternalPlatform.NATIVE_ONLY.class)
@@ -82,12 +83,13 @@ public final class KnownOffsetsFeature implements InternalFeature {
     }
 
     private static int findFieldOffset(BeforeCompilationAccessImpl access, Class<?> clazz, String fieldName) {
-        return access.getMetaAccess().lookupJavaField(ReflectionUtil.lookupField(clazz, fieldName)).getLocation();
+        return JVMCIReflectionUtil.getUniqueDeclaredField(access.getMetaAccess(), clazz, fieldName).getOffset();
     }
 
     private static int findStructOffset(BeforeCompilationAccessImpl access, Class<?> clazz, String accessorName) {
-        Method method = ReflectionUtil.lookupPublicMethodInClassHierarchy(clazz, accessorName);
-        AccessorInfo accessorInfo = (AccessorInfo) access.getNativeLibraries().findElementInfo(access.getMetaAccess().lookupJavaMethod(method));
+        // The accessors are inherited from JavaFrameAnchorFields in the guest.
+        var method = GuestClassQueries.lookupMethod(GuestAccess.get().lookupType(clazz), false, accessorName);
+        AccessorInfo accessorInfo = (AccessorInfo) access.getNativeLibraries().findElementInfo(method);
         StructFieldInfo structFieldInfo = (StructFieldInfo) accessorInfo.getParent();
         return structFieldInfo.getOffsetInfo().getProperty();
     }
