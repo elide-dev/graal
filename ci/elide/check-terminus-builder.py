@@ -161,6 +161,10 @@ public class Hello {
                 }
             }
         }
+        var months = java.text.DateFormatSymbols.getInstance(java.util.Locale.US).getMonths();
+        if (!"January".equals(months[0])) {
+            throw new AssertionError("Missing JDK locale data");
+        }
         var bundle = java.util.ResourceBundle.getBundle("plugin.Messages", java.util.Locale.ROOT);
         if (!bundle.getString("greeting").equals("from bundle")) {
             throw new AssertionError(bundle);
