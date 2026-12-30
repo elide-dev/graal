@@ -43,6 +43,8 @@ import jdk.vm.ci.meta.ResolvedJavaType;
 
 /**
  * Encapsulates info from {@link CEntryPoint} and {@link CEntryPointOptions} annotations.
+ * Resolve default types in the active guest so their JVMCI identity matches the annotation
+ * values even when the builder itself was compiled in a different VM.
  */
 public final class CEntryPointData {
 
@@ -59,7 +61,9 @@ public final class CEntryPointData {
     /**
      * @see CEntryPointOptions#nameTransformation()
      */
-    public static final ResolvedJavaType DEFAULT_NAME_TRANSFORMATION = GuestAccess.get().lookupType(DefaultNameTransformation.class);
+    private static ResolvedJavaType defaultNameTransformation() {
+        return GuestAccess.get().lookupType(DefaultNameTransformation.class);
+    }
 
     /**
      * @see CEntryPoint#builtin()
@@ -69,24 +73,38 @@ public final class CEntryPointData {
     /**
      * @see CEntryPointOptions#prologue()
      */
-    public static final ResolvedJavaType AUTOMATIC_PROLOGUE = GuestAccess.get().lookupType(CEntryPointOptions.AutomaticPrologue.class);
-    public static final ResolvedJavaType NO_PROLOGUE = GuestAccess.get().lookupType(CEntryPointOptions.NoPrologue.class);
+    static ResolvedJavaType automaticPrologue() {
+        return GuestAccess.get().lookupType(CEntryPointOptions.AutomaticPrologue.class);
+    }
+
+    static ResolvedJavaType noPrologue() {
+        return GuestAccess.get().lookupType(CEntryPointOptions.NoPrologue.class);
+    }
 
     /**
      * @see CEntryPointOptions#prologueBailout()
      */
-    public static final ResolvedJavaType AUTOMATIC_PROLOGUE_BAILOUT = GuestAccess.get().lookupType(CEntryPointOptions.AutomaticPrologueBailout.class);
+    static ResolvedJavaType automaticPrologueBailout() {
+        return GuestAccess.get().lookupType(CEntryPointOptions.AutomaticPrologueBailout.class);
+    }
 
     /**
      * @see CEntryPointOptions#epilogue()
      */
-    public static final ResolvedJavaType DEFAULT_EPILOGUE = GuestAccess.get().lookupType(CEntryPointSetup.LeaveEpilogue.class);
-    public static final ResolvedJavaType NO_EPILOGUE = GuestAccess.get().lookupType(CEntryPointOptions.NoEpilogue.class);
+    static ResolvedJavaType defaultEpilogue() {
+        return GuestAccess.get().lookupType(CEntryPointSetup.LeaveEpilogue.class);
+    }
+
+    static ResolvedJavaType noEpilogue() {
+        return GuestAccess.get().lookupType(CEntryPointOptions.NoEpilogue.class);
+    }
 
     /**
      * @see CEntryPoint#exceptionHandler()
      */
-    public static final ResolvedJavaType FATAL_EXCEPTION_HANDLER = GuestAccess.get().lookupType(CEntryPoint.FatalExceptionHandler.class);
+    static ResolvedJavaType fatalExceptionHandler() {
+        return GuestAccess.get().lookupType(CEntryPoint.FatalExceptionHandler.class);
+    }
 
     public static CEntryPointData create(ResolvedJavaMethod method, String name) {
         CEntryPointGuestValue cEntryPoint = CEntryPointGuestValue.get(method);
@@ -127,10 +145,10 @@ public final class CEntryPointData {
                         EMPTY_NAME,
                         EMPTY_DOCUMENTATION,
                         Builtin.NO_BUILTIN,
-                        NO_PROLOGUE,
+                        noPrologue(),
                         null,
-                        NO_EPILOGUE,
-                        FATAL_EXCEPTION_HANDLER,
+                        noEpilogue(),
+                        fatalExceptionHandler(),
                         Publish.NotPublished);
         unpublished.symbolName = EMPTY_NAME;
         return unpublished;
@@ -138,13 +156,13 @@ public final class CEntryPointData {
 
     private static CEntryPointData create(CEntryPointGuestValue cEntryPoint, CEntryPointOptionsGuestValue options, Supplier<String> alternativeNameSupplier) {
         String annotatedName = cEntryPoint.name();
-        ResolvedJavaType nameTransformation = DEFAULT_NAME_TRANSFORMATION;
+        ResolvedJavaType nameTransformation = defaultNameTransformation();
         List<String> docLines = cEntryPoint.documentation();
         String documentation = docLines.isEmpty() ? "" : String.join(System.lineSeparator(), docLines);
         CEntryPoint.Builtin builtin = cEntryPoint.builtin();
-        ResolvedJavaType prologue = AUTOMATIC_PROLOGUE;
-        ResolvedJavaType prologueBailout = AUTOMATIC_PROLOGUE_BAILOUT;
-        ResolvedJavaType epilogue = DEFAULT_EPILOGUE;
+        ResolvedJavaType prologue = automaticPrologue();
+        ResolvedJavaType prologueBailout = automaticPrologueBailout();
+        ResolvedJavaType epilogue = defaultEpilogue();
         ResolvedJavaType exceptionHandler = cEntryPoint.exceptionHandler();
         Publish publishAs = cEntryPoint.publishAs();
         if (options != null) {

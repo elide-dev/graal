@@ -59,7 +59,7 @@ import jdk.vm.ci.meta.ResolvedJavaType;
  * or {@link CEnumValue}.
  */
 public class CEnumCallWrapperMethod extends CustomSubstitutionMethod {
-    private static final List<AnnotationValue> INJECTED_ANNOTATIONS = List.of(
+    private final List<AnnotationValue> injectedAnnotations = List.of(
                     newAnnotationValue(GuestAccess.elements().Uninterruptible,
                                     "reason", CALLED_FROM_UNINTERRUPTIBLE_CODE,
                                     "mayBeInlined", true));
@@ -80,7 +80,7 @@ public class CEnumCallWrapperMethod extends CustomSubstitutionMethod {
     public List<AnnotationValue> getInjectedAnnotations() {
         /* Annotate @CEnumValue methods with @Uninterruptible. */
         if (GuestAnnotationAccess.isAnnotationPresent(original, CEnumValue.class)) {
-            return INJECTED_ANNOTATIONS;
+            return injectedAnnotations;
         }
         return List.of();
     }
